@@ -79,6 +79,15 @@ impl Identity {
         }
     }
 
+    /// The registry key where setup keeps the folder of the installation. The
+    /// builder derives the name from the bundle identifier.
+    pub const fn windows_install_key(self) -> &'static str {
+        match self {
+            Self::Development | Self::Next => r"Software\3cc8c0d2-7487-5a55-b3c4-c8048b406968",
+            Self::Stable | Self::Store => r"Software\b68c769c-a90b-5bb3-99a0-27aba9c7c4f1",
+        }
+    }
+
     /// The releases this app replaces itself with. `None` when a store or
     /// nobody updates it.
     pub const fn update_channel(self) -> Option<Channel> {
@@ -128,6 +137,11 @@ mod tests {
         assert_eq!(stable.package_name(), "evb-viewer");
         assert_eq!(stable.bundle_id(), "com.evb.viewer");
         assert_eq!(stable.windows_executable(), "EVB Viewer.exe");
+        // The same key as in setup-test.ps1, which checks the real setup.
+        assert_eq!(
+            stable.windows_install_key(),
+            r"Software\b68c769c-a90b-5bb3-99a0-27aba9c7c4f1"
+        );
         assert_eq!(stable.update_channel(), Some(Channel::Stable));
         assert_eq!(Identity::Next.update_channel(), Some(Channel::Nightly));
         assert!(!Identity::Store.updates_itself());

@@ -40,6 +40,9 @@ pub struct PageSize {
     /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
     #[serde(default)]
     pub has_viewport: bool,
+    /// What tells this page from others of its size, where `read_page_marks` asked for it.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -63,10 +66,19 @@ pub enum UserReason {
     ImageTooLarge,
     ImageHtml,
     ImageBytesMissing,
+    ImageDamaged,
+    /// A picture Save cannot write: its page number and its size in pixels.
+    PictureUnwritable {
+        page: usize,
+        width: usize,
+        height: usize,
+    },
     FinishNote,
     FinishPicture,
     FinishPageOperation,
     PictureKept,
+    /// The page of a picture that Undo brought back and nothing holds any more.
+    PictureLost(usize),
     DocumentNotEditable,
     HistoryBusy,
     HistoryAfterSave,
@@ -122,6 +134,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+/// A mark of what each page paints: moving a page takes its mark along. Pages without any are `None`.
+/// Reads every page's content and pictures, so only a worker may ask.
+pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation",
+        "options": { "operation": "readPageSizes", "afterPage": 1 } });
+    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let sizes = validate_page_sizes(report.data)?;
+    Ok(sizes.pages.into_iter().map(|page| page.mark).collect())
+}
+
 /// Reads and validates page sizes while allowing a stopped job to reap its child.
 pub fn read_page_sizes_cancellable(
     pdf: &Path,
@@ -130,7 +153,7 @@ pub fn read_page_sizes_cancellable(
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
     let report =
-        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_, _| {})?.report;
+        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_| {})?.report;
     validate_page_sizes(report.data)
 }
 
@@ -227,7 +250,20 @@ pub fn run_cancellable(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<Outcome, Error> {
+    run_reporting(inputs, scratch, job, stopped, |progress| {
+        on_progress(progress.completed, progress.total)
+    })
+}
+
+/// The same run, with all the engine says about where it is.
+pub fn run_reporting(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stopped: &dyn Fn() -> bool,
+    on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
     let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
     Ok(Outcome {
@@ -242,7 +278,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    mut on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(Progress),
 ) -> Result<TypedOutcome<R>, Error> {
     if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
@@ -265,7 +301,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
         match events.recv_timeout(Duration::from_millis(40)) {
             Ok(RunEvent::Progress(progress)) => {
-                on_progress(progress.completed, progress.total);
+                on_progress(progress);
             }
             Ok(RunEvent::Finished(result)) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -358,6 +394,9 @@ pub struct Progress {
     pub total: u32,
     pub phase: Option<String>,
     pub page: Option<u32>,
+    /// The input the phase and pages belong to, counted from 0.
+    pub input: Option<u32>,
+    pub pages: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -532,6 +571,8 @@ struct RawEvent<R> {
     total: Option<u32>,
     phase: Option<String>,
     page: Option<u32>,
+    input: Option<u32>,
+    pages: Option<u32>,
     result: Option<JobResult<R>>,
     code: Option<String>,
     message: Option<String>,
@@ -606,6 +647,8 @@ fn parse_reply_typed<R: DeserializeOwned>(
                     total,
                     phase: event.phase,
                     page: event.page,
+                    input: event.input,
+                    pages: event.pages,
                 });
                 continue;
             }
@@ -663,6 +706,12 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
 }
 
 pub fn engine_path() -> io::Result<PathBuf> {
+    // An earlier job can leave an engine in a reused build folder. Only the ignored
+    // tests require one, so any other test finds none, whatever lies there.
+    #[cfg(test)]
+    if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+    }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
 
@@ -1224,6 +1273,15 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
+        let asked = env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
+        let beside = env::current_exe()
+            .unwrap()
+            .with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
+        assert_eq!(engine_path().unwrap() == beside, asked);
+    }
 
     #[cfg(unix)]
     #[test]

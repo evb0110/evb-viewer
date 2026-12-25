@@ -121,14 +121,17 @@ struct FakePlatform {
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
     locked: Cell<Option<&'static str>>,
+    all_users: bool,
     installer_exit: InstallerExit,
     signer: &'static str,
     app_signer: &'static str,
     replace_app: Option<bool>,
     check_startup: Option<PathBuf>,
     fail_launch: bool,
+    /// The new version has no update launcher, as in the Electron edition.
+    drops_launcher: bool,
     events: RefCell<Vec<String>>,
-    installer_args: RefCell<Vec<[String; 3]>>,
+    installer_args: RefCell<Vec<[String; 4]>>,
     launches: RefCell<Vec<PathBuf>>,
     verified: RefCell<Vec<PathBuf>>,
 }
@@ -140,12 +143,14 @@ impl FakePlatform {
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
             locked: Cell::new(None),
+            all_users: false,
             installer_exit: InstallerExit::Code(0),
             signer: PUBLISHER,
             app_signer: PUBLISHER,
             replace_app: None,
             check_startup: None,
             fail_launch: false,
+            drops_launcher: false,
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
@@ -188,6 +193,11 @@ impl Platform for FakePlatform {
         Ok(self.locked.get().is_some_and(|name| path.ends_with(name)))
     }
 
+    fn installed_for_all_users(&self, dir: &Path) -> bool {
+        assert!(dir.join(APP_EXECUTABLE).is_file());
+        self.all_users
+    }
+
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String> {
         self.verified.borrow_mut().push(path.to_owned());
         let actual = if path.ends_with(APP_EXECUTABLE) {
@@ -205,7 +215,7 @@ impl Platform for FakePlatform {
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         _install_dir: &Path,
         _timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
@@ -224,7 +234,7 @@ impl Platform for FakePlatform {
         self.installer_args.borrow_mut().push(args.clone());
         if !self.attempts.borrow().is_empty() {
             let attempt = self.attempts.borrow_mut().remove(0);
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             let app = dir.join(APP_EXECUTABLE);
             if let Some(bytes) = attempt.app {
                 fs::write(&app, bytes).unwrap();
@@ -243,8 +253,11 @@ impl Platform for FakePlatform {
             .replace_app
             .unwrap_or(self.installer_exit == InstallerExit::Code(0))
         {
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             fs::write(dir.join(APP_EXECUTABLE), b"new app").unwrap();
+            if self.drops_launcher {
+                fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
+            }
         }
         Ok(self.installer_exit)
     }
@@ -411,6 +424,7 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
         [[
             "--updated".to_owned(),
             "/S".to_owned(),
+            "/currentuser".to_owned(),
             format!("/D={expected}")
         ]]
     );
@@ -430,6 +444,29 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
     let result = fixture.result();
     assert_eq!(result["outcome"], "installed");
     assert_eq!(result["version"], VERSION);
+}
+
+#[test]
+fn a_new_version_without_an_update_launcher_is_installed_and_started() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        drops_launcher: true,
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+    assert!(!fixture.install.join(LAUNCHER_EXECUTABLE).exists());
+    assert_eq!(
+        *platform.events.borrow(),
+        ["wait-app", "run-installer", "launch"]
+    );
 }
 
 #[test]
@@ -993,12 +1030,33 @@ fn second_launcher_on_the_same_staging_directory_is_busy() {
 }
 
 #[test]
+fn an_installation_for_all_users_is_updated_for_all_users() {
+    let fixture = Fixture::new();
+    fixture.write_handoff(serde_json::json!({}));
+    let platform = FakePlatform {
+        all_users: true,
+        ..FakePlatform::new()
+    };
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    let expected = installer_directory(&fixture.canonical_install()).unwrap();
+    assert_eq!(
+        *platform.installer_args.borrow(),
+        [nsis_arguments(&expected, true)]
+    );
+    assert_eq!(platform.installer_args.borrow()[0][2], "/allusers");
+}
+
+#[test]
 fn nsis_directory_argument_is_last_unquoted_and_local() {
     assert_eq!(
-        nsis_arguments(r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer"),
+        nsis_arguments(
+            r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer",
+            false
+        ),
         [
             "--updated".to_owned(),
             "/S".to_owned(),
+            "/currentuser".to_owned(),
             r"/D=C:\Users\Тест User\AppData\Local\Programs\evb-viewer".to_owned()
         ]
     );
@@ -1132,6 +1190,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         },
         policy: UNENROLLED,
         channel: evb_updater::Channel::Nightly,
+        native_only: false,
     })
     .unwrap();
     let tag = format!("next-v{VERSION}");

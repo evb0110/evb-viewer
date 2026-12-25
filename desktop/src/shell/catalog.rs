@@ -41,6 +41,13 @@ pub(crate) enum NoticeText {
     Count(&'static str, usize),
     CountTotal(&'static str, usize, usize),
     FileName(&'static str, String),
+    Picture {
+        key: &'static str,
+        page: usize,
+        width: usize,
+        height: usize,
+    },
+    Page(&'static str, usize),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -49,7 +56,9 @@ impl NoticeText {
             | Self::Limit(key, _)
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
-            | Self::FileName(key, _) => key,
+            | Self::Page(key, _)
+            | Self::FileName(key, _)
+            | Self::Picture { key, .. } => key,
         }
     }
     pub(crate) fn render(&self, strings: &Strings) -> String {
@@ -58,6 +67,9 @@ impl NoticeText {
             Self::Limit(key, n) => strings
                 .text(key)
                 .replace("{limit}", &strings.format_uint(*n as u64)),
+            Self::Page(key, n) => strings
+                .text(key)
+                .replace("{page}", &strings.format_uint(*n as u64)),
             Self::Count(key, n) => strings.count(key, *n),
             Self::CountTotal(key, n, total) => strings
                 .count(key, *n)
@@ -65,6 +77,16 @@ impl NoticeText {
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
+            Self::Picture {
+                key,
+                page,
+                width,
+                height,
+            } => [("{page}", page), ("{width}", width), ("{height}", height)]
+                .into_iter()
+                .fold(strings.text(key).to_owned(), |text, (slot, n)| {
+                    text.replace(slot, &strings.format_uint(*n as u64))
+                }),
         }
     }
     pub(crate) fn from_error(error: &crate::engine::Error, fallback: &'static str) -> Self {
@@ -91,10 +113,22 @@ impl NoticeText {
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
             UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
+            UserReason::ImageDamaged => Self::Key("errors.annotation.imageDamaged"),
+            UserReason::PictureUnwritable {
+                page,
+                width,
+                height,
+            } => Self::Picture {
+                key: "errors.annotation.pictureUnwritable",
+                page: *page,
+                width: *width,
+                height: *height,
+            },
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
+            UserReason::PictureLost(page) => Self::Page("errors.annotation.pictureLost", *page),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
@@ -552,10 +586,17 @@ mod tests {
             UserReason::ImageTooLarge,
             UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
+            UserReason::ImageDamaged,
+            UserReason::PictureUnwritable {
+                page: 3,
+                width: 640,
+                height: 480,
+            },
             UserReason::FinishNote,
             UserReason::FinishPicture,
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
+            UserReason::PictureLost(3),
             UserReason::DocumentNotEditable,
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
@@ -580,6 +621,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
+                NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
@@ -598,6 +640,10 @@ mod tests {
                 NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
                 NoticeText::FileName(
                     "errors.workspace.recoveryProtectionHint",
+                    "sample.pdf".into(),
+                ),
+                NoticeText::FileName(
+                    "errors.workspace.pagesMissingDescription",
                     "sample.pdf".into(),
                 ),
                 NoticeText::Count("errors.file.renderMemoryTiles", 7),
@@ -625,6 +671,7 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
+                        && !rendered.contains("{page}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),
                     "{code}: {}",

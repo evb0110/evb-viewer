@@ -9,7 +9,9 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
+use crate::ui::{
+    Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
+};
 use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
@@ -103,7 +105,7 @@ impl FileTypeKind {
         match extension.as_str() {
             "pdf" => Self::Pdf,
             "djvu" | "djv" => Self::Djvu,
-            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            "png" | "jpg" | "jpeg" | "jp2" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
             _ => Self::Document,
         }
     }
@@ -113,7 +115,7 @@ impl FileTypeKind {
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
 pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
             palette.file_icon_pdf_fill,
@@ -1184,9 +1186,10 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
         let label = text(cx, "zoom.actualSize");
-        let tip = format!("{}  {}", text(cx, "zoom.zoomIn"), self.zoom_label());
+        let zoom = self.zoom_text(&active.strings);
+        let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
         let ink = theme.text;
-        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `160%`)
+        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
@@ -1204,7 +1207,7 @@ impl Viewer {
             .font_family(crate::ui::mono_font(cx))
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
-            .child(self.zoom_label())
+            .child(zoom)
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -2210,7 +2213,7 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
+    pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
         let entity = cx.entity();
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
@@ -2630,6 +2633,15 @@ impl Viewer {
                 .primary(),
             );
         }
+        if item.tone == ToastTone::Error && self.missed_reopen(cx) {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("reopen-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_reopen(cx));
+                })
+                .primary(),
+            );
+        }
         let dismiss_viewer = weak.clone();
         let expire_viewer = weak.clone();
         Some(
@@ -2669,9 +2681,9 @@ impl Viewer {
                 ToastItem::new(
                     id,
                     ToastTone::Info,
-                    strings.text("updates.availableTitle").to_owned(),
+                    update::offer_text("updates.availableTitle", &version, strings),
                 )
-                .description(strings.text(description).replace("{version}", &version))
+                .description(update::offer_text(description, &version, strings))
                 .lifetime(ToastLifetime::Persistent)
                 .action(
                     ToastAction::new(
@@ -2687,11 +2699,11 @@ impl Viewer {
                 ToastTone::Info,
                 strings.text("updates.readyTitle").to_owned(),
             )
-            .description(
-                strings
-                    .text("updates.readyDescription")
-                    .replace("{version}", &version),
-            )
+            .description(update::offer_text(
+                "updates.readyDescription",
+                &version,
+                strings,
+            ))
             .lifetime(ToastLifetime::Default)
             .action(
                 ToastAction::new(
@@ -2801,11 +2813,13 @@ impl Viewer {
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
         let narrow_controls = main_width <= 520.0 * scale;
+        let any_gone = session::has_gone_recent(cx);
+        // The search gives way to a third control, so the row never wraps.
+        let search_shrinks = narrow_controls || any_gone;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
-        let any_gone = session::has_gone_recent(cx);
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
         let mut search_box = crate::ui::search_field(
@@ -2816,7 +2830,7 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        if !narrow_controls {
+        if !search_shrinks {
             search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
         }
         let header = div()
@@ -2830,7 +2844,7 @@ impl Viewer {
             .child(
                 div()
                     .id("recent-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(title.clone())
                     .font_family(crate::ui::display_font(cx))
                     .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
@@ -2842,14 +2856,17 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
-                    .when(any_gone, |row| row.flex_wrap())
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
                     .child(
                         div()
-                            .when(narrow_controls, |d| {
+                            .debug_selector(|| "recent-search-box".into())
+                            .when(search_shrinks, |d| {
                                 d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                            })
+                            .when(!narrow_controls, |d| {
+                                d.max_w(px(tokens::START_SEARCH_WIDTH * scale))
                             })
                             .child(search_box),
                     )
@@ -2881,6 +2898,7 @@ impl Viewer {
                         row.child(
                             div()
                                 .id("clear-history")
+                                .debug_selector(|| "clear-history".into())
                                 .role(Role::Button)
                                 .keyboard_control(theme)
                                 .aria_label(clear_aria.clone())
@@ -2904,7 +2922,11 @@ impl Viewer {
                                 )
                                 .when(!narrow_controls, |b| b.child(clear))
                                 .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
+                                    // This button moves under a double click on "Remove unavailable".
+                                    if click.click_count() > 1 {
+                                        return;
+                                    }
                                     viewer.dispatch(
                                         Action::ClearRecent,
                                         Origin::Toolbar,
@@ -3853,15 +3875,18 @@ impl Viewer {
         let words = |kind| match kind {
             JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
             JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
+            JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
+            JobKind::Print => ("tabs.stopPrintTitle", "tabs.closeStopsPrint"),
+            JobKind::Optimize => ("tabs.stopOptimizeTitle", "tabs.closeStopsOptimize"),
+            JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
         };
         let title = changes.jobs.first().map_or_else(String::new, |job| {
-            text(cx, words(job.kind).0)
-                .replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)))
+            // Extracted pages can come from a document whose tab is closed.
+            let name = crate::workspace::session::extracted_from(job, cx);
+            let name = name.unwrap_or_else(|| self.title(cx));
+            text(cx, words(job.kind).0).replace("{name}", &format!("\u{2068}{name}\u{2069}"))
         });
-        let running = self
-            .shared()
-            .map(|shared| shared.read(cx).running_jobs())
-            .unwrap_or_default();
+        let running = self.running_jobs(false, cx);
         let body: Vec<String> = changes
             .jobs
             .iter()
@@ -4394,6 +4419,7 @@ mod tests {
         assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
         assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
         assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("scan.JP2"), FileTypeKind::Image);
         assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
         // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
         // a ~500 px split pane at Large interface size (1.125x) collapses to the
@@ -5891,7 +5917,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page one",
                                 "dir": "ltr",
@@ -5907,7 +5932,6 @@ mod tests {
                     assert!(doc.text.request(2, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            2,
                             2,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page two",
@@ -5956,7 +5980,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Outside",
                                 "dir": "ltr",
@@ -5998,7 +6021,6 @@ mod tests {
                     let (cos, sin) = (rad.cos(), rad.sin());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([
                                 {

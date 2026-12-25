@@ -5,6 +5,7 @@ use std::{
 };
 
 use calloop::{LoopHandle, PostAction};
+use evb_pointer::clipboard::{Wanted, wanted};
 use filedescriptor::Pipe;
 use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
@@ -95,12 +96,40 @@ impl<T: ReceiveData> DataOffer<T> {
         }
     }
 
+    /// Asks the owner for one kind only. Programs copy text with a picture of it, and a slow
+    /// picture would hold the window while a field waits for the text.
+    fn read(&self, wanted: Wanted, connection: &Connection) -> Option<ClipboardItem> {
+        let has_text = self.text_mime_type().is_some();
+        match wanted {
+            Wanted::Text => self.read_text(connection),
+            Wanted::Any if has_text => self.read_text(connection),
+            Wanted::Any | Wanted::Picture => self.read_image(connection),
+        }
+    }
+
+    /// What an earlier read got, when the same request would get it again.
+    fn cached(&self, wanted: Wanted, cached: &Option<ClipboardItem>) -> Option<ClipboardItem> {
+        let picture = match wanted {
+            Wanted::Text => false,
+            Wanted::Any => self.text_mime_type().is_none(),
+            Wanted::Picture => true,
+        };
+        let is_wanted = |entry: &ClipboardEntry| match entry {
+            ClipboardEntry::Image(_) => picture,
+            _ => !picture,
+        };
+        let item = cached.as_ref()?;
+        item.entries().iter().any(is_wanted).then(|| item.clone())
+    }
+
+    fn text_mime_type(&self) -> Option<&String> {
+        self.mime_types
+            .iter()
+            .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()))
+    }
+
     fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
-        let mime_type = self.mime_types.iter().find(|&mime_type| {
-            ALLOWED_TEXT_MIME_TYPES
-                .iter()
-                .any(|&allowed| allowed == mime_type)
-        })?;
+        let mime_type = self.text_mime_type()?;
         let bytes = self.read_bytes(connection, mime_type)?;
         let text_content = match String::from_utf8(bytes) {
             Ok(content) => content,
@@ -117,21 +146,14 @@ impl<T: ReceiveData> DataOffer<T> {
         Some(ClipboardItem::new_string(result))
     }
 
+    /// Asks for one format only, so that an owner that does not answer costs one time-out.
     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
-        for format in ImageFormat::iter() {
-            let mime_type = format.mime_type();
-            if !self.has_mime_type(mime_type) {
-                continue;
-            }
-
-            if let Some(bytes) = self.read_bytes(connection, mime_type) {
-                let id = hash(&bytes);
-                return Some(ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                });
-            }
-        }
-        None
+        let format = ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
+        let bytes = self.read_bytes(connection, format.mime_type())?;
+        let id = hash(&bytes);
+        Some(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
+        })
     }
 }
 
@@ -192,7 +214,8 @@ impl Clipboard {
 
     pub fn read(&mut self) -> Option<ClipboardItem> {
         let offer = self.current_offer.as_ref()?;
-        if let Some(cached) = self.cached_read.clone() {
+        let wanted = wanted();
+        if let Some(cached) = offer.cached(wanted, &self.cached_read) {
             return Some(cached);
         }
 
@@ -200,9 +223,7 @@ impl Clipboard {
             return self.contents.clone();
         }
 
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
+        let item = offer.read(wanted, &self.connection)?;
 
         self.cached_read = Some(item.clone());
         Some(item)
@@ -210,7 +231,8 @@ impl Clipboard {
 
     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
         let offer = self.current_primary_offer.as_ref()?;
-        if let Some(cached) = self.cached_primary_read.clone() {
+        let wanted = wanted();
+        if let Some(cached) = offer.cached(wanted, &self.cached_primary_read) {
             return Some(cached);
         }
 
@@ -218,9 +240,7 @@ impl Clipboard {
             return self.primary_contents.clone();
         }
 
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
+        let item = offer.read(wanted, &self.connection)?;
 
         self.cached_primary_read = Some(item.clone());
         Some(item)
@@ -253,5 +273,108 @@ impl Clipboard {
                 },
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, time::Instant};
+
+    /// Writes the name of the type asked for. A slow type gets no answer: its pipe stays open.
+    #[derive(Default)]
+    struct Owner {
+        slow: &'static str,
+        asked: RefCell<Vec<String>>,
+        unanswered: RefCell<Vec<OwnedFd>>,
+    }
+
+    impl ReceiveData for Owner {
+        fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>) {
+            let fd = fd.try_clone_to_owned().unwrap();
+            if !self.slow.is_empty() && mime_type.starts_with(self.slow) {
+                self.unanswered.borrow_mut().push(fd);
+            } else {
+                File::from(fd).write_all(mime_type.as_bytes()).unwrap();
+            }
+            self.asked.borrow_mut().push(mime_type);
+        }
+    }
+
+    fn offer(slow: &'static str, types: &[&str]) -> DataOffer<Owner> {
+        let mut offer = DataOffer::new(Owner {
+            slow,
+            ..Owner::default()
+        });
+        for mime_type in types {
+            offer.add_mime_type((*mime_type).to_owned());
+        }
+        offer
+    }
+
+    fn connection() -> (Connection, std::os::unix::net::UnixStream) {
+        let (client, compositor) = std::os::unix::net::UnixStream::pair().unwrap();
+        (Connection::from_socket(client).unwrap(), compositor)
+    }
+
+    fn is_png(item: &ClipboardItem) -> bool {
+        matches!(item.entries(), [ClipboardEntry::Image(image)]
+            if image.bytes == b"image/png" && image.format == ImageFormat::Png)
+    }
+
+    #[test]
+    fn text_does_not_wait_for_a_slow_picture() {
+        let (connection, _compositor) = connection();
+        let cells = offer("image/", &["image/png", "image/bmp", "UTF8_STRING"]);
+        let start = Instant::now();
+        for wanted in [Wanted::Text, Wanted::Any] {
+            let item = cells.read(wanted, &connection).unwrap();
+            assert_eq!(item.text().as_deref(), Some("UTF8_STRING"));
+        }
+        let picture = offer("image/", &["image/png"]);
+        assert!(picture.read(Wanted::Text, &connection).is_none());
+        assert!(start.elapsed() < PIPE_READ_TIMEOUT / 4);
+        assert_eq!(*cells.inner.asked.borrow(), ["UTF8_STRING", "UTF8_STRING"]);
+        assert!(picture.inner.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_slow_picture_costs_one_time_out() {
+        let (connection, _compositor) = connection();
+        let cells = offer("image/", &["image/png", "image/bmp", "UTF8_STRING"]);
+        assert!(cells.read(Wanted::Picture, &connection).is_none());
+        assert_eq!(*cells.inner.asked.borrow(), ["image/png"]);
+    }
+
+    #[test]
+    fn a_picture_copied_with_its_address_is_read_on_request() {
+        let (connection, _compositor) = connection();
+        let both = offer("", &["UTF8_STRING", "image/png"]);
+        assert!(is_png(&both.read(Wanted::Picture, &connection).unwrap()));
+        let picture = offer("", &["image/png"]);
+        assert!(is_png(&picture.read(Wanted::Any, &connection).unwrap()));
+        assert!(
+            offer("", &["text/html"])
+                .read(Wanted::Any, &connection)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_cached_kind_does_not_answer_for_the_other() {
+        let (connection, _compositor) = connection();
+        let both = offer("", &["UTF8_STRING", "image/png"]);
+        let text = both.read(Wanted::Text, &connection);
+        let picture = both.read(Wanted::Picture, &connection);
+        for (wanted, from_text, from_picture) in [
+            (Wanted::Any, true, false),
+            (Wanted::Text, true, false),
+            (Wanted::Picture, false, true),
+        ] {
+            assert_eq!(both.cached(wanted, &text).is_some(), from_text);
+            assert_eq!(both.cached(wanted, &picture).is_some(), from_picture);
+        }
+        let only = offer("", &["image/png"]);
+        assert!(only.cached(Wanted::Any, &picture).is_some());
     }
 }

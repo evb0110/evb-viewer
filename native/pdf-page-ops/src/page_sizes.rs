@@ -5,6 +5,7 @@ use lopdf::{
     DecompressError, Dictionary, Document, Error as LopdfError, Object, ObjectId, Stream,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::{
@@ -13,6 +14,7 @@ use std::{
     path::Path,
 };
 
+use crate::page_geometry::resolve_inherited_object;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
     resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
@@ -828,10 +830,166 @@ where
     writer.finish(reachable_page_count)
 }
 
+/// Hashes what is written to it.
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+const MAX_PAINTED_DEPTH: usize = 64;
+
+/// The digest of `object` and of all it refers to, with the stored bytes of streams but without object
+/// numbers. `None` where a part cannot be read or refers back to itself; a missing one is null, as PDF says. `digests` keeps
+/// those of indirect objects; one that is still being read has `None`.
+fn painted_digest<S: ByteSource>(
+    source: &SourcePdf<S>,
+    object: &Object,
+    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
+    depth: usize,
+) -> Option<[u8; 32]> {
+    let depth = depth.checked_sub(1)?;
+    let mut hash = HashWriter(Sha256::new());
+    let dictionary = |hash: &mut HashWriter,
+                      entries: &Dictionary,
+                      digests: &mut HashMap<ObjectId, Option<[u8; 32]>>| {
+        let mut entries: Vec<_> = entries.iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        for (key, value) in entries {
+            hash.0.update((key.len() as u64).to_le_bytes());
+            hash.0.update(key);
+            hash.0
+                .update(painted_digest(source, value, digests, depth)?);
+        }
+        Some(())
+    };
+    match object {
+        Object::Reference(id) => {
+            if let Some(digest) = digests.get(id) {
+                return *digest;
+            }
+            digests.insert(*id, None);
+            let digest = match source.document.get_object(*id).ok()? {
+                Object::Stream(stream) => {
+                    hash.0.update(b"stream");
+                    dictionary(&mut hash, &stream.dict, digests)?;
+                    hash.0.update(b"data");
+                    source.copy_stream_range(*id, &mut hash).ok()?;
+                    hash.0.finalize().into()
+                }
+                object => painted_digest(source, object, digests, depth)?,
+            };
+            digests.insert(*id, Some(digest));
+            return Some(digest);
+        }
+        // A stream is always an object of its own.
+        Object::Stream(_) => return None,
+        Object::Null => hash.0.update(b"null"),
+        Object::Boolean(value) => hash.0.update([b'b', u8::from(*value)]),
+        Object::Integer(value) => {
+            hash.0.update(b"i");
+            hash.0.update(value.to_le_bytes());
+        }
+        Object::Real(value) => {
+            hash.0.update(b"r");
+            hash.0.update(value.to_le_bytes());
+        }
+        Object::Name(value) => {
+            hash.0.update(b"/");
+            hash.0.update(value);
+        }
+        Object::String(value, _) => {
+            hash.0.update(b"(");
+            hash.0.update(value);
+        }
+        Object::Array(values) => {
+            hash.0.update(b"[");
+            for value in values {
+                hash.0
+                    .update(painted_digest(source, value, digests, depth)?);
+            }
+        }
+        Object::Dictionary(entries) => {
+            hash.0.update(b"<");
+            dictionary(&mut hash, entries, digests)?;
+        }
+    }
+    Some(hash.0.finalize().into())
+}
+
+/// Names what a page paints: its content streams in their order and all its resources, its own or
+/// inherited, whatever their object numbers. This tells the pages of a scanned book apart, also where
+/// the scans begin alike, and knows a page again at another place. Pages that share one resource
+/// dictionary all get other marks when anything in it changes. `None` where the page has no stream, or
+/// not all it paints from is known. Annotations have no part in it.
+fn page_mark<S: ByteSource>(
+    source: &SourcePdf<S>,
+    page_id: ObjectId,
+    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
+) -> Option<String> {
+    let page = source.document.get_dictionary(page_id).ok()?;
+    let contents = page.get(b"Contents").ok()?;
+    let parts = match source.document.resolved(contents).ok()? {
+        Object::Array(parts) => parts.as_slice(),
+        _ => std::slice::from_ref(contents),
+    };
+    if parts.is_empty() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for part in parts {
+        let id = part.as_reference().ok()?;
+        source.document.get_object(id).ok()?.as_stream().ok()?;
+        hash.update(painted_digest(source, part, digests, MAX_PAINTED_DEPTH)?);
+    }
+    let resources = resolve_inherited_object(source, page_id, b"Resources").ok()?;
+    for (name, object) in [
+        (b"resources", resources),
+        (b"the group", page.get(b"Group").ok()),
+    ] {
+        if let Some(object) = object {
+            hash.update(name);
+            hash.update(painted_digest(source, object, digests, MAX_PAINTED_DEPTH)?);
+        }
+    }
+    let digest = hash.finalize();
+    Some(
+        digest[..6]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+/// An open reads this table first and repairs a file refused as `CorruptXref`,
+/// so a damaged page tree is that here. An edit keeps refusing it as an
+/// `InvalidRequest`, which nothing repairs.
+fn damage_to_repair(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    match error.downcast::<crate::NativeError>() {
+        Ok(error) if error.code == NativeErrorCode::InvalidRequest => {
+            domain_error(NativeErrorCode::CorruptXref, error.message)
+        }
+        Ok(error) => error,
+        Err(error) => error,
+    }
+}
+
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
-/// only the cross-reference index and page-tree objects.
-pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Result<Vec<u8>> {
+/// only the cross-reference index and page-tree objects. With `marks` it also
+/// reads all the streams each page can paint from, for its `mark`.
+pub(crate) fn read_page_geometry_table<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    marks: bool,
+) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ExactPageGeometryEntry {
@@ -844,6 +1002,8 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         user_unit: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         has_viewport: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     }
 
     #[derive(Serialize)]
@@ -853,9 +1013,14 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         pages: Vec<ExactPageGeometryEntry>,
     }
 
-    let document = crate::load_page_geometry_source(bytes, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let page_resolver = PageTreeResolver::new(&document)?;
+    let document = if marks {
+        SourcePdf::open_plaintext(bytes, len)
+    } else {
+        crate::load_page_geometry_source(bytes, len)
+    }
+    .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
+    .map_err(damage_to_repair)?;
+    let page_resolver = PageTreeResolver::new(&document).map_err(damage_to_repair)?;
     let declared_page_count = page_resolver.page_count();
     if declared_page_count == 0 {
         return Err(domain_error(
@@ -868,6 +1033,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         .try_reserve_exact(declared_page_count as usize)
         .map_err(|_| "Page-geometry table exceeds available memory")?;
     let mut page_number = 0_u32;
+    let mut digests = HashMap::new();
     page_resolver
         .for_each_page_id_with_count(&document, |page_id| {
             page_number = page_number
@@ -893,6 +1059,9 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
                 rotation,
                 user_unit,
                 has_viewport: page_has_measurement_viewport(&document, page_id),
+                mark: marks
+                    .then(|| page_mark(&document, page_id, &mut digests))
+                    .flatten(),
             });
             Ok(())
         })

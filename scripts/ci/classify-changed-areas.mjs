@@ -295,6 +295,7 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/promote-ci-browser-wasm.*',
     'scripts/stage-browser-wasm.*',
     'scripts/verify.mjs',
+    'scripts/share-worktree-files.mjs',
     'scripts/worktree-ready.mjs',
     'scripts/test-rust.mjs',
     'scripts/ensure-python-env.mjs',
@@ -584,6 +585,8 @@ function isUniqueSubset(values, allowed) {
 
 const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
     'desktop/updater/**',
+    // `evb-updater` includes it.
+    'build/shipped-names.nsh',
     'desktop/src/version.rs',
     'desktop/Cargo.toml',
     'desktop/Cargo.lock',

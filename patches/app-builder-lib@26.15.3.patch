@@ -48,3 +48,76 @@ index bee12b64d777332cb095efcc700cdec0b64cb0c0..934d0069efa6cb0160c2190f817cdacb
            ],
            "type": "string"
          },
+diff --git a/templates/nsis/include/installer.nsh b/templates/nsis/include/installer.nsh
+index 300ef3dd699d0f5a081b1934fcc22dbe12025bdb..c5b9d5ed9f02fc720645b485fdde907c73c986ca 100644
+--- a/templates/nsis/include/installer.nsh
++++ b/templates/nsis/include/installer.nsh
+@@ -85,7 +85,11 @@
+           SetShellVarContext all
+         ${endif}
+     !else
+-      !insertmacro extractEmbeddedAppPackage
++      !ifmacrodef customReplace
++        !insertmacro custom_files_post_decompression
++      !else
++        !insertmacro extractEmbeddedAppPackage
++      !endif
+       # electron always uses per user app data
+       ${if} $installMode == "all"
+         SetShellVarContext current
+@@ -97,7 +101,9 @@
+     !endif
+   !endif
+ 
+-  File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
++  !ifmacrondef customReplace
++    File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
++  !endif
+ !macroend
+ 
+ !macro registryAddInstallInfo
+diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..31477fe750cca544f0f5c88baf8aa22631745a43 100644
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -6,6 +6,10 @@ ${IfNot} ${Silent}
+   SetDetailsPrint none
+ ${endif}
+ 
++!ifmacrodef customSectionStart
++  !insertmacro customSectionStart
++!endif
++
+ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+ 
+ # must be called before uninstallOldVersion
+@@ -49,6 +53,10 @@ ${if} $isTryToKeepShortcuts == "true"
+   ${endIf}
+ ${endif}
+ 
++# Puts the application files in place itself.
++!ifmacrodef customReplace
++  !insertmacro customReplace
++!else
+ !insertmacro uninstallOldVersion SHELL_CONTEXT
+ !insertmacro handleUninstallResult SHELL_CONTEXT
+ 
+@@ -56,6 +64,7 @@ ${if} $installMode == "all"
+   !insertmacro uninstallOldVersion HKEY_CURRENT_USER
+   !insertmacro handleUninstallResult HKEY_CURRENT_USER
+ ${endIf}
++!endif
+ 
+ SetOutPath $INSTDIR
+ 
+@@ -82,6 +91,10 @@ ${endIf}
+   !insertmacro customInstall
+ !endif
+ 
++!ifmacrodef customAfterReplace
++  !insertmacro customAfterReplace
++!endif
++
+ !macro doStartApp
+   # otherwise app window will be in background
+   HideWindow

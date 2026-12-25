@@ -850,13 +850,7 @@ mod equalize_sizes_tests {
 
         // 4. Page-level patterns: Page 2 cloned patterns with 0.5x Matrix; Page 1 originals UNCHANGED!
         let p2_pats = after
-            .resolved(
-                after
-                    .get_dictionary(p2)
-                    .unwrap()
-                    .get(b"Resources")
-                    .unwrap(),
-            )
+            .resolved(after.get_dictionary(p2).unwrap().get(b"Resources").unwrap())
             .unwrap()
             .as_dict()
             .unwrap()
@@ -1923,6 +1917,229 @@ mod equalize_sizes_tests {
         let _ = remove_file(&pdf);
     }
 
+    fn marks(path: &Path, flag: u32) -> Vec<Option<serde_json::Value>> {
+        let data = crate::test_requests::execute(Op::ReadPageSizes, &[path], None, flag, &[], b"")
+            .unwrap();
+        let table: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let pages = table["pages"].as_array().unwrap();
+        pages.iter().map(|page| page.get("mark").cloned()).collect()
+    }
+
+    /// The pages of a scan have one size and one way to paint. Only the picture tells them apart, also
+    /// where all begin with the same white margin, and its mark goes with the page wherever another
+    /// program puts it.
+    #[test]
+    fn page_marks_follow_the_pages_of_a_scan_to_other_places() {
+        let scan = |name: &str, order: [usize; 4]| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut pages = Vec::new();
+            for page in order {
+                let mut samples = vec![255; 64 * 32];
+                samples.extend([page as u8 * 40; 64 * 32]);
+                let picture = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject", "Subtype" => "Image",
+                        "Width" => 64, "Height" => 64, "BitsPerComponent" => 8,
+                        "ColorSpace" => "DeviceGray",
+                    },
+                    samples,
+                ));
+                let contents = doc.add_object(Stream::new(
+                    Dictionary::new(),
+                    b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec(),
+                ));
+                let mut entry = dictionary! {
+                    "Type" => "Page", "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                };
+                // The last one is blank and has no stream.
+                if page != 3 {
+                    entry.set("Contents", contents);
+                    entry.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "Im0" => picture } },
+                    );
+                }
+                pages.push(Object::from(doc.add_object(entry)));
+            }
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => pages, "Count" => 4 },
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let path = temp_pdf_path(name);
+            doc.save(&path).unwrap();
+            path
+        };
+        let opened = scan("marks-opened", [0, 1, 2, 3]);
+        let moved = scan("marks-moved", [2, 0, 1, 3]);
+        assert_eq!(marks(&opened, 0), [None, None, None, None]);
+        let (before, after) = (marks(&opened, 1), marks(&moved, 1));
+        assert!(before[..3].iter().all(Option::is_some) && before[3].is_none());
+        assert!(before[0] != before[1] && before[1] != before[2] && before[0] != before[2]);
+        assert_eq!(
+            after,
+            [
+                before[2].clone(),
+                before[0].clone(),
+                before[1].clone(),
+                None
+            ]
+        );
+        let _ = remove_file(&opened);
+        let _ = remove_file(&moved);
+    }
+
+    /// A mark covers all the page paints from, or there is none: a part that changed unseen would let a
+    /// draft show on other printed content.
+    #[test]
+    fn a_page_mark_covers_everything_the_page_paints_from() {
+        /// How the file differs from the opened one.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Change {
+            Nothing,
+            Reordered,
+            Picture,
+            PictureWidth,
+            Mask,
+            NestedPicture,
+            ContentOrder,
+            DirectPart,
+            MissingPicture,
+            OwnFormLoop,
+        }
+        let book = |inherited: bool, change: Change| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let gray = |doc: &mut Document, sample: u8, width: i64, mask: Option<ObjectId>| {
+                let mut entries = dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => width, "Height" => 8,
+                    "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray",
+                };
+                if let Some(mask) = mask {
+                    entries.set("SMask", mask);
+                }
+                doc.add_object(Stream::new(entries, vec![sample; 64]))
+            };
+            let form = |picture: Object, own: Option<ObjectId>| {
+                let mut entries = dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+                    "Resources" => dictionary! { "XObject" => dictionary! { "In" => picture } },
+                };
+                if let Some(own) = own {
+                    entries.set("Own", own);
+                }
+                Stream::new(entries, b"/In Do".to_vec())
+            };
+            // The pictures of the first page change, those of the others stay.
+            let mut shared = Dictionary::new();
+            let mut own = Vec::new();
+            for page in 0..3u8 {
+                let changed = |what| page == 0 && change == what;
+                let sample = |what, value: u8| if changed(what) { value + 100 } else { value };
+                let mask = gray(&mut doc, sample(Change::Mask, 50 + page), 8, None);
+                let width = if changed(Change::PictureWidth) { 4 } else { 8 };
+                let picture = gray(&mut doc, sample(Change::Picture, page), width, Some(mask));
+                let nested = gray(&mut doc, sample(Change::NestedPicture, 70 + page), 8, None);
+                let form_id = doc.new_object_id();
+                let own_loop = changed(Change::OwnFormLoop).then_some(form_id);
+                let form = form(nested.into(), own_loop);
+                doc.set_object(form_id, form);
+                let picture = if changed(Change::MissingPicture) {
+                    Object::Reference((9999, 0))
+                } else {
+                    picture.into()
+                };
+                let mut entries = Dictionary::new();
+                entries.set(format!("Im{page}"), picture.clone());
+                entries.set(format!("Fm{page}"), form_id);
+                shared.extend(&entries);
+                own.push(entries);
+            }
+            let shared = doc.add_object(dictionary! { "XObject" => shared });
+            let order = match change {
+                Change::Reordered => [2usize, 0, 1],
+                _ => [0, 1, 2],
+            };
+            let mut kids = Vec::new();
+            for page in order {
+                let mut part = |text: String| {
+                    Object::from(doc.add_object(Stream::new(Dictionary::new(), text.into_bytes())))
+                };
+                let mut contents =
+                    vec![part(format!("/Im{page} Do")), part(format!("/Fm{page} Do"))];
+                if page == 0 && change == Change::ContentOrder {
+                    contents.reverse();
+                }
+                if page == 0 && change == Change::DirectPart {
+                    contents.push(Object::Dictionary(Dictionary::new()));
+                }
+                let mut entry = dictionary! {
+                    "Type" => "Page", "Parent" => pages_id, "Contents" => contents,
+                    "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                };
+                if !inherited {
+                    entry.set("Resources", dictionary! { "XObject" => own[page].clone() });
+                }
+                kids.push(Object::from(doc.add_object(entry)));
+            }
+            let mut root = dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 3 };
+            if inherited {
+                root.set("Resources", shared);
+            }
+            doc.set_object(pages_id, root);
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let path = temp_pdf_path(&format!("marks-{inherited}-{change:?}"));
+            doc.save(&path).unwrap();
+            let found = marks(&path, 1);
+            let _ = remove_file(&path);
+            found
+        };
+        let mut wrong = Vec::new();
+        for inherited in [false, true] {
+            let opened = book(inherited, Change::Nothing);
+            assert!(opened.iter().all(Option::is_some), "inherited: {inherited}");
+            assert!(
+                opened[0] != opened[1] && opened[1] != opened[2] && opened[0] != opened[2],
+                "inherited: {inherited}"
+            );
+            let moved = [2, 0, 1].map(|page: usize| opened[page].clone());
+            assert_eq!(
+                book(inherited, Change::Reordered),
+                moved,
+                "inherited: {inherited}"
+            );
+            for change in [
+                Change::Picture,
+                Change::PictureWidth,
+                Change::Mask,
+                Change::NestedPicture,
+                Change::ContentOrder,
+                Change::DirectPart,
+                Change::MissingPicture,
+                Change::OwnFormLoop,
+            ] {
+                let case = format!("inherited: {inherited}, {change:?}");
+                let now = book(inherited, change);
+                if now[0] == opened[0] {
+                    wrong.push(format!("{case}: the same mark"));
+                }
+                if matches!(change, Change::DirectPart | Change::OwnFormLoop) && now[0].is_some() {
+                    wrong.push(format!("{case}: a mark"));
+                }
+                // The other pages stay known, unless they share the dictionary that changed.
+                if !inherited || matches!(change, Change::ContentOrder | Change::DirectPart) {
+                    assert_eq!(now[1..], opened[1..], "{case}");
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn equalize_letter_to_a4_clips_overflow_content_in_margins_including_rotate90_and_underflow_q()
     {
@@ -2318,9 +2535,18 @@ mod equalize_sizes_tests {
         let id3 = page_pat_id(3);
         let id4 = page_pat_id(4);
         assert_ne!(id1, pat_id);
-        assert_eq!(id1, id2, "pages 1 and 2 with identical matrix must share one pattern object");
-        assert_eq!(id1, id3, "pages 1 and 3 with identical matrix must share one pattern object");
-        assert_ne!(id1, id4, "page 4 with distinct matrix must get its own pattern object");
+        assert_eq!(
+            id1, id2,
+            "pages 1 and 2 with identical matrix must share one pattern object"
+        );
+        assert_eq!(
+            id1, id3,
+            "pages 1 and 3 with identical matrix must share one pattern object"
+        );
+        assert_ne!(
+            id1, id4,
+            "page 4 with distinct matrix must get its own pattern object"
+        );
 
         // Verify total pattern streams in output is original (1) + distinct matrices (2) = 3.
         let pattern_stream_count = after

@@ -33,6 +33,7 @@ use crate::{
         SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
         SliderReleased, TooltipExt as _, tokens,
     },
+    workspace::close::{Job, JobKind},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
@@ -641,6 +642,26 @@ impl Viewer {
             }) => Some((selected, dialog)),
             _ => None,
         }
+    }
+
+    /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
+    /// holds the close itself.
+    pub(super) fn optimize_job(&self) -> Option<Job> {
+        let Some(Dialog {
+            panel: Panel::Optimize(dialog),
+            ..
+        }) = &self.controls.hidden_optimize
+        else {
+            return None;
+        };
+        let State::Running(run) = &dialog.state else {
+            return None;
+        };
+        (!run.stop.stopped()).then(|| Job {
+            document: 0,
+            kind: JobKind::Optimize,
+            run: run.stop.run(),
+        })
     }
 
     /// The rows for the diagnostic log.
@@ -1700,11 +1721,7 @@ impl Viewer {
             dialog.save_error = None;
         }
         let task = cx.background_executor().spawn(async move {
-            let written = copy.write(
-                &candidate.output.path,
-                &crate::jobs::Stop::default(),
-                &strings,
-            );
+            let written = copy.write(&candidate.output.path, &strings);
             (
                 written.map(|path| (path, candidate.original, candidate.optimized)),
                 source,
@@ -1793,7 +1810,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
@@ -3633,7 +3650,7 @@ fn render_alert(
     scale: f32,
 ) -> AnyElement {
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let s = |v: f32| px(v * scale);
 
     let accent: Hsla = match tone {
@@ -3935,6 +3952,30 @@ mod tests {
                 assert_eq!(std::fs::read(&source).unwrap(), original);
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn closing_asks_before_it_stops_a_hidden_optimize(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-ask", cx);
+        let stop = Stop::default();
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            viewer.optimize_open(window, cx);
+            viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+            viewer.dismiss(window, cx);
+            viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Prompted);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+        assert!(!stop.stopped());
         let _ = std::fs::remove_dir_all(dir);
     }
 

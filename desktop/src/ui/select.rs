@@ -7,10 +7,9 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS,
-    DROP_INDICATOR_HEIGHT, FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED,
-    SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
-    TEXT_SIZE_BODY_SM,
+    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
+    FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT,
+    SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -320,7 +319,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let elevated: gpui::Hsla = rgba(palette.bg_elevated).into();
 
         let read = self.entity.read(cx);

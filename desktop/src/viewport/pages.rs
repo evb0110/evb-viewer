@@ -26,13 +26,15 @@ use gpui::{
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
-/// The page list's selection: one-based pages, and the page a Shift range starts from. Its one writer
+/// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
+/// moving end. Its one writer
 /// after a change of the bytes is the view's reopen, which carries it through the change's page map
 /// (`follow`), whichever view or Undo made the change.
 #[derive(Default)]
 pub(super) struct Selection {
     pub pages: BTreeSet<usize>,
     anchor: Option<usize>,
+    end: Option<usize>,
 }
 
 impl Selection {
@@ -56,6 +58,26 @@ impl Selection {
             self.pages.clear();
             self.anchor = Some(page);
         }
+        self.end = Some(page);
+    }
+
+    /// Shift with an arrow: moves the end of the range by one page of `count` and returns it. Without
+    /// a selection the range starts from the page `current`.
+    pub fn extend(&mut self, current: usize, forward: bool, count: usize) -> usize {
+        let (anchor, end) = match (self.pages.first(), self.pages.last()) {
+            (Some(&first), Some(&last)) => (self.anchor.unwrap_or(first), self.end.unwrap_or(last)),
+            _ => (current, current),
+        };
+        let end = if forward {
+            end + 1
+        } else {
+            end.saturating_sub(1)
+        }
+        .clamp(1, count.max(1));
+        self.pages = (anchor.min(end)..=anchor.max(end)).collect();
+        self.anchor = Some(anchor);
+        self.end = Some(end);
+        end
     }
 
     /// Toggles one-based `page` via its checkbox without clearing other selected pages.
@@ -64,6 +86,7 @@ impl Selection {
             self.pages.insert(page);
         }
         self.anchor = Some(page);
+        self.end = Some(page);
     }
 
     /// Selects exactly the pages `first..=last`, or none.
@@ -73,6 +96,7 @@ impl Selection {
             .unwrap_or_default();
         if pages != self.pages {
             self.anchor = pages.first().copied();
+            self.end = pages.last().copied();
             self.pages = pages;
         }
     }
@@ -81,6 +105,7 @@ impl Selection {
     pub fn select_all(&mut self, count: usize) {
         self.pages = (1..=count).collect();
         self.anchor = (count > 0).then_some(1);
+        self.end = (count > 0).then_some(count);
     }
 
     /// Inverts the selection across `1..=count` (SB-T9).
@@ -88,13 +113,15 @@ impl Selection {
         self.pages = (1..=count)
             .filter(|page| !self.pages.contains(page))
             .collect();
-        self.anchor = self.pages.iter().next().copied();
+        self.anchor = self.pages.first().copied();
+        self.end = self.pages.last().copied();
     }
 
     /// Clears the selection (SB-T9 / selection bar Deselect).
     pub fn clear(&mut self) {
         self.pages.clear();
         self.anchor = None;
+        self.end = None;
     }
 
     /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
@@ -106,6 +133,7 @@ impl Selection {
         };
         self.pages = self.pages.iter().filter_map(|&page| place(page)).collect();
         self.anchor = self.anchor.and_then(place);
+        self.end = self.end.and_then(place);
     }
 }
 
@@ -784,12 +812,17 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
             let _ = this.update(cx, |viewer, cx| {
+                // The reader approved the file as it is now, not as the worker finds it.
+                let strings = &cx.global::<Settings>().active.strings;
+                let choice = choice.map(|choice| {
+                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
+                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     return;
                 }
-                let destination = match choice {
-                    Ok(Ok(Some(path))) => path,
+                let copy = match choice {
+                    Ok(Ok(Some(copy))) => copy,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         return;
@@ -799,12 +832,12 @@ impl Viewer {
                         return;
                     }
                 };
-                let Some(stop) = viewer.begin_extract() else {
-                    viewer.page_op_failed("extract", &Error::new("busy", ""), cx);
-                    return;
-                };
-                let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, generation, destination, source, stop, cx)
+                #[cfg(test)]
+                crate::store::drill::point("export:chosen").unwrap();
+                let started = copy.and_then(|copy| {
+                    shared.update(cx, |shared, cx| {
+                        shared.extract(pages, generation, copy, source, cx)
+                    })
                 });
                 let task = match started {
                     Ok(task) => task,
@@ -813,6 +846,7 @@ impl Viewer {
                         return;
                     }
                 };
+                viewer.editor.feedback_key("pageOps.operationInProgress");
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
                     let _ = this.update(cx, |viewer, cx| {
@@ -834,7 +868,6 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        self.end_extract();
         match written {
             Ok(path) => {
                 self.extracted_pages_saved(path, cx);
@@ -843,6 +876,7 @@ impl Viewer {
                 }
             }
             Err(error) if error.code == "cancelled" => {
+                self.editor.feedback_key("");
                 self.record(json!({"event": "extract-cancelled"}));
             }
             Err(error) => self.page_op_failed("extract", &error, cx),
@@ -853,6 +887,56 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn only_a_close_that_ends_the_app_asks_about_pages_being_extracted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-close", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let written = view.update(cx, |viewer, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+            let source = viewer.output_source(cx).expect("a source");
+            let copy = source
+                .choose_copy(dir.join("pages.pdf"), &Default::default())
+                .unwrap();
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, cx| {
+                let generation = shared.generation;
+                shared
+                    .extract(vec![0], generation, copy, source, cx)
+                    .expect("the extraction starts")
+            })
+        });
+        let last_window_ends = !cfg!(target_os = "macos");
+        for (scope, asks) in [
+            (Scope::Tab, false),
+            (Scope::Window, last_window_ends),
+            (Scope::Quit, true),
+        ] {
+            let decision = view.update_in(cx, |viewer, window, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(scope, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            });
+            let expected = if asks {
+                Decision::Prompted
+            } else {
+                Decision::Ready
+            };
+            assert_eq!(decision, expected, "{scope:?}");
+        }
+        // Once it ended, however it did, nothing is left to ask about.
+        cx.run_until_parked();
+        drop(written);
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn platform() -> Modifiers {
         if cfg!(target_os = "macos") {
@@ -886,6 +970,44 @@ mod tests {
         assert_eq!(selection.pages, (2..=7).collect());
         selection.click(5, Modifiers::default());
         assert!(selection.pages.is_empty());
+    }
+
+    #[test]
+    fn shift_with_an_arrow_moves_the_end_of_the_range() {
+        let mut selection = Selection::default();
+        assert_eq!(
+            selection.extend(1, false, 9),
+            1,
+            "the first page is the end"
+        );
+        assert_eq!(selection.pages, BTreeSet::from([1]));
+        selection.clear();
+        // A page visited since the last click is where a new range starts.
+        selection.click(8, Modifiers::default());
+        assert_eq!(selection.extend(3, true, 9), 4);
+        assert_eq!(selection.pages, BTreeSet::from([3, 4]));
+        selection.extend(4, false, 9);
+        selection.extend(3, false, 9);
+        assert_eq!(selection.pages, BTreeSet::from([2, 3]));
+        // Shift+Click and the arrows share the range.
+        selection.click(
+            6,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        selection.extend(2, true, 9);
+        assert_eq!(selection.pages, (3..=7).collect());
+        // The range starts from the page clicked last, as with Shift+Click.
+        selection.clear();
+        selection.click(2, platform());
+        selection.click(5, platform());
+        selection.extend(1, true, 9);
+        assert_eq!(selection.pages, BTreeSet::from([5, 6]));
+        selection.select_all(9);
+        assert_eq!(selection.extend(1, true, 9), 9);
+        assert_eq!(selection.pages.len(), 9);
     }
 
     /// SB-T9: Select All, Invert, Toggle and Clear operate across `1..=count`.
@@ -940,6 +1062,41 @@ mod tests {
             BTreeSet::from([4, 5, 6]),
             "the anchor followed too"
         );
+    }
+
+    /// As for the other exports: a folder in the way when the chooser closes refuses the place,
+    /// although it is gone before the worker starts.
+    #[gpui::test]
+    fn an_extract_destination_is_judged_when_the_chooser_closes(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-late", cx);
+        cx.executor().allow_parking();
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("late.pdf");
+        std::fs::create_dir(&path).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.extract_pages(targets, None, cx);
+            })
+        });
+        let folder = path.clone();
+        testing::on("export:chosen", move || std::fs::remove_dir(&folder));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        testing::clear();
+        cx.update(|_, cx| {
+            let refused = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("errors.export.writeFailed");
+            let detail = view.read(cx).editor.feedback_detail().unwrap_or_default();
+            assert!(detail.contains(refused), "{detail}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

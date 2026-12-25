@@ -210,12 +210,7 @@ impl ThumbnailReveal {
 /// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
 /// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
 pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
-    rgba(if dark {
-        tokens::DARK.bg_accented
-    } else {
-        tokens::LIGHT.bg_accented
-    })
-    .into()
+    rgba(crate::ui::contrast::palette(dark).bg_accented).into()
 }
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
@@ -1287,7 +1282,25 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if count == 0 || m.modified() {
+        if count == 0 {
+            return;
+        }
+        if m.shift
+            && !(m.control || m.platform || m.alt)
+            && matches!(key, "up" | "left" | "down" | "right")
+        {
+            let page = self.rail.selection.extend(
+                self.page.clamp(1, count),
+                matches!(key, "down" | "right"),
+                count,
+            );
+            self.rail.ticked = Some(page);
+            self.rested = false;
+            self.sidebar_jump(page, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if m.modified() {
             return;
         }
         let page = self.page;
@@ -1549,12 +1562,7 @@ impl Viewer {
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
-        let primary_fg: Hsla = rgba(if active.dark {
-            tokens::DARK.primary_fg
-        } else {
-            tokens::LIGHT.primary_fg
-        })
-        .into();
+        let primary_fg: Hsla = rgba(crate::ui::contrast::palette(active.dark).primary_fg).into();
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
@@ -2473,6 +2481,74 @@ mod tests {
             viewer.platform(Action::SelectAll, window, cx);
             assert_eq!(viewer.rail.selection.pages.len(), count);
         });
+    }
+
+    #[gpui::test]
+    fn shift_with_an_arrow_selects_a_range_of_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-shift-arrows", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let page = crate::layout::PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                doc.pages = vec![page; 6];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                cx.notify();
+            });
+        });
+        settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.sidebar_jump(3, cx);
+            });
+        });
+        settle(cx);
+        cx.update(|window, cx| {
+            let focus = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .focuses
+                .rail
+                .clone();
+            window.focus(&focus, cx);
+        });
+        settle(cx);
+        for (key, pages) in [
+            ("shift-down", vec![3, 4]),
+            ("shift-right", vec![3, 4, 5]),
+            ("shift-up", vec![3, 4]),
+            ("shift-left", vec![3]),
+            ("shift-up", vec![2, 3]),
+        ] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            let shown: Vec<usize> =
+                cx.update(|_, cx| view.read(cx).rail.selection.pages.iter().copied().collect());
+            assert_eq!(shown, pages, "{key}");
+        }
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).page),
+            2,
+            "the list goes along"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Plans the rail's demand and answers up to `limit` requests, each with its own picture.

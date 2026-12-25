@@ -29,6 +29,10 @@ const MAX_LANDING_BYTES: u64 = 64 * 1024;
 const MAX_RELEASE_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FEED_BYTES: u64 = 64 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+/// Only a release whose EVB Viewer is this native app carries this file
+/// (scripts/release/verify-native-stable.mjs). The Electron releases on the
+/// same feed do not.
+const NATIVE_MARKER: &str = "evb-viewer-native.json";
 const COHORT_COOKIE: &str = "evb_release_cohort";
 const RECEIPT: &str = "stage.json";
 const RECEIPT_SCHEMA: u32 = 1;
@@ -127,6 +131,8 @@ pub struct Updater {
     channel: Channel,
     target: Target,
     policy: PublisherPolicy,
+    /// Offers only releases with [`NATIVE_MARKER`].
+    native_only: bool,
 }
 
 /// A staged installer whose bytes, eligibility and publisher were verified
@@ -169,11 +175,7 @@ impl Updater {
     /// publisher. Next and Stable installs update here, each only from its own
     /// releases.
     pub fn for_this_build() -> Result<Self, Refusal> {
-        #[cfg(not(feature = "rehearsal-feed"))]
-        let transport = Transport::production();
-        #[cfg(feature = "rehearsal-feed")]
-        let transport = Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")));
-        Self::with_transport(transport)
+        Self::with_transport(Self::direct())
     }
 
     /// The same updater for a process that does not share the environment of
@@ -184,9 +186,19 @@ impl Updater {
         #[cfg(feature = "rehearsal-feed")]
         let transport = {
             let _ = proxy;
-            Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")))
+            Self::direct()
         };
         Self::with_transport(transport)
+    }
+
+    #[cfg(not(feature = "rehearsal-feed"))]
+    fn direct() -> Transport {
+        Transport::production()
+    }
+
+    #[cfg(feature = "rehearsal-feed")]
+    fn direct() -> Transport {
+        Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")))
     }
 
     fn with_transport(transport: Transport) -> Result<Self, Refusal> {
@@ -195,10 +207,28 @@ impl Updater {
             .ok_or(Refusal::UnsupportedTarget(
                 "this build does not update itself",
             ))?;
+        Self::pinned(transport, channel, Identity::THIS_BUILD, false)
+    }
+
+    /// EVB Viewer's own releases, for the EVB Viewer Next that moves its user
+    /// there. It selects nothing until a release carries the native app.
+    pub fn for_successor() -> Result<Self, Refusal> {
+        if Identity::THIS_BUILD != Identity::Next {
+            return Err(Refusal::UnsupportedTarget("this build has no successor"));
+        }
+        Self::pinned(Self::direct(), Channel::Stable, Identity::Stable, true)
+    }
+
+    fn pinned(
+        transport: Transport,
+        channel: Channel,
+        product: Identity,
+        native_only: bool,
+    ) -> Result<Self, Refusal> {
         let target = Target::this_build()
             .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))?;
         target.supported()?;
-        let policy = PublisherPolicy::for_this_build(target)?;
+        let policy = PublisherPolicy::for_this_build(target)?.of_product(product);
         #[cfg(not(feature = "rehearsal-feed"))]
         let endpoints = Endpoints::production();
         #[cfg(feature = "rehearsal-feed")]
@@ -209,6 +239,7 @@ impl Updater {
             channel,
             target,
             policy,
+            native_only,
         })
     }
 
@@ -235,6 +266,7 @@ impl Updater {
             channel: config.channel,
             target: config.target,
             policy: config.policy,
+            native_only: config.native_only,
         })
     }
 
@@ -247,6 +279,7 @@ impl Updater {
             channel: self.channel,
             target: self.target,
             policy: self.policy,
+            native_only: self.native_only,
         }
     }
 
@@ -316,11 +349,22 @@ impl Updater {
         let feed = self.target.feed(tag)?;
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
-            Err(Refusal::Unavailable(_)) if self.may_relay() && !selected.relayed.is_empty() => {
+            // Landing relays only the update files, so it cannot say whether
+            // the release is a native one.
+            Err(Refusal::Unavailable(_))
+                if self.may_relay() && !self.native_only && !selected.relayed.is_empty() =>
+            {
                 ReleaseRecord::relayed(selected, &self.endpoints)
             }
             record => record?,
         };
+        if self.native_only
+            && record
+                .asset(NATIVE_MARKER, &self.endpoints, MAX_FEED_BYTES)?
+                .is_none()
+        {
+            return Ok(None);
+        }
         let Some(metadata) = &feed.metadata else {
             let artifact = record.asset(&feed.artifact, &self.endpoints, MAX_ARTIFACT_BYTES)?;
             return Ok(artifact.map(|artifact| Asset {
@@ -506,7 +550,7 @@ impl Updater {
             file.write_all(&buffer[..read]).map_err(storage)?;
             left -= read as u64;
         }
-        file.sync_all().map_err(storage)?;
+        crate::sync_file(&file).map_err(storage)?;
         drop(file);
         self.seal(dir, &fresh, verifier)
     }
@@ -790,7 +834,7 @@ impl Updater {
         let (file, sha256, sha512) = sink.finish();
         let failure = match result {
             Ok(()) if asset.is((asset.size, sha256, sha512)) => {
-                file.sync_all().map_err(storage)?;
+                crate::sync_file(&file).map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
                 return sync_dir(dir);
@@ -1386,7 +1430,7 @@ fn write_receipt(dir: &Path, candidate: &Candidate) -> Result<(), Refusal> {
     file.write_all(
         &serde_json::to_vec(&receipt).map_err(|error| Refusal::Storage(error.to_string()))?,
     )
-    .and_then(|()| file.sync_all())
+    .and_then(|()| crate::sync_file(&file))
     .map_err(storage)?;
     fs::rename(&temporary, dir.join(RECEIPT)).map_err(storage)?;
     sync_dir(dir)
@@ -1492,7 +1536,7 @@ fn measure(file: &File) -> io::Result<(u64, [u8; 32], [u8; 64])> {
 fn sync_dir(dir: &Path) -> Result<(), Refusal> {
     #[cfg(unix)]
     File::open(dir)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| crate::sync_file(&directory))
         .map_err(storage)?;
     #[cfg(not(unix))]
     let _ = dir;

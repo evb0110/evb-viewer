@@ -690,7 +690,7 @@ pub(super) fn render_picker_control(
 
     let is_open = popover_entity.read(cx).is_open();
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let all_instances = cx
         .global::<Assistant>()
         .instances

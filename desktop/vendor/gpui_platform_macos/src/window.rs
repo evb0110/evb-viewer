@@ -921,18 +921,12 @@ impl MacWindowState {
         }
     }
 
+    /// Fills the free part of its screen. One of that size that was dragged aside does not.
     fn is_maximized(&self) -> bool {
-        fn rect_to_size(rect: NSRect) -> Size<Pixels> {
-            let NSSize { width, height } = rect.size;
-            size(width.into(), height.into())
-        }
-
-        let bounds = self.bounds();
-        let screen_frame = self
-            .native_window()
+        let window = self.native_window();
+        window
             .screen()
-            .map_or_default(|screen| screen.visibleFrame());
-        bounds.size == rect_to_size(screen_frame)
+            .is_some_and(|screen| window.frame() == screen.visibleFrame())
     }
 
     fn is_fullscreen(&self) -> bool {
