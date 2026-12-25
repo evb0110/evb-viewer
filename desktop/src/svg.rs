@@ -212,6 +212,13 @@ fn has_html(picture: &Document) -> bool {
                 .is_some_and(|side| side.trim().parse::<f32>() == Ok(0.))
         };
         node.tag_name().name() == "foreignObject"
+            && matches!(
+                node.tag_name().namespace(),
+                None | Some("http://www.w3.org/2000/svg")
+            )
+            && !node
+                .ancestors()
+                .any(|outer| outer.attribute("display") == Some("none"))
             && node.children().any(|inside| {
                 inside.is_element()
                     || inside.is_text() && inside.text().is_some_and(|text| !text.trim().is_empty())
@@ -400,6 +407,8 @@ mod tests {
         let sized = r#"width="32" height="16""#;
         let labelled = label(sized, html);
         assert_eq!(draw(&labelled).err(), Some(Refused::Html));
+        let prefixed = r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject>A</s:foreignObject></s:svg>"#;
+        assert_eq!(draw(prefixed.as_bytes()).err(), Some(Refused::Html));
         // The shortened text that diagram tools leave for other programs.
         let shortened = format!(
             "<switch><foreignObject {sized}>{html}</foreignObject><text>St...</text></switch>"
@@ -414,6 +423,12 @@ mod tests {
         for nothing_lost in [
             label(sized, " <!-- nothing --> "),
             label(r#"width="0" height="0""#, html),
+            label(r#"display="none""#, html),
+            label(r#"xmlns="urn:other""#, html),
+            svg(
+                "",
+                &format!("<!-- <foreignObject>{html}</foreignObject> -->"),
+            ),
             label(own_data, "<data/>"),
         ] {
             assert!(draw(&nothing_lost).is_ok());
