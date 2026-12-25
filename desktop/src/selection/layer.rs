@@ -1151,6 +1151,23 @@ impl Layer {
         result
     }
 
+    /// The first and last page the selection takes text from. A selection that only touches the
+    /// end of one page or the start of the next takes none from it.
+    pub fn copied_pages(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        let (first, last) = (a.min(b), a.max(b));
+        let blank = |number: usize| {
+            (number == last.page && last.offset == 0)
+                || self
+                    .resident(number)
+                    .and_then(|text| self.slice_page(text, number, first, last))
+                    .is_some_and(|selection| selection.text.trim().is_empty())
+        };
+        let start = (first.page..=last.page).find(|&number| !blank(number))?;
+        let end = (start..=last.page).rfind(|&number| !blank(number))?;
+        Some((start, end))
+    }
+
     /// Plans how Copy should read the current selection without double-buffering
     /// or silently dropping pages.
     pub fn copy_plan(&self) -> CopyPlan {

@@ -349,6 +349,7 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
+    assert_eq!(text.copied_pages(), Some((1, 2)));
     // AccessKit addresses scalar positions in the actual nodes of this
     // frame. The emoji is one position, two UTF-16 units and four bytes.
     let mut partial = text.reading_selection().unwrap();
@@ -367,6 +368,8 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
     assert!(text.reading_selection().unwrap().finish().is_none());
     assert!(text.extend(pointer(150., 92.)));
     assert_eq!(text.copy_text(), "A😀");
+    // The selection starts at the end of page 1 and takes nothing from it.
+    assert_eq!(text.copied_pages(), Some((2, 2)));
     text.place(std::iter::empty());
     assert_eq!(text.copy_text(), "A😀");
     text.clear();
