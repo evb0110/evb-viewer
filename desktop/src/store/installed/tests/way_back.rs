@@ -378,14 +378,18 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         let zone = json!({"rotationDegrees": 90, "points": [{"xNormalized": 0.1, "yNormalized": 0.1},
             {"xNormalized": 0.4, "yNormalized": 0.1}, {"xNormalized": 0.4, "yNormalized": 0.5}]});
         let alignment = Alignment::ALL[pick(Alignment::ALL.len())];
-        let margins = json!({"leftMm": 1.5, "topMm": 2.0, "rightMm": 0.0, "bottomMm": 100.0});
+        // Electron ends at 25 mm: it cuts a wider document margin, and drops the choices of a
+        // document that has a wider page margin.
+        let margins = json!({"leftMm": 1.5, "topMm": 2.0, "rightMm": 0.0, "bottomMm": 25.0});
+        // A page follows its document or names a mode, never `auto`.
+        let page_modes = &OutputMode::ALL[1..];
         let page: PageOverride = serde_json::from_value(json!({
             "rotationDegrees": 90,
             "layoutOverride": PageLayout::ALL[pick(PageLayout::ALL.len())],
             "excluded": odd,
             "manualSplit": {"xNormalized": 0.494, "rotationDegrees": 90},
             "manualSkewDegrees": if odd { 15.0 } else { -15.0 },
-            "outputModeOverride": OutputMode::ALL[pick(OutputMode::ALL.len())],
+            "outputModeOverride": page_modes[pick(page_modes.len())],
             "manualContentBoxes": {"full": area, "left": area, "right": area},
             "manualZones": {"fill": [zone], "picture": [{"polygon": zone,
                 "layer": PictureZoneLayer::ALL[pick(PictureZoneLayer::ALL.len())]}]},

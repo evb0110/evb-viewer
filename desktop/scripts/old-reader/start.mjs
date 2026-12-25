@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Starts the frozen Electron app on a profile and a state folder the native app wrote, as going back to it does:
 // it reads its profile files, claims the last session, collects stale documents, and then writes each file once.
-// The last line of the output is a JSON report that `desktop/src/store/way_back_tests.rs` checks.
+// The last line of the output is a JSON report that `desktop/src/store/installed/tests/way_back.rs` checks.
 //
 //   EVB_OLD_READER_USER_DATA=PROFILE EVB_APP_STATE_DIR=STATE \
 //     node --import ./desktop/scripts/old-reader/register.mjs desktop/scripts/old-reader/start.mjs
