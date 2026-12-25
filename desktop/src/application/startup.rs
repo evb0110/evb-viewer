@@ -36,7 +36,7 @@ fn language_of(profile: &Path) -> Strings {
 }
 
 fn language_in(settings: &[u8]) -> Option<usize> {
-    let settings: serde_json::Value = serde_json::from_slice(settings).ok()?;
+    let settings: serde_json::Value = crate::bounded_json::from_slice(settings).ok()?;
     Some(language(settings["locale"].as_str()?))
 }
 

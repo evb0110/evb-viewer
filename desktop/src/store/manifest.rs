@@ -604,7 +604,7 @@ pub fn decode(value: &Value) -> Decoded<Manifest> {
 
 pub fn decode_bytes(bytes: &[u8]) -> Decoded<Manifest> {
     let value: Value =
-        serde_json::from_slice(bytes).map_err(|error| format!("not JSON: {error}"))?;
+        crate::bounded_json::from_slice(bytes).map_err(|error| format!("not JSON: {error}"))?;
     decode(&value)
 }
 

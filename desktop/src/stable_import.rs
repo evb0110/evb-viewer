@@ -13,6 +13,7 @@
 
 use crate::{
     assistant::providers::store::accent,
+    bounded_json,
     ocr::registry,
     profile_inspect, scan,
     shell::{
@@ -309,7 +310,7 @@ fn read_next_json(path: &Path) -> ReadNextJson {
         Ok(bytes) => bytes,
         Err(_) => return ReadNextJson::IoError,
     };
-    match serde_json::from_slice::<Value>(&bytes) {
+    match bounded_json::from_slice::<Value>(&bytes) {
         Ok(value) if value.is_object() => ReadNextJson::Ok(value),
         _ => ReadNextJson::Corrupt,
     }
@@ -730,11 +731,14 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
-    let parsed: Value = match serde_json::from_slice(&bytes) {
+    let parsed: Value = match bounded_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
-    let Some(stable) = profile_inspect::validate_stable_settings(&parsed) else {
+    if !crate::shell::settings::Settings::is_supported_schema(&parsed) {
+        return StepResult::Refused;
+    }
+    let Some(stable) = parsed.as_object() else {
         return StepResult::Refused;
     };
 
@@ -1171,7 +1175,7 @@ fn parse_stable_recent_entry(raw: &Value) -> Option<StableRecentEntry> {
         .as_f64()
         .filter(|t| t.is_finite())?
         .trunc() as i64;
-    let file_size = obj.get("fileSize")?.as_u64()?;
+    let file_size = obj.get("fileSize")?.as_f64()? as u64;
     let modified_at = obj
         .get("modifiedAt")
         .and_then(Value::as_f64)
@@ -1209,14 +1213,19 @@ fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
-    let parsed: Value = match serde_json::from_slice(&bytes) {
+    let parsed: Value = match bounded_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
     let Some(stable_obj) = parsed.as_object() else {
         return StepResult::Refused;
     };
-    if stable_obj.get("version").and_then(Value::as_f64) != Some(1.0) {
+    // Stable takes a version that is no number for the first one.
+    if stable_obj
+        .get("version")
+        .and_then(Value::as_f64)
+        .is_some_and(|version| version != 1.0)
+    {
         return StepResult::Refused;
     }
     let Some(stable_files) = stable_obj.get("files").and_then(Value::as_array) else {
@@ -1327,7 +1336,7 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
-    let parsed: Value = match serde_json::from_slice(&bytes) {
+    let parsed: Value = match bounded_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
@@ -1620,7 +1629,7 @@ fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult 
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
-    let parsed: Value = match serde_json::from_slice(&bytes) {
+    let parsed: Value = match bounded_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };

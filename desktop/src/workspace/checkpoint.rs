@@ -18,6 +18,7 @@
 //!   document that stops the viewer cannot do it again on every start.
 use super::layout::Node;
 use crate::{
+    bounded_json,
     layout::Anchor,
     scan::completed::Waiting,
     store::{
@@ -70,7 +71,11 @@ pub struct TabState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rotation: Option<u16>,
     /// Native: the semantic place inside the page, finer than `currentPage`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchor: Option<Anchor>,
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +163,7 @@ impl Stored {
     /// `Err` when the file is not a checkpoint envelope at all (kept as evidence), `Ok(None)` when the
     /// envelope is sound but its window graph is not (taken by a claim, as the old app does).
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
         }

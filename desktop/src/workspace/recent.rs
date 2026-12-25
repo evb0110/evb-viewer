@@ -10,8 +10,8 @@
 //! The precedence at open (section 7.1): an explicit target, then a restored
 //! session, then this position, then the document's own opening. A personal reading
 //! position is never written into the PDF.
-use crate::{layout::Anchor, store::fsio};
-use serde::{Deserialize, Serialize};
+use crate::{bounded_json, layout::Anchor, store::fsio};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -58,11 +58,28 @@ struct StoredView {
     source_size: u64,
     source_modified_at_ms: f64,
     /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     beside_page: Option<Anchor>,
 }
 
 impl StoredView {
+    /// Without a position Electron would refuse too, which costs the entry its position only.
+    fn usable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        let stored: Option<Self> = bounded_json::usable(deserializer)?;
+        Ok(stored.filter(|stored| {
+            let view = &stored.view;
+            let on_page = |page| (1..=view.page_count).contains(&page);
+            on_page(view.current_page)
+                && view.anchor.is_none_or(|anchor| on_page(anchor.page))
+                && view.zoom > 0.0
+                && matches!(view.view_rotation, 0 | 90 | 180 | 270)
+        }))
+    }
+
     fn new(mut view: ReadingView, (source_size, source_modified_at_ms): (u64, f64)) -> Self {
         let live = view.anchor;
         if let Some(anchor) = &mut view.anchor {
@@ -105,11 +122,21 @@ pub struct Entry {
     #[serde(default = "backend")]
     backend: String,
     pub file_name: String,
+    #[serde(deserialize_with = "whole")]
     timestamp: i64,
+    #[serde(deserialize_with = "size")]
     file_size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     modified_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "StoredView::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     reading_view: Option<StoredView>,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
@@ -149,6 +176,20 @@ impl Entry {
     }
 }
 
+/// JavaScript does not tell `1.0` from `1`.
+fn whole<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.fract() != 0.0 {
+        return Err(serde::de::Error::custom("not a whole number"));
+    }
+    Ok(number as i64)
+}
+
+/// Electron takes any number, and nothing here depends on it.
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    f64::deserialize(deserializer).map(|size| size as u64)
+}
+
 fn backend() -> String {
     "electron".into()
 }
@@ -172,7 +213,7 @@ fn read(path: &Path) -> io::Result<Value> {
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return Err(fsio::invalid("invalid recent file list"));
     }
-    serde_json::from_slice(&fs::read(path)?)
+    bounded_json::from_slice::<Value>(&fs::read(path)?)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| fsio::invalid("unsupported recent file list"))

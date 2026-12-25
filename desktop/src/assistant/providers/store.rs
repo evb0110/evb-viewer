@@ -121,7 +121,7 @@ pub(super) fn read(profile: &Path) -> Result<Value, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    let file: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let file: Value = crate::bounded_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if file["version"].as_f64() != Some(1.0) {
         return Err(format!("providers.json version {}", file["version"]));
     }

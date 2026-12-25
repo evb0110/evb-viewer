@@ -795,7 +795,7 @@ impl Preferences {
     fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
-        if data["version"].as_u64().unwrap_or(1) == 1 {
+        if data["version"].as_f64() != Some(VERSION as f64) {
             if data["performanceMode"].is_null() {
                 data["performanceMode"] = "auto".into();
             }
@@ -971,11 +971,13 @@ fn unreadable() -> Value {
 
 impl Settings {
     /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
-    /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
+    /// object unless its `version` is a number above `VERSION`. As in `migrateSettings`, any other
+    /// value there counts as the first version.
     pub(crate) fn is_supported_schema(data: &Value) -> bool {
         data.is_object()
-            && data.get("version").is_none_or(Value::is_u64)
-            && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+            && data["version"]
+                .as_f64()
+                .is_none_or(|version| version <= VERSION as f64)
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
@@ -1005,7 +1007,7 @@ impl Settings {
                 );
             }
         };
-        let parsed = serde_json::from_slice::<Value>(&bytes)
+        let parsed = crate::bounded_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Self::is_supported_schema);
         if let Some(data) = parsed {

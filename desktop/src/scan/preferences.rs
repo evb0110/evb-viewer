@@ -179,11 +179,8 @@ pub(crate) fn decode_general(value: &Value) -> Option<Options> {
     if schema != SCHEMA && schema != PRE_INK_SCHEMA {
         return None;
     }
-    let settings = value.get("settings")?.as_object()?;
-    Some(preferences(
-        &Value::Object(settings.clone()),
-        schema == PRE_INK_SCHEMA,
-    ))
+    // Anything but an object holds no choice, and each choice has its default.
+    Some(preferences(&value["settings"], schema == PRE_INK_SCHEMA))
 }
 
 /// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
@@ -191,8 +188,10 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
     let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
-    let settings = other_blocks.remove("settings")?;
-    let mut other_settings: Unknown = serde_json::from_str(settings.get()).ok()?;
+    let mut other_settings = other_blocks
+        .remove("settings")
+        .and_then(|settings| serde_json::from_str::<Unknown>(settings.get()).ok())
+        .unwrap_or_default();
     let known = preferences_value(&preferences);
     other_settings
         .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
@@ -447,6 +446,13 @@ fn within(value: f64, low: f64, high: f64) -> bool {
     (low..=high).contains(&value)
 }
 
+/// Puts what rounding left just off the page on its edge.
+fn clip(value: &mut f64) {
+    if within(*value, -BOUNDS_EPSILON, 1.0 + BOUNDS_EPSILON) {
+        *value = value.clamp(0.0, 1.0);
+    }
+}
+
 fn rect_is_valid(rect: &Rect) -> bool {
     within(rect.x_normalized, 0.0, 1.0)
         && within(rect.y_normalized, 0.0, 1.0)
@@ -466,7 +472,25 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 
 /// One stored page's choices, or `None` when the engine would refuse them.
 fn stored_page(value: &Value) -> Option<PageOverride> {
-    let page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    for half in Half::ALL {
+        if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
+            clip(&mut rect.x_normalized);
+            clip(&mut rect.y_normalized);
+            clip(&mut rect.width_normalized);
+            clip(&mut rect.height_normalized);
+            page.manual_content_boxes.set(half, Some(rect));
+        }
+    }
+    let zones = &mut page.manual_zones;
+    let pictures = zones.picture.iter_mut().map(|zone| &mut zone.polygon);
+    for point in pictures
+        .chain(&mut zones.fill)
+        .flat_map(|zone| &mut zone.points)
+    {
+        clip(&mut point.x_normalized);
+        clip(&mut point.y_normalized);
+    }
     page_is_valid(&page).then_some(page)
 }
 

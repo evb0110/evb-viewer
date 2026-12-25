@@ -80,15 +80,26 @@ pub fn normalize_key(path: &Path) -> String {
     }
 }
 
-/// Reads the notice map. Only a missing file starts empty; any other error fails so an update
-/// never overwrites unreadable notices.
+/// Reads the notice map to change it. A damaged file is set aside and starts empty, as the old app
+/// starts over; one that cannot be read fails, so an update never overwrites its notices.
+fn read_to_change(file: &Path) -> io::Result<BTreeMap<String, String>> {
+    match read_map(file) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            crate::shell::settings::quarantine_corrupt_file(file)?;
+            Ok(BTreeMap::new())
+        }
+        read => read,
+    }
+}
+
+/// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
 fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
         Err(error) => return Err(error),
     };
-    let parsed: Value = serde_json::from_slice(&bytes)
+    let parsed: Value = crate::bounded_json::from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let Some(object) = parsed.as_object() else {
         return Err(io::Error::new(
@@ -139,7 +150,7 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
+    let mut notices = read_to_change(&file)?;
     let original = normalize_key(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
     let key = match notice.cause {
@@ -160,7 +171,7 @@ pub(super) fn merge(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
+    let mut notices = read_to_change(&file)?;
     let known = notices.len();
     for (key, kept) in read_map(&path(from))? {
         let named = key
@@ -202,7 +213,7 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
+    let mut notices = read_to_change(&file)?;
     let before = notices.len();
     let original = normalize_key(&notice.original);
     let kept = notice.kept.to_string_lossy();

@@ -1,7 +1,9 @@
-//! Bounded decoding of the two JSON owners that can contain PDF outlines:
-//! catalog reports and durable drafts. Keep the usual serde limit elsewhere.
-use serde::de::DeserializeOwned;
-use std::{fmt::Display, thread};
+//! The reader of stored JSON files. It takes what `JSON.parse` of the old app takes and serde refuses,
+//! and it bounds the depth of the two owners that can contain PDF outlines: catalog reports and
+//! durable drafts.
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde_json::Value;
+use std::{borrow::Cow, fmt::Display, thread};
 
 // The pinned catalog reader admits 256 bookmark levels, two JSON containers
 // apiece; a retained action can add three containers per level for 16 levels,
@@ -43,7 +45,57 @@ fn depth(bytes: &[u8]) -> Result<usize, serde_json::Error> {
     Ok(peak)
 }
 
+/// `bytes` with U+FFFD for each stray byte and each escaped half of a surrogate pair, or `None` without any.
+/// The old app cuts texts between the halves, and Windows allows a lone half in a file name.
+fn mended(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let unit = |at: usize| {
+        let hex = text.as_bytes().get(at..at + 6)?.strip_prefix(br"\u")?;
+        let hex = std::str::from_utf8(hex).ok()?;
+        hex.bytes()
+            .all(|digit| digit.is_ascii_hexdigit())
+            .then(|| u16::from_str_radix(hex, 16).ok())?
+    };
+    let (mut out, mut copied, mut at) = (String::new(), 0, 0);
+    while let Some(found) = text.as_bytes().get(at..).and_then(|rest| {
+        let next = rest.iter().position(|&byte| byte == b'\\')?;
+        Some(at + next)
+    }) {
+        at = found;
+        match unit(at) {
+            Some(0xD800..=0xDBFF) if matches!(unit(at + 6), Some(0xDC00..=0xDFFF)) => at += 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push_str(&text[copied..at]);
+                out.push_str(r"\ufffd");
+                at += 6;
+                copied = at;
+            }
+            Some(_) => at += 6,
+            None => at += 2,
+        }
+    }
+    if copied == 0 && matches!(text, Cow::Borrowed(_)) {
+        return None;
+    }
+    out.push_str(&text[copied..]);
+    Some(out)
+}
+
 pub(crate) fn from_slice<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    decode(bytes).or_else(|error| match mended(bytes) {
+        Some(text) => decode(text.as_bytes()),
+        None => Err(error),
+    })
+}
+
+/// An optional field whose value is of no use counts as absent and does not cost its record.
+pub(crate) fn usable<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+fn decode<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     // Counts JSON containers, including unknown fields, without recursive
     // traversal or allocations. Serde still validates all syntax.
     if depth(bytes)? <= 120 {
@@ -70,7 +122,6 @@ pub(crate) fn from_slice<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     #[test]
     fn cr2_bounded_outline_json_honors_the_container_ceiling_and_string_escapes() {
