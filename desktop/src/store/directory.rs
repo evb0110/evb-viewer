@@ -1335,11 +1335,6 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
-                    kept: &mut |kept| {
-                        this.borrow_mut()
-                            .kept_originals
-                            .push((destination.clone(), kept));
-                    },
                 },
             )
         };
@@ -1614,7 +1609,6 @@ impl DocumentDirectory {
             .flatten();
         // The document went on from a Save reported as failed, by Undo or another change. The version it
         // replaced may be in no file but this store, which a Discard deletes: it stays beside the file.
-        // The version a failed Save As replaced is in no store at all, so `unsettled` ones always stay.
         let keep_replaced = discard || history_pending.is_some();
         let expected_source = (pending.is_some()
             && pending_witness
@@ -1641,7 +1635,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, unsettled: bool| {
+        let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
             // The document knows the bytes of its own destination's present baseline only.
             let original = original.as_ref().filter(|_| {
                 self.is_destination(Path::new(&record.destination))
@@ -1652,17 +1646,16 @@ impl DocumentDirectory {
             });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
-                match (&expected_source, unsettled) {
-                    (Some((_, length)), false) => Some((*length, &mut expected)),
+                match (&expected_source, with_expected) {
+                    (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            let keep_replaced = keep_replaced || unsettled;
             publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
         for record in &unsettled {
-            match settle(record, record.baseline.as_deref(), true) {
+            match settle(record, record.baseline.as_deref(), false) {
                 Some(settled) => {
                     for kept in settled.kept_originals {
                         kept_originals.push((PathBuf::from(&record.destination), kept));
@@ -1673,7 +1666,7 @@ impl DocumentDirectory {
         }
         let settled = pending
             .as_ref()
-            .map(|pending| settle(pending, manifest.baseline.as_deref(), false));
+            .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
         if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
             for kept in &settled.kept_originals {
                 kept_originals.push((PathBuf::from(&pending.destination), kept.clone()));
