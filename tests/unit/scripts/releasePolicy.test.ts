@@ -805,7 +805,13 @@ describe('release policy', () => {
         // A stable release selects its desktop app. A native dry run packages the
         // version an installed app is offered and never reaches publication.
         expect(workflow.on.workflow_dispatch.inputs.desktop).toMatchObject({ default: 'electron', options: ['electron', 'native'] });
-        const stable = { EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false', STABLE_DESKTOP: 'native', INPUT_VERSION: '1.2.4' };
+        const stable = {
+            EVB_RELEASE_CHANNEL: 'stable',
+            GITHUB_REF: 'refs/heads/main',
+            NATIVE_DRILL: 'false',
+            STABLE_DESKTOP: 'native',
+            INPUT_VERSION: '1.2.4',
+        };
         const outputs = (patch: Record<string, string>) => {
             const { status, stdout } = run({ ...stable, ...patch });
             return status === 0
@@ -1338,7 +1344,7 @@ describe('release policy', () => {
         expect(finalize?.permissions).toMatchObject({ attestations: 'write', 'id-token': 'write' });
 
         const gateResolveRun = releaseWorkflow.jobs.gate?.steps.find((step) => step.name === 'Resolve and validate tag')?.run ?? '';
-        expect(gateResolveRun).toContain('if [[ "$desktop" == electron && "$drill" != true ]]; then');
+        expect(gateResolveRun).toContain('if [[ "$complete" == true && "$drill" != true ]]; then');
         expect(gateResolveRun).toContain('requireFullCiForDesktopFocus');
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         expect(cutSource).toContain('requireFullCiForDesktopFocus');

@@ -27,6 +27,7 @@ export async function collect(root, version, channel = 'next') {
     await mkdir(receipts);
     for (const [name, target] of Object.entries(nativeMatrix)) {
         // A failed-jobs rerun can retain legs from earlier attempts of the same run.
+        /** @type {import('node:fs').Dirent | undefined} */
         const leg = legs.find((entry) => entry.isDirectory() && entry.name.startsWith(channel + '-' + name + '-'));
         assert.ok(leg, 'Missing native build artifact for ' + name);
         const directory = join(input, leg.name);
