@@ -100,6 +100,47 @@ fn writes_the_document_the_typescript_writer_writes() {
     }
 }
 
+/// Word files are checked against a schema that fixes the order of these children.
+#[test]
+fn table_properties_keep_the_order_of_the_schema() {
+    fn in_order(xml: &str, parent: &str, order: &[&str]) -> usize {
+        let open = format!("<w:{parent}>");
+        xml.split(&open)
+            .skip(1)
+            .map(|rest| {
+                let (block, _) = rest.split_once(&format!("</w:{parent}>")).unwrap();
+                let places: Vec<usize> = order
+                    .iter()
+                    .filter_map(|child| block.find(&format!("<w:{child}")))
+                    .collect();
+                assert!(places.is_sorted(), "{parent}: {block}");
+            })
+            .count()
+    }
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/docx-document.json")).unwrap();
+    let mut tables = 0;
+    for case in &cases {
+        let mut output = DocumentXml::new(false);
+        for value in case["pages"].as_array().unwrap() {
+            let xml = output.page(&page(value));
+            tables += in_order(
+                &xml,
+                "tblPr",
+                &[
+                    "bidiVisual",
+                    "tblW",
+                    "tblBorders",
+                    "tblLayout",
+                    "tblCellMar",
+                ],
+            );
+            in_order(&xml, "tblCellMar", &["top", "left", "bottom", "right"]);
+        }
+    }
+    assert_eq!(tables, 3);
+}
+
 #[test]
 fn a_stop_ends_the_write() {
     let pages = vec![Ok(DocxPage {

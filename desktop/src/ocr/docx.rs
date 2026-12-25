@@ -212,7 +212,7 @@ fn columns_table_start(columns: usize, rtl: bool) -> String {
         .map(|edge| format!("<w:{edge} w:val=\"nil\"/>"))
         .collect();
     format!(
-        "<w:tbl><w:tblPr>{}<w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"{COLUMN_GUTTER_TWIPS}\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>",
+        "<w:tbl><w:tblPr>{}<w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"{COLUMN_GUTTER_TWIPS}\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>",
         if rtl { "<w:bidiVisual/>" } else { "" },
         format!("<w:gridCol w:w=\"{}\"/>", TEXT_WIDTH_TWIPS / columns as u32).repeat(columns),
     )
@@ -226,7 +226,7 @@ fn structured_table_start(columns: u32) -> String {
         })
         .collect();
     format!(
-        "<w:tbl><w:tblPr><w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
         format!("<w:gridCol w:w=\"{}\"/>", TEXT_WIDTH_TWIPS / columns).repeat(columns as usize),
     )
 }
