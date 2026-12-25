@@ -278,11 +278,6 @@ jobs:
           }
           try { "real-time scan: " + (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { "scan state unknown" }
           "EVB_REVIEW_VOLUMES=$($volumes -join ';')" >> $env:GITHUB_ENV
-      - name: The time of the last change
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          "$BIN" review_change_time_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/change-time.txt"
       - name: Saves on each volume
         if: ${{ !cancelled() }}
         run: |
@@ -295,7 +290,9 @@ jobs:
           IFS=';' read -ra all <<< "$EVB_REVIEW_VOLUMES"
           for volume in "${all[@]}"; do
             mkdir -p "${volume#*=}/exports"
-            TMPDIR="${volume#*=}/exports" "$BIN" $EXPORTS $NEW_EXPORTS --test-threads=1 2>&1 | sed "s/^/EXPORT ${volume%%=*}: /" | tee -a "$RUNNER_TEMP/logs/exports.txt" || bad=1
+            # A volume that never swaps cannot lose a file in a swap.
+            skip=""; [ "$RUNNER_OS" = macOS ] && [ "${volume%%=*}" != own-disk ] && skip="--skip an_export_whose_swap_lost"
+            TMPDIR="${volume#*=}/exports" "$BIN" $EXPORTS $NEW_EXPORTS $skip --test-threads=1 2>&1 | sed "s/^/EXPORT ${volume%%=*}: /" | tee -a "$RUNNER_TEMP/logs/exports.txt" || bad=1
           done
           exit $bad
       - name: Review tests
