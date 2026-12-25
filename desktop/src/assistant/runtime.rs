@@ -101,6 +101,8 @@ pub struct Assistant {
     /// How often the stored values were taken away: of an instance (removed or reset), and of one of its
     /// fields. A save that waits meanwhile is refused.
     taken: HashMap<(String, Option<String>), u64>,
+    /// Whether the values were deleted that an earlier run had retired only.
+    swept: bool,
     /// How often the credential service kept a value that should go.
     pub unremoved: u64,
     #[cfg(test)]
@@ -352,6 +354,7 @@ pub fn install_with(
         keyring,
         reading: HashSet::new(),
         taken: HashMap::new(),
+        swept: false,
         unremoved: 0,
         #[cfg(test)]
         test_keyring: None,
@@ -970,6 +973,14 @@ pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Sa
 /// is stored.
 pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Saved {
     let (id, field) = (instance.to_owned(), providers::store::env_field(name));
+    if let Some(profile) = cx.global::<Assistant>().profile.clone() {
+        take(&id, Some(&field), cx);
+        let fields = std::slice::from_ref(&field);
+        let retired = providers::store::references(&profile).retire_fields(&id, fields);
+        if let Err(failure) = retired {
+            return answered(Err(failure.into()));
+        }
+    }
     let (tell, told) = oneshot::channel();
     let work: KeyringWork = Box::new(move |store| {
         let result = store.revoke(&id, &field).map_err(Refused::from);
@@ -1054,13 +1065,11 @@ pub fn store_values(
                 let stored = providers::store::set_values(store, &id, &values);
                 Box::new(move |cx| {
                     // What took the values away has also queued their removal.
-                    let result = stored.and_then(|()| {
-                        if taken(&id, &values, cx) == asked {
-                            put_edit(&profile, &id, change, cx).1
-                        } else {
-                            Err(providers::store::unknown(&id))
-                        }
-                    });
+                    let result = if taken(&id, &values, cx) == asked {
+                        stored.and_then(|()| put_edit(&profile, &id, change, cx).1)
+                    } else {
+                        Err(providers::store::unknown(&id))
+                    };
                     let _ = tell.send(saved(&id, result.is_ok(), result, cx));
                 })
             }))
@@ -1105,7 +1114,8 @@ pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Saved {
     told
 }
 
-/// Deletes an instance with its secrets, or resets a default slot.
+/// Deletes an instance with its secrets, or resets a default slot. By the answer no value of it can be
+/// used any more; the credential service deletes them afterwards.
 pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
@@ -1181,6 +1191,13 @@ pub fn load_instances(cx: &mut App) {
                 .collect();
             assistant.instances = Some(instances);
             assistant.instances_error = None;
+            if !std::mem::replace(&mut assistant.swept, true) {
+                let work: KeyringWork = Box::new(|store| {
+                    store.delete_retired();
+                    Box::new(|_| {})
+                });
+                queue(move |_| Some(work), cx);
+            }
             for id in used {
                 refresh_secrets(&id, cx);
             }

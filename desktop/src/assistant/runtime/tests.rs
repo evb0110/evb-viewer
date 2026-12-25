@@ -321,7 +321,13 @@ fn a_waiting_change_that_is_out_of_date_leaves_the_keyring_alone(cx: &mut gpui::
     // Reset, and the removal of the variable, while a save waits.
     let reset = cx.update(|cx| {
         let late = store_values("codex", values("late"), |_| {}, cx);
+        // A value from before is unusable by the answer, before the service has done anything.
+        let keyring = secrets::Store::open(profile.path(), Box::new(memory.clone()));
+        keyring.set("codex", "env:KEY", "old").unwrap();
         remove_instance("codex", cx).unwrap();
+        let read = keyring.get("codex", "env:KEY", false);
+        assert_eq!(read, secrets::Secret::Revoked);
+        assert!(stored().contains(&"old".to_owned()));
         late
     });
     let removed = cx.update(|cx| {
