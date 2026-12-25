@@ -54,6 +54,7 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
             | "encrypted"
             | "needs-password"
             | "panic"
+            | "process-lost"
     )
 }
 
@@ -625,6 +626,7 @@ mod tests {
             "corrupt-xref",
             "invalid-request",
             "panic",
+            "process-lost",
         ] {
             assert!(permanent_refusal(code), "{code}");
         }

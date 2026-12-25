@@ -31,8 +31,9 @@ const CANCEL_DRAIN: Duration = Duration::from_millis(150);
 /// The grace while nobody waits for another page. Then a restart gains
 /// nothing, and it costs the prepared page the next zoom step asks for.
 const IDLE_CANCEL_DRAIN: Duration = Duration::from_secs(2);
-/// The pauses between tries to start a view process the system refuses, as when memory is full.
-/// After the last one the requests fail, and the next request tries again.
+/// The pauses before another try when the system refuses a view process, as when memory is full,
+/// and before a tile whose process ended is asked again. After the last one the request fails,
+/// and only a new request tries again.
 const START_PAUSES: [Duration; 3] = [
     Duration::from_millis(250),
     Duration::from_millis(500),
@@ -437,9 +438,22 @@ impl Demand {
 struct Batch {
     demand: Arc<Demand>,
     views: Vec<Interest>,
+    /// How many processes ended while they worked on this.
+    failures: usize,
+    /// No process gets it before this time. Other work goes on.
+    rests_until: Option<Instant>,
 }
 
 impl Batch {
+    fn new(demand: Demand, view: Interest) -> Self {
+        Self {
+            demand: Arc::new(demand),
+            views: vec![view],
+            failures: 0,
+            rests_until: None,
+        }
+    }
+
     fn wanted(&self) -> bool {
         self.views.iter().any(|view| view.wanted)
     }
@@ -480,10 +494,7 @@ impl Queue {
         {
             batch.views.push(view);
         } else {
-            self.pending.push_back(Batch {
-                demand: Arc::new(demand),
-                views: vec![view],
-            });
+            self.pending.push_back(Batch::new(demand, view));
         }
         self.yield_prepared();
     }
@@ -504,10 +515,7 @@ impl Queue {
         if !self.active.is_empty() || !self.pending.is_empty() {
             return false;
         }
-        self.pending.push_back(Batch {
-            demand: Arc::new(demand),
-            views: vec![view],
-        });
+        self.pending.push_back(Batch::new(demand, view));
         true
     }
 
@@ -532,8 +540,36 @@ impl Queue {
             .retain(|batch| batch.wanted() || !matches!(batch.demand.work, Work::Prepare(..)));
     }
 
+    /// The first request that does not rest.
+    fn ready(&self) -> Option<usize> {
+        let now = Instant::now();
+        self.pending
+            .iter()
+            .position(|batch| batch.rests_until.is_none_or(|until| until <= now))
+    }
+
+    /// `batch` lost its process to `error`. A tile rests and is asked again a few times. Then its
+    /// page is refused, so that it cannot end one process after another.
+    fn lost_process(&mut self, mut batch: Batch, error: &Error) {
+        let again = matches!(batch.demand.work, Work::Pdf(..)) && !batch.demand.optional_base;
+        if again
+            && batch.wanted()
+            && let Some(pause) = START_PAUSES.get(batch.failures)
+        {
+            batch.failures += 1;
+            batch.rests_until = Some(Instant::now() + *pause);
+            self.pending.push_back(batch);
+            return;
+        }
+        let reply = Reply::Failed {
+            generation: None,
+            error: Error::new("process-lost", error),
+        };
+        deliver(batch.views, Ok(reply), None);
+    }
+
     fn next(&mut self) -> Option<Arc<Demand>> {
-        let batch = self.pending.pop_front()?;
+        let batch = self.pending.remove(self.ready()?)?;
         let demand = batch.demand.clone();
         self.active.push_back(batch);
         Some(demand)
@@ -854,6 +890,22 @@ fn stop(queue: &Mutex<Queue>, pid: &AtomicU32, error: &Error, ended: bool) {
     }
 }
 
+/// Waits for a request, or until one has rested. False once the reader is gone.
+fn wait(wake: &mpsc::Receiver<()>, queue: &Mutex<Queue>) -> bool {
+    let rested = {
+        let guard = queue.lock().unwrap();
+        guard.pending.iter().filter_map(|it| it.rests_until).min()
+    };
+    let Some(rested) = rested else {
+        return wake.recv().is_ok();
+    };
+    let left = rested.saturating_duration_since(Instant::now());
+    !matches!(
+        wake.recv_timeout(left),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
 struct InFlight {
     serial: u64,
     demand: Arc<Demand>,
@@ -937,7 +989,7 @@ fn run(
         Some(_) => Err(error.clone()),
     };
     let ends = |error: &Error| djvu_restart.is_some() || error.code == "closed";
-    while wake.recv().is_ok() {
+    while wait(&wake, queue) {
         loop {
             if !running {
                 let asked = restart_requested.swap(false, Ordering::AcqRel);
@@ -984,10 +1036,11 @@ fn run(
             while in_flight.len() < max_in_flight {
                 let next_demand = {
                     let mut guard = queue.lock().unwrap();
-                    let eligible = guard
-                        .pending
-                        .front()
-                        .is_some_and(|batch| can_pipeline(&batch.demand, &session));
+                    // A request that lost a process goes alone, so the next loss is its own.
+                    let eligible = guard.ready().is_some_and(|index| {
+                        let batch = &guard.pending[index];
+                        batch.failures == 0 && can_pipeline(&batch.demand, &session)
+                    });
                     if max_in_flight > 1 && eligible {
                         guard.next()
                     } else {
@@ -1046,9 +1099,13 @@ fn run(
                         (front, rest)
                     };
                     in_flight.clear();
-                    deliver(front_batch.views, result, None);
                     // Re-queue still-wanted pipelined entries onto the fresh session.
                     let mut guard = queue.lock().unwrap();
+                    if error.code == "cancelled" {
+                        deliver(front_batch.views, result, None);
+                    } else {
+                        guard.lost_process(front_batch, &error);
+                    }
                     for batch in rest.into_iter().rev() {
                         if batch.wanted() {
                             guard.pending.push_front(batch);
@@ -1084,8 +1141,15 @@ fn run(
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
             }
-            let batch = queue.lock().unwrap().active.pop_front().unwrap();
-            deliver(batch.views, result, rejected);
+            let mut guard = queue.lock().unwrap();
+            let batch = guard.active.pop_front().unwrap();
+            match &result {
+                // Without a refused preview, which its view leaves out next time.
+                Err(error) if error.code != "cancelled" && rejected.is_none() => {
+                    guard.lost_process(batch, error)
+                }
+                _ => deliver(batch.views, result, rejected),
+            }
         }
     }
     let _ = session.close();
@@ -1579,6 +1643,44 @@ mod tests {
             thread::sleep(Duration::from_millis(300));
             assert_eq!(left.load(Ordering::Acquire), 100 - TRIES * asked as usize);
         }
+    }
+
+    #[test]
+    fn a_tile_that_ends_its_process_rests_and_is_refused_in_the_end() {
+        let mut queue = Queue::default();
+        let (view, replies) = interest(7);
+        queue.submit(demand_for(1, false), view);
+        queue.submit(demand_for(2, false), interest(8).0);
+        let ended = Error::new("exited", "gone");
+        let page = |demand: Arc<Demand>| demand.view_page().unwrap();
+        let mut rests = Vec::new();
+        assert_eq!(page(queue.next().unwrap()), 1);
+        for _ in &START_PAUSES {
+            let batch = queue.active.pop_front().unwrap();
+            let before = Instant::now();
+            queue.lost_process(batch, &ended);
+            assert!(replies.try_recv().is_err(), "it is asked again");
+            let resting = queue.pending.iter_mut().find(|it| it.failures > 0);
+            let until = resting.unwrap().rests_until.as_mut().unwrap();
+            rests.push(until.duration_since(before));
+            // Page 2 goes on meanwhile.
+            assert_eq!(page(queue.next().unwrap()), 2);
+            assert!(queue.next().is_none());
+            queue.pending[0].rests_until = Some(Instant::now());
+            queue.pending.push_back(queue.active.pop_front().unwrap());
+            assert_eq!(page(queue.next().unwrap()), 1);
+        }
+        assert!(rests.is_sorted() && rests[0] >= START_PAUSES[0]);
+        let batch = queue.active.pop_front().unwrap();
+        queue.lost_process(batch, &ended);
+        let Ok(Reply::Failed { generation, error }) = replies.try_recv().unwrap().reply else {
+            panic!("the page is refused")
+        };
+        assert_eq!(generation, Some(7));
+        assert!(crate::viewport::health::permanent_refusal(&error.code));
+        // Retry is a new request with all its tries.
+        queue.submit(demand_for(1, false), interest(9).0);
+        assert_eq!(queue.pending.back().unwrap().failures, 0);
     }
 
     #[test]
