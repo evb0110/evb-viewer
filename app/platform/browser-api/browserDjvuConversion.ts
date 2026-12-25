@@ -87,7 +87,8 @@ async function publishPdf(outputPath: TDocumentRef, token: TDocumentRevisionToke
     const { saveHandle, saveName } = await browserDocumentStore.getSaveTarget(outputPath);
     signal.throwIfAborted();
     if (!saveHandle) {
-        await browserDocumentStore.write(outputPath, pdf, { opened: true, expectedDocumentRevisionToken: token });
+        // No file has it, so it stays unsaved and recoverable until the workspace has its own copy.
+        await browserDocumentStore.write(outputPath, pdf, { expectedDocumentRevisionToken: token });
         // Keep the output classification until the workspace opens this copy.
         await browserDocumentStore.setRetention(outputPath, 'durable');
         return;

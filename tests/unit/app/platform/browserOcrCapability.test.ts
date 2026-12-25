@@ -477,6 +477,57 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
         }
     });
 
+    it.each([
+        { name: 'applied', commit: async () => undefined, events: ['commit', 'release'] },
+        {
+            name: 'too large for a full device',
+            commit: async () => {
+                throw new DOMException('full', 'QuotaExceededError');
+            },
+            events: ['commit', 'keep'],
+        },
+    ])('keeps the host copy of a result until it is in the document: $name', async ({ commit, events: expected }) => {
+        const events: string[] = [];
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                commitAppend: () => {
+                    events.push('commit');
+                    return commit();
+                },
+                discardAppend: async () => undefined,
+            },
+        }));
+        vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
+            runBrowserOcrJob: async () => ({
+                kind: 'written',
+                stage: { kind: 'append', lease: 'lease' },
+                hold: { release: async () => void events.push('release'), keep: () => void events.push('keep') },
+                length: 256,
+                sha256: 'a'.repeat(64),
+                sourceRevisionToken: rev1,
+                errors: [],
+                diagnostics: [],
+                omittedCount: 0,
+            }),
+        }));
+        const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
+        const completed = Promise.withResolvers<IOcrCompleteResult>();
+        const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
+        await browserOcrCapability.createSearchablePdf(
+            docRef,
+            [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+            requireRequestId('ocr-held'),
+        );
+        const terminal = await completed.promise;
+        stop();
+        expect(events).toEqual([]);
+        if (!terminal.success) {
+            throw new Error('expected success');
+        }
+        await commitBrowserOcrResult(docRef, terminal.pdfPath, rev1).catch(() => undefined);
+        expect(events).toEqual(expected);
+    });
+
     it('discards staged append if canceled right as runBrowserOcrJob returns and maps OCR_DOCUMENT_TOO_LARGE cleanly', async () => {
         const discardAppend = vi.fn(async () => undefined);
         vi.doMock('@app/platform/browserDocumentStore', () => ({

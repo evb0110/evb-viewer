@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { collectDocuments } from '@document-store/collectDocuments';
 import type { IScanCleanupOptions, TScanCleanupJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
+import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import type { TDocumentNotice } from '@app/utils/managedDocuments';
 
 const PDF = '%PDF-1.7 finished';
@@ -89,6 +91,10 @@ describe('Android finished result delivery', () => {
         const { getExternalDocuments } = await import('@app/platform/browser/externalDocuments');
         const { onDocumentNotice: listen } = await import('@app/utils/managedDocuments');
         const { runAndroidEngine } = await import('@app/platform/android/androidEngine');
+        // Recovery loads this large module on demand; loading it here keeps that out of each wait below.
+        await import('@app/platform/browser-api/public');
+        // No window checkpoint here: an unsaved result must survive on its own record.
+        browserDocumentStore.onDirectoryEdited = async () => true;
         vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
             durable: { port, publication: androidSafPublication },
             memory: { port: createMemoryStorePort(), publication: androidSafPublication },
@@ -103,6 +109,20 @@ describe('Android finished result delivery', () => {
                 installAndroidDocuments();
                 stop.push(getExternalDocuments()!.subscribe((refs) => opened.push(...refs)));
                 return opened;
+            },
+            /** A combine of one picture, as the open dialog starts it. */
+            async combine() {
+                const { createCombinedPdfFromPaths } = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
+                const picture = await browserDocumentStore.createStoredDocument('scan.jpg', new Uint8Array([1]), {
+                    kind: 'source',
+                    mimeType: 'image/jpeg',
+                });
+                return createCombinedPdfFromPaths([picture], undefined, { fileName: 'scan.pdf', kind: 'source', retention: 'durable' });
+            },
+            /** What the next start does with the stored documents once this process is gone. */
+            async restart() {
+                await Promise.all(browserDocumentStore.openEntries().map((entry) => browserDocumentStore.release(entry.ref)));
+                return collectDocuments({ port, publication: androidSafPublication }, async () => () => {});
             },
             async cleanUp() {
                 const { browserScanCleanupCapability } = await import('@app/platform/browser-api/browserScanCleanupCapability');
@@ -200,6 +220,70 @@ describe('Android finished result delivery', () => {
         await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
         expect(opened).toHaveLength(1);
         expect(await (await app.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+    });
+
+    it('delivers a combined PDF again when the device is full as it is stored', async () => {
+        const app = await startProcess();
+        const opened = app.subscribe();
+        const copyIn = port.copyIn.bind(port);
+        let full = true;
+        vi.spyOn(port, 'copyIn').mockImplementation(async (source, path, withWitness) => {
+            if (full && service.job) {
+                full = false;
+                throw new DOMException('The document store is full', 'QuotaExceededError');
+            }
+            return copyIn(source, path, withWitness);
+        });
+        await expect(app.combine()).rejects.toThrow('full');
+        await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+        expect(opened).toHaveLength(1);
+        expect(await (await app.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+    });
+
+    it.each(['cleanup', 'combine', 'recovery'] as const)(
+        'finds a finished %s again when Android stops EVB after the acknowledgement and before a tab has it',
+        async (route) => {
+            if (route === 'recovery') {
+                service.job = { id: 'orphan', kind: 'optimize', phase: 'complete', size: 17 };
+            }
+            const app = await startProcess();
+            let result: string | undefined;
+            if (route === 'recovery') {
+                const opened = app.subscribe();
+                await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+                [result] = opened;
+            } else if (route === 'combine') {
+                result = await app.combine();
+            } else {
+                const state = await app.cleanUp();
+                result = state.status === 'completed' ? state.outputPdfPath : undefined;
+            }
+            await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+            const id = browserDocumentRefId(result!);
+            expect(await app.restart()).toMatchObject({ unsaved: [id], removed: expect.not.arrayContaining([id]) });
+        },
+    );
+
+    it('does not open a recovered result a second time when startup restored it', async () => {
+        const first = await startProcess();
+        const acknowledge = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
+        acknowledge.mockReturnValue(new Promise(() => {}));
+        service.job = { id: 'orphan', kind: 'optimize', phase: 'complete', size: 17 };
+        const [ref] = await vi.waitFor(async () => {
+            const opened = first.subscribe();
+            await vi.waitFor(() => expect(acknowledge).toHaveBeenCalled());
+            return opened;
+        });
+        await first.restart();
+        acknowledge.mockRestore();
+        localStorage.clear();
+
+        const second = await startProcess();
+        second.store.nameSource(ref!, ref!);
+        await second.store.documentOf(ref!);
+        const reopened = second.subscribe();
+        await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
+        expect(reopened).toEqual([]);
     });
 
     it('frees the service when the reader discards a result that cannot be stored', async () => {

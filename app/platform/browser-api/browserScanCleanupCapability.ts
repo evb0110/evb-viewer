@@ -80,6 +80,7 @@ const session = createScanSession<Blob>({
                 retention: 'transient',
                 ref,
                 memoryFallback: false,
+                unsaved: true,
             }),
         );
     },

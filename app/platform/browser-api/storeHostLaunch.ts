@@ -9,6 +9,7 @@ export async function storeHostLaunch(
     stream: ReadableStream<Uint8Array>,
     memoryFallback = true,
     ref?: TDocumentRef,
+    unsaved = false,
 ) {
     try {
         return await browserDocumentStore.createStoredDocument(name, stream, {
@@ -16,6 +17,7 @@ export async function storeHostLaunch(
             retention: 'durable',
             mimeType,
             memoryFallback,
+            unsaved,
             ...(ref ? { ref } : {}),
         });
     } catch (error) {

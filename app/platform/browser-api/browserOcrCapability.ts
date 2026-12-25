@@ -1,3 +1,4 @@
+import { storeEngineResult, type IEngineHold } from '@contracts/engine';
 import { assertNever } from '@contracts/assertNever';
 import type {
     IOcrCompleteResult,
@@ -45,6 +46,8 @@ interface IBrowserOcrStagedResult {
     sourceRef: TDocumentRef;
     stage: TBrowserOcrStagedOutput;
     sourceRevisionToken: TDocumentRevisionToken;
+    /** Kept until the result is in the document; a failure to apply it leaves it with the host, which delivers it again. */
+    hold?: IEngineHold | undefined;
     committed?: boolean;
     discarding?: Promise<void>;
 }
@@ -137,6 +140,7 @@ async function discardStagedResult(ref: TDocumentRef) {
         try {
             await releaseStagedOutput(ref, staged.stage);
         } finally {
+            await staged.hold?.release();
             if (stagedResults.get(ref) === staged) {
                 stagedResults.delete(ref);
             }
@@ -256,12 +260,14 @@ async function runJob(
                     sourceRef,
                     stage: outcome.stage,
                     sourceRevisionToken: outcome.sourceRevisionToken,
+                    hold: outcome.hold,
                 };
                 stagedResults.set(sourceRef, staged);
                 stageOwned = true;
             } finally {
                 if (!stageOwned) {
                     await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
+                    await outcome.hold?.release();
                 }
             }
             terminal = {
@@ -318,6 +324,28 @@ async function readCatalog<T>(requestId: TRequestId | undefined, read: (signal: 
     }
 }
 
+async function applyStagedOutput(
+    workingCopyPath: TDocumentRef,
+    stage: TBrowserOcrStagedOutput,
+    expectedDocumentRevisionToken: TDocumentRevisionToken,
+) {
+    switch (stage.kind) {
+        case 'append':
+            await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, stage.lease, {
+                ocrApplied: true,
+            });
+            break;
+        case 'document': {
+            const output = await browserDocumentStore.readableBlob(stage.stagedRef);
+            await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
+            markSearchablePdf(workingCopyPath, true);
+            break;
+        }
+        default:
+            return assertNever(stage);
+    }
+}
+
 /**
  * Applies a completed OCR result to the document it was recognized from,
  * verifying that the document is still at the revision OCR read.
@@ -334,22 +362,9 @@ export async function commitBrowserOcrResult(
     if (expectedDocumentRevisionToken === undefined || expectedDocumentRevisionToken !== staged.sourceRevisionToken) {
         throw new Error('The document changed after OCR read it');
     }
-    switch (staged.stage.kind) {
-        case 'append':
-            await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.stage.lease, {
-                ocrApplied: true,
-            });
-            break;
-        case 'document': {
-            const output = await browserDocumentStore.readableBlob(staged.stage.stagedRef);
-            await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
-            markSearchablePdf(workingCopyPath, true);
-            break;
-        }
-        default:
-            return assertNever(staged.stage);
-    }
+    await storeEngineResult(staged.hold, undefined, () => applyStagedOutput(workingCopyPath, staged.stage, expectedDocumentRevisionToken));
     staged.committed = true;
+    await staged.hold?.release();
 
     return true;
 }

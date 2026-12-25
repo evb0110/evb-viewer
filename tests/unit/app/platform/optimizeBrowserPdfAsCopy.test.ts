@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
     engineCalls: [] as Array<{ kind: string; operation?: string }>,
     assertRevisionCalls: 0,
     events: [] as string[],
+    stageFits: false,
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
@@ -36,8 +37,13 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
         getSourceRef: async () => null,
         keepsFiles: async () => true,
         createStoredDocument: async () => {
+            if (state.stageFits) {
+                return 'browser://documents/staged/book.pdf';
+            }
             throw new DOMException('full', 'QuotaExceededError');
         },
+        readableBlob: async () => new Blob(['%PDF-']),
+        remove: async () => undefined,
     },
 }));
 
@@ -102,6 +108,9 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
                 },
             };
         }
+        if (job.kind === 'fingerprint') {
+            return { output: null, report: { bytes: 5, sha256: 'a'.repeat(64) } };
+        }
         if (job.kind === 'optimize') {
             return {
                 output: new Blob(['%PDF-']),
@@ -117,6 +126,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         state.revision = 'rev-1';
+        state.stageFits = false;
         state.engineCalls = [];
         state.assertRevisionCalls = 0;
         state.conformance = {
@@ -140,6 +150,35 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
             () => undefined,
         );
         expect(state.events).toEqual(['keep', 'release']);
+    });
+
+    it.each([
+        { name: 'published', failure: undefined, events: ['publish', 'release'] },
+        {
+            name: 'not written to a full disk',
+            failure: new DOMException('full', 'QuotaExceededError'),
+            events: ['publish', 'keep', 'release'],
+        },
+    ])('keeps the host copy of a direct save until its file is written: $name', async ({ failure, events }) => {
+        const { optimizeBrowserPdfAsCopy } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+        const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
+        state.stageFits = true;
+        state.events.length = 0;
+        vi.mocked(savePdfAsFromWorkingCopy).mockImplementationOnce(async () => {
+            state.events.push('publish');
+            if (failure) {
+                throw failure;
+            }
+            return requireDocumentRef('browser://documents/saved/book.pdf');
+        });
+        await optimizeBrowserPdfAsCopy(
+            requireDocumentRef('browser://documents/book/book.pdf'),
+            { preset: 'highQuality' },
+            undefined,
+            undefined,
+            { target: { canceled: false, fileName: 'book.pdf', handle: null } },
+        ).catch(() => undefined);
+        expect(state.events).toEqual(events);
     });
 
     it('inspects a document through evb-engine for choosing a preset', async () => {

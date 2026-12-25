@@ -579,6 +579,20 @@ export class DocumentDirectory {
     }
 
     /**
+     * Makes the current bytes the baseline once another document holds them: a finished result is unsaved, so that a
+     * crash keeps and offers it, until the copy a person works on is stored.
+     */
+    handOver() {
+        return this.run(async () => {
+            const { current, destination, drafts } = this.manifest;
+            if (current && destination === undefined && drafts === undefined && isDirty(this.manifest)) {
+                const witness = await this.currentFile().witness(current.length);
+                await this.commit({ ...this.manifest, current: { ...current, witness }, baseline: witness, history: [] });
+            }
+        });
+    }
+
+    /**
      * Stores unsaved state for revision `expected`; `undefined` deletes it. Nothing is copied: without bytes of its own
      * the drafts apply to the destination the baseline names, and a Save meets a destination changed since as a conflict.
      * Captures `byteRevision`, `baseline` and `foreignStaged` synchronously (or from `guard` captured before an async

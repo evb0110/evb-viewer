@@ -125,6 +125,8 @@ export interface ICreateStoredDocumentOptions extends IEntryOptions {
      * `QuotaExceededError`, for data too large to copy into memory.
      */
     memoryFallback?: boolean;
+    /** A finished result no file holds: it stays unsaved, so startup keeps and offers it, until `handOver`. */
+    unsaved?: boolean;
 }
 
 interface IWriteOptions {
@@ -432,7 +434,7 @@ export class BrowserDocumentStore {
             ref,
             {
                 source,
-                imported: meta.kind !== 'working',
+                imported: meta.kind !== 'working' && !options.unsaved,
                 ...(meta.kind !== 'working' && options.destination ? { destination: options.destination } : {}),
             },
             meta,
@@ -545,6 +547,15 @@ export class BrowserDocumentStore {
             }
             return workingRef;
         });
+    }
+
+    /** The working copy opened from an unsaved result is stored, so the result itself is no longer the one to recover. */
+    public async handOver(ref: string) {
+        await (
+            await this.requireEntry(ref)
+        ).doc
+            ?.handOver()
+            .catch((error: unknown) => BrowserLogger.warn('documents', 'An opened result stays recoverable a second time', { ref, error }));
     }
 
     public async ensureEntry(ref: string): Promise<IBrowserDocumentEntry | null> {

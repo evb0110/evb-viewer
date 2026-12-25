@@ -429,7 +429,7 @@ async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: re
             await output.stream().pipeTo(await file.createWritable(), options.signal ? { signal: options.signal } : {});
         },
     });
-    return { report: result.report, output: null };
+    return { ...result, output: null };
 }
 
 // WebAssembly address space belongs to one heavy document operation at a time.

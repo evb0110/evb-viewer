@@ -142,9 +142,12 @@ function createSession(sender: WebContents) {
         },
         async publish(output, path) {
             await rename(output, path);
-            allowOpenPath(path, sender);
             // This window opens its own result, so no other window may take it from the journal first.
-            completedOutputClaims.claim(path, sender.id);
+            // One that closed during the rename has released its claims already; its result stays claimable.
+            if (!sender.isDestroyed()) {
+                allowOpenPath(path, sender);
+                completedOutputClaims.claim(path, sender.id);
+            }
             await recordScanCleanupCompletedOutput(path).catch((error: unknown) => logger.warn('Could not journal completed scan', error));
         },
     });

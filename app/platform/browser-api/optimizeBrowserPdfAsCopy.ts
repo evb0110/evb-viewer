@@ -21,7 +21,7 @@ import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { storeEngineResult } from '@contracts/engine';
+import { storeEngineResult, type IEngineHold } from '@contracts/engine';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { isAbortError } from '@contracts/isAbortError';
 import { createPdfConformanceProfile, getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
@@ -55,6 +55,8 @@ interface IOptimizedWorkingCopy {
     /** The candidate's transient store document, the caller's to keep or remove; null unless `ready`. */
     stagedRef: TDocumentRef | null;
     validation: IPdfValidationResult | null;
+    /** The host's own copy of a ready result, for the caller to release once the result is published. */
+    hold: IEngineHold | undefined;
     sizes: {
         preset: IPdfOptimizeOptions['preset'];
         originalBytes: number;
@@ -112,11 +114,16 @@ function expectedRevision(revisionOptions: IDocumentMutationRevisionOptions | un
     return token ? { token } : undefined;
 }
 
+/**
+ * Optimizes and stages a ready result. `recoverable`: the staged copy itself survives a crash as unsaved work, for a
+ * candidate a person looks at while the host does other work. Otherwise the caller releases `hold` once it published.
+ */
 async function optimizeWorkingCopy(
     path: TDocumentRef,
     options: IPdfOptimizeOptions,
     revisionOptions: IDocumentMutationRevisionOptions | undefined,
     run: IOptimizeRun,
+    { recoverable }: { recoverable: boolean },
 ): Promise<IOptimizedWorkingCopy> {
     const { blob, token } = await browserDocumentStore.readableRevision(path, expectedRevision(revisionOptions));
     const revision = token as TRevisionToken;
@@ -140,12 +147,17 @@ async function optimizeWorkingCopy(
                 browserDocumentStore.createStoredDocument(run.fileName, output, {
                     ...TRANSIENT_PDF_OUTPUT,
                     memoryFallback: !(await browserDocumentStore.keepsFiles()),
+                    unsaved: recoverable && hold !== undefined,
                 }),
             );
         }
-        return { outcome, revision, sourceRef, stagedRef, validation, sizes };
-    } finally {
+        if (stagedRef === null || recoverable) {
+            await hold?.release();
+        }
+        return { outcome, revision, sourceRef, stagedRef, validation, hold, sizes };
+    } catch (error) {
         await hold?.release();
+        throw error;
     }
 }
 
@@ -221,7 +233,7 @@ export async function optimizeBrowserPdfAsCopy(
         signal,
         fileName: ensurePdfExtension(target.fileName),
     };
-    const optimized = await optimizeWorkingCopy(path, options, revisionOptions, run);
+    const optimized = await optimizeWorkingCopy(path, options, revisionOptions, run, { recoverable: false });
     if (optimized.outcome !== 'ready') {
         return {
             ...optimized.sizes,
@@ -233,16 +245,18 @@ export async function optimizeBrowserPdfAsCopy(
     }
     const stagedRef = optimized.stagedRef!;
     try {
-        const savedRef = await publishStaged(
-            path,
-            { stagedRef, sha256: await sha256OfStaged(stagedRef, signal), validation: optimized.validation! },
-            optimized.revision,
-            {
-                kind: 'finalized',
-                target,
-                sourceRef: optimized.sourceRef,
-                signal,
-            },
+        const savedRef = await storeEngineResult(optimized.hold, signal, async () =>
+            publishStaged(
+                path,
+                { stagedRef, sha256: await sha256OfStaged(stagedRef, signal), validation: optimized.validation! },
+                optimized.revision,
+                {
+                    kind: 'finalized',
+                    target,
+                    sourceRef: optimized.sourceRef,
+                    signal,
+                },
+            ),
         );
         return {
             ...optimized.sizes,
@@ -253,6 +267,7 @@ export async function optimizeBrowserPdfAsCopy(
         };
     } finally {
         await browserDocumentStore.remove(stagedRef).catch(() => undefined);
+        await optimized.hold?.release();
     }
 }
 
@@ -297,7 +312,7 @@ export async function prepareBrowserOptimizedPdfCandidate(
     };
     try {
         await discardCandidateForPath(path);
-        const optimized = await optimizeWorkingCopy(path, options, revisionOptions, run);
+        const optimized = await optimizeWorkingCopy(path, options, revisionOptions, run, { recoverable: true });
         if (optimized.outcome !== 'ready') {
             return {
                 ...optimized.sizes,

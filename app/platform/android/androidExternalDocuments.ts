@@ -278,8 +278,13 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         // Android can stop EVB after the import and before the service forgets the job. The next
         // process then finds the copy under the job's own id instead of importing a second one.
         const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
-        if (!(await browserDocumentStore.exists(ref)) || (await browserDocumentStore.stat(ref)).size !== output.size) {
-            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref);
+        // It is unsaved until a tab has its own copy, so startup keeps it and may have opened it already.
+        const known = await browserDocumentStore.ensureEntry(ref).catch(() => null);
+        if (known?.kind === 'working') {
+            return;
+        }
+        if (!known || (await browserDocumentStore.stat(ref)).size !== output.size) {
+            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref, true);
         }
         openPdf(ref);
     });

@@ -231,12 +231,12 @@ describe('browser OCR with full site storage', () => {
         expectStorageFullEnd(await runOcrRequest('ocr-engine-quota'));
     });
 
-    it('lets the host forget a finished result only once it is stored', async () => {
+    it('leaves a finished result with its host while it is only staged, or cannot be', async () => {
         pinModelsToTestBytes();
         stubModelCache({ cached: ['eng'] });
         const stored = mockOcrEngineAndStore();
         expect((await runOcrRequest('ocr-stored')).success).toBe(true);
-        expect(stored.events).toEqual(['stored', 'release']);
+        expect(stored.events).toEqual(['stored']);
 
         vi.resetModules();
         const full = mockOcrEngineAndStore({ storeError: () => new DOMException('full', 'QuotaExceededError') });

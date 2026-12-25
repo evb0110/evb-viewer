@@ -1,6 +1,6 @@
 import { assertNever } from '@contracts/assertNever';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { storeEngineResult } from '@contracts/engine';
+import { storeEngineResult, type IEngineHold } from '@contracts/engine';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type {
     IOcrDiagnostic,
@@ -56,6 +56,8 @@ export type TBrowserOcrJobOutcome =
     | {
           kind: 'written';
           stage: TBrowserOcrStagedOutput;
+          /** The host's own copy of the result, kept until the result is applied or not wanted. */
+          hold?: IEngineHold | undefined;
           length: number;
           sha256: string;
           sourceRevisionToken: TDocumentRevisionToken;
@@ -456,6 +458,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             }),
         signal,
     );
+    let handedOn = false;
     try {
         throwIfAborted(signal);
         await pinnedSource.assertCurrent();
@@ -494,7 +497,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 }
                 stage('merging');
                 throwIfAborted(signal);
-                return await storeEngineResult(hold, signal, async () => {
+                const written = await storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {
                     const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
                     throwIfAborted(signal);
 
@@ -527,6 +530,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             return {
                                 kind: 'written',
                                 stage: { kind: 'append', lease },
+                                hold,
                                 length: output.size,
                                 sha256,
                                 sourceRevisionToken: pinnedSource.token,
@@ -548,6 +552,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     return {
                         kind: 'written',
                         stage: { kind: 'document', stagedRef },
+                        hold,
                         length: output.size,
                         sha256,
                         sourceRevisionToken: pinnedSource.token,
@@ -556,11 +561,15 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                         omittedCount: report.omittedCount,
                     };
                 });
+                handedOn = true;
+                return written;
             }
             default:
                 return assertNever(report.outcome);
         }
     } finally {
-        await hold?.release();
+        if (!handedOn) {
+            await hold?.release();
+        }
     }
 }
