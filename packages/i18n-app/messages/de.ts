@@ -1423,6 +1423,7 @@ export default {
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
+        removeUnavailableRecentFiles: 'Nicht verfügbare Dateien entfernen',
         file: 'Datei',
         openFile: 'Datei öffnen...',
         openRecent: 'Zuletzt verwendet',
@@ -1957,6 +1958,10 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
+        removeUnavailable: 'Nicht verfügbare entfernen',
+        removeUnavailableHint:
+            'Entfernt nicht mehr vorhandene Dateien aus dieser Liste. Dateien, die gerade nicht geprüft werden können, etwa auf einem getrennten Laufwerk, bleiben erhalten.',
+        unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
@@ -2421,6 +2426,7 @@ export default {
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
+            restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
@@ -2688,6 +2694,8 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',

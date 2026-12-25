@@ -1413,6 +1413,7 @@ export default {
     menu: {
         noRecentFiles: 'Nessun file recente',
         clearRecentFiles: 'Cancella file recenti',
+        removeUnavailableRecentFiles: 'Rimuovi file non disponibili',
         file: 'File',
         openFile: 'Apri file...',
         openRecent: 'Apri recenti',
@@ -1942,6 +1943,10 @@ export default {
         recentFiles: 'File recenti',
         clearRecentFiles: 'Cancella file recenti',
         removeFromRecent: 'Rimuovi dai recenti',
+        removeUnavailable: 'Rimuovi non disponibili',
+        removeUnavailableHint:
+            'Rimuove da questo elenco i file che non esistono più. Quelli che non si possono verificare ora, ad esempio su un’unità scollegata, restano.',
+        unavailableRemoved: 'I file non disponibili sono stati rimossi dai file recenti',
         searchRecentFiles: 'Cerca file recenti',
         noRecentFiles: 'Nessun file recente',
         noSearchResults: 'Nessun file recente corrispondente',
@@ -2400,6 +2405,7 @@ export default {
             clear: 'Impossibile cancellare i file recenti',
             notFoundTitle: 'Il file recente non è più disponibile',
             notFoundDescription: '«{name}» non è stato trovato ed è stato rimosso dai file recenti',
+            restore: 'Impossibile ripristinare i file recenti',
         },
         file: {
             renderFailedDescription: 'Non è stato possibile visualizzare la pagina. Riprova.',
@@ -2652,6 +2658,8 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
+            graphicsDriverFailed:
+                'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
