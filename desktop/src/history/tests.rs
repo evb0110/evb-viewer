@@ -673,13 +673,17 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     );
 }
 
+fn picture_ref(name: &str) -> String {
+    format!("{} 0 R", name.as_bytes()[0])
+}
+
 /// A picture read from a file.
 fn saved_picture(name: &str) -> Entity {
     Entity {
         kind: Kind::PlacedImage,
         identity: Identity {
             id: name.into(),
-            pdf_ref: Some("9 0 R".into()),
+            pdf_ref: Some(picture_ref(name)),
         },
         page_index: 0,
         revision: 0,
@@ -798,7 +802,7 @@ fn a_placed_picture_counts_once_its_deletion_is_saved() {
         let save = history.begin_save(None);
         let binding = Binding {
             annotation_id: "first".into(),
-            pdf_ref: "9 0 R".into(),
+            pdf_ref: picture_ref("first"),
         };
         history
             .settle(save, Settled::Published(&[binding]))
