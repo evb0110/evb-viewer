@@ -1,0 +1,98 @@
+desktop/src/updates/windows.rs
+  s_1f15482e47b125::t_7afb1d0113c0e7 14-15,57,92
+  s_1f15482e47b125::t_10b99afd452cdb 12-13,16-29,33,52-56,58,124,161
+desktop/updater/tests/windows_handoff.rs
+  s_1f15482e47b125::t_d4197c5a756201 405,454,469,929,964,1061-1070,1118,1153,1367,1412,1606
+  s_1f15482e47b125::t_10b99afd452cdb 68,1031-1060,1071-1106
+desktop/src/updates.rs
+  s_1f15482e47b125::t_10b99afd452cdb 501,1381,1384,1386-1387
+  s_1f15482e47b125::t_e08acff589418b 817,819
+  s_fb7e263c258a8e::t_8ab4a9f47126e1 157-159,423-424,822,826,843-850,1040-1043
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_7afb1d0113c0e7 1143,1207,2367
+  s_1f15482e47b125::t_10b99afd452cdb 1206
+  s_fb7e263c258a8e::t_bf09c77317ab55 1912,1914,2338,2345,2485-2495
+  s_1f15482e47b125::t_e08acff589418b 1851-1852,1911,1913,2342-2344,2346-2350,2375-2376
+  s_1f15482e47b125::t_d4197c5a756201 1142,1226,2354-2366,2368-2374,2414-2428,2441,2449-2481
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_d4197c5a756201 67-84,87-90,92-93,100-116,120-140,179,238,286-412
+desktop/updater/src/macos/successor.rs
+  s_fb7e263c258a8e::t_bf09c77317ab55 332-334,336-337,358-359,365,627-646
+  s_fb7e263c258a8e::t_8ab4a9f47126e1 30-32,141,242-244,249,262-263,295-298,301,305-306,308-321,351-357,360-364,366-381,415,443,450,566-571,597,603-626,648-663,669,685
+desktop/updater/src/macos/own_copy.rs
+  s_1f15482e47b125::t_7c355b114eec40 14,121-122,125
+desktop/src/viewport/controls/output.rs
+  s_46c21a6026d8e9::t_572be1f72ad413 664-675
+desktop/src/viewport/controls.rs
+  s_46c21a6026d8e9::t_52682ca0daab84 1867
+desktop/src/workspace/window.rs
+  s_46c21a6026d8e9::t_e2430622e2f629 15-16
+  s_46c21a6026d8e9::t_572be1f72ad413 486-487,815-816,818,1100-1110,5393
+desktop/updater/src/macos/swap.rs
+  s_fb7e263c258a8e::t_8ab4a9f47126e1 59,97-112,122-123,130-131
+desktop/src/pilot_edit/page_process_tests.rs
+  s_82d9e1180e1f86::t_a390eca41f8956 4608,4666-4670
+  s_82d9e1180e1f86::t_273ae62810a811 4606-4607,4609-4665,4673-4760
+desktop/src/viewport/scan/handles.rs
+  s_46c21a6026d8e9::t_52682ca0daab84 89-90,106,250-252,313-317
+  s_46c21a6026d8e9::t_292ed107d7524a 311-312,318-327,376-381
+desktop/src/viewport/scan/mod.rs
+  s_46c21a6026d8e9::t_4db16c842b7a82 4195,4212,4216-4233,4238-4242,4403
+  s_46c21a6026d8e9::t_52682ca0daab84 4392-4402,4404-4449
+desktop/src/workspace/window/first_frame.rs
+  s_46c21a6026d8e9::t_e2430622e2f629 22,207,209,219,274,356,363,367,431
+desktop/updater/src/windows.rs
+  s_1f15482e47b125::t_10b99afd452cdb 101-102,252,254,286,295,310,444-447,494-498,501,510,518,569,574,675,795-797,850,857,904,931,937
+desktop/src/workspace/window/focus_redraw.rs
+  s_46c21a6026d8e9::t_572be1f72ad413 93-97
+  s_46c21a6026d8e9::t_52682ca0daab84 58,72,87
+  s_46c21a6026d8e9::t_e2430622e2f629 1-57,59-71,73-86,88-92,98-123
+desktop/src/field.rs
+  s_46c21a6026d8e9::t_4db16c842b7a82 2784-2788,2962
+  s_46c21a6026d8e9::t_52682ca0daab84 2154-2158,2924-2925,2939-2945,2948,2955
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_8ab4a9f47126e1 1739-1741,1811-1825
+  s_fb7e263c258a8e::t_bf09c77317ab55 3378-3412
+desktop/updater/src/health.rs
+  s_1f15482e47b125::t_10b99afd452cdb 432-437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "896d454018b404fd326eceb83a1b042088f8457d",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
