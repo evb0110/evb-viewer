@@ -475,15 +475,22 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 }
 
 fn close_guide(window_id: u64, window: &mut Window, cx: &mut App) {
-    let assistant = cx.global_mut::<Assistant>();
-    let open = assistant.guides.remove(&window_id);
-    if assistant.pending.is_some() && assistant.guides.is_empty() {
-        runtime::answer(false, cx);
-    }
+    let open = retire_guide(window_id, cx);
     if let Some(opener) = open.and_then(|open| open.opener) {
         window.focus(&opener, cx);
     }
     cx.refresh_windows();
+}
+
+/// Ends the guide of a dismissed dialog or a closed window. A waiting
+/// confirmation is cancelled when no window shows it any more.
+pub(crate) fn retire_guide(window_id: u64, cx: &mut App) -> Option<OpenGuide> {
+    let assistant = cx.global_mut::<Assistant>();
+    let open = assistant.guides.remove(&window_id)?;
+    if assistant.pending.is_some() && assistant.guides.is_empty() {
+        runtime::answer(false, cx);
+    }
+    Some(open)
 }
 
 #[cfg(test)]
