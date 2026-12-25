@@ -268,6 +268,47 @@ fn a_label_beside_the_gutter_end_is_not_doubled() {
 }
 
 #[test]
+fn only_one_print_with_two_spellings_is_one_word() {
+    // The page keeps the first word, above the gutter. The crop reads the second
+    // beside it, with its middle at 200 or lower.
+    let label = row(100., 260., 180.);
+    let both = |kept: (&str, Rect), read: (&str, Rect)| {
+        let beta = |c| ("Beta", row(600., 760., 300.), c);
+        let full = vec![
+            line(&[(kept.0, kept.1, 90.)]),
+            line(&[("Alpha", row(100., 260., 300.), 90.), beta(90.)]),
+        ];
+        let left = vec![
+            line(&[(read.0, read.1, 95.)]),
+            line(&[("Alpha", row(100., 260., 300.), 95.)]),
+        ];
+        let lines = replaced(full, left, vec![line(&[beta(95.)])]);
+        assert_eq!(lines[0], kept.0);
+        lines.contains(&read.0.to_owned())
+    };
+    assert!(!both(("Label", label), ("Labe1", row(100., 260., 188.))));
+    assert!(!both(("Label", label), ("Labe1", row(97., 266., 186.))));
+    for (kept, read) in [
+        // The line below, closer than any print, and the same with short words.
+        (("Label", label), ("Lower", row(100., 260., 194.))),
+        (("no", row(100., 130., 180.)), ("to", row(100., 130., 194.))),
+        // Neighbours whose boxes touch.
+        (("I", row(100., 110., 180.)), ("am", row(106., 140., 188.))),
+        (("a", row(100., 115., 180.)), ("b", row(107., 122., 188.))),
+        // A raised sign that the page read, and a lowered one in the crop.
+        (
+            ("2", [250., 178., 262., 192.]),
+            ("Label", row(100., 262., 186.)),
+        ),
+        (("Label", label), ("2", [250., 194., 262., 208.])),
+        // A part of a word.
+        (("Label", label), ("La", row(100., 165., 186.))),
+    ] {
+        assert!(both(kept, read), "{read:?} was lost beside {kept:?}");
+    }
+}
+
+#[test]
 fn tight_lines_at_the_gutter_end_keep_all_their_words() {
     // The boxes of two lines overlap by a third, and the gutter begins between
     // their middles, at 200.

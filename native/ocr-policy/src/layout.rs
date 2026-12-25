@@ -395,6 +395,12 @@ fn same_print(a: Rect, b: Rect) -> bool {
     shared > 0. && shared * 3. >= area(a).min(area(b)) && apart < (a[3] - a[1]).max(b[3] - b[1])
 }
 
+/// Whether two boxes nearly coincide, so that they are one print even with two
+/// spellings. Other lines, neighbours and raised signs never cover each other so.
+fn same_box(a: Rect, b: Rect) -> bool {
+    same_print(a, b) && intersection(a, b) * 5. >= area(a).max(area(b)) * 3.
+}
+
 fn middle(l: &Line) -> f64 {
     (l.bbox[1] + l.bbox[3]) * 0.5
 }
@@ -463,9 +469,10 @@ pub fn replace_columns(
             let beside = inside(l);
             l.words.retain(|w| {
                 on_left(w) == is_left
-                    && !kept
-                        .iter()
-                        .any(|k| same_print(k.bbox, w.bbox) && (!beside || k.text == w.text))
+                    && !kept.iter().any(|k| {
+                        same_box(k.bbox, w.bbox)
+                            || same_print(k.bbox, w.bbox) && (!beside || k.text == w.text)
+                    })
             });
             recovered += letters(l);
             found.extend(l.words.iter().map(|w| w.bbox));
