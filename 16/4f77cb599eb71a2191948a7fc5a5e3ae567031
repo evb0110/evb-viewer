@@ -1,0 +1,73 @@
+desktop/src/store/tests/review.rs
+  s_82d9e1180e1f86::t_9df194013b938d 426,447,549-550
+desktop/src/store/kept_notices.rs
+  s_82d9e1180e1f86::t_d04fe4858f6e38 4,6-9,22-55,115-128,134-143,147-160,163-164,170-174,181-182,184-187,205-207,211,215-247,249-253,266-267
+packages/i18n-app/messages/en.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2427-2428
+desktop/src/workspace/document.rs
+  s_82d9e1180e1f86::t_d04fe4858f6e38 973,975,979,982
+desktop/src/workspace/window.rs
+  s_82d9e1180e1f86::t_079c4c0542bd51 39,1693,1695,1697-1700,1994-1995,2021
+  s_82d9e1180e1f86::t_d04fe4858f6e38 327-328,1646,1668,1704,1715,1729,1996-1997,2019,2025
+desktop/src/store/tests.rs
+  s_82d9e1180e1f86::t_822e518a03708b 1004,1029,1044-1045,1053,1113-1114,1131,1137
+  s_82d9e1180e1f86::t_f033102249149b 1013-1020,1026-1028,1030,1042,1047-1052
+  s_82d9e1180e1f86::t_079c4c0542bd51 1104-1108
+  s_82d9e1180e1f86::t_d04fe4858f6e38 1057-1096,1109-1112,1837,1864,1866,1868,1871,1907
+  s_82d9e1180e1f86::t_eaa87991ba9896 11-12
+desktop/src/store/publication.rs
+  s_82d9e1180e1f86::t_d04fe4858f6e38 342
+  s_82d9e1180e1f86::t_d9a11939129012 499
+  s_82d9e1180e1f86::t_f033102249149b 280,285,341
+desktop/src/store/manifest.rs
+  s_82d9e1180e1f86::t_d04fe4858f6e38 167-179
+.github/workflows/review-save-undo.yml
+  s_82d9e1180e1f86::t_cdd7a63d968039 138-150,152
+packages/i18n-app/messages/de.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2485-2486
+packages/i18n-app/messages/pt.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2470-2471
+desktop/src/workspace/session.rs
+  s_82d9e1180e1f86::t_079c4c0542bd51 1189
+  s_82d9e1180e1f86::t_d04fe4858f6e38 1184,1684,1995,1997,2001,2011-2012
+packages/i18n-app/messages/fr.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2480-2481
+packages/i18n-app/messages/es.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2453-2454
+desktop/src/workspace/checkpoint.rs
+  s_82d9e1180e1f86::t_079c4c0542bd51 26,379,481
+packages/i18n-app/messages/it.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2460-2461
+packages/i18n-app/messages/ru.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2515-2516
+packages/i18n-app/messages/nl.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2464-2465
+desktop/src/workspace/session/tests.rs
+  s_82d9e1180e1f86::t_185f10840856fb 2-6,1392-1395,1431-1433,1437-1438,1440,1448
+  s_82d9e1180e1f86::t_d04fe4858f6e38 1390-1391,3076-3077,3143
+desktop/src/pilot_edit.rs
+  s_82d9e1180e1f86::t_079c4c0542bd51 22,3045-3049,3065-3069
+  s_82d9e1180e1f86::t_d04fe4858f6e38 729
+packages/i18n-app/messages/ptBr.ts
+  s_82d9e1180e1f86::t_d04fe4858f6e38 2466-2467
+desktop/src/store/directory.rs
+  s_82d9e1180e1f86::t_d04fe4858f6e38 19,234,274-275,1381-1388,1698,2048-2054
+  s_82d9e1180e1f86::t_d9a11939129012 1347
+  s_82d9e1180e1f86::t_f033102249149b 1654,1665,1669-1674,1683-1687
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "164f77cb599eb71a2191948a7fc5a5e3ae567031",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
