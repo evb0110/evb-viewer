@@ -44,6 +44,11 @@ pixels to device pixels via `to_device_pixels(scale_factor)` before writing
 `WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
 displays from shrinking windows below their logical minimum size.
 
+**Smallest window (EVB Viewer).** The smallest size is never larger than the room on the window's
+monitor, and follows the window to another one. `src/linux/x11/window.rs` asks RandR and the window
+manager, `src/linux/wayland/window.rs` takes `configure_bounds` or the size of the output. Run the
+command above with the filter `a_window_has_the_room`.
+
 **Long file drops (EVB Viewer, A22.02).** `src/linux/x11/client.rs` reads the whole dropped file list,
 not only its first 4 KiB, and refuses a list the source sends in pieces.
 

@@ -2417,6 +2417,28 @@ export default {
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:
             'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero tu versión actual sigue funcionando: actualiza el sistema e inténtalo de nuevo, o descarga la versión e instálala manualmente.',
+        installNeedsAdministrator:
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión y ponla en la carpeta Aplicaciones dentro de tu carpeta de usuario, donde puede actualizarse sola.',
+        installNeedsAdministratorWindows:
+            'Solo un administrador puede cambiar esta aplicación, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión e instálala solo para ti.',
+        installMisplaced:
+            'La aplicación no puede actualizarse desde el lugar donde está ahora, pero tu versión actual sigue funcionando: ciérrala, muévela a la carpeta Aplicaciones y ábrela desde allí.',
+        installUpdateFolder:
+            'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
+        installStillRunning:
+            'La aplicación no se había cerrado por completo, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: inténtalo de nuevo y reinicia el equipo si vuelve a ocurrir.',
+        installUnverified:
+            'No se pudo verificar la actualización, por lo que no se instaló, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
+        installChanged:
+            'Entretanto se ha publicado o instalado otra versión, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
+        installDidNotStart:
+            'La nueva versión no se inició, pero tu versión actual sigue funcionando: reinicia el equipo y después busca actualizaciones de nuevo.',
+        installInterrupted:
+            'Una actualización anterior no terminó, pero tu versión actual sigue funcionando: cierra la aplicación, ábrela de nuevo y busca actualizaciones.',
+        installRestartComputer:
+            'La actualización solo se completa después de reiniciar: reinicia el equipo y después abre la aplicación de nuevo.',
+        installSuppressed:
+            'Esta versión no se pudo instalar en varios intentos, pero tu versión actual sigue funcionando: espera a la próxima versión.',
         installPreparationFailed: 'No se pudo preparar la actualización para instalarla. Inténtalo de nuevo más tarde.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',
@@ -2611,6 +2633,9 @@ export default {
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'Algunos archivos que la exportación reemplazó aún no se pudieron restaurar. EVB Viewer los restaurará la próxima vez que se inicie.',
+            stillHidden:
+                'Una exportación interrumpida dejó versiones anteriores de tus archivos con nombres ocultos en {folder}: {files}. EVB Viewer lo intenta de nuevo en cada inicio. También puedes devolverles su nombre.',
+            settledOnStart: 'Ya se ha resuelto una exportación interrumpida. No tienes que hacer nada.',
         },
         browser: {
             documentTooLarge:
@@ -2769,8 +2794,10 @@ export default {
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan por si la copia de trabajo se encuentra en un inicio posterior.',
             changedWhileClosedDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa «Guardar como».',
+            earlierVersionShownDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
             changesDoNotFitDescription:
-                '{fileName} cambió mientras la aplicación estaba cerrada y tus cambios sin guardar no encajan en sus páginas, así que no se muestran. Se conservan. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
+                '{fileName} cambió mientras la aplicación estaba cerrada y no se pudo determinar a qué páginas corresponden tus cambios sin guardar, así que no se muestran. Se conservan en {path}. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },
         settings: {
             load: 'No se pudieron cargar los ajustes',

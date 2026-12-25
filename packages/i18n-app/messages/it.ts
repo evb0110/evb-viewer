@@ -2424,6 +2424,27 @@ export default {
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
+        installNeedsAdministrator:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installNeedsAdministratorWindows:
+            'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
+        installMisplaced:
+            'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
+        installUpdateFolder:
+            'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
+        installStillRunning:
+            'L’app non si era chiusa del tutto, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: riprova, e riavvia il computer se succede di nuovo.',
+        installUnverified:
+            'Non è stato possibile verificare l’aggiornamento, quindi non è stato installato, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
+        installChanged:
+            'Nel frattempo è stata pubblicata o installata un’altra versione, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
+        installDidNotStart:
+            'La nuova versione non si è avviata, ma la versione attuale continua a funzionare: riavvia il computer, poi cerca di nuovo gli aggiornamenti.',
+        installInterrupted:
+            'Un aggiornamento precedente non è stato completato, ma la versione attuale continua a funzionare: chiudi l’app, riaprila e cerca gli aggiornamenti.',
+        installRestartComputer: 'L’aggiornamento sarà completo solo dopo un riavvio: riavvia il computer, poi riapri l’app.',
+        installSuppressed:
+            'Non è stato possibile installare questa versione dopo vari tentativi, ma la versione attuale continua a funzionare: attendi la prossima versione.',
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
         storeUpdates: 'Gli aggiornamenti di questa versione vengono distribuiti tramite Microsoft Store.',
         signedBuildRequired: 'Gli aggiornamenti richiedono una versione dell’applicazione distribuita e firmata.',
@@ -2622,6 +2643,9 @@ export default {
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:
                 'Alcuni file sostituiti dall’esportazione non sono ancora stati ripristinati. EVB Viewer li ripristinerà al prossimo avvio.',
+            stillHidden:
+                'Un’esportazione interrotta ha lasciato versioni precedenti dei tuoi file con nomi nascosti in {folder}: {files}. EVB Viewer riprova a ogni avvio. Puoi anche ridare tu ai file il loro nome.',
+            settledOnStart: 'Un’esportazione interrotta è stata sistemata. Non devi fare nulla.',
         },
         browser: {
             documentTooLarge:
@@ -2784,8 +2808,10 @@ export default {
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è leggibile su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate nel caso in cui la copia di lavoro venga trovata a un avvio successivo.',
             changedWhileClosedDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
+            earlierVersionShownDescription:
+                '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
             changesDoNotFitDescription:
-                '{fileName} è cambiato mentre l’app era chiusa e le modifiche non salvate non corrispondono alle sue pagine, quindi non sono mostrate. Vengono conservate. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
+                '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
         settings: {
             load: 'Impossibile caricare le impostazioni',
