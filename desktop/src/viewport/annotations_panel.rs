@@ -1590,7 +1590,7 @@ mod tests {
             let area = cx.debug_bounds("sidebar-scroll").unwrap();
             let whole = cx.debug_bounds("sidebar-panel").unwrap();
             assert!(whole.bottom() > area.bottom(), "{panel:?}: {whole:?}");
-            cx.simulate_event(gpui::ScrollWheelEvent {
+            cx.simulate_event(gpui::ScrollEvent {
                 position: area.center(),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1000.0))),
                 ..Default::default()
