@@ -621,10 +621,113 @@ pub(super) mod tests {
         });
     }
 
+    /// The bytes of the open document change once, as after a Save or an OCR run.
+    fn change_the_document(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        meanwhile: impl FnOnce(&mut super::Viewer, &mut gpui::Context<super::Viewer>),
+    ) {
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let pages = view.read(cx).pages().len();
+            shared.update(cx, |doc, cx| {
+                doc.commit_moved(PageMap::touch(pages as u32, &[0]).unwrap(), cx);
+            });
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.tab.reopening);
+                meanwhile(viewer, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!view.read(cx).tab.reopening));
+    }
+
+    #[gpui::test]
+    fn a_changed_document_repeats_the_newest_search_without_moving_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-changed");
+        let (shared, view, dir) = cx.update(|_, cx| {
+            let pair = linked.read(cx);
+            (pair.shared.clone(), pair.a.clone(), pair.dir.clone())
+        });
+        // Stand in for the index thread: the fixture is no real PDF.
+        let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+        let _requests = cx.update(|window, cx| {
+            let requests = ["rev-1", revision.as_str()]
+                .map(|revision| shared.update(cx, |doc, _| doc.search.observe_requests(revision)));
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+                viewer.run_search("Row", cx);
+            });
+            requests
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                let found = viewer.found().unwrap();
+                (found.results.len(), found.current, viewer.page)
+            })
+        };
+        let step = |forward, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.step_match(forward, cx)));
+        };
+        // A scan without text has no hits; the reader goes on to page 4 and OCR finds some.
+        answer_with(&view, cx, 0, false);
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, None, 4));
+        step(true, cx);
+        assert_eq!(state(cx), (3, Some(0), 1), "Next goes to the first hit");
+
+        // While the changed document opens, the reader asks for something else: this is a new
+        // search, and its first answer goes to the hit.
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        change_the_document(&view, cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().text = "Other".into();
+            viewer.run_search("Other", cx);
+        });
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.found().unwrap().query.text, "Other");
+            assert_eq!(viewer.tab.sidebar.as_ref().unwrap().text, "Other");
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(0), 1));
+
+        // Cleared meanwhile, it stays cleared.
+        change_the_document(&view, cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().text.clear();
+            viewer.run_search("", cx);
+        });
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer
+                    .found()
+                    .is_none_or(|found| found.query.text.is_empty())
+            );
+            assert!(viewer.tab.sidebar.as_ref().unwrap().text.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Answers the pending request with three matches on one page.
     fn three_matches(
         view: &gpui::Entity<super::Viewer>,
         cx: &mut gpui::VisualTestContext,
+        provisional: bool,
+    ) {
+        answer_with(view, cx, 3, provisional);
+    }
+
+    fn answer_with(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        count: usize,
         provisional: bool,
     ) {
         use super::{Event, Hit, search};
@@ -632,7 +735,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let found = viewer.found().unwrap();
-                let results = (0..3)
+                let results = (0..count)
                     .map(|index| Hit {
                         page_number: 1,
                         page_match_index: index,
@@ -1028,7 +1131,7 @@ pub(super) struct Found {
     /// The current match still has to be scrolled into view.
     reveal: bool,
     /// The document was read anew: its results come back without moving the page on screen.
-    pub(super) quiet: bool,
+    quiet: bool,
     /// The shown results are provisional matches of this generation.
     provisional: bool,
     /// Pages whose matches are folded away; every other page is open.
@@ -1038,13 +1141,25 @@ pub(super) struct Found {
     pub(super) header: Option<u32>,
 }
 
+/// A search that runs again because the document's bytes changed, not because the reader asked.
+pub(super) struct Repeat {
+    query: Query,
+    ordinal: Option<usize>,
+    quiet: bool,
+}
+
 impl Found {
-    pub(super) fn rerun(&self) -> (Query, Option<usize>) {
+    fn rerun(&self) -> (Query, Option<usize>) {
         let ordinal = self
             .current
             .and_then(|i| self.results.get(i))
             .map(|hit| hit.match_index);
         (self.query.clone(), ordinal)
+    }
+
+    /// The reader asked for this search and has not seen an answer yet.
+    fn awaited(&self) -> bool {
+        self.searching && !self.quiet && !self.provisional
     }
 
     fn request(&self) -> Request {
@@ -1495,7 +1610,9 @@ impl Viewer {
                     if let Some(index) = current {
                         self.select_match(index, cx);
                     }
-                } else if let Some(found) = self.found_mut() {
+                } else if let Some(found) = self.found_mut()
+                    && found.want != Want::First
+                {
                     found.current = current.or(found.current);
                 }
             }
@@ -1542,11 +1659,10 @@ impl Viewer {
         if found.searching || found.results.is_empty() {
             return;
         }
-        let index = found.current.unwrap_or(0);
-        let next = if forward {
-            index.checked_add(1)
-        } else {
-            index.checked_sub(1)
+        let next = match (found.current, forward) {
+            (Some(index), true) => index.checked_add(1),
+            (None, true) => Some(0),
+            (index, false) => index.unwrap_or(0).checked_sub(1),
         };
         if let Some(next) = next.filter(|&n| n < found.results.len()) {
             return self.select_match(next, cx);
@@ -1556,6 +1672,27 @@ impl Viewer {
             return self.select_match(wrap, cx);
         };
         self.request_match_window(offset, want, cx);
+    }
+
+    /// The newest search, to run again once the document's changed bytes are open.
+    pub(super) fn search_to_repeat(&self) -> Option<Repeat> {
+        let found = self.found().filter(|found| {
+            !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
+        })?;
+        let (query, ordinal) = found.rerun();
+        Some(Repeat {
+            query,
+            ordinal,
+            quiet: !found.awaited(),
+        })
+    }
+
+    /// Its answer leaves the page on screen alone, unless the reader still waits for the first one.
+    pub(super) fn repeat_search(&mut self, repeat: Repeat, cx: &mut Context<Self>) {
+        self.search_from(repeat.query, repeat.ordinal, cx);
+        if let Some(found) = self.found_mut() {
+            found.quiet = repeat.quiet;
+        }
     }
 
     fn request_match_window(&mut self, offset: Offset, want: Want, cx: &mut Context<Self>) {
