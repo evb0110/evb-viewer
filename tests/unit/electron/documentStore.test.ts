@@ -593,7 +593,7 @@ describe('desktop document store', () => {
                     ? Promise.reject(new Error('manifest unavailable'))
                     : port.writeAtomic(path, bytes),
         };
-        await expect(store.discardOpenDocument(entry)).resolves.toBe(false);
+        await expect(store.discardOpenDocument(entry)).rejects.toThrow('manifest unavailable');
         await restart();
         expect(await store.unheldUnsavedDocuments()).toContain(entry.doc.id);
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
