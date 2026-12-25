@@ -99,6 +99,8 @@ pub enum RunEnd {
 
 /// A cleanup run queued while detection is in flight (PR-S04).
 pub struct QueuedRun {
+    /// Names the run from its acceptance on: the run it becomes keeps it (`Review::next_serial`).
+    pub serial: u64,
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     /// Frozen settings snapshot captured when Run was requested.
@@ -520,13 +522,13 @@ impl Review {
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.expire_queued_run(basis.generation);
-        self.serial += 1;
+        let serial = self.next_serial();
         self.ended = None;
         let detection = self
             .detection_options(basis.generation)
             .detection_signature();
         self.detecting.insert(Detecting {
-            serial: self.serial,
+            serial,
             basis,
             detection,
             stop: Stop::default(),
@@ -701,15 +703,26 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages` with its frozen `options`.
-    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+    /// The name of the next run or detection.
+    pub fn next_serial(&mut self) -> u64 {
         self.serial += 1;
+        self.serial
+    }
+
+    #[cfg(test)]
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+        let serial = self.next_serial();
+        self.begin_run_as(serial, pages, options)
+    }
+
+    /// Starts tracking the accepted cleanup `serial` of `pages` with its frozen `options`.
+    pub fn begin_run_as(&mut self, serial: u64, pages: Vec<u32>, options: Options) -> &Running {
         self.queued_run = None;
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
         self.run.insert(Running {
-            serial: self.serial,
+            serial,
             stop: Stop::default(),
             done: 0,
             total,

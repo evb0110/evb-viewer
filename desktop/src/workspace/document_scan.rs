@@ -82,7 +82,9 @@ impl SharedDocument {
         let options = self.scan.options.clone();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
             self.scan.retry();
+            let serial = self.scan.next_serial();
             self.scan.queue_run(QueuedRun {
+                serial,
                 pages: pages.clone(),
                 source,
                 options,
@@ -104,7 +106,9 @@ impl SharedDocument {
             cx.notify();
             return Ok(());
         };
+        let serial = self.scan.next_serial();
         self.launch_scan_run(
+            serial,
             pages,
             source,
             options,
@@ -122,6 +126,7 @@ impl SharedDocument {
     #[allow(clippy::too_many_arguments)]
     fn launch_scan_run(
         &mut self,
+        serial: u64,
         pages: Option<Vec<u32>>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         options: Options,
@@ -147,8 +152,8 @@ impl SharedDocument {
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let name = output::path(&self.destination(), partial);
-        let running = self.scan.begin_run(run_pages, options.clone());
-        let (serial, stop) = (running.serial, running.stop.clone());
+        let running = self.scan.begin_run_as(serial, run_pages, options.clone());
+        let stop = running.stop.clone();
         let owner = self.key;
         session::log(
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
@@ -426,6 +431,7 @@ impl SharedDocument {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
                             self.launch_scan_run(
+                                queued.serial,
                                 queued.pages,
                                 queued.source,
                                 queued.options,
@@ -1107,7 +1113,9 @@ mod tests {
                 let edits = doc.edits.clone().unwrap();
                 let output_edits = edits.output_edits([].into());
                 // Queue a run while detection has not finished yet.
+                let serial = doc.scan.next_serial();
                 doc.scan.queue_run(QueuedRun {
+                    serial,
                     pages: None,
                     source: weak.clone(),
                     options: doc.scan.options.clone(),
@@ -1421,6 +1429,101 @@ mod tests {
                 let serial = doc.scan.begin(basis.clone(), 2).serial;
                 assert!(doc.finish_scan_detection(serial, Ok(frozen_records()), cx));
                 assert!(doc.scan.detecting.is_some());
+                doc.stop_scan_detection(cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// Agreeing to stop a waiting cleanup is about that one, also once it runs, and not about the next.
+    #[gpui::test]
+    fn an_answer_about_a_queued_cleanup_does_not_cover_the_next(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            layout::PageBox,
+            scan::job::{Layout, PageRecord, Records},
+            workspace::close::{Changes, Confirmations},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("queued-twice.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let document = cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), Some(store));
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+        let jobs = |doc: &SharedDocument| Changes {
+            jobs: doc.running_jobs().into_iter().map(|(job, _)| job).collect(),
+            ..Default::default()
+        };
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.scan.load_state = LoadState::Loaded;
+                let (basis, _) = doc.scan_basis().unwrap();
+                doc.scan.begin(basis.clone(), 1);
+                let queue = |doc: &mut SharedDocument, cx: &mut Context<SharedDocument>| {
+                    doc.start_scan_run(
+                        None,
+                        [page].into(),
+                        gpui::WeakEntity::new_invalid(),
+                        Some(&revision),
+                        cx,
+                    )
+                    .unwrap();
+                    assert!(doc.scan.has_queued_run());
+                };
+                let mut answers = Confirmations::default();
+                queue(doc, cx);
+                assert_eq!(jobs(doc).jobs.len(), 1);
+                answers.record(&jobs(doc));
+                assert!(answers.covers(&jobs(doc)));
+
+                doc.stop_scan_run(cx);
+                assert!(jobs(doc).jobs.is_empty());
+                queue(doc, cx);
+                assert!(
+                    !answers.covers(&jobs(doc)),
+                    "the next cleanup is another question"
+                );
+
+                answers.record(&jobs(doc));
+                let detection = doc.scan.detecting.as_ref().unwrap().serial;
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    vec![PageRecord {
+                        page: 1,
+                        layout: Layout::Single,
+                        confidence: 0.95,
+                        recommended: None,
+                        reason: None,
+                        rotation: 0,
+                        content: Default::default(),
+                        cut: None,
+                        conflict: false,
+                        cohort_conflict: None,
+                        decision_basis: None,
+                        text_axis_sideways: false,
+                        suggested_keep_half: None,
+                    }],
+                );
+                assert!(doc.finish_scan_detection(detection, Ok(records), cx));
+                assert!(doc.scan.run.is_some());
+                assert_eq!(jobs(doc).jobs.len(), 1);
+                assert!(
+                    answers.covers(&jobs(doc)),
+                    "the queued cleanup itself began"
+                );
+                doc.stop_scan_run(cx);
                 doc.stop_scan_detection(cx);
             });
         });
