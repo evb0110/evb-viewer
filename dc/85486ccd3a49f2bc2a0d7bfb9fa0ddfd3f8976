@@ -1,0 +1,9 @@
+desktop/src/pilot_edit/page_process_tests.rs
+  ai_agent 243-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "dc85486ccd3a49f2bc2a0d7bfb9fa0ddfd3f8976",
+  "prompts": {}
+}
