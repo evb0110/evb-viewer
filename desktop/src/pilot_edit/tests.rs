@@ -1306,6 +1306,12 @@ fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
         .err()
         .unwrap();
     assert_eq!(error.message, super::ACCEPTED_IMAGES);
+    let labelled = b"<svg xmlns='http://www.w3.org/2000/svg'><foreignObject width='9' height='9'><p>A</p></foreignObject></svg>";
+    let error = super::prepare_image(labelled).err().unwrap();
+    assert_eq!(
+        error.user_reason,
+        Some(crate::engine::UserReason::ImageHtml)
+    );
 }
 
 #[test]

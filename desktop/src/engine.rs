@@ -59,6 +59,7 @@ pub enum UserReason {
     MarkupFragments(usize),
     ImageFormat,
     ImageTooLarge,
+    ImageHtml,
     ImageBytesMissing,
     FinishNote,
     FinishPicture,

@@ -3445,6 +3445,11 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
             Refused::Unreadable => refuse(),
             Refused::TooLarge => too_large(),
+            Refused::Html => Error::new(
+                "image",
+                "This SVG contains HTML text that cannot be placed. Export it as a PNG image.",
+            )
+            .with_reason(crate::engine::UserReason::ImageHtml),
         })?;
         return Ok(PreparedImage {
             size: size.map(f64::from),

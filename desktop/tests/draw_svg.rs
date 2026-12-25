@@ -40,6 +40,9 @@ fn the_child_answers_with_a_png_and_ends_itself_at_the_memory_limit() {
     assert!(refused.stdout.is_empty());
 
     assert_eq!(draw("<svg").status.code(), Some(1));
+    let labelled =
+        format!(r#"{open}<foreignObject width="9" height="9"><p>A</p></foreignObject></svg>"#);
+    assert_eq!(draw(&labelled).status.code(), Some(4));
 }
 
 #[test]

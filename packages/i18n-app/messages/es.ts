@@ -2599,6 +2599,7 @@ export default {
             markupFragments: 'Este resaltado abarca demasiados fragmentos de texto (máximo {limit}). Divídelo en resaltados más pequeños.',
             imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
             imageTooLarge: 'Esta imagen es demasiado grande para insertarla.',
+            imageHtml: 'Este SVG contiene texto HTML que no se puede insertar. Expórtalo como imagen PNG.',
             imageBytesMissing: 'Los datos de la imagen ya no están disponibles. La imagen sigue sin guardarse.',
             finishNote: 'Termina o cancela primero la nota que estás escribiendo.',
             finishPicture: 'Termina o cancela primero la colocación de la imagen.',

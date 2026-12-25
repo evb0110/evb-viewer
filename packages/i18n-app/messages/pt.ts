@@ -2619,6 +2619,7 @@ export default {
             markupFragments: 'Este realce abrange demasiados fragmentos de texto (máximo {limit}). Divida-o em realces mais pequenos.',
             imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Esta imagem é demasiado grande para ser inserida.',
+            imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem já não estão disponíveis. A imagem continua por guardar.',
             finishNote: 'Termine ou cancele primeiro a nota que está a escrever.',
             finishPicture: 'Termine ou cancele primeiro a colocação da imagem.',

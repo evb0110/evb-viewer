@@ -2648,6 +2648,7 @@ export default {
                 'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
             imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP oder SVG.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
+            imageHtml: 'Diese SVG-Datei enthält HTML-Text, der nicht eingefügt werden kann. Exportieren Sie sie als PNG-Bild.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',

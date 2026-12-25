@@ -2613,6 +2613,7 @@ export default {
             markupFragments: 'Este destaque abrange fragmentos de texto demais (máximo: {limit}). Divida-o em destaques menores.',
             imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Esta imagem é grande demais para ser inserida.',
+            imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem não estão mais disponíveis. A imagem continua sem ser salva.',
             finishNote: 'Primeiro, conclua ou cancele a nota que está sendo escrita.',
             finishPicture: 'Primeiro, conclua ou cancele a inserção da imagem.',
