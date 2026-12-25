@@ -7,6 +7,7 @@ use crate::{
 use gpui::AppContext;
 
 mod ahead;
+mod identity;
 mod pictures;
 mod recovery;
 mod scan_results;
