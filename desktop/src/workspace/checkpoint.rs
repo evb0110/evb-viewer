@@ -99,6 +99,9 @@ pub struct TabState {
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
+    /// Native: this tab only waited for its password in a checkpoint marked `restoring`. It stopped nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_password: bool,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -777,9 +780,10 @@ fn plan(
         // The one in front first. Without one, a file behind it stopped the start: it must not stop each.
         let front = tabs
             .iter()
-            .any(|tab| shown.contains(&tab.tab_id) && clean(tab));
+            .any(|tab| shown.contains(&tab.tab_id) && clean(tab) && !tab.asks_password);
         for mut tab in tabs {
             let opening = std::mem::take(&mut tab.opening) && !front;
+            let asked = std::mem::take(&mut tab.asks_password);
             let directory = directories.get(&tab.tab_id);
             let returns = tab.transfer_from.take().is_some() && stays(&tab);
             if returns || newest[&tab.tab_id] > tab.holders {
@@ -794,7 +798,7 @@ fn plan(
                 // The orphan, if still on disk, is offered separately by its directory.
                 tab = TabState::blank(tab.tab_id, tab.pane_id);
             }
-            if restoring && clean(&tab) && (opening || shown.contains(&tab.tab_id)) {
+            if restoring && clean(&tab) && !asked && (opening || shown.contains(&tab.tab_id)) {
                 let entry = NotReopened {
                     file_name: tab.file_name.clone(),
                     source_ref: tab.source_ref.clone(),

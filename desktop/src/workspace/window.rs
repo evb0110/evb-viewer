@@ -4360,7 +4360,10 @@ impl WorkspaceWindow {
                 if let Some(incoming) = self.incoming.get(tab) {
                     state.transfer_from = Some(incoming.from.clone());
                 }
-                state.opening = restoring && self.restoring.contains(tab);
+                if restoring && self.restoring.contains(tab) {
+                    state.asks_password = viewer.read(cx).waiting_for_password();
+                    state.opening = !state.asks_password;
+                }
                 tabs.push(state);
             }
         }

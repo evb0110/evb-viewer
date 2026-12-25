@@ -712,6 +712,55 @@ fn a_file_behind_the_tab_in_front_does_not_stop_every_start(cx: &mut TestAppCont
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The app stops while one tab opens and another waits for its password. Only the first can be the cause.
+#[gpui::test]
+fn a_tab_that_waits_for_its_password_is_not_held_back_after_a_crash(cx: &mut TestAppContext) {
+    for (locked, wanted) in [(1, ["", "Front.pdf"]), (0, ["Behind.pdf", ""])] {
+        let root = crate::store::testing::scratch("crash-beside-password");
+        let disk = Disk::open(&root, cx);
+        cx.update(|cx| {
+            let seeds = ["Behind.pdf", "Front.pdf"].map(|name| disk.seed(name, None, cx));
+            window::open(disk.options.clone(), seeds.into(), None, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let window = workspaces(cx)[0];
+            window
+                .update(cx, |workspace, window, cx| {
+                    let tab = workspace.agent_tabs().1[1].0.clone();
+                    assert!(workspace.activate_tab(&tab, window, cx));
+                })
+                .unwrap();
+        });
+        system_end(&disk, cx);
+        crate::viewport::SLOW_FILES.set(true);
+        disk.restore(cx);
+        crate::viewport::SLOW_FILES.set(false);
+        cx.update(|cx| {
+            let window = workspaces(cx)[0];
+            window
+                .update(cx, |workspace, window, cx| {
+                    let viewer = workspace.agent_tabs().1[locked].3.clone();
+                    viewer.update(cx, |viewer, cx| {
+                        let path = root.join(["Behind.pdf", "Front.pdf"][locked]);
+                        viewer.show_password_for_test(path, false, window, cx);
+                        cx.emit(crate::viewport::TabEvent::PasswordQuestion);
+                    });
+                })
+                .unwrap();
+        });
+        disk.settle(cx);
+        end(cx);
+        disk.restore(cx);
+        let (tabs, notices) = reopened(cx);
+        let names: Vec<_> = tabs.iter().map(|tab| tab.0.as_str()).collect();
+        assert_eq!(names, wanted);
+        assert_eq!(notices.len(), 1);
+        end(cx);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// The reader takes back a quit and then the file that was opening. A crash after that does not bring the
 /// file back.
 #[gpui::test]
