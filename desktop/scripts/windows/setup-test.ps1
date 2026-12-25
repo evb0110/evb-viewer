@@ -237,18 +237,25 @@ Add-UserFiles $first
 $settings = "HKCU:\Software\$id"
 $deny = [Security.AccessControl.RegistryAccessRule]::new(
     [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
-$acl = Get-Acl -LiteralPath $settings
-$acl.AddAccessRule($deny)
-Set-Acl -LiteralPath $settings -AclObject $acl
+# On the hosted computer Set-Acl reports that this key does not exist.
+function Edit-Rights($change) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$id",
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions')
+    Assert $key 'the registered folder has no key'
+    $acl = $key.GetAccessControl('Access')
+    $null = $acl.$change($deny)
+    $key.SetAccessControl($acl)
+    $key.Close()
+}
+Edit-Rights 'AddAccessRule'
 Invoke-Setup $Setup "/S /currentuser /D=$second"
 Assert ((Value $settings InstallLocation) -eq $first) 'the test did not protect the registered folder'
 foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
     Assert (Test-Path -LiteralPath (Join-Path $first $name)) "setup without a redirected uninstaller lost $name"
 }
 Assert-UserFiles $first 'Setup without a redirected uninstaller'
-$acl = Get-Acl -LiteralPath $settings
-$null = $acl.RemoveAccessRule($deny)
-Set-Acl -LiteralPath $settings -AclObject $acl
+Edit-Rights 'RemoveAccessRule'
 Write-Host 'ok: the uninstaller could not be redirected'
 
 Invoke-Setup $Setup "/S /currentuser /D=$second"
