@@ -7666,6 +7666,77 @@ fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options.clone(), vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let second = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|window| window.window_id() != first.window_id())
+            .unwrap()
+    });
+    let focus = |window: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let send = |name: &str, cx: &mut gpui::TestAppContext| {
+        let path = picture(name);
+        cx.update(|cx| combine(vec![path], cx));
+        cx.run_until_parked();
+    };
+    let lists = |window: WorkspaceHandle, cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter()
+                .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+                .filter(|names| !names.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    focus(first, cx);
+    send("10.png", cx);
+    // The user goes to the other window while the rest of the selection arrives.
+    focus(second, cx);
+    send("2.png", cx);
+    cx.read(|cx| {
+        let active = cx.active_window().unwrap();
+        assert_eq!(
+            active.window_id(),
+            second.window_id(),
+            "the user stays there"
+        );
+    });
+    cx.executor().advance_clock(COMBINE_PAUSE / 2);
+    send("1.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert!(lists(second, cx).is_empty());
+
+    // A later selection goes to the window in front.
+    cx.executor().advance_clock(COMBINE_PAUSE);
+    cx.run_until_parked();
+    send("later.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["later.png"]]);
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side

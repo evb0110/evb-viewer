@@ -848,16 +848,27 @@ impl WorkspaceWindow {
         Some(viewer)
     }
 
-    /// Adds files to the Combine list and shows it.
+    /// The tab of `list` while that is a Combine list that takes files.
+    pub(super) fn combine_tab(&self, list: &Entity<Viewer>, cx: &App) -> Option<String> {
+        let viewer = list.read(cx);
+        if !viewer.is_combine_page() || viewer.combine_busy() {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find_map(|(tab, viewer)| (viewer == list).then(|| tab.clone()))
+    }
+
+    /// Adds files to the Combine list and shows it. Returns the list.
     pub(super) fn combine_files(
         &mut self,
         paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(viewer) = self.show_combine_page(true, window, cx) {
-            viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
-        }
+    ) -> Option<Entity<Viewer>> {
+        let viewer = self.show_combine_page(true, window, cx)?;
+        viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+        Some(viewer)
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).

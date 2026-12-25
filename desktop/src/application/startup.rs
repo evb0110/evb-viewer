@@ -2,7 +2,7 @@
 use crate::{shell::catalog::Strings, store::fsio, workspace::session::Trace};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Write as _},
+    io::{self, Seek as _, SeekFrom, Write as _},
     path::Path,
     thread,
     time::Duration,
@@ -66,19 +66,31 @@ fn count_missed(
     let lock = profile.join("native-combine-missed.lock");
     fsio::assert_no_symlink(&count)?;
     fsio::assert_no_symlink(&lock)?;
-    let missed = || fs::metadata(&count).map_or(0, |file| file.len() as usize);
-    OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&count)?
-        .write_all(&vec![b'.'; files])?;
-    // Looks again after unlocking: a process that came while the lock was held has ended.
-    while missed() > 0 {
-        let lock = OpenOptions::new()
+    let open = |path: &Path| {
+        OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&lock)?;
+            .open(path)
+    };
+    let missed = || fs::metadata(&count).map_or(0, |file| file.len() as usize);
+    // The count has a lock of its own, so that nothing is added between reading and emptying it.
+    // It is never deleted: a process could still add to a deleted file.
+    let mut dots = open(&count)?;
+    dots.lock()?;
+    dots.seek(SeekFrom::End(0))?;
+    dots.write_all(&vec![b'.'; files])?;
+    drop(dots);
+    let take = || -> io::Result<usize> {
+        let dots = open(&count)?;
+        dots.lock()?;
+        let files = dots.metadata()?.len() as usize;
+        dots.set_len(0)?;
+        Ok(files)
+    };
+    // Looks again after unlocking: a process that came while the lock was held has ended.
+    while missed() > 0 {
+        let lock = open(&lock)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return Ok(()),
@@ -89,9 +101,9 @@ fn count_missed(
             seen = missed();
             thread::sleep(quiet);
         }
-        if seen > 0 {
-            fs::remove_file(&count)?;
-            tell(seen);
+        let files = take()?;
+        if files > 0 {
+            tell(files);
         }
         lock.unlock()?;
     }
@@ -230,6 +242,26 @@ mod tests {
             }
         });
         assert_eq!(told.into_inner().unwrap(), [80]);
+    }
+
+    #[test]
+    fn a_file_missed_while_others_are_told_is_never_lost() {
+        let profile = tempfile::tempdir().unwrap();
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        // No pause: every count is read while others add to it.
+                        count_missed(profile.path(), 1, Duration::ZERO, |files| {
+                            told.fetch_add(files, std::sync::atomic::Ordering::Relaxed);
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(told.into_inner(), 16 * 50);
     }
 
     #[test]

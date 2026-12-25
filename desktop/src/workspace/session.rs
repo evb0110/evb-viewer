@@ -39,7 +39,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What the start-up claim found, for the updater's install admission.
@@ -270,6 +270,8 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// The Combine list that takes a selection from Explorer, and when its last picture came.
+    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
@@ -327,6 +329,7 @@ pub fn install(
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
+        combining: None,
         stable_import: None,
         options,
         size,
@@ -841,15 +844,47 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     });
 }
 
-/// Adds files to the Combine list of the front window.
+/// The pictures of one selection come one by one. A longer pause ends it.
+const COMBINE_PAUSE: Duration = Duration::from_secs(10);
+
+/// Adds files to the Combine list that took the last ones, else to that of the front window.
 pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
     with_front_window(cx, move |cx| {
-        if let Some(handle) = front(cx) {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                activate_if_inactive(window);
-                workspace.combine_files(paths, window, cx);
-            });
-        }
+        let now = cx.background_executor().now();
+        let list = cx
+            .global_mut::<Session>()
+            .combining
+            .take()
+            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+            .and_then(|(list, _)| list.upgrade());
+        let receiving = list.and_then(|list| {
+            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
+                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
+                Some((handle, tab))
+            })?;
+            Some((handle, tab, list))
+        });
+        let list = if let Some((handle, tab, list)) = receiving {
+            // The user may have gone to another tab or window of ours meanwhile.
+            if cx.active_window().is_none() {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    activate_if_inactive(window);
+                    workspace.activate_tab(&tab, window, cx);
+                });
+            }
+            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+            Some(list)
+        } else {
+            front(cx).and_then(|handle| {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        activate_if_inactive(window);
+                        workspace.combine_files(paths, window, cx)
+                    })
+                    .ok()?
+            })
+        };
+        cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
     });
 }
 
