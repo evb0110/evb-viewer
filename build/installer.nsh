@@ -1,3 +1,9 @@
+; The app reads why its setup has failed. These two pass by themselves, so the
+; version is offered again: ERROR_SHARING_VIOLATION and ERROR_DISK_FULL of Windows.
+; Any other failure is 2.
+!define EVB_IN_USE 32
+!define EVB_DISK_FULL 112
+
 ; electron-builder's default running-app check stops and eventually force-kills
 ; processes from the installation directory. EVB Viewer must finish its own
 ; save and worker shutdown pipeline, so upgrades wait or abort instead.
@@ -19,9 +25,11 @@
 
         evb_update_app_still_running:
           !insertmacro evbGiveUp
+          SetErrorLevel ${EVB_IN_USE}
           Abort '"${PRODUCT_NAME}" did not finish shutting down. The update was not installed.'
       ${else}
         ${if} ${Silent}
+          SetErrorLevel ${EVB_IN_USE}
           Abort 'Close "${PRODUCT_NAME}" before installing this update.'
         ${else}
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
@@ -61,7 +69,9 @@
 ; the fingerprints of the two versions: the names and sizes of all shipped files,
 ; and the hash of the program. Setup also checks every file of its own version by
 ; hash, from a list made when it was built. Each value under Folders is a folder to
-; clear, with the place its other files return to. Setup forgets a replacement
+; clear, with the place its other files return to. Damaged is the fingerprint of a
+; new version that was not complete in its place. The complete old one then
+; returns at once, or with the next setup if a file is held. Setup forgets a replacement
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays.
 ;
@@ -124,12 +134,21 @@
   Call evbFlushFile
 !macroend
 
-; Forgets the new version if a file of it is missing or differs. The old folder
-; and the repair then stay.
+; Forgets the new version if a file of it is missing or differs. A virus scanner
+; can hold a file for a moment, so it is not decided at the first look.
 !macro evbVerifyPackage
-  Push "$INSTDIR"
-  Call evbCheckPackage
-  Pop $R3
+  StrCpy $R4 0
+  ${Do}
+    Push "$INSTDIR"
+    Call evbCheckPackage
+    Pop $R3
+    IntOp $R4 $R4 + 1
+    ${if} $R3 == "true"
+    ${orIf} $R4 >= 5
+      ${ExitDo}
+    ${endIf}
+    Sleep 1000
+  ${Loop}
   ${if} $R3 != "true"
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   ${endIf}
@@ -206,6 +225,7 @@
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -520,6 +540,7 @@
     Var evbHidden
     Var evbUnproven
     Var evbStage
+    Var evbExit
     Var evbAside
     Var evbOldFolder
     Var evbOldElsewhere
@@ -673,6 +694,65 @@
         ${endIf}
       ${endIf}
       StrCpy $R0 $R3
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Takes the folder of a version that is not complete, and the one set aside for
+    ; it. Returns "true" if the complete old version is back in its place. The other
+    ; one takes the name it was unpacked under, to be cleared. A file of the user in
+    ; it returns to the app.
+    Function evbPutBack
+      Exch $R1
+      Exch
+      Exch $R0
+      Push $R2
+      Push $R3
+      Push $R4
+      Push $R5
+      StrCpy $R5 "false"
+      StrCpy $R2 $R1 "" -8
+      StrCpy $R2 "$R0.new-$R2"
+      Push "$R1"
+      Call evbFingerprint
+      Pop $R3
+      ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+      ${if} $R3 != ""
+      ${andIf} $R3 == $R4
+      ${andIfNot} ${FileExists} "$R2"
+        StrCpy $evbFlushed "true"
+        !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"
+        !insertmacro evbFlushRegistry
+        ${if} $evbFlushed == "true"
+          StrCpy $R4 0
+          ${Do}
+            ${if} ${FileExists} "$R0"
+              Rename "$R0" "$R2"
+            ${endIf}
+            ${ifNot} ${FileExists} "$R0"
+              Rename "$R1" "$R0"
+            ${endIf}
+            ${ifNot} ${FileExists} "$R1"
+              StrCpy $R5 "true"
+              ${ExitDo}
+            ${endIf}
+            IntOp $R4 $R4 + 1
+            ${if} $R4 >= 15
+              ; Half an app is better than none, until the next setup.
+              ${ifNot} ${FileExists} "$R0"
+                Rename "$R2" "$R0"
+              ${endIf}
+              ${ExitDo}
+            ${endIf}
+            Sleep 1000
+          ${Loop}
+        ${endIf}
+      ${endIf}
+      StrCpy $R0 $R5
+      Pop $R5
       Pop $R4
       Pop $R3
       Pop $R2
@@ -999,7 +1079,7 @@
 !macro evbAskToClose AGAIN
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}
   !insertmacro evbGiveUp
-  SetErrorLevel 2
+  SetErrorLevel ${EVB_IN_USE}
   Quit
 !macroend
 
@@ -1097,6 +1177,26 @@
   ${andIf} $R1 != ""
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+    ; What lies in its place is a new version that an earlier setup found damaged,
+    ; or no app at all. Any other one stays until the new one is proven.
+    RMDir "$R0"
+    ${if} ${FileExists} "$R0"
+      StrCpy $R3 "none"
+      StrCpy $R4 "none"
+      ${if} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        Push "$R0"
+        Call evbFingerprint
+        Pop $R3
+        ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
+      ${endIf}
+      ${if} $R3 != ""
+      ${andIf} $R3 == $R4
+        Push "$R0"
+        Push "$R1"
+        Call evbPutBack
+        Pop $R2
+      ${endIf}
+    ${endIf}
     ; It was stopped between the two moves: the old version returns.
     evbReturn:
     StrCpy $R2 0
@@ -1265,6 +1365,7 @@
 ; Runs instead of electron-builder's removal of the old version, which came
 ; before the new one was in place.
 !macro customReplace
+  StrCpy $evbExit 2
   evbChooseNames:
   System::Call 'kernel32::GetTickCount() i .R0'
   IntFmt $evbSuffix "%08X" $R0
@@ -1289,6 +1390,7 @@
   ${endIf}
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"
@@ -1392,6 +1494,7 @@
     Goto evbMove
   ${endIf}
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY evbMove
+  StrCpy $evbExit ${EVB_IN_USE}
   Goto evbStop
 
   evbNotArmed:
@@ -1399,6 +1502,26 @@
   Goto evbStop
 
   evbUnpackFailed:
+  ; Is there room for what is still missing? In megabytes: NSIS counts to 2^31.
+  SectionGetSize ${INSTALL_SECTION_ID} $R1
+  ${GetSize} "$evbStage" "/S=0K" $R0 $R2 $R3
+  IntOp $R1 $R1 - $R0
+  IntOp $R1 $R1 / 1024
+  Push "$INSTDIR"
+  Call GetFileParent
+  Pop $R2
+  StrCpy $R2 "$R2\"
+  System::Call 'kernel32::GetDiskFreeSpaceEx(t R2, *l .R3, p 0, p 0) i .R4'
+  ${if} $R4 != 0
+    System::Int64Op $R3 / 1048576
+    Pop $R3
+    ${if} $R3 <= $R1
+    ${orIf} $R3 < 1
+      StrCpy $evbExit ${EVB_DISK_FULL}
+    ${endIf}
+  ${endIf}
+
+  evbDamaged:
   MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
 
   evbStop:
@@ -1414,7 +1537,7 @@
   ${else}
     !insertmacro evbGiveUp
   ${endIf}
-  SetErrorLevel 2
+  SetErrorLevel $evbExit
   Quit
 
   evbMoved:
@@ -1422,7 +1545,27 @@
   !insertmacro evbVerifyPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbProven == "false"
-    Goto evbStop
+    ; A file was taken or changed after the move. The record tells a later setup
+    ; that this version is not the work of somebody else.
+    Push "$INSTDIR"
+    Call evbFingerprint
+    Pop $R1
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"
+    ${if} ${FileExists} "$evbAside"
+      Push "$INSTDIR"
+      Push "$evbAside"
+      Call evbPutBack
+      Pop $R0
+      ${if} $R0 == "false"
+      ${andIf} $installMode == "all"
+        ; Nothing repairs this by itself, so the user must know.
+        StrCpy $evbLast "true"
+      ${endIf}
+    ${else}
+      ; Nothing was replaced here.
+      Rename "$INSTDIR" "$evbStage"
+    ${endIf}
+    Goto evbDamaged
   ${endIf}
 
   ; The new version takes over the entries of the one it replaced in the same
