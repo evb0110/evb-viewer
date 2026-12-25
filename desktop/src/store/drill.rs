@@ -139,7 +139,8 @@ pub mod testing {
             // No whole second: those stand for a slower clock.
             1
         } else if CLOCK_IS_SLOW.get() {
-            told - told % STEP
+            // No whole second here either.
+            told - told % STEP + 1
         } else {
             told
         }

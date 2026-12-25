@@ -13,6 +13,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const PLAN: &str = "plan.json";
@@ -275,7 +276,8 @@ impl Looks {
             .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
             .collect();
         // One wait from the last look on serves them all.
-        looks.values_mut().for_each(witness::Look::restart_wait);
+        let now = Instant::now();
+        looks.values_mut().for_each(|look| look.wait_from(now));
         Self(looks)
     }
 

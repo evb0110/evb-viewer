@@ -137,9 +137,9 @@ pub struct Look<T> {
 }
 
 impl<T> Look<T> {
-    /// Counts the wait from now on.
-    pub fn restart_wait(&mut self) {
-        self.at = Instant::now();
+    /// Counts the wait from `at` on.
+    pub fn wait_from(&mut self, at: Instant) {
+        self.at = at;
     }
 
     /// Waits until the volume's clock has left the step in which this look saw the file.
