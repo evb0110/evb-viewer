@@ -2,13 +2,13 @@ use crate::io::png::RgbImage;
 use scan_primitives::{BinaryImage, GrayImage};
 
 pub use scan_primitives::background::{
-    normalize_illumination, normalize_illumination_for_layout,
-    normalize_illumination_for_layout_prepared, normalize_illumination_pair_with_masks,
-    normalize_illumination_prepared_with_masks, normalize_illumination_rgb,
-    normalize_illumination_rgb_with_masks, normalize_illumination_with_masks,
-    normalize_region_with_reusable_model, normalize_rgb_region_with_reusable_model,
-    prepare_illumination, reusable_illumination_model, smooth_for_binarization,
-    IlluminationPreparation, ReusableIlluminationModel,
+    apply_luminance_levels, light_print_levels, normalize_illumination,
+    normalize_illumination_for_layout, normalize_illumination_for_layout_prepared,
+    normalize_illumination_pair_with_masks, normalize_illumination_prepared_with_masks,
+    normalize_illumination_rgb, normalize_illumination_rgb_with_masks,
+    normalize_illumination_with_masks, normalize_region_with_reusable_model,
+    normalize_rgb_region_with_reusable_model, prepare_illumination, reusable_illumination_model,
+    smooth_for_binarization, IlluminationPreparation, ReusableIlluminationModel,
 };
 
 pub fn normalize_illumination_with_picture_mask(
