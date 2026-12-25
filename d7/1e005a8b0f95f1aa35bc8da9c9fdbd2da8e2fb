@@ -1,0 +1,9 @@
+desktop/updater/tests/selector/linux.rs
+  ai_agent 231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d71e005a8b0f95f1aa35bc8da9c9fdbd2da8e2fb",
+  "prompts": {}
+}
