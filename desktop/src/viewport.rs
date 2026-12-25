@@ -46,7 +46,7 @@ pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub use tab::{
-    TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
+    LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;
@@ -1387,11 +1387,12 @@ impl Viewer {
         {
             let doc_path = search_path.clone();
             let page_count = pages.len();
+            let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
                 let opened = cx
                     .background_executor()
                     .spawn(async move {
-                        let root = crate::preview_cache::cache_root()?;
+                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
                         crate::preview_cache::open_document(
                             &root,
                             &doc_path,

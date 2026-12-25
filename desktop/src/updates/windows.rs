@@ -98,7 +98,7 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Unprepared> {
         if self.running() {
             return Err("another launcher is active".into());
