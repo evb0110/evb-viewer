@@ -5318,6 +5318,18 @@ impl WorkspaceWindow {
                     first_size.height = first_length;
                     second_size.height = second_length;
                 }
+                // The divider reaches further over a page, but never over the thumb of its bar.
+                let bar_above = first.panes_at_foot().iter().any(|pane| {
+                    let active = self.model.pane(pane).and_then(|pane| pane.active.as_ref());
+                    active
+                        .and_then(|tab| self.tabs.get(tab))
+                        .is_some_and(|viewer| viewer.read(cx).has_bar_at_foot())
+                });
+                let above = if bar_above {
+                    ui::SashAdjacent::Scrollbar
+                } else {
+                    ui::SashAdjacent::Page
+                };
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
@@ -5372,9 +5384,7 @@ impl WorkspaceWindow {
                     if horizontal {
                         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel]
                     } else {
-                        // The tabs of a lower pane start right at the divider, which takes a few
-                        // pixels of them: the page above has its horizontal bar there.
-                        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Tabs]
+                        [above, ui::SashAdjacent::Tabs]
                     },
                     f32::from(first_length),
                     min_px..=max_px,

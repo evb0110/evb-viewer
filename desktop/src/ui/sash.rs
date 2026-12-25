@@ -14,7 +14,8 @@ use std::{ops::RangeInclusive, rc::Rc};
 const ACTIVE_LINE: f32 = 3.0;
 const REACH_PANEL: f32 = 8.0;
 const REACH_SCROLLBAR: f32 = 3.0;
-const REACH_TABS: f32 = 6.0;
+const REACH_PAGE: f32 = 7.0;
+const REACH_TABS: f32 = 3.0;
 const KEY_STEP: f32 = 16.0;
 const KEY_STEP_SHIFT: f32 = 32.0;
 const DRAG_OVERLAY_PRIORITY: usize = 200;
@@ -35,8 +36,10 @@ pub enum SashAdjacent {
     Panel,
     /// A panel whose scrollbar sits along this edge (3 px reach).
     Scrollbar,
-    /// A tab strip starting right at this edge (6 px reach). Less would leave only the 3 px over the
-    /// page above to catch; the tabs keep the rest of their height.
+    /// The foot of a page without a scrollbar along this edge (7 px reach).
+    Page,
+    /// A tab strip starting right at this edge (3 px reach): a press on the top of a tab still
+    /// chooses the tab.
     Tabs,
 }
 
@@ -199,6 +202,7 @@ fn reach_for(adjacent: SashAdjacent) -> f32 {
     match adjacent {
         SashAdjacent::Panel => REACH_PANEL,
         SashAdjacent::Scrollbar => REACH_SCROLLBAR,
+        SashAdjacent::Page => REACH_PAGE,
         SashAdjacent::Tabs => REACH_TABS,
     }
 }
@@ -654,9 +658,10 @@ mod tests {
         }
     }
 
-    /// One of two stacked panes: a page with its bar along the edge above, a tab strip below.
+    /// One of two stacked panes: a page above the edge, a tab strip below.
     struct Stacked {
         height: f32,
+        above: SashAdjacent,
     }
 
     impl Render for Stacked {
@@ -676,7 +681,7 @@ mod tests {
                     Axis::Vertical,
                     self.height,
                     SashPanel::Before,
-                    [SashAdjacent::Scrollbar, SashAdjacent::Tabs],
+                    [self.above, SashAdjacent::Tabs],
                     self.height,
                     100.0..=500.0,
                     300.0,
@@ -690,33 +695,46 @@ mod tests {
         }
     }
 
-    /// Every kind of edge offers at least 10 px to catch and one cursor over all of them, and none
-    /// reaches the thumb of a scrollbar beside it, which starts 3 px or more from the edge.
+    /// Every kind of edge offers at least 10 px to catch, unless a scrollbar lies along it above
+    /// tabs. None reaches the thumb of a scrollbar, which starts 3 px or more from the edge, and
+    /// the tabs below lose 3 px at most.
     #[gpui::test]
     fn an_edge_between_stacked_panes_is_as_easy_to_catch(cx: &mut TestAppContext) {
         for pair in [
             [SashAdjacent::Scrollbar, SashAdjacent::Panel],
-            [SashAdjacent::Scrollbar, SashAdjacent::Tabs],
+            [SashAdjacent::Page, SashAdjacent::Tabs],
             [SashAdjacent::Panel, SashAdjacent::Panel],
         ] {
             assert!(reach_for(pair[0]) + Sash::GAP + reach_for(pair[1]) >= 10.0);
         }
         assert!(reach_for(SashAdjacent::Scrollbar) <= 3.0);
+        assert!(reach_for(SashAdjacent::Tabs) <= 3.0);
 
         cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
             crate::ui::install(cx);
         });
-        let (view, cx) = cx.add_window_view(|_, _| Stacked { height: 300.0 });
+        let (view, cx) = cx.add_window_view(|_, _| Stacked {
+            height: 300.0,
+            above: SashAdjacent::Page,
+        });
         cx.simulate_resize(size(px(800.0), px(600.0)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        for (y, caught) in [
-            (296.5, false),
-            (297.5, true),
-            (301.5, true),
-            (306.5, true),
-            (307.5, false),
+        for (above, y, caught) in [
+            (SashAdjacent::Page, 292.5, false),
+            (SashAdjacent::Page, 293.5, true),
+            (SashAdjacent::Page, 300.5, true),
+            (SashAdjacent::Page, 303.5, true),
+            (SashAdjacent::Page, 304.5, false),
+            (SashAdjacent::Scrollbar, 296.5, false),
+            (SashAdjacent::Scrollbar, 297.5, true),
         ] {
+            view.update(cx, |panes, cx| {
+                panes.above = above;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             let at = point(px(400.0), px(y));
             cx.simulate_mouse_move(at, None, Modifiers::none());
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -728,12 +746,12 @@ mod tests {
             cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         }
         cx.simulate_mouse_down(
-            point(px(400.0), px(305.0)),
+            point(px(400.0), px(302.0)),
             MouseButton::Left,
             Modifiers::none(),
         );
         cx.simulate_mouse_move(
-            point(px(400.0), px(345.0)),
+            point(px(400.0), px(342.0)),
             Some(MouseButton::Left),
             Modifiers::none(),
         );

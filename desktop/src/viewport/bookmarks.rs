@@ -1892,7 +1892,8 @@ impl Viewer {
     }
 
     /// The second click of a double-click renames the row in place. The first one already went to
-    /// the bookmark, so this does not go there again.
+    /// the bookmark, so this does not go there again. No field opens while the document takes no
+    /// edit, nor for a file that may not be written.
     fn rename_clicked_bookmark(
         &mut self,
         clicked: &Row,
@@ -1904,7 +1905,38 @@ impl Viewer {
             outline.selection = Selection::single(Some(clicked.path.clone()));
             outline.marked = None;
         }
-        self.start_rename(window, cx);
+        cx.notify();
+        if !self.takes_rename() {
+            return;
+        }
+        let Some(file) = self.shared().map(|shared| shared.read(cx).destination()) else {
+            return;
+        };
+        let document = self.document.as_ref().map(|document| document.id);
+        let path = clicked.path.clone();
+        // A file on a slow drive must not hold the window.
+        let writable = cx
+            .background_executor()
+            .spawn(async move { crate::store::publication::assert_writable(&file).is_ok() });
+        cx.spawn_in(window, async move |this, cx| {
+            if !writable.await {
+                return;
+            }
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.takes_rename()
+                    && viewer.document.as_ref().map(|document| document.id) == document
+                    && viewer.selected_bookmark().as_ref() == Some(&path)
+                {
+                    viewer.start_rename(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a new title would be taken now: the edits are read and no job runs.
+    fn takes_rename(&self) -> bool {
+        self.editable() && !self.editor.busy()
     }
 
     fn bookmark_drag_press(&mut self, source: Path, start: Point<Pixels>, cx: &mut Context<Self>) {
@@ -3045,7 +3077,7 @@ impl Viewer {
                                     let modifiers = event.modifiers();
                                     let twice = event.click_count() == 2 && !modifiers.modified();
                                     entity_click.update(cx, |viewer, cx| {
-                                        if twice && viewer.editable() {
+                                        if twice {
                                             viewer.rename_clicked_bookmark(&clicked, window, cx);
                                         } else {
                                             viewer.bookmark_row_click(&clicked, modifiers, cx);
@@ -4411,35 +4443,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Presses the title of shown row `index` `count` times in a row.
+    fn press_title(index: usize, count: usize, cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selector: &'static str = Box::leak(format!("bookmark-title-{index}").into_boxed_str());
+        let position = cx.debug_bounds(selector).expect("title").center();
+        for click_count in 1..=count {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count,
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
     /// The first click goes to the bookmark, the second renames its row in place, in and out of
     /// Edit mode. Enter keeps the new title and Escape gives it up.
     #[gpui::test]
     fn a_double_click_on_a_title_renames_it_in_place(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-double-click", five(), cx);
-        let press = |index: usize, count: usize, cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let selector: &'static str =
-                Box::leak(format!("bookmark-title-{index}").into_boxed_str());
-            let position = cx.debug_bounds(selector).expect("title").center();
-            for click_count in 1..=count {
-                cx.simulate_event(gpui::MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers: Default::default(),
-                    click_count,
-                    first_mouse: false,
-                });
-                cx.simulate_event(gpui::MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers: Default::default(),
-                    click_count,
-                });
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-            }
-        };
         let state = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|_, cx| {
@@ -4454,7 +4487,7 @@ mod tests {
         // A's child is shown on page 1, so D is the last of five rows.
         let rows =
             cx.update(|_, cx| view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len()));
-        press(rows - 1, 1, cx);
+        press_title(rows - 1, 1, cx);
         assert_eq!(
             state(cx),
             (4, false, "D".into()),
@@ -4472,12 +4505,69 @@ mod tests {
             let last = cx.update(|_, cx| {
                 view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len() - 1)
             });
-            press(last, 2, cx);
+            press_title(last, 2, cx);
             assert!(state(cx).1, "the title is a field: {typed}");
             cx.simulate_input(typed);
             cx.simulate_keystrokes(key);
             assert_eq!(state(cx), (4, false, kept.into()), "{typed}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While a job runs, before the edits are read, or on a file that may not be written, a
+    /// double-click still goes to the bookmark but opens no field.
+    #[gpui::test]
+    fn a_double_click_opens_no_field_on_a_document_that_takes_no_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click-refused", five(), cx);
+        let file = dir.join("sample.pdf");
+        let read_only = |on: bool| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        };
+        let paging = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().expect("shared").clone();
+                shared.update(cx, |shared, cx| {
+                    shared.edits.as_mut().expect("edits").set_paging(on);
+                    cx.notify();
+                });
+            })
+        };
+        let look = |case: &str, opens: bool, cx: &mut gpui::VisualTestContext| {
+            click(&view, "A", Default::default(), cx);
+            let last = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len() - 1)
+            });
+            press_title(last, 2, cx);
+            cx.run_until_parked();
+            let (page, renaming) = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let renaming = viewer.outline().expect("outline").rename.is_some();
+                    (viewer.page, renaming)
+                })
+            });
+            assert_eq!((page, renaming), (4, opens), "{case}");
+        };
+
+        read_only(true);
+        look("read-only file", false, cx);
+        read_only(false);
+
+        let busy = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(on)))
+        };
+        busy(true, cx);
+        look("running job", false, cx);
+        busy(false, cx);
+
+        paging(true, cx);
+        look("page operation", false, cx);
+        paging(false, cx);
+
+        look("free document", true, cx);
         let _ = std::fs::remove_dir_all(dir);
     }
 
