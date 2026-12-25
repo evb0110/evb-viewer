@@ -445,7 +445,7 @@ fn collect_sampling_inputs(
         gpu_peak_bytes: pool.gpu_peak_bytes,
         host_total_memory_bytes: host_memory(),
         host_available_memory_bytes: host_available_memory(),
-        performance_mode: settings.performance_mode,
+        performance_mode: crate::ledger::resources::start_mode(),
         memory_tier: pool.tier,
         logical_cpus,
     };
@@ -1739,6 +1739,11 @@ mod tests {
                 crate::shell::settings::PreferenceEdit::Dark(true),
                 cx,
             );
+            // Counts from the next start, so this run's report must not name it.
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::PerformanceMode(PerformanceMode::High),
+                cx,
+            );
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
         });
         cx.run_until_parked();
@@ -1771,6 +1776,11 @@ mod tests {
         assert!(copied.contains("Document names omitted for privacy."));
         assert!(copied.contains("Total | Memory:"));
         assert!(copied.contains("Caches & Graphics Memory:"));
+        let mode = crate::ledger::resources::start_mode().as_str();
+        assert!(
+            copied.contains(&format!("Performance mode: {mode} ")),
+            "{copied}"
+        );
 
         // Verify Help menu and More tools entries include Task Manager.
         let has_help_entry = cx.update(|window, cx| {

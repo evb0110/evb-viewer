@@ -1,11 +1,15 @@
-import { appendFile, rename, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { access, appendFile, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { requireDocumentRef } from '@contracts/documentRef';
+import { createTabId } from '@contracts/windowTabs';
+import { createEpochMs } from '@contracts/timestamps';
+import { createBlankWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
 import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
-import { bytesOf, DRAFT } from '@scripts/release/roundtrip/payloads';
+import { bytesOf, DRAFT, STALE_RECORDS } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
 import { isWorkScenario, scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
 import { SAVED, SAVED_LABEL, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
@@ -115,13 +119,11 @@ function recordWork(name: TWorkScenario, revision: string) {
     const part = { revision: 1, dirty: true };
     return {
         ...captureCanonicalAnnotationRecovery(annotations, drafts),
-        metadata: metadata
-            ? {
-                  bookmarks: { ...part, items: metadata.bookmarks },
-                  pageLabels: { ...part, ranges: metadata.pageLabels },
-                  openingPage: { ...part, page: metadata.openingPage },
-              }
-            : {},
+        metadata: {
+            ...(metadata?.bookmarks ? { bookmarks: { ...part, items: metadata.bookmarks } } : {}),
+            ...(metadata?.pageLabels ? { pageLabels: { ...part, ranges: metadata.pageLabels } } : {}),
+            ...(metadata?.openingPage !== undefined ? { openingPage: { ...part, page: metadata.openingPage } } : {}),
+        },
     };
 }
 
@@ -151,12 +153,37 @@ async function write(name: TScenario) {
             throw new Error(`Save failed: ${result.status}`);
         }
     };
-    const rewrite = (payload: 'edited' | 'editedAgain') =>
-        store.rewriteOpenDocument(entry, (out) => writeFile(out, bytesOf(payload)), 'write');
+    const rewrite = (payload: 'edited' | 'editedAgain', reason: 'write' | 'open' = 'write') =>
+        store.rewriteOpenDocument(entry, (out) => writeFile(out, bytesOf(payload)), reason);
     if (isWorkScenario(name)) {
         // After a page change or a finished recognition the released app binds the work to the rewritten bytes.
-        if (workOf(name).rewrite) {
-            await rewrite('edited');
+        const { rewrite: rewritten } = workOf(name);
+        if (rewritten) {
+            await rewrite('edited', rewritten === 'decrypted' ? 'open' : 'write');
+        }
+        if (rewritten === 'decrypted') {
+            const tab = createBlankWorkspaceCheckpointTab(createTabId(), null);
+            await checkpoints.saveWorkspaceCheckpoint(
+                {
+                    version: 1,
+                    capturedAt: createEpochMs(),
+                    activePaneId: null,
+                    activeTabId: tab.tabId,
+                    layout: null,
+                    panes: [],
+                    tabs: [
+                        {
+                            ...tab,
+                            fileName: 'report.pdf',
+                            sourceRef: requireDocumentRef(original),
+                            workingCopyRef: requireDocumentRef(entry.ref),
+                            wasEncrypted: true,
+                            isDirty: true,
+                        },
+                    ],
+                },
+                owner,
+            );
         }
         const payload = recordWork(name, token());
         const stored = await checkpoints.setWorkspaceDocumentDrafts(
@@ -173,6 +200,51 @@ async function write(name: TScenario) {
         if (!stored) {
             throw new Error('Draft rejected');
         }
+        return crash();
+    }
+    const draft = async (payload: object = DRAFT) => {
+        const stored = await checkpoints.setWorkspaceDocumentDrafts(
+            {
+                artifactId: 'draft-1',
+                documentInstanceId: 'instance-1',
+                workingCopyRef: requireDocumentRef(entry.ref),
+                workingByteRevision: token(),
+                annotationMutationGeneration: 4,
+                payload,
+            },
+            owner,
+        );
+        if (!stored) {
+            throw new Error('Draft rejected');
+        }
+    };
+    const refused = async (what: string, attempt: Promise<unknown>) => {
+        const landed = await attempt.then(
+            () => true,
+            () => false,
+        );
+        if (landed) {
+            throw new Error(`${what} reported success`);
+        }
+    };
+    if (name === 'unreachable-file-crash') {
+        await draft();
+        const before = entry.doc.state();
+        assert.ok(before.drafts && !before.current, 'The draft must stand on the file alone');
+        const away = join(sandbox.root, 'away.pdf');
+        await rename(original, away);
+        // A lost share also fails the handle this app holds, from which it could still copy the file.
+        await entry.openedFile?.close();
+        // A Save with work first writes it behind the bytes of the file. Without work it has nothing to refuse.
+        const change = store.appendToDocument(entry, (_, out) => appendFile(out, bytesOf('appendA')), 'write');
+        await refused(
+            'A save of a missing file',
+            change.then(() => save()),
+        );
+        await refused('A lookup of the missing file', access(original));
+        assert.deepEqual(entry.doc.state(), before, 'The refused save changed the document or its draft');
+        await rename(away, original);
+        assert.deepEqual(new Uint8Array(await readFile(original)), new Uint8Array(bytesOf('original')), 'The original changed');
         return crash();
     }
     const { port, publication } = store.getDocumentStore();
@@ -229,22 +301,33 @@ async function write(name: TScenario) {
                 await store.retainOpenDocumentRevisions(entry, [token()]);
                 await rewrite('editedAgain');
             }
-            if (
-                !(await checkpoints.setWorkspaceDocumentDrafts(
-                    {
-                        artifactId: 'draft-1',
-                        documentInstanceId: 'instance-1',
-                        workingCopyRef: requireDocumentRef(entry.ref),
-                        workingByteRevision: token(),
-                        annotationMutationGeneration: 4,
-                        payload: DRAFT,
-                    },
-                    owner,
-                ))
-            ) {
-                throw new Error('Draft rejected');
+            await draft();
+            return crash();
+        case 'stale-record-crash':
+            await draft();
+            for (const [windowId, record] of Object.entries(STALE_RECORDS)) {
+                await port.writeAtomic(`workspaces/${windowId}.json`, new TextEncoder().encode(JSON.stringify(record)));
             }
             return crash();
+        case 'full-disk-crash':
+            await draft();
+            port.writeAtomic = () => Promise.reject(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }));
+            await refused('A change on a full disk', rewrite('editedAgain'));
+            await refused('A draft on a full disk', draft({ entities: [] }));
+            await refused('A save on a full disk', save());
+            return crash();
+        case 'unreachable-folder-crash': {
+            await save(later);
+            const folder = join(sandbox.external, 'later');
+            const away = join(sandbox.root, 'away');
+            await rename(folder, away);
+            await rewrite('editedAgain');
+            await draft();
+            await refused('A save to a missing folder', save());
+            await refused('A lookup of the missing folder', access(folder));
+            await rename(away, folder);
+            return crash();
+        }
         case 'earlier-unsettled-crash': {
             // As in documentStore.test.ts, synthesize a prior transaction interrupted after displacement.
             const temp = join(sandbox.external, '.0123456789abcdef.tmp');

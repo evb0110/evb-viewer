@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 use anyhow::Result;
 use gpui_util::collections::FxHashMap;
@@ -18,6 +18,7 @@ use windows::Win32::{
 };
 use windows::core::{Owned, PCWSTR};
 
+use crate::clipboard_data::{convert_dib_to_bmp, retried};
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
@@ -276,41 +277,6 @@ fn read_files() -> Option<ClipboardEntry> {
     )))
 }
 
-/// DIB is BMP without the 14-byte BITMAPFILEHEADER. Prepend one.
-fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
-    if dib.len() < 40 {
-        return None;
-    }
-
-    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?);
-    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
-    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
-
-    let color_table_size = if bit_count <= 8 {
-        let colors_used = u32::from_le_bytes(dib[32..36].try_into().ok()?);
-        (if colors_used == 0 {
-            1u32 << bit_count
-        } else {
-            colors_used
-        }) * 4
-    } else if compression == 3 {
-        12 // BI_BITFIELDS
-    } else {
-        0
-    };
-
-    let pixel_offset = 14 + header_size + color_table_size;
-    let file_size = 14 + dib.len() as u32;
-
-    let mut bmp = Vec::with_capacity(file_size as usize);
-    bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&file_size.to_le_bytes());
-    bmp.extend_from_slice(&[0u8; 4]); // reserved
-    bmp.extend_from_slice(&pixel_offset.to_le_bytes());
-    bmp.extend_from_slice(dib);
-    Some(bmp)
-}
-
 fn log_unsupported_clipboard_formats() {
     let count = unsafe { CountClipboardFormats() };
     let mut format = 0;
@@ -342,11 +308,20 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
     }
 }
 
+/// Another program, such as a clipboard history, holds the clipboard for a moment after each copy.
+const OPEN_TRIES: u32 = 10;
+const OPEN_PAUSE: Duration = Duration::from_millis(5);
+
 struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
+        let opened = retried(
+            OPEN_TRIES,
+            || unsafe { OpenClipboard(None) },
+            || std::thread::sleep(OPEN_PAUSE),
+        );
+        match opened {
             Ok(()) => Some(Self),
             Err(e) => {
                 log::error!("Failed to open clipboard: {e}");

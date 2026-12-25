@@ -234,10 +234,13 @@ jobs:
           needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
           if [ "$needs_desktop_integration" = "false" ]; then
             cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
-            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+            # Both commands run, so one red test hides no other; the step still ends red.
+            failed=0
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
+            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
+            exit "$failed"
           else
-            cargo test --locked --offline --target "$TARGET" --workspace
+            cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
           fi
 
       - name: D09 dependency tree report
@@ -357,10 +360,13 @@ jobs:
           needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
           if [ "$needs_desktop_integration" = "false" ]; then
             cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
-            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+            # Both commands run, so one red test hides no other; the step still ends red.
+            failed=0
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
+            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
+            exit "$failed"
           else
-            cargo test --locked --offline --target "$TARGET" --workspace
+            cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
           fi
 
       - name: Save shared desktop Cargo registry cache on main
