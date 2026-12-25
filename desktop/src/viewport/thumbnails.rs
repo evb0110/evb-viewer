@@ -695,10 +695,11 @@ impl Viewer {
     /// Applies a wheel scroll delta to the PDF thumbnail rail using the shared
     /// reader wheel normalization (`wheel::pixel_delta`: 120 px/notch on Linux,
     /// 100 px/notch on Windows, pixel deltas unchanged).
-    fn scroll_rail_wheel(&mut self, delta: gpui::ScrollDelta) {
+    fn scroll_rail_wheel(&mut self, delta: gpui::ScrollDelta, cx: &gpui::App) {
         let delta = super::wheel::pixel_delta(delta);
         self.rail.scroll -= f32::from(delta.y);
-        self.rail.note_manual_interaction(Instant::now());
+        self.rail
+            .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
         // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
         if self.rail.dropping.is_some()
@@ -887,7 +888,7 @@ impl Viewer {
         };
         let row_w = (rail_w - f64::from(RAIL_INSET_X + RAIL_PADDING) - scrollbar_reserve).max(1.0);
         let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
-        let now = Instant::now();
+        let now = cx.background_executor().now();
 
         // SB-T6: follow the current page with 700 ms manual cooldown, 160 ms
         // programmatic guard, comfort inset, centring for distant pages, and A1 Motion.
@@ -900,7 +901,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.motion().moving {
+            } else if !self.motion(cx).moving {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -1188,7 +1189,8 @@ impl Viewer {
         let visible = f64::from(f32::from(shown.size.height));
         let max_scroll = (self.rail.content_height - visible).max(0.0) as f32;
         self.rail.scroll = (self.rail.scroll + step).clamp(0.0, max_scroll);
-        self.rail.note_manual_interaction(Instant::now());
+        self.rail
+            .note_manual_interaction(cx.background_executor().now());
         self.rested = false;
         let content_y =
             f64::from(pointer_y - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
@@ -1930,7 +1932,7 @@ impl Viewer {
                 }),
             )
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
-                viewer.scroll_rail_wheel(event.delta);
+                viewer.scroll_rail_wheel(event.delta, cx);
                 cx.notify();
             }))
             // Right-clicking empty rail background opens the ui::Menu page menu at the pointer.
@@ -1959,7 +1961,9 @@ impl Viewer {
                     };
                     let y = f64::from(f32::from(event.position.y - shown.origin.y));
                     let delta = bar.page_delta(y);
-                    viewer.rail.note_manual_interaction(Instant::now());
+                    viewer
+                        .rail
+                        .note_manual_interaction(cx.background_executor().now());
                     if delta == 0.0 {
                         viewer.rail.thumb_drag = Some(y - bar.top);
                     } else {
@@ -1980,7 +1984,9 @@ impl Viewer {
                     if let (Some(shown), Some(bar)) = (viewer.rail.shown, viewer.rail.bar()) {
                         let y = f64::from(f32::from(event.position.y - shown.origin.y));
                         viewer.rail.scroll = bar.scroll_at(y, grab) as f32;
-                        viewer.rail.note_manual_interaction(Instant::now());
+                        viewer
+                            .rail
+                            .note_manual_interaction(cx.background_executor().now());
                         viewer.rested = false;
                         cx.notify();
                     }
@@ -2394,7 +2400,9 @@ mod tests {
 
             // Manual rail scroll suppresses auto-follow during the 700 ms cooldown.
             viewer.rail.scroll = 50_000.0;
-            viewer.rail.note_manual_interaction(Instant::now());
+            viewer
+                .rail
+                .note_manual_interaction(cx.background_executor().now());
             viewer.page = 10;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert!(
@@ -2803,8 +2811,8 @@ mod tests {
             assert!(viewer.rail.follow_settle_task.is_none());
 
             // Simulate active wheel motion during a fast viewport fling to page 20.
-            viewer.wheel.zoom(Instant::now());
-            assert!(viewer.motion().moving);
+            viewer.wheel.zoom(cx.background_executor().now());
+            assert!(viewer.motion(cx).moving);
             viewer.page = 20;
             viewer.rested = true;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
@@ -2819,7 +2827,7 @@ mod tests {
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
             viewer.wheel.fence();
-            assert!(!viewer.motion().moving);
+            assert!(!viewer.motion(cx).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
             assert!(viewer.rail.follow_settle_task.is_none());
@@ -2833,7 +2841,7 @@ mod tests {
 
     #[gpui::test]
     fn rail_wheel_drop_slot_uses_scroll_limit(cx: &mut gpui::TestAppContext) {
-        super::super::tab::tests::with_reader(cx, |viewer, _, _| {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let rail = &mut viewer.rail;
             rail.page_count = 10;
             rail.row_height = 100.0;
@@ -2842,7 +2850,7 @@ mod tests {
             rail.drag_pointer_y = Some(f32::from(rail.origin.y) + 50.0);
             rail.dropping = Some(0);
             let expected = rail.slot_at(rail.content_height - 450.0);
-            viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))));
+            viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), cx);
             assert_eq!(viewer.rail.dropping, Some(expected));
         });
     }
@@ -2859,9 +2867,9 @@ mod tests {
         } else {
             super::super::LINE * 3.0
         };
-        super::super::tab::tests::with_reader(cx, |viewer, _, _| {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.rail.scroll = 0.0;
-            viewer.scroll_rail_wheel(ScrollDelta::Lines(point(0.0, -3.0)));
+            viewer.scroll_rail_wheel(ScrollDelta::Lines(point(0.0, -3.0)), cx);
             assert!(
                 (viewer.rail.scroll - expected_notch).abs() < 1e-4,
                 "PDF rail one notch should scroll {expected_notch} px, got {}",
@@ -2869,7 +2877,7 @@ mod tests {
             );
 
             // Precise pixel deltas pass through unchanged.
-            viewer.scroll_rail_wheel(ScrollDelta::Pixels(point(px(0.0), px(-37.5))));
+            viewer.scroll_rail_wheel(ScrollDelta::Pixels(point(px(0.0), px(-37.5))), cx);
             assert!(
                 (viewer.rail.scroll - (expected_notch + 37.5)).abs() < 1e-4,
                 "pixel deltas should pass through unchanged"

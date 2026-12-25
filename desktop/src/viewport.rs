@@ -2623,7 +2623,7 @@ impl Viewer {
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
@@ -2631,7 +2631,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.motion().coasting}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.motion(cx).coasting}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => self.zoom_by(
@@ -2664,7 +2664,7 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
-            self.wheel.zoom(Instant::now());
+            self.wheel.zoom(cx.background_executor().now());
             self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
@@ -2704,7 +2704,7 @@ impl Viewer {
         if !grace.is_zero() {
             // A continuous gesture follows the fingers with the stretched picture.
             self.clear_page_turn_hold();
-            self.zoom_settles = Some(Instant::now() + grace);
+            self.zoom_settles = Some(cx.background_executor().now() + grace);
             let wait = cx.background_executor().timer(grace);
             self.zoom_timer = Some(cx.spawn(async move |this, cx| {
                 wait.await;
@@ -3097,7 +3097,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.motion().moving;
+        let driven = self.dragging_pages() || self.motion(cx).moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {
@@ -3143,11 +3143,11 @@ impl Viewer {
         }
         let settling = self
             .zoom_settles
-            .is_some_and(|until| Instant::now() < until);
+            .is_some_and(|until| cx.background_executor().now() < until);
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
+            self.plan(&placed, viewport, scale_factor, self.motion(cx));
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
@@ -3361,7 +3361,13 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn plan(
+        &mut self,
+        placed: &[Placed],
+        viewport: (f64, f64),
+        scale_factor: f32,
+        motion: wheel::Motion,
+    ) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -3391,7 +3397,7 @@ impl Viewer {
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
         // by tier, plus adjacent horizontal tiles when zoomed wider than view.
-        let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted);
+        let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted, motion);
         let other = wanted
             .iter()
             .chain(&rail_overscan)
@@ -3455,6 +3461,7 @@ impl Viewer {
         viewport: (f64, f64),
         scale_factor: f32,
         wanted: &[TileKey],
+        motion: wheel::Motion,
     ) -> Vec<TileKey> {
         let Some(geometry) = &self.geometry else {
             return Vec::new();
@@ -3471,7 +3478,6 @@ impl Viewer {
         let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
         let mut ahead = Vec::new();
         let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
-        let motion = self.motion();
         let active_motion = motion.moving || motion.coasting;
 
         if !self.continuous {

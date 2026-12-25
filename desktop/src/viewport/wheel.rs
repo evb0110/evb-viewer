@@ -1,6 +1,6 @@
 //! What a wheel notch or a pinch does to the page, after Electron's
 //! `documentWheelInteraction.ts`.
-use gpui::{Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, px};
+use gpui::{App, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, px};
 use std::time::{Duration, Instant};
 
 /// Stable's quiet gap is only a fallback for devices without a phase signal.
@@ -70,8 +70,9 @@ pub(super) struct Motion {
 }
 
 impl super::Viewer {
-    pub(super) fn motion(&self) -> Motion {
-        self.wheel.motion(Instant::now())
+    /// Read on the executor's clock, as every time of a gesture is.
+    pub(super) fn motion(&self, cx: &App) -> Motion {
+        self.wheel.motion(cx.background_executor().now())
     }
 }
 
