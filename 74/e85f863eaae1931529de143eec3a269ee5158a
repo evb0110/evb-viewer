@@ -1,0 +1,9 @@
+desktop/src/store/kept_notices/stable_tests.rs
+  ai_agent 236-325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "74e85f863eaae1931529de143eec3a269ee5158a",
+  "prompts": {}
+}
