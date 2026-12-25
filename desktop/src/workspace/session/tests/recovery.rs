@@ -46,7 +46,9 @@ impl Disk {
 
     fn seed(&self, name: &str, note: Option<NoteDraft>, cx: &mut App) -> Seed {
         let path = self.root.join(name);
-        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        if !path.exists() {
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        }
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(self.store.clone()));
@@ -283,6 +285,67 @@ fn work_that_could_not_be_opened_returns_to_the_tab_that_lost_it(cx: &mut TestAp
     )]];
     assert_eq!(disk.shown(cx), found);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Another program changed the file while the app was away. Edits whose own version is stored show on that
+/// one; edits nobody can place stay stored. The reader hears which of the two it is, and where they are.
+#[gpui::test]
+fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppContext) {
+    for own_version in [true, false] {
+        let root = crate::store::testing::scratch(&format!("changed-away-{own_version}"));
+        let disk = Disk::open(&root, cx);
+        cx.update(|cx| {
+            let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        });
+        disk.settle(cx);
+        end(cx);
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        let stored = files[0].1.clone().unwrap().unwrap();
+        let id = stored.directories.values().next().unwrap().clone();
+        // Whether a copy was made at once depends on this disk and its room.
+        let mut directory = DocumentDirectory::open(&disk.store, &id).unwrap();
+        let place = directory.path("manifest.json").parent().unwrap().to_owned();
+        if own_version && directory.snapshot().current.is_none() {
+            let copy = directory.copy_path();
+            std::fs::copy(root.join("Book.pdf"), &copy).unwrap();
+            directory.adopt_copy(&copy).unwrap();
+        }
+        drop(directory);
+        if !own_version {
+            let manifest = place.join("manifest.json");
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            let fields = record.as_object_mut().unwrap();
+            fields.retain(|name, _| name != "current" && !name.starts_with("evbOpened"));
+            std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
+
+        // The second start says the same.
+        for _ in 0..2 {
+            disk.restore(cx);
+            let note = own_version.then(|| "Mine".to_owned());
+            assert_eq!(disk.shown(cx), [[("Book.pdf".to_owned(), note)]]);
+            let key = if own_version {
+                "errors.workspace.earlierVersionShownDescription"
+            } else {
+                "errors.workspace.changesDoNotFitDescription"
+            };
+            let (notices, expected) = cx.read(|cx| {
+                let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+                (
+                    workspaces(cx)[0].read(cx).unwrap().notice_texts(),
+                    text.replace("{fileName}", "Book.pdf")
+                        .replace("{path}", &place.to_string_lossy()),
+                )
+            });
+            assert_eq!(notices, [expected]);
+            assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+            end(cx);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
@@ -522,5 +585,109 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     cx.run_until_parked();
     assert!(has_traces());
     end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The disk is full while the reader edits, and then has room again. Nobody types another word.
+#[cfg(unix)]
+#[gpui::test]
+fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("draft-retry");
+    let disk = Disk::open(&root, cx);
+    // A file in the place of the store's folder refuses every write, as a full disk does.
+    let folder = root.join("store");
+    assert!(!folder.exists(), "the first write makes it");
+    std::fs::write(&folder, b"").unwrap();
+    let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+    note.text = "Not protected yet".into();
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(note), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
+
+    // Still full: the notice stays.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
+
+    std::fs::remove_file(&folder).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let shared = shared.read(cx);
+        assert!(
+            shared.recovery_failure().is_none(),
+            "the edits are protected"
+        );
+        assert!(shared.directory().is_some());
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Prints how long the first window waits for a document of 2 GB after a crash.
+#[gpui::test]
+#[ignore = "a measurement that needs 5 GB of disk"]
+fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
+    use std::io::Write;
+    let root = crate::store::testing::scratch("large-restore");
+    let path = root.join("Book.pdf");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let block: Vec<u8> = (0..1 << 20).map(|at: u32| (at % 251) as u8).collect();
+    file.write_all(b"%PDF-1.4\n").unwrap();
+    for _ in 0..2048 {
+        file.write_all(&block).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    // The reader opens a file some time after its last change.
+    crate::store::drill::testing::let_time_pass();
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let files = disk.ledger.checkpoints.read_all().unwrap();
+    let stored = files[0].1.clone().unwrap().unwrap();
+    let id = stored.directories.values().next().unwrap().clone();
+    let manifest = root.join("store/documents").join(&id).join("manifest.json");
+    let touch = |minutes: u64| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(60 * minutes);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+    };
+    let wait = |case: &str| {
+        let started = std::time::Instant::now();
+        let restore = claim_reading(&disk.ledger.checkpoints, &Waiting::default(), |_| {
+            Box::new(|index| (index == 0).then_some(PAGE))
+        })
+        .unwrap();
+        let took = started.elapsed().as_millis();
+        let found = restore.recovered.values().next().unwrap().as_ref();
+        let changed = found.unwrap().edits.changed_since_crash();
+        println!("FIRST WINDOW {case}: {took} ms, changed {changed}");
+    };
+    let record = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap()
+    };
+    assert!(!record()["current"].is_null(), "the store made no copy");
+    wait("with a copy, unchanged");
+    touch(1);
+    wait("with a copy, other time");
+    // As where the disk has no room for a copy.
+    let content = crate::store::witness::file_witness(&path, true)
+        .unwrap()
+        .unwrap();
+    let content = crate::store::witness::content_fact(&content)
+        .unwrap()
+        .to_owned();
+    let mut fields = record();
+    fields.as_object_mut().unwrap().remove("current");
+    fields["evbOpenedContent"] = content.into();
+    std::fs::write(&manifest, serde_json::to_vec(&fields).unwrap()).unwrap();
+    wait("without a copy, unchanged");
+    touch(2);
+    wait("without a copy, other time");
     std::fs::remove_dir_all(root).unwrap();
 }
