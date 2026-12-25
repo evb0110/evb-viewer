@@ -2629,7 +2629,7 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',

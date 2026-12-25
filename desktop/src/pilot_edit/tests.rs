@@ -1287,6 +1287,28 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
 }
 
 #[test]
+fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+    let p = page();
+    let draft = PilotEdit::image_draft(0, p, svg).unwrap();
+    assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+    assert_eq!(draft.fields["image"]["width"], 2048);
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let same_size = PilotEdit::image_draft(0, p, &png).unwrap();
+    for side in ["width", "height"] {
+        let of = |draft: &Entity| draft.fields["rect"][side].as_f64().unwrap();
+        assert!((of(&draft) - of(&same_size)).abs() < 1e-6, "{side}");
+    }
+    let error = super::prepare_image(b"<svg xmlns='http://www.w3.org/2000/svg'><g>")
+        .err()
+        .unwrap();
+    assert_eq!(error.message, super::ACCEPTED_IMAGES);
+}
+
+#[test]
 fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
     // Only the header says how large the picture is, so nothing of that size is decoded here.
     let sized = |width: u16, height: u16| {

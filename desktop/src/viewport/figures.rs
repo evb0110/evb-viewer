@@ -798,6 +798,7 @@ impl Viewer {
                         | gpui::ImageFormat::Tiff
                         | gpui::ImageFormat::Gif
                         | gpui::ImageFormat::Bmp
+                        | gpui::ImageFormat::Svg
                 ) =>
             {
                 Some(image.bytes.clone())

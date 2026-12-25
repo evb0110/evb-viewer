@@ -1,0 +1,295 @@
+//! An SVG picture as a PNG a page can hold.
+//!
+//! The app starts itself with `--draw-svg` for each one: a few bytes of SVG can ask for hours of work
+//! or all the memory there is, and a drawing on a thread of the app cannot be stopped. The child ends
+//! itself at `TIME` or `MEMORY`. It reads the picture from its input, opens no file or address the
+//! picture names, and answers with `Drawn` on its output.
+use resvg::{tiny_skia, usvg};
+use std::{
+    io::{self, Read as _, Write as _},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// The most SVG text read, also after unpacking an `svgz` (Stable's `maxSvgBytes`).
+const MAX_BYTES: usize = 4 << 20;
+/// The longer side of the drawing in pixels. An SVG is sharp at any size, so a small one is drawn
+/// larger than it is placed, and a huge one no larger than a page can show.
+const SIDE: (f32, f32) = (2048., 4096.);
+const TIME: Duration = Duration::from_secs(20);
+const MEMORY: u64 = 1 << 30;
+/// The child's exit code for a picture beyond the limits. Every other failure is an unreadable one.
+const TOO_LARGE: i32 = 3;
+
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    Unreadable,
+    TooLarge,
+}
+
+pub struct Drawn {
+    pub png: Vec<u8>,
+    /// Pixels of the PNG for one pixel of the picture's own size.
+    pub scale: f32,
+}
+
+/// Whether the bytes are SVG text, or packed: of the picture files only `svgz` is a gzip file.
+pub fn is_svg(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(64 << 10)];
+    let text = start.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(start);
+    bytes.starts_with(&[0x1F, 0x8B])
+        || (text.trim_ascii_start().starts_with(b"<")
+            && text
+                .windows(4)
+                .any(|name| matches!(name, b"<svg" | b":svg")))
+}
+
+/// Draws the picture in a process of its own.
+#[cfg(not(test))]
+pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
+    use std::process::{Command, Stdio};
+
+    if bytes.len() > MAX_BYTES {
+        return Ok(Err(Refused::TooLarge));
+    }
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg("--draw-svg")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
+    let mut child = command.spawn()?;
+    // The child reads everything before it answers. One that ended early says why with its code.
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(bytes);
+    }
+    let mut answer = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .map_or(Ok(0), |mut output| output.read_to_end(&mut answer));
+    let status = child.wait()?;
+    read?;
+    Ok(match (status.code(), answer.split_first_chunk::<4>()) {
+        (Some(0), Some((scale, png))) => Ok(Drawn {
+            png: png.to_vec(),
+            scale: f32::from_le_bytes(*scale),
+        }),
+        (Some(TOO_LARGE), _) => Err(Refused::TooLarge),
+        _ => Err(Refused::Unreadable),
+    })
+}
+
+/// The test binary has no `--draw-svg`; `tests/draw_svg.rs` runs the app's own.
+#[cfg(test)]
+pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
+    Ok(draw(bytes))
+}
+
+/// `--draw-svg`: the child process.
+pub fn main() -> i32 {
+    std::thread::spawn(|| {
+        let started = Instant::now();
+        let own = std::process::id();
+        while started.elapsed() < TIME
+            && crate::task_manager::sys::memory(own).is_none_or(|bytes| bytes < MEMORY)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(TOO_LARGE);
+    });
+    // Groups are drawn by recursion, up to 1024 deep.
+    let drawing = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .lock()
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Refused::Unreadable)?;
+        draw(&bytes)
+    });
+    match drawing.map(|thread| thread.join()) {
+        Ok(Ok(Ok(Drawn { png, scale }))) => {
+            let mut output = io::stdout().lock();
+            let written = output
+                .write_all(&scale.to_le_bytes())
+                .and_then(|()| output.write_all(&png))
+                .and_then(|()| output.flush());
+            i32::from(written.is_err())
+        }
+        Ok(Ok(Err(Refused::TooLarge))) => TOO_LARGE,
+        _ => 1,
+    }
+}
+
+fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
+    let mut unpacked = Vec::new();
+    let bytes = if bytes.starts_with(&[0x1F, 0x8B]) {
+        flate2::read::GzDecoder::new(bytes)
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut unpacked)
+            .map_err(|_| Refused::Unreadable)?;
+        &unpacked
+    } else {
+        bytes
+    };
+    if bytes.len() > MAX_BYTES {
+        return Err(Refused::TooLarge);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Refused::Unreadable)?;
+    let text = text.trim_start_matches('\u{FEFF}');
+    let mut options = usvg::Options {
+        // What a browser gives a picture that names no size.
+        default_size: usvg::Size::from_wh(300., 150.).ok_or(Refused::Unreadable)?,
+        image_href_resolver: usvg::ImageHrefResolver {
+            // The default opens the file an `href` names. Pictures inside the SVG stay.
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Finding the installed fonts takes a while. A picture inside this one can hold text too.
+    if text.contains("text") || text.contains("image/svg") {
+        options.fontdb = Arc::new(fonts());
+    }
+    let tree = usvg::Tree::from_str(text, &options).map_err(|error| match error {
+        usvg::Error::ElementsLimitReached => Refused::TooLarge,
+        _ => Refused::Unreadable,
+    })?;
+    let own = tree.size();
+    let longest = own.width().max(own.height());
+    let scale = longest.clamp(SIDE.0, SIDE.1) / longest;
+    let pixels = |side: f32| (side * scale).round().max(1.) as u32;
+    let (width, height) = (pixels(own.width()), pixels(own.height()));
+    let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or(Refused::TooLarge)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(width as f32 / own.width(), height as f32 / own.height()),
+        &mut canvas.as_mut(),
+    );
+    Ok(Drawn {
+        png: canvas.encode_png().map_err(|_| Refused::Unreadable)?,
+        scale,
+    })
+}
+
+/// The installed fonts. Text whose font is missing falls back to the serif one, and without that
+/// it would not be drawn at all.
+fn fonts() -> usvg::fontdb::Database {
+    use usvg::fontdb::{Database, Family, Query};
+    let mut fonts = Database::new();
+    fonts.load_system_fonts();
+    let serif = Query {
+        families: &[Family::Serif],
+        ..Default::default()
+    };
+    if fonts.query(&serif).is_none() {
+        let any = fonts
+            .faces()
+            .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
+        if let Some(name) = any {
+            fonts.set_serif_family(name);
+        }
+    }
+    fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    fn svg(attributes: &str, content: &str) -> Vec<u8> {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}>{content}</svg>"#)
+            .into_bytes()
+    }
+
+    fn pixels(bytes: &[u8]) -> (image::RgbaImage, f32) {
+        let drawn = draw(bytes).unwrap();
+        let image = image::load_from_memory(&drawn.png).unwrap().to_rgba8();
+        (image, drawn.scale)
+    }
+
+    #[test]
+    fn a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit() {
+        let (icon, scale) = pixels(&svg(
+            r#"width="32" height="16""#,
+            r##"<rect width="16" height="16" fill="#ff0000"/>"##,
+        ));
+        assert_eq!((icon.dimensions(), scale), ((2048, 1024), 64.));
+        assert_eq!(icon.get_pixel(1000, 500).0, [255, 0, 0, 255]);
+        assert_eq!(
+            icon.get_pixel(1100, 500).0[3],
+            0,
+            "nothing drawn stays clear"
+        );
+
+        let (poster, _) = pixels(&svg(r#"width="100000" height="50000""#, ""));
+        assert_eq!(poster.dimensions(), (4096, 2048));
+        let (boxed, _) = pixels(&svg(r#"viewBox="0 0 10 40""#, ""));
+        assert_eq!(boxed.dimensions(), (512, 2048));
+    }
+
+    #[test]
+    fn a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("private.png");
+        let mut png = Vec::new();
+        image::DynamicImage::from(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([0, 0, 255, 255]),
+        ))
+        .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        std::fs::write(&file, &png).unwrap();
+        let shown = |href: &str| {
+            let (image, _) = pixels(&svg(
+                r#"width="8" height="8""#,
+                &format!(r#"<image width="8" height="8" href="{href}"/>"#),
+            ));
+            image.get_pixel(1024, 1024).0
+        };
+        let inside = base64::engine::general_purpose::STANDARD.encode(&png);
+        assert_eq!(
+            shown(&format!("data:image/png;base64,{inside}")),
+            [0, 0, 255, 255]
+        );
+        assert_eq!(shown(&file.display().to_string()), [0; 4]);
+    }
+
+    #[test]
+    fn a_packed_picture_is_unpacked_only_up_to_the_limit() {
+        let pack = |bytes: &[u8]| {
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+            packed.write_all(bytes).unwrap();
+            packed.finish().unwrap()
+        };
+        let packed = pack(&svg(r#"width="4" height="4""#, ""));
+        assert!(is_svg(&packed));
+        assert_eq!(pixels(&packed).0.dimensions(), (2048, 2048));
+
+        let bomb = pack(&svg("", &" ".repeat(MAX_BYTES)));
+        assert!(bomb.len() < MAX_BYTES / 100);
+        assert_eq!(draw(&bomb).err(), Some(Refused::TooLarge));
+    }
+
+    #[test]
+    fn svg_text_is_recognized_behind_a_prologue_and_other_text_is_not() {
+        for text in [
+            "<svg/>",
+            "\u{FEFF}<?xml version=\"1.0\"?>\n<!-- drawn -->\n<svg:svg xmlns:svg=\"x\"/>",
+        ] {
+            assert!(is_svg(text.as_bytes()), "{text}");
+        }
+        for bytes in [b"%PDF-1.7 <svg".as_slice(), b"<html></html>", b""] {
+            assert!(!is_svg(bytes));
+        }
+        assert_eq!(draw(b"<svg").err(), Some(Refused::Unreadable));
+    }
+}

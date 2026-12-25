@@ -1937,10 +1937,14 @@ impl PilotEdit {
         prepared: PreparedImage,
         at: Option<[f64; 2]>,
     ) -> Entity {
-        let PreparedImage { raster, rotation } = prepared;
+        let PreparedImage {
+            raster,
+            rotation,
+            scale,
+        } = prepared;
         let (w, h) = (
-            raster["width"].as_f64().unwrap(),
-            raster["height"].as_f64().unwrap(),
+            raster["width"].as_f64().unwrap() / scale,
+            raster["height"].as_f64().unwrap() / scale,
         );
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
@@ -3316,7 +3320,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
-const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image.";
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
@@ -3331,6 +3335,8 @@ const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
+    /// Raster pixels for one pixel of the picture's own size: more than 1 for a drawn SVG.
+    pub scale: f64,
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3343,9 +3349,10 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// File name endings of the formats `places_image` takes, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 8] =
-    ["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
+/// File name endings of the formats `places_image` and `svg` take, for the picker.
+pub(crate) const IMAGE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "svg", "svgz",
+];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
@@ -3375,6 +3382,17 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     };
     if bytes.len() > MAX_IMAGE_FILE {
         return Err(too_large());
+    }
+    if crate::svg::is_svg(bytes) {
+        use crate::svg::{Drawn, Refused, drawn};
+        let Drawn { png, scale } = drawn(bytes)?.map_err(|refused| match refused {
+            Refused::Unreadable => refuse(),
+            Refused::TooLarge => too_large(),
+        })?;
+        return Ok(PreparedImage {
+            scale: scale.into(),
+            ..prepare_image(&png)?
+        });
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
     if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
@@ -3407,24 +3425,28 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
+                    scale: 1.,
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
+                    scale: 1.,
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
+                    scale: 1.,
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
+                    scale: 1.,
                 });
             }
             _ => {}
@@ -3446,6 +3468,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
+        scale: 1.,
     })
 }
 
