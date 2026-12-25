@@ -4,12 +4,20 @@ import { payloadDigest } from './payloads';
 import { STORE } from './sandbox';
 import { expectation, isWorkScenario, type TScenario } from './scenarios';
 import type { TMutation, TSnapshot } from './treeSnapshot';
-import { checkWork } from './work';
+import { checkWork, type IWorkHistory } from './work';
 
 const original = 'external/report.pdf';
 const later = 'external/later/report.pdf';
 
-export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot) {
+interface ICircumstances {
+    /** The file cannot be reached. */
+    readonly away?: boolean;
+    /** The observing app alone, unless others replayed the work before it. */
+    readonly work?: IWorkHistory;
+}
+
+export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot, circumstances: ICircumstances = {}) {
+    const { away = false, work = { readers: [data.reader] } } = circumstances;
     const expected = expectation(name);
     const published = name.startsWith('publish-');
     const earlier = name === 'earlier-unsettled-crash';
@@ -26,7 +34,7 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     }
     assert.equal(data.settings.extension, name === 'newer-unknown-settings-key');
     assert.deepEqual(data.recentFiles, name === 'forward-edits-crash' ? [later, original] : name === 'graceful-quit' ? [original] : []);
-    assert.equal(tree.get(destination)?.digest, expected.destination, 'Unexpected saved bytes');
+    assert.equal(tree.get(destination)?.digest, away ? undefined : expected.destination, 'Unexpected saved bytes');
     if (earlier && inspecting) {
         assert.ok(!tree.has(original));
         assert.equal(tree.get('external/.report.pdf.evb-replaced')?.digest, payloadDigest('original'));
@@ -39,17 +47,19 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
         data.documents.map((doc) => doc.id),
         'Missing or extra checkpoint reference',
     );
+    const strays = name === 'stale-record-crash' ? 1 : 0;
+    assert.deepEqual(data.strays, { unreadable: strays, dangling: strays }, 'Unexpected stray window records');
     const doc = data.documents[0];
     if (!doc) {
         return;
     }
     assert.equal(doc.destination, destination);
-    assert.equal(doc.destinationDigest, expected.destination);
-    assert.equal(doc.current, expected.current, 'Lost committed revision');
+    assert.equal(doc.destinationDigest, away ? null : expected.destination);
+    assert.equal(doc.current, away && expected.readsDestination ? null : expected.current, 'Lost committed revision');
     if (isWorkScenario(name)) {
         assert.ok(doc.drafts, 'Lost draft');
         if (!inspecting) {
-            checkWork(name, doc.work);
+            checkWork(name, doc.work, work);
         }
     } else {
         assert.equal(doc.drafts, expected.drafts ?? null, 'Lost draft');
@@ -57,6 +67,7 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     assert.equal(doc.dirty, (inspecting && (published || earlier)) || !!expected.dirty);
     assert.equal(doc.pendingPublish, inspecting && published, 'Incorrect interrupted publish state');
     assert.equal(doc.unsettled, inspecting && earlier ? 1 : 0);
+    assert.equal(doc.protected, name === 'draft-decrypted-crash', 'Lost that the file has a password');
     if (expected.history) {
         assert.ok(
             doc.history.some((revision) => revision.digest === expected.history),
@@ -107,6 +118,18 @@ export function checkMutations(
         assert.equal(
             removed[0]?.before?.digest,
             name === 'redo-prefix-crash' ? payloadDigest('original', 'appendA', 'appendB') : payloadDigest('editedAgain'),
+        );
+    } else if (name === 'full-disk-crash') {
+        // The refused rewrite may leave its file for the next start to remove. So may the refused save: a release
+        // that copies the original for undo first leaves that copy, which no manifest names.
+        assert.deepEqual(
+            changes.filter(({ path, before: old, after: next }) => {
+                const rewritten = path.startsWith(dir) && old?.digest === payloadDigest('editedAgain');
+                const undoCopy = path === `${dir}r1.pdf` && old?.digest === payloadDigest('original');
+                return next || !(rewritten || undoCopy);
+            }),
+            [],
+            'Unexpected recovery mutation',
         );
     } else {
         assert.deepEqual(changes, [], 'Unexpected recovery mutation');
