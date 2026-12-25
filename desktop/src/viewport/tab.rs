@@ -1678,7 +1678,15 @@ impl Viewer {
             return;
         }
         let opened = || Some(document.grant.version());
-        let (path, version) = match self.shared().map(|shared| shared.read(cx)) {
+        let shared = self.shared().map(|shared| shared.read(cx));
+        // The version is the document's own, and this view still shows its pages in an older order.
+        if shared.is_some_and(|shared| {
+            shared.generation != self.tab.generation
+                && !matches!(shared.moves_since(self.tab.generation), Ok(None))
+        }) {
+            return;
+        }
+        let (path, version) = match shared {
             Some(shared) => (
                 shared.published_path(),
                 shared.version().map(str::to_owned).or_else(opened),
@@ -4996,6 +5004,44 @@ pub(super) mod tests {
         drop(file);
         let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The document's pages moved and this view has not read them again: its page number is not theirs.
+    #[gpui::test]
+    fn a_position_among_the_old_pages_is_not_remembered_for_the_new_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, path, viewer, cx) = open_remembering("moved-position", cx);
+        let remember = |mode: ViewMode, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                viewer.update(cx, |v, cx| {
+                    v.view_mode = mode;
+                    v.remember(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| session::reading_view(&path, cx))
+                .unwrap()
+                .view_mode
+        };
+        assert_eq!(
+            remember(ViewMode::FacingFirstSingle, cx),
+            "facing-first-single"
+        );
+        let shared = cx.update(|_, cx| viewer.read(cx).shared().cloned().unwrap());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, _| v.begin_reopen_for_test());
+            let moved = crate::history::pages::PageMap::move_pages(6, &[0], 6).unwrap();
+            shared.update(cx, |shared, cx| shared.commit_moved(moved, cx));
+        });
+        assert_eq!(remember(ViewMode::Single, cx), "facing-first-single");
+        // Once it shows them, it is remembered again.
+        cx.update(|_, cx| {
+            let generation = shared.read(cx).generation;
+            viewer.update(cx, |v, _| v.finish_reopen_for_test(generation));
+        });
+        assert_eq!(remember(ViewMode::Single, cx), "single");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -60,6 +60,10 @@ struct StoredView {
     view: ReadingView,
     source_size: u64,
     source_modified_at_ms: f64,
+    /// The file version itself: another file can have the same size and time. Absent in entries of
+    /// Electron and of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_witness: Option<String>,
     /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside_page: Option<Anchor>,
@@ -83,6 +87,7 @@ impl StoredView {
             view,
             source_size,
             source_modified_at_ms,
+            source_witness: None,
         }
     }
 }
@@ -479,10 +484,18 @@ impl Recent {
         };
         let now = witness::path_fact(path).ok().flatten();
         let stored = if witness::same(now.as_deref(), Some(left)) {
-            Some(StoredView::new(view, version))
-        } else if now.as_deref().and_then(version_of) == Some(version) {
-            // Another file with the same size and time: `view` could not tell them apart, so an
-            // earlier position must not wait for it either.
+            Some(StoredView {
+                source_witness: now,
+                ..StoredView::new(view, version)
+            })
+        } else if now.as_deref().and_then(version_of) == Some(version)
+            && entry
+                .reading_view
+                .as_ref()
+                .is_some_and(|stored| stored.source_witness.is_none())
+        {
+            // Another file with the same size and time, which `view` cannot tell from the one an
+            // entry without a witness was left on.
             None
         } else {
             return Ok(false);
@@ -502,12 +515,20 @@ impl Recent {
             .find(|entry| entry.original_path == original)?
             .reading_view
             .as_ref()?;
-        let (size, modified) = version(path)?;
-        (stored.source_size == size && stored.source_modified_at_ms == modified).then(|| {
-            ReadingView {
-                anchor: stored.beside_page.or(stored.view.anchor),
-                ..stored.view.clone()
-            }
+        if version(path)? != (stored.source_size, stored.source_modified_at_ms) {
+            return None;
+        }
+        // The same but for the file id: another file was put here. A device number may change when its
+        // drive is attached again, so that alone says nothing.
+        if let Some(left) = &stored.source_witness
+            && let Ok(Some(now)) = witness::path_fact(path)
+            && witness::renumbered(Some(left), Some(&now))
+        {
+            return None;
+        }
+        Some(ReadingView {
+            anchor: stored.beside_page.or(stored.view.anchor),
+            ..stored.view.clone()
         })
     }
 
@@ -720,23 +741,63 @@ pub(super) mod tests {
         fs::rename(&other, &file).unwrap();
         assert_eq!(version(&file), version_of(&opened));
 
-        // The old view closes: neither its position nor the earlier one reaches the new file.
+        // The earlier position is not the new file's, before the old view closes and after.
+        assert!(Recent::view(recent.entries(), &file).is_none());
         recent.remember(&file, &opened, view(9)).unwrap();
         assert!(Recent::view(recent.entries(), &file).is_none());
         let reloaded = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(reloaded.entries().len(), 1);
         assert!(Recent::view(reloaded.entries(), &file).is_none());
 
-        // A reader of the new file is remembered, and the old view still cannot replace that
-        // once the versions can be told apart.
-        fs::write(&file, "a longer other book").unwrap();
-        let newer = left(&file);
-        assert!(recent.remember(&file, &newer, view(5)).unwrap());
+        // A reader of the new file is remembered, and the old view closing late takes nothing away.
+        assert!(recent.remember(&file, &left(&file), view(5)).unwrap());
         assert!(!recent.remember(&file, &opened, view(9)).unwrap());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        for recent in [&recent, &reloaded] {
+            assert_eq!(
+                Recent::view(recent.entries(), &file).unwrap().current_page,
+                5
+            );
+        }
+    }
+
+    /// Electron and older versions store no witness: size and time decide, as they did.
+    #[test]
+    fn a_position_without_a_witness_goes_by_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let list = dir.path().join(FILE);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        fn strip(value: &mut Value) -> usize {
+            match value {
+                Value::Object(map) => {
+                    let own = usize::from(map.remove("sourceWitness").is_some());
+                    own + map.values_mut().map(strip).sum::<usize>()
+                }
+                Value::Array(items) => items.iter_mut().map(strip).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(strip(&mut stored), 1);
+        fs::write(&list, stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(
             Recent::view(recent.entries(), &file).unwrap().current_page,
-            5
+            3
         );
+        // Told of another file there, it is dropped, as it may be about either.
+        let (rest, _) = opened.rsplit_once(':').unwrap();
+        assert!(
+            recent
+                .remember(&file, &format!("{rest}:1"), view(9))
+                .unwrap()
+        );
+        assert!(Recent::view(recent.entries(), &file).is_none());
     }
 
     #[test]
