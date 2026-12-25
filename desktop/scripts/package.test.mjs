@@ -596,6 +596,12 @@ test('a second try that fails keeps the way back to the complete old version', (
         const header = (name) => macros.customHeader.match(new RegExp(`Function ${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
         // What cannot be read is unknown in the record, never a value.
         inOrder(header('evbMeasure'), [
+            // Only a confirmed absence counts as absent.
+            'Push "?$R3"\n        Call evbIsUnknown',
+            '${if} $R4 == "none"',
+            '${elseIfNot} ${FileExists} "$R0\\$R3"',
+            'StrCpy $evbUnread "$evbUnread|?$R3|"',
+            'IntOp $R1 $R1 + 1',
             'Call evbIsUnknown',
             'StrCpy $R5 "unknown"',
             'FileOpen $R4 "$R0\\$R3" r',
@@ -618,6 +624,13 @@ test('a second try that fails keeps the way back to the complete old version', (
             'Rename "$R1" "$R0"',
             '!insertmacro evbAskToClose evbReturn',
         ]);
+        inOrder(header('evbPutBack'), [
+            '${if} $R4 >= 15',
+            'Push "$R2"\n                Push "$R2"\n                Call evbRunsIn',
+            'StrCpy $evbExit ${EVB_IN_USE}\n                ${else}\n                  Rename "$R2" "$R0"',
+        ]);
+        // A short name is another spelling of the same program, and doubt means open.
+        inOrder(header('evbIsOurs'), ['Call evbRealPath', 'StrCpy $R1 "maybe"', '${andIf} $R3 == $R2', 'StrCpy $R1 "true"']);
         inOrder(header('evbGoBack'), ['Call evbRunsIn', 'Rename "$R0" "$R1"']);
         inOrder(macros.evbTakeAway, ['Call evbRunsIn', 'Rename "$INSTDIR" "$evbStage"']);
     }
