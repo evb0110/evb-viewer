@@ -902,10 +902,11 @@ impl DocumentDirectory {
         &mut self,
         content: &str,
         pages: Option<&str>,
+        marks: Option<&str>,
     ) -> Result<(), StoreError> {
         self.admit()?;
         let mut next = self.manifest.clone();
-        next.describe_opened(content, pages);
+        next.describe_opened(content, pages, marks);
         self.commit(next)
     }
 

@@ -427,3 +427,40 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     end(cx);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The disk is full while the reader edits, and then has room again. Nobody types another word.
+#[cfg(unix)]
+#[gpui::test]
+fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("draft-retry");
+    let disk = Disk::open(&root, cx);
+    // A file in the place of the store's folder refuses every write, as a full disk does.
+    let (folder, away) = (root.join("store"), root.join("store-away"));
+    std::fs::rename(&folder, &away).unwrap();
+    std::fs::write(&folder, b"").unwrap();
+    let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+    note.text = "Not protected yet".into();
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(note), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
+
+    // Still full: the notice stays.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
+
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&away, &folder).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let shared = shared.read(cx);
+        assert!(
+            shared.recovery_failure().is_none(),
+            "the edits are protected"
+        );
+        assert!(shared.directory().is_some());
+    });
+    let _ = std::fs::remove_dir_all(root);
+}

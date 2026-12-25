@@ -38,6 +38,9 @@ pub struct PageSize {
     /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
     #[serde(default)]
     pub has_viewport: bool,
+    /// What tells this page from others of its size, where `read_page_marks` asked for it.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -114,6 +117,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
     let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
     validate_page_sizes(report.data)
+}
+
+/// A mark of what each page paints: moving a page takes its mark along. Pages without any are `None`.
+/// Reads the start of every page's content and pictures, so only a worker may ask.
+pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation",
+        "options": { "operation": "readPageSizes", "afterPage": 1 } });
+    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let sizes = validate_page_sizes(report.data)?;
+    Ok(sizes.pages.into_iter().map(|page| page.mark).collect())
 }
 
 /// Reads and validates page sizes while allowing a stopped job to reap its child.

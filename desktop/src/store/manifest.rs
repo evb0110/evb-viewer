@@ -11,6 +11,7 @@ const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 const OPENED_CONTENT: &str = "evbOpenedContent";
 const OPENED_PAGES: &str = "evbOpenedPages";
+const OPENED_MARKS: &str = "evbOpenedMarks";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -220,12 +221,20 @@ impl Manifest {
             && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
     }
 
-    /// Describes the opened version for a directory that could not keep a copy of it: its content, and a
-    /// fingerprint of its pages.
-    pub(super) fn describe_opened(&mut self, content: &str, pages: Option<&str>) {
+    /// Describes the opened version for a directory that could not keep a copy of it: its content, a
+    /// fingerprint of its pages, and a mark of what each page paints.
+    pub(super) fn describe_opened(
+        &mut self,
+        content: &str,
+        pages: Option<&str>,
+        marks: Option<&str>,
+    ) {
         self.extra.insert(OPENED_CONTENT.into(), content.into());
         if let Some(pages) = pages {
             self.extra.insert(OPENED_PAGES.into(), pages.into());
+        }
+        if let Some(marks) = marks {
+            self.extra.insert(OPENED_MARKS.into(), marks.into());
         }
     }
 
@@ -233,6 +242,7 @@ impl Manifest {
     pub(super) fn forget_opened(&mut self) {
         self.extra.remove(OPENED_CONTENT);
         self.extra.remove(OPENED_PAGES);
+        self.extra.remove(OPENED_MARKS);
     }
 
     pub fn opened_content(&self) -> Option<&str> {
@@ -241,6 +251,10 @@ impl Manifest {
 
     pub fn opened_pages(&self) -> Option<&str> {
         self.extra.get(OPENED_PAGES)?.as_str()
+    }
+
+    pub fn opened_marks(&self) -> Option<&str> {
+        self.extra.get(OPENED_MARKS)?.as_str()
     }
 
     /// Record why the working copy was made before its first revision can be recovered.

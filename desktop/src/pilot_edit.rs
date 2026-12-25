@@ -322,7 +322,7 @@ impl Slot {
                     None => content(&mut File::open(&path)?)?,
                 };
                 directory
-                    .describe_opened(&opened, None)
+                    .describe_opened(&opened, None, None)
                     .map_err(store_error)?;
             }
             return Ok(Base {
@@ -447,6 +447,39 @@ fn page_fingerprint(page: impl Fn(u32) -> Option<PageBox>, limit: u32) -> Option
         count += 1;
     }
     (count > 0).then(|| format!("{count}:{}", store::witness::hex(&hash.finalize())))
+}
+
+/// The marks of the pages of the PDF at `path`, one word each. Call it on a worker.
+fn page_marks(path: &Path) -> Option<String> {
+    let marks = engine::read_page_marks(path).ok()?;
+    let words: Vec<_> = marks
+        .iter()
+        .map(|mark| mark.as_deref().unwrap_or("-"))
+        .collect();
+    Some(words.join(" "))
+}
+
+/// Whether a page of `opened` is at another place in `now`. Only a page whose mark no other page has
+/// can tell: a changed page, or one of several blank ones, proves nothing.
+fn pages_moved(opened: &str, now: &str) -> bool {
+    let places = |marks: &str| {
+        let mut places = HashMap::new();
+        for (index, mark) in marks.split(' ').map(str::to_owned).enumerate() {
+            places
+                .entry(mark)
+                .and_modify(|place| *place = None)
+                .or_insert(Some(index));
+        }
+        places.remove("-");
+        places
+    };
+    let now = places(now);
+    places(opened).into_iter().any(|(mark, place)| {
+        place.is_some()
+            && now
+                .get(&mark)
+                .is_some_and(|now| now.is_some() && *now != place)
+    })
 }
 
 /// Why the edits a crash left did not come back. Their directory stays.
@@ -1162,14 +1195,18 @@ impl PilotEdit {
         let Some(content) = slot.content.get() else {
             return;
         };
-        let pages = page_fingerprint(page, u32::MAX).filter(|_| {
-            slot.fact
-                .as_ref()
-                .is_some_and(|fact| holds(&self.source, fact))
-        });
+        let described = page_fingerprint(page, u32::MAX)
+            .map(|pages| (pages, page_marks(&self.source)))
+            .filter(|_| {
+                slot.fact
+                    .as_ref()
+                    .is_some_and(|fact| holds(&self.source, fact))
+            });
+        let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && directory.snapshot().current.is_none()
-            && let Err(error) = directory.describe_opened(content, pages.as_deref())
+            && let Err(error) =
+                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
@@ -1317,6 +1354,12 @@ impl PilotEdit {
                     .unwrap_or_default();
                 // One page more than it had tells a longer file.
                 if page_fingerprint(&page, count + 1).as_deref() != Some(opened) {
+                    return Err(Unrecovered::OtherPages);
+                }
+                // The pages of a scanned book often have one size, which cannot tell them apart.
+                if manifest.opened_marks().is_some_and(|opened| {
+                    page_marks(&edits.source).is_some_and(|now| pages_moved(opened, &now))
+                }) {
                     return Err(Unrecovered::OtherPages);
                 }
             }

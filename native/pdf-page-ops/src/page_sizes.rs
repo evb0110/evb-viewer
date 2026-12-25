@@ -5,6 +5,7 @@ use lopdf::{
     DecompressError, Dictionary, Document, Error as LopdfError, Object, ObjectId, Stream,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::{
@@ -828,10 +829,74 @@ where
     writer.finish(reachable_page_count)
 }
 
+/// The bytes of one stream's start that a page mark reads, besides its length.
+const PAGE_MARK_PREFIX_BYTES: usize = 512;
+
+/// Names what a page paints by the stored length and the first bytes of its content streams and its
+/// pictures, whatever their names and object numbers: enough to tell the pages of a scanned book
+/// apart, and to know a page again at another place. `None` where the page has no stream.
+fn page_mark<S: ByteSource>(source: &SourcePdf<S>, page_id: ObjectId) -> Option<String> {
+    let page = source.document.get_dictionary(page_id).ok()?;
+    let mut streams = Vec::new();
+    if let Ok(contents) = page.get(b"Contents") {
+        match source.document.resolved(contents) {
+            Ok(Object::Array(parts)) => {
+                streams.extend(parts.iter().filter_map(|part| part.as_reference().ok()));
+            }
+            _ => streams.extend(contents.as_reference().ok()),
+        }
+    }
+    let mut parts = Vec::new();
+    let mut add = |id: ObjectId| {
+        let Some((_, length)) = source.raw_stream_range(id) else {
+            return;
+        };
+        if let Ok(prefix) = source.raw_stream_prefix(id, PAGE_MARK_PREFIX_BYTES) {
+            parts.push((length, prefix));
+        }
+    };
+    streams.into_iter().for_each(&mut add);
+    // The nearest resources are the page's own: a dictionary shared by all pages tells none apart.
+    if let Some(pictures) = page
+        .get(b"Resources")
+        .ok()
+        .and_then(|resources| resolved_dictionary(&source.document, resources))
+        .and_then(|resources| resources.get(b"XObject").ok())
+        .and_then(|pictures| resolved_dictionary(&source.document, pictures))
+    {
+        pictures
+            .iter()
+            .filter_map(|(_, picture)| picture.as_reference().ok())
+            .for_each(&mut add);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort_unstable();
+    let mut hash = Sha256::new();
+    for (length, prefix) in parts {
+        hash.update(length.to_le_bytes());
+        hash.update((prefix.len() as u64).to_le_bytes());
+        hash.update(&prefix);
+    }
+    let digest = hash.finalize();
+    Some(
+        digest[..6]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
-/// only the cross-reference index and page-tree objects.
-pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Result<Vec<u8>> {
+/// only the cross-reference index and page-tree objects. With `marks` it also
+/// reads the start of the streams each page paints, for its `mark`.
+pub(crate) fn read_page_geometry_table<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    marks: bool,
+) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ExactPageGeometryEntry {
@@ -844,6 +909,8 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         user_unit: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         has_viewport: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     }
 
     #[derive(Serialize)]
@@ -853,8 +920,12 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         pages: Vec<ExactPageGeometryEntry>,
     }
 
-    let document = crate::load_page_geometry_source(bytes, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let document = if marks {
+        SourcePdf::open_plaintext(bytes, len)
+    } else {
+        crate::load_page_geometry_source(bytes, len)
+    }
+    .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let page_resolver = PageTreeResolver::new(&document)?;
     let declared_page_count = page_resolver.page_count();
     if declared_page_count == 0 {
@@ -893,6 +964,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
                 rotation,
                 user_unit,
                 has_viewport: page_has_measurement_viewport(&document, page_id),
+                mark: marks.then(|| page_mark(&document, page_id)).flatten(),
             });
             Ok(())
         })

@@ -718,7 +718,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             GetPageGeometry => FileReport::json(serde_json::to_vec(
                 &get_page_geometry_from_source(self.source(0), len, pages[0])?,
             )?),
-            ReadPageSizes => FileReport::json(read_page_geometry_table(self.source(0), len)?),
+            ReadPageSizes => FileReport::json(read_page_geometry_table(
+                self.source(0),
+                len,
+                after_page != 0,
+            )?),
             AppendAdmission => {
                 let admission = if after_page == 0 {
                     append_admission_of_source(self.source(0), len)?

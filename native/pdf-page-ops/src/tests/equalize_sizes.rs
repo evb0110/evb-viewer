@@ -1922,6 +1922,81 @@ mod equalize_sizes_tests {
         let _ = remove_file(&pdf);
     }
 
+    /// The pages of a scan have one size and one way to paint. Only the picture tells them apart, and
+    /// its mark goes with the page wherever another program puts it.
+    #[test]
+    fn page_marks_follow_the_pages_of_a_scan_to_other_places() {
+        let scan = |name: &str, order: [usize; 4]| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut pages = Vec::new();
+            for page in order {
+                let picture = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject", "Subtype" => "Image",
+                        "Width" => 8, "Height" => 8, "BitsPerComponent" => 8,
+                        "ColorSpace" => "DeviceGray",
+                    },
+                    vec![page as u8 * 40; 64],
+                ));
+                let contents = doc.add_object(Stream::new(
+                    Dictionary::new(),
+                    b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec(),
+                ));
+                let mut entry = dictionary! {
+                    "Type" => "Page", "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                };
+                // The last one is blank and has no stream.
+                if page != 3 {
+                    entry.set("Contents", contents);
+                    entry.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "Im0" => picture } },
+                    );
+                }
+                pages.push(Object::from(doc.add_object(entry)));
+            }
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => pages, "Count" => 4 },
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let path = temp_pdf_path(name);
+            doc.save(&path).unwrap();
+            path
+        };
+        let marks = |path: &Path, flag: u32| {
+            let data =
+                crate::test_requests::execute(Op::ReadPageSizes, &[path], None, flag, &[], b"")
+                    .unwrap();
+            let table: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let pages = table["pages"].as_array().unwrap();
+            pages
+                .iter()
+                .map(|page| page.get("mark").cloned())
+                .collect::<Vec<_>>()
+        };
+        let opened = scan("marks-opened", [0, 1, 2, 3]);
+        let moved = scan("marks-moved", [2, 0, 1, 3]);
+        assert_eq!(marks(&opened, 0), [None, None, None, None]);
+        let (before, after) = (marks(&opened, 1), marks(&moved, 1));
+        assert!(before[..3].iter().all(Option::is_some) && before[3].is_none());
+        assert!(before[0] != before[1] && before[1] != before[2] && before[0] != before[2]);
+        assert_eq!(
+            after,
+            [
+                before[2].clone(),
+                before[0].clone(),
+                before[1].clone(),
+                None
+            ]
+        );
+        let _ = remove_file(&opened);
+        let _ = remove_file(&moved);
+    }
+
     #[test]
     fn equalize_letter_to_a4_clips_overflow_content_in_margins_including_rotate90_and_underflow_q()
     {

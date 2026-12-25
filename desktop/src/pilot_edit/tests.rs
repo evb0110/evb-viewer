@@ -1714,6 +1714,102 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn only_a_page_known_again_at_another_place_proves_a_move() {
+    for (opened, now, moved) in [
+        ("a b c", "a b c", false),
+        ("a b c", "a c b", true),
+        ("a b c", "c a b", true),
+        // Changed pages, and a file written anew: nothing is known again elsewhere.
+        ("a b c", "a x c", false),
+        ("a b c", "x y z", false),
+        // Blank pages look alike, and some have no mark at all.
+        ("a b b", "b a b", true),
+        ("b b c", "x b c", false),
+        ("- a -", "- a x", false),
+    ] {
+        assert_eq!(pages_moved(opened, now), moved, "{opened} -> {now}");
+    }
+}
+
+/// A scanned book whose pages all have one size: another program moves one while the app is away. The
+/// note of the second page must not show on the page that took its place.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_reordered_book_of_equal_pages_does_not_take_the_recovered_edits() {
+    let book = |order: [usize; 3]| {
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let mut add = |body: String| {
+            offsets.push(bytes.len());
+            bytes
+                .extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
+        };
+        add("<</Type/Catalog/Pages 2 0 R>>".into());
+        add("<</Type/Pages/Kids[3 0 R 5 0 R 7 0 R]/Count 3>>".into());
+        for (index, page) in order.into_iter().enumerate() {
+            add(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R>>",
+                index * 2 + 4
+            ));
+            let paint = format!("{page} 0 0 rg 10 10 50 50 re f");
+            add(format!(
+                "<</Length {}>>\nstream\n{paint}\nendstream",
+                paint.len()
+            ));
+        }
+        let start = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 9\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<</Size 9/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
+        );
+        bytes
+    };
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    std::fs::write(&source, book([0, 1, 2])).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let revision = engine::file_revision(&source).unwrap();
+    edits.import(vec![], &revision).unwrap();
+    let page = recovery::pages(&source)(1).unwrap();
+    let mut note = NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+    note.text = "On the second page".into();
+    edits.accept_sticky(note).unwrap();
+    let permit = Arc::new(());
+    crate::store::fsio::NO_CLONE.set(true);
+    edits
+        .clone()
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    edits.keep_copy_with(|_, _| false, recovery::pages(&source));
+    crate::store::fsio::NO_CLONE.set(false);
+    assert!(!copied(&edits));
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let recover = || {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        PilotEdit::recover(
+            source.clone(),
+            &store,
+            directory,
+            "tab",
+            recovery::pages(&source),
+        )
+        .map(|(edits, _)| edits.dirty())
+    };
+    std::fs::write(&source, book([1, 0, 2])).unwrap();
+    touch(&source);
+    assert_eq!(recover(), Err(Unrecovered::OtherPages));
+    // Another change of a page leaves the others in their places.
+    std::fs::write(&source, book([0, 1, 7])).unwrap();
+    touch(&source);
+    assert_eq!(recover(), Ok(true));
+}
+
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
 /// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
 /// a file with the same bytes nothing has changed.
