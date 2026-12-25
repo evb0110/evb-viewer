@@ -3141,9 +3141,10 @@ mod tests {
         assert!(!damaged.objects.contains_key(&signature));
         let facts = pdf_conformance_facts_from_document(&damaged).unwrap();
         assert!(!facts.is_signed && facts.has_unreadable_signature && !facts.has_missing_signature);
-        // The reader that needs no whole file refuses it.
+        // The reader of the operation passes over a damaged object that the trailer does not reach.
         let len = bytes.len() as u64;
-        assert!(pdf_conformance_facts_from_source(&bytes.as_slice(), len, false).is_err());
+        let facts = pdf_conformance_facts_from_source(&bytes.as_slice(), len, false).unwrap();
+        assert!(!facts.is_signed && facts.has_unreadable_signature);
 
         // An index that does not list the object, or lists another generation, makes the field empty.
         damaged.reference_table.entries.insert(
