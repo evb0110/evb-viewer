@@ -33,9 +33,12 @@ fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
         (Some(Object::string_literal("first line\r\nsecond line")), same, true),
         (Some(Object::string_literal("first line\nsecond line")), other, false),
         (Some(Object::string_literal("first line")), "", false),
-        (Some(Object::Reference((9, 0))), other, true),
         (None, "", true),
         (None, other, false),
+        (Some(Object::Null), "", true),
+        // A text that cannot be read is not an empty one.
+        (Some(Object::Integer(7)), "", false),
+        (Some(Object::Reference((999, 0))), "", false),
     ] {
         let mut dict = dictionary! { "RC" => Object::string_literal("<p>formatted</p>") };
         if let Some(contents) = contents.clone() {
@@ -44,6 +47,71 @@ fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
         set_annotation_dict_contents(&mut dict, text, "D:20260609123456Z");
         assert_eq!(dict.has(b"RC"), kept, "{contents:?} -> {text:?}");
         assert_eq!(pdf_string_to_text(dict.get(b"Contents").unwrap()).as_deref(), Some(text));
+    }
+}
+
+#[test]
+fn formatted_text_is_compared_with_a_text_stored_as_an_object_of_its_own() {
+    for (text, kept) in [("old text", true), ("new text", false)] {
+        let mut document = Document::with_version("1.7");
+        let contents_id = document.add_object(Object::string_literal("old text"));
+        let popup_id = document.add_object(dictionary! {
+            "Subtype" => "Popup",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>old text</p>"),
+        });
+        let target_id = document.add_object(dictionary! {
+            "Subtype" => "Text",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>old text</p>"),
+            "Popup" => popup_id,
+        });
+        update_annotation_text_by_ref(&mut document, target_id, text, "D:20260609123456Z").unwrap();
+        for id in [target_id, popup_id] {
+            let annotation = document.get_dictionary(id).unwrap();
+            assert_eq!(annotation.has(b"RC"), kept, "{text}");
+            assert_eq!(string_bytes(&document, id, b"Contents"), encode_pdf_text_string(text));
+        }
+        let shared = document.get_object(contents_id).unwrap();
+        assert_eq!(pdf_string_to_text(shared).as_deref(), Some("old text"));
+    }
+}
+
+#[test]
+fn formatted_text_of_an_inline_popup_is_compared_with_a_text_stored_as_an_object_of_its_own() {
+    for (old, text, kept) in [
+        (Some(Object::string_literal("old text")), "old text", true),
+        (Some(Object::string_literal("old text")), "new text", false),
+        (Some(Object::string_literal("old text")), "", false),
+        (Some(Object::string_literal("")), "", true),
+        (Some(Object::Null), "", true),
+        (None, "", true),
+        (Some(Object::Integer(7)), "", false),
+    ] {
+        let mut document = Document::with_version("1.7");
+        let contents_id = document.new_object_id();
+        if let Some(old) = old.clone() {
+            document.set_object(contents_id, old);
+        }
+        let target_id = document.add_object(dictionary! {
+            "Subtype" => "Text",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>formatted</p>"),
+            "Popup" => dictionary! {
+                "Subtype" => "Popup",
+                "Contents" => contents_id,
+                "RC" => Object::string_literal("<p>formatted</p>"),
+            },
+        });
+        update_annotation_text_by_ref(&mut document, target_id, text, "D:20260609123456Z").unwrap();
+        let note = document.get_dictionary(target_id).unwrap();
+        let popup = note.get(b"Popup").unwrap().as_dict().unwrap();
+        for annotation in [note, popup] {
+            assert_eq!(annotation.has(b"RC"), kept, "{old:?} -> {text:?}");
+            let written = pdf_string_to_text(annotation.get(b"Contents").unwrap());
+            assert_eq!(written.as_deref(), Some(text));
+        }
+        assert_eq!(document.get_object(contents_id).ok(), old.as_ref(), "the shared text stays");
     }
 }
 
@@ -2446,12 +2514,13 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         "Rect" => vec![20.into(), 60.into(), 100.into(), 80.into()],
         "P" => page_id,
     });
+    let foreign_text = document.add_object(Object::string_literal("foreign text"));
     let foreign_id = document.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "FreeText",
         "Rect" => vec![20.into(), 30.into(), 160.into(), 80.into()],
         "NM" => Object::string_literal("foreign-text-box"),
-        "Contents" => Object::string_literal("foreign text"),
+        "Contents" => foreign_text,
         "T" => Object::string_literal("Foreign author"),
         "CreationDate" => Object::string_literal("D:20260101000000Z"),
         "M" => Object::string_literal("D:20260102000000Z"),
