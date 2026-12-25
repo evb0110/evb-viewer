@@ -2960,6 +2960,7 @@ export default {
         leftDescription: 'Некоторые данные остались в старой папке и сохраняются там: {path}',
         laterTitle: 'EVB Viewer Next ещё не перенесён',
         laterDescription: 'Ничего не потеряно. EVB Viewer попробует снова при следующем запуске.',
+        fullDescription: 'Ничего не потеряно, но на диске не хватает места. Освободите место и снова запустите EVB Viewer.',
         sharedDescription:
             '{path} ведёт в папку, которой пользуются оба приложения. Ничего не перенесено, ваша работа осталась в EVB Viewer Next. Выделите каждому приложению свою папку и снова запустите EVB Viewer.',
         linkedDescription:

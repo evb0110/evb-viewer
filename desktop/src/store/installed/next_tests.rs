@@ -405,24 +405,89 @@ fn a_full_disk_leaves_next_as_it_was() {
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert_eq!(files(&pair.next), before);
     assert!(pair.records().is_empty());
+    assert!(!pair.board().exists());
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
 }
 
+/// A second name of the same file would change with it.
 #[test]
-fn a_disk_without_links_gets_copies_that_the_drafts_still_match() {
+fn a_program_that_writes_into_a_moved_whiteboard_does_not_reach_the_old_one() {
+    for (clones, links) in [(true, true), (false, true), (false, false)] {
+        let pair = Pair::filled();
+        let from = pair.next.join("Whiteboards");
+        let backup = format!("{BOARD}.bak-0123456789abcdef");
+        write(&from.join(&backup), b"%PDF-1.7 before");
+        let old = fs::OpenOptions::new().write(true).open(from.join(BOARD));
+        let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        old.unwrap().set_modified(then).unwrap();
+        // The draft was made for the file with this date.
+        draft(
+            &pair.next.join("document-store"),
+            "board",
+            &from.join(BOARD),
+        );
+        let before = files(&pair.next);
+        fsio::NO_CLONE.set(!clones);
+        if !links {
+            hooks::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
+        }
+        assert!(pair.run().unwrap());
+        hooks::clear();
+        assert_eq!(pair.board().metadata().unwrap().modified().unwrap(), then);
+        let boards = pair.profile.join("Whiteboards");
+        assert_eq!(fsio::list(&boards).unwrap().len(), 2);
+        assert!(pair.refused().is_empty());
+        let baseline = pair.manifest("board").baseline;
+        assert_eq!(
+            baseline,
+            witness::file_witness(&pair.board(), false).unwrap()
+        );
+        for name in [BOARD, &backup] {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(boards.join(name))
+                .unwrap();
+            io::Write::write_all(&mut file, b"overwritten").unwrap();
+        }
+        assert_eq!(files(&pair.asides()[0]), before);
+    }
+}
+
+/// Some whiteboards fit and the next one does not: none stays, and Next has them all.
+#[test]
+fn a_disk_that_fills_between_two_whiteboards_keeps_none_of_them() {
     let pair = Pair::filled();
-    let before = files(&pair.next);
-    hooks::on("next-link", || Err(io::ErrorKind::Unsupported.into()));
+    for name in ["A.pdf", "Work/B.pdf", "Z.pdf"] {
+        write(&pair.next.join("Whiteboards").join(name), name.as_bytes());
+    }
+    let own = pair.profile.join("Whiteboards/A.pdf");
+    write(&own, b"A.pdf");
+    let (theirs, ours) = (files(&pair.next), files(&pair.profile));
+    let mut seen = 0;
+    hooks::on("next-file", move || {
+        seen += 1;
+        if seen == 4 {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    });
+    let error = pair.run().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    hooks::clear();
+    assert_eq!(files(&pair.next), theirs);
+    assert_eq!(files(&pair.profile), ours);
     assert!(pair.run().unwrap());
-    let kept = pair.asides()[0].join("Whiteboards").join(BOARD);
-    assert!(!fsio::same_file(&kept, &pair.board()));
-    pair.assert_moved(&before);
+    assert_eq!(files(&pair.asides()[0]), theirs);
+    for name in ["A.pdf", "Work/B.pdf", "Z.pdf"] {
+        let moved = pair.profile.join("Whiteboards").join(name);
+        assert_eq!(fs::read(moved).unwrap(), name.as_bytes());
+    }
 }
 
 #[test]
 fn a_disk_that_fills_after_the_commit_shows_nothing_half_done() {
-    for failing in 1..=4 {
+    for failing in 1..=5 {
         let pair = Pair::filled();
         let before = files(&pair.next);
         let own = files(&pair.root);
@@ -765,7 +830,7 @@ fn an_interrupted_save_of_a_whiteboard_moves_with_it() {
     );
     write(&pair.board(), b"%PDF-1.7 another drawing");
     // The second run finds what a cut first one already put there.
-    hooks::on("next-files", || Err(io::ErrorKind::Interrupted.into()));
+    hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
     assert!(pair.run().is_err());
     hooks::clear();
     assert!(pair.run().unwrap());
@@ -893,12 +958,128 @@ fn the_old_folder_outlives_a_store_that_was_lost() {
     assert!(pair.refused().is_empty());
 }
 
+fn copy_tree(from: &Path, to: &Path) {
+    for (name, bytes) in files(from) {
+        write(&to.join(name), &bytes);
+    }
+}
+
+/// The backup is from before the move, so nothing in it names an import.
+#[test]
+fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
+    for profile_too in [false, true] {
+        let pair = Pair::filled();
+        // This board's name is taken here, so it moves under another one.
+        let taken = pair.next.join("Whiteboards/plan.pdf");
+        write(&taken, b"%PDF-1.7 theirs");
+        write(&pair.profile.join("Whiteboards/plan.pdf"), b"%PDF-1.7 ours");
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup.join("next"));
+        copy_tree(&pair.profile, &backup.join("profile"));
+        assert!(pair.run().unwrap());
+        // The user goes on: one board changes, one document is closed.
+        fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
+        fs::remove_dir_all(pair.root.join("documents/book")).unwrap();
+        fs::remove_file(pair.root.join("signed-originals/book.json")).unwrap();
+        let store = files(&pair.root);
+        let boards = files(&pair.profile.join("Whiteboards"));
+        copy_tree(&backup.join("next"), &pair.next);
+        if profile_too {
+            fs::remove_dir_all(&pair.profile).unwrap();
+            copy_tree(&backup.join("profile"), &pair.profile);
+        }
+        let told = pair.run().unwrap();
+        assert_eq!(told, profile_too);
+        assert_eq!(files(&pair.root), store);
+        assert!(!pair.next.exists());
+        assert_eq!(pair.asides().len(), 2);
+        let now = files(&pair.profile.join("Whiteboards"));
+        if profile_too {
+            // The boards came back where the documents in the store look for them.
+            assert_eq!(now.len(), 3);
+            assert_eq!(now[Path::new("plan (2).pdf")], b"%PDF-1.7 theirs");
+            assert_eq!(now[Path::new(BOARD)], b"%PDF-1.7 drawn by hand");
+        } else {
+            assert_eq!(now, boards);
+        }
+        assert!(!pair.run().unwrap());
+    }
+}
+
+/// Skipping is only for the very same work: after one more change in Next all of it moves.
+#[test]
+fn a_backup_of_next_that_was_used_again_moves() {
+    for file in [
+        "Whiteboards/new.pdf",
+        "document-store/documents/book/drafts-later.json",
+        "document-store/workspaces/w-later.json",
+    ] {
+        let pair = Pair::filled();
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        pair.run().unwrap();
+        copy_tree(&backup, &pair.next);
+        write(&pair.next.join(file), b"{}");
+        assert!(pair.run().unwrap(), "{file}");
+        // Beside what is there, under ids of its own.
+        let ids = fsio::list(&pair.root.join("documents")).unwrap();
+        assert_eq!(ids.len(), 5, "{file}");
+    }
+}
+
+#[test]
+fn a_backup_of_next_moves_again_when_the_store_is_gone_or_its_record_is_torn() {
+    for torn in [false, true] {
+        let pair = Pair::filled();
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        pair.run().unwrap();
+        if torn {
+            let records = pair.root.join("next-imports");
+            for name in fsio::list(&records).unwrap() {
+                fs::write(records.join(name), b"{ torn").unwrap();
+            }
+        } else {
+            fs::remove_dir_all(&pair.root).unwrap();
+        }
+        copy_tree(&backup, &pair.next);
+        assert!(pair.run().unwrap());
+        let ids = fsio::list(&pair.root.join("documents")).unwrap();
+        assert_eq!(ids.len(), if torn { 5 } else { 2 });
+        assert!(pair.refused().is_empty());
+    }
+}
+
+/// Recovery compares the identity of a large file with the journal, and a copy has another one.
+#[test]
+fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
+    use crate::store::replace;
+    let pair = Pair::new();
+    let from = pair.next.join("Whiteboards");
+    let backup = from.join(format!("{BOARD}.bak-0123456789abcdef"));
+    write(&from.join(BOARD), &vec![b'n'; 300 * 1024]);
+    write(&backup, &vec![b'o'; 300 * 1024]);
+    let snapshot = |path: &Path| replace::snapshot_json(&replace::capture(path).unwrap());
+    let journal = json!({"version": 1, "sourcePath": text(&from.join("gone.tmp")),
+        "destinationPath": text(&from.join(BOARD)), "backupPath": text(&backup),
+        "destinationSnapshot": snapshot(&backup), "sourceSnapshot": snapshot(&from.join(BOARD))});
+    write(
+        &from.join(format!("{BOARD}.evb-atomic-replace.json")),
+        journal.to_string().as_bytes(),
+    );
+    assert!(pair.run().unwrap());
+    assert!(replace::recover(&pair.board()).unwrap());
+    let boards = pair.profile.join("Whiteboards");
+    assert_eq!(fsio::list(&boards).unwrap(), [BOARD]);
+    assert_eq!(fs::read(pair.board()).unwrap(), vec![b'n'; 300 * 1024]);
+}
+
 #[test]
 fn the_next_app_goes_once_at_a_later_start() {
     let pair = Pair::filled();
     assert!(pair.run().unwrap());
     let removals = std::cell::Cell::new(0);
-    let tidy = |minutes, answer: Result<bool, &str>| {
+    let tidy = |minutes: u64, answer: Result<bool, &str>| {
         let now = SystemTime::now() + Duration::from_secs(minutes * 60);
         retire_app_at(&pair.next, &pair.profile, now, || {
             removals.set(removals.get() + 1);
@@ -1074,27 +1255,36 @@ fn a_profile_that_is_a_link_is_named_until_it_is_a_folder() {
 /// The link stands for a bind mount or a network name, which no check of paths can see.
 #[cfg(unix)]
 #[test]
-fn a_file_in_one_folder_under_two_paths_is_not_carried() {
+fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
     let pair = Pair::new();
     let boards = pair.next.join("Whiteboards");
     write(&boards.join("once.pdf"), b"one name");
     write(&boards.join("sub/deep.pdf"), b"one name as well");
-    write(&boards.join("twice.pdf"), b"two names");
-    fs::hard_link(boards.join("twice.pdf"), pair.base.join("second.pdf")).unwrap();
     std::os::unix::fs::symlink(&boards, pair.profile.join("Whiteboards")).unwrap();
     let mut left = Vec::new();
     let mut names = Names::new();
-    let carried = carry_files(
+    let mut carried = carry_files(
         &pair.next,
         &pair.profile,
         &mut names,
         space::available,
         &mut left,
+        None,
+        &mut Vec::new(),
     )
     .unwrap();
-    assert_eq!(carried.len(), 3);
-    left.sort();
-    assert_eq!(left, ["Whiteboards/once.pdf", "Whiteboards/sub/deep.pdf"]);
+    carried.sort();
+    let pairs = [
+        ("once.pdf", "once (2).pdf"),
+        ("sub/deep.pdf", "sub/deep (2).pdf"),
+    ];
+    assert_eq!(carried, pairs.map(|(a, b)| (a.to_owned(), b.to_owned())));
+    assert!(left.is_empty());
+    for (old, new) in pairs {
+        let (old, new) = (boards.join(old), boards.join(new));
+        assert!(!fsio::same_file(&old, &new));
+        assert_eq!(fs::read(old).unwrap(), fs::read(new).unwrap());
+    }
 }
 
 #[test]

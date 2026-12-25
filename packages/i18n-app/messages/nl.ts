@@ -2911,6 +2911,7 @@ export default {
         leftDescription: 'Sommige items zijn in de oude map gebleven en worden daar bewaard: {path}',
         laterTitle: 'EVB Viewer Next is nog niet overgezet',
         laterDescription: 'Er is niets verloren. EVB Viewer probeert het bij de volgende start opnieuw.',
+        fullDescription: 'Er is niets verloren, maar er is te weinig vrije schijfruimte. Maak ruimte vrij en start EVB Viewer opnieuw.',
         sharedDescription:
             '{path} leidt naar een map die beide apps gebruiken. Er is niets overgezet en uw werk staat nog in EVB Viewer Next. Geef elke app een eigen map en start EVB Viewer opnieuw.',
         linkedDescription:

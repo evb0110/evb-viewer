@@ -20,6 +20,7 @@ use crate::{
 };
 use evb_desktop::updates::HANDOVER_FILE;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -38,6 +39,10 @@ const STAGING: &str = "next-import";
 const CHOICES: &str = "profile";
 /// Longer than the start that moved the work: only a later one removes the Next app.
 const SETTLED: Duration = Duration::from_secs(10 * 60);
+/// In the store, so that it comes and goes with the work: what each import brought.
+const ADOPTED: &str = "next-imports";
+/// A whiteboard on its way. Always this name, so that the next import removes what a cut one left.
+const PART: &str = ".evb-next-import.tmp";
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
@@ -69,6 +74,8 @@ pub(crate) enum Notice {
     Moved(Vec<PathBuf>),
     /// Nothing is lost. The next start tries again.
     Later,
+    /// As `Later`, but the user has to free disk space first.
+    Full,
     /// This path leads to a folder of both apps. Nothing moves until the user separates them.
     Shared(PathBuf),
     /// Next's profile is this link, which cannot be set aside. The user has to replace it.
@@ -121,6 +128,85 @@ impl Receipt {
     }
 }
 
+/// What one import brought into the store.
+#[derive(Serialize, Deserialize)]
+struct Adopted {
+    /// `work` of the profile it came from.
+    work: String,
+    /// As in `Receipt`.
+    files: Vec<(String, String)>,
+}
+
+/// The files that came with this very work, if the store has taken it in before. A backup can
+/// bring Next's old profile back while the store still holds what moved, or has already closed it.
+fn adopted(root: &Path, work: &str) -> io::Result<Option<BTreeMap<String, String>>> {
+    let dir = root.join(ADOPTED);
+    for name in fsio::list(&dir)? {
+        let record = fs::read(dir.join(&name))
+            .and_then(|bytes| Ok(serde_json::from_slice::<Adopted>(&bytes)?));
+        match record {
+            Ok(record) if record.work == work => {
+                return Ok(Some(record.files.into_iter().collect()));
+            }
+            Ok(_) => {}
+            // Work that comes twice is better than work that does not come.
+            Err(error) => {
+                log::warn!("the record {name} of an earlier import is unreadable: {error}")
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Tells the documents, windows and whiteboards of this profile from any others, also from the
+/// same ones after Next was used again. A backup does not change it, unlike an id of the import,
+/// which no backup from before the move holds.
+fn work(next: &Path) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut add = |text: &str| {
+        hash.update(text.len().to_le_bytes());
+        hash.update(text);
+    };
+    let mut dirs = vec![
+        "document-store".to_owned(),
+        WHITEBOARD_DIRECTORY_NAME.to_owned(),
+    ];
+    while let Some(dir) = dirs.pop() {
+        let real = below(next, &dir);
+        if !real.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let mut odd = Vec::new();
+        for (name, kind) in entries(&real, &mut odd)? {
+            if is_leftover(&name) {
+                continue;
+            }
+            let file = real.join(&name);
+            let path = format!("{dir}/{name}");
+            add(&path);
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() {
+                let length = file.symlink_metadata()?.len();
+                add(&length.to_string());
+                // The records name the content of the large files beside them.
+                if name.ends_with(".json") || path.starts_with(WHITEBOARD_DIRECTORY_NAME) {
+                    add(&witness::content_of_path(&file, length)?);
+                }
+            }
+        }
+        odd.sort();
+        odd.iter().for_each(|name| add(name));
+    }
+    Ok(witness::hex(&hash.finalize()))
+}
+
+/// `path` has `/` between its parts on every system.
+fn below(dir: &Path, path: &str) -> PathBuf {
+    path.split('/')
+        .fold(dir.to_owned(), |dir, part| dir.join(part))
+}
+
 /// What arrived and the user has not seen yet, from this start or from one that ended too soon.
 fn untold(next: &Path, profile: &Path) -> io::Result<Option<Notice>> {
     let mut kept: Option<Vec<PathBuf>> = None;
@@ -159,7 +245,10 @@ pub(crate) fn run(profile: &Path) -> Option<Notice> {
         .and_then(|state| run_in(&next, profile, &state, space::available));
     moved.unwrap_or_else(|error| {
         log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
-        Some(Notice::Later)
+        Some(match error.kind() {
+            io::ErrorKind::StorageFull => Notice::Full,
+            _ => Notice::Later,
+        })
     })
 }
 
@@ -217,7 +306,7 @@ pub(super) fn run_in(
 }
 
 /// The path that makes folders of both apps the same or puts one in the other, as a linked
-/// Whiteboards does. A file there would count as carried while Next's profile holds its only copy.
+/// Whiteboards does. Such a folder cannot be set aside for one app and kept by the other.
 fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<PathBuf>> {
     let boards = [next, profile].map(|dir| dir.join(WHITEBOARD_DIRECTORY_NAME));
     for (dir, other) in [
@@ -332,17 +421,43 @@ fn prepare(
 ) -> io::Result<Receipt> {
     let mut names = Names::new();
     let mut left = Vec::new();
-    let files = carry_files(next, profile, &mut names, free, &mut left)?;
-    drill::point("next-files")?;
-    copy_store(
-        &next.join("document-store"),
-        root,
-        staged,
-        &mut names,
-        free,
-        &mut left,
-    )?;
-    let checked = inspection::inspect(staged)?;
+    let mut made = Vec::new();
+    let copied = (|| -> io::Result<_> {
+        let work = work(next)?;
+        let known = adopted(root, &work)?;
+        let files = carry_files(
+            next,
+            profile,
+            &mut names,
+            free,
+            &mut left,
+            known.as_ref(),
+            &mut made,
+        )?;
+        drill::point("next-files")?;
+        if known.is_none() {
+            copy_store(
+                &next.join("document-store"),
+                root,
+                staged,
+                &mut names,
+                free,
+                &mut left,
+            )?;
+            let record = serde_json::to_vec(&Adopted {
+                work,
+                files: files.clone(),
+            })?;
+            fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
+        }
+        let checked = inspection::inspect(staged)?;
+        drill::point("next-staged")?;
+        Ok((files, checked))
+    })();
+    if copied.is_err() {
+        take_back(&made);
+    }
+    let (files, checked) = copied?;
     left.extend(
         checked
             .refused
@@ -352,7 +467,6 @@ fn prepare(
     if !checked.unread_windows.is_empty() {
         left.push(WORKSPACES_DIR.to_owned());
     }
-    drill::point("next-staged")?;
 
     let choices = staged.join(CHOICES);
     for name in stable_import::PROFILE_FILES
@@ -431,6 +545,25 @@ fn commit(next: &Path, id: &str, lock: File) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes the whiteboards an import has just made, unless something else changed them since.
+/// Next keeps its own, so a disk that fills halfway leaves no half of them here.
+fn take_back(made: &[(PathBuf, String)]) {
+    for (path, fact) in made {
+        let removed = witness::path_fact(path).and_then(|found| {
+            if found.as_ref() == Some(fact) {
+                fsio::remove(path)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = removed {
+            log::warn!(
+                "{} stays from an unfinished import: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Undoes a preparation that was not committed. The token goes last: while it is there, a
 /// receipt that stayed behind cannot count as committed.
 fn discard(next: &Path, profile: &Path, staging: &Path, id: &str) {
@@ -475,9 +608,9 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
 }
 
 /// Windows go first: after a crash, one that names a document still on its way only waits for it,
-/// but a document no window names is offered as recovered.
+/// but a document no window names is offered as recovered. The record of all of it goes last.
 fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
-    for dir in [WORKSPACES_DIR, signed::DIR, DOCUMENTS_DIR] {
+    for dir in [WORKSPACES_DIR, signed::DIR, DOCUMENTS_DIR, ADOPTED] {
         let (from, to) = (staged.join(dir), root.join(dir));
         fsio::ensure_dir(&to)?;
         let mut names = fsio::list(&from)?;
@@ -561,31 +694,6 @@ pub(super) fn retire_app_at(
         }
     }
     Ok(())
-}
-
-fn identity(stat: &witness::Stat) -> (u64, u64) {
-    (stat.dev, stat.ino)
-}
-
-/// Whether these are two files for sure. The same file can have another device number under a
-/// network name, but not another id and time as well.
-fn are_separate(one: &witness::Stat, two: &witness::Stat) -> bool {
-    one.ino != 0
-        && two.ino != 0
-        && one.ino != two.ino
-        && (one.dev == two.dev || one.mtime_ns != two.mtime_ns)
-}
-
-/// Whether both names keep the file when one of them goes.
-fn is_there_twice(from: &Path, to: &Path) -> io::Result<bool> {
-    let (Some(one), Some(two)) = (witness::path_stat(from)?, witness::path_stat(to)?) else {
-        return Ok(false);
-    };
-    Ok(if identity(&one) == identity(&two) {
-        one.ino != 0 && one.nlink >= 2
-    } else {
-        are_separate(&one, &two)
-    })
 }
 
 // ---- Files of the user in Next's profile.
@@ -855,16 +963,22 @@ fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
         && witness::same_bytes(left, right, one.len())?)
 }
 
-/// Whether `to` is free, or already holds `from` because an earlier import was cut.
+/// Whether `to` is free, or already holds a copy of `from` because an earlier import was cut.
 fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
     match to.symlink_metadata() {
         Err(error) if fsio::is_missing(&error) => Ok(true),
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
+        // Two names of one file are not two copies.
+        Ok(_) if fsio::same_file(from, to) => Ok(false),
         Ok(_) if is_journal(from) => {
-            Ok(*fs::read(to)? == *rewritten(&fs::read(from)?, names, REPLACEMENT))
+            let journal = fs::read(from)?;
+            Ok(replace::is_same_journal(
+                &rewritten(&journal, names, REPLACEMENT),
+                &fs::read(to)?,
+            ))
         }
-        Ok(_) => Ok(fsio::same_file(from, to) || same_content(from, to)?),
+        Ok(_) => same_content(from, to),
     }
 }
 
@@ -872,14 +986,17 @@ fn is_journal(path: &Path) -> bool {
     path.to_string_lossy().ends_with(JOURNAL)
 }
 
-/// Gives the whiteboards a second name in this profile. A link keeps the file's identity, so
-/// drafts still match it, and the renamed profile keeps the file as well.
+/// Copies the whiteboards into this profile and names the copies in `made`. Never a link: a
+/// program that writes into the file here must not reach the one the renamed profile keeps.
+/// `known` says where an earlier import of the same work put them.
 pub(super) fn carry_files(
     next: &Path,
     profile: &Path,
     names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
     left: &mut Vec<String>,
+    known: Option<&BTreeMap<String, String>>,
+    made: &mut Vec<(PathBuf, String)>,
 ) -> io::Result<Vec<(String, String)>> {
     let from = next.join(WHITEBOARD_DIRECTORY_NAME);
     let mut carried = Vec::new();
@@ -894,12 +1011,12 @@ pub(super) fn carry_files(
     }
     let to = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
     // The folders to carry, each with its name below Next's Whiteboards and below this one's.
-    let mut folders = vec![(from, to, String::new(), String::new())];
+    let mut folders = vec![(from, to.clone(), String::new(), String::new())];
     while let Some((inside, outside, source, target)) = folders.pop() {
         let mut groups = BTreeMap::<String, Vec<String>>::new();
         let mut inner = Vec::new();
         for (name, kind) in entries(&inside, left)? {
-            if name == ".DS_Store" {
+            if [".DS_Store", PART].contains(&name.as_str()) {
                 continue;
             }
             if kind.is_file() {
@@ -916,16 +1033,39 @@ pub(super) fn carry_files(
         if groups.is_empty() && inner.is_empty() && source.is_empty() {
             continue;
         }
-        fsio::ensure_dir(&outside)?;
+        if known.is_none() {
+            fsio::ensure_dir(&outside)?;
+        }
         for (subject, members) in groups {
-            for (member, name) in carry_group(&inside, &outside, &subject, &members, names, free)? {
-                // One folder under two paths: the file was there already, and it is the only one.
-                let (old, new) = (inside.join(&member), outside.join(&name));
-                if !is_there_twice(&old, &new)? {
-                    left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{source}{member}"));
+            let earlier: Option<Vec<_>> = known.and_then(|known| {
+                members
+                    .iter()
+                    .map(|member| known.get(&format!("{source}{member}")).cloned())
+                    .collect()
+            });
+            let again = earlier.is_some();
+            let places = match earlier {
+                Some(places) => places,
+                None => free_names(&inside, &outside, &subject, &members)?
+                    .into_iter()
+                    .map(|name| format!("{target}{name}"))
+                    .collect(),
+            };
+            let group: Vec<_> = members
+                .iter()
+                .zip(&places)
+                .map(|(member, place)| (inside.join(member), below(&to, place)))
+                .collect();
+            // What the user did with it here since then counts, not what the backup says.
+            if again && is_here(&group) {
+                for (from, to) in &group {
+                    spellings(from, to, names)?;
                 }
-                carried.push((format!("{source}{member}"), format!("{target}{name}")));
+                continue;
             }
+            carry_group(&group, names, free, made)?;
+            let members = members.iter().map(|member| format!("{source}{member}"));
+            carried.extend(members.zip(places));
         }
         for name in inner {
             // A folder of the same name takes the files in; anything else keeps its name.
@@ -943,79 +1083,86 @@ pub(super) fn carry_files(
                 format!("{target}{free_name}/"),
             ));
         }
-        fsio::sync_dir(&outside)?;
     }
     Ok(carried)
 }
 
-/// Carries one file and what an interrupted save left beside it, under one new name.
-fn carry_group(
+/// One new name for a file and for what an interrupted save left beside it.
+fn free_names(
     from: &Path,
     to: &Path,
     subject: &str,
     members: &[String],
-    names: &mut Names,
-    free: fn(&Path) -> io::Result<u64>,
-) -> io::Result<Vec<(String, String)>> {
+) -> io::Result<Vec<String>> {
     let mut step = 0;
-    let (group, trial) = loop {
+    loop {
         let name = numbered(subject, step);
         let group: Vec<_> = members
             .iter()
-            .map(|member| (member.clone(), member.replacen(subject, &name, 1)))
+            .map(|member| member.replacen(subject, &name, 1))
             .collect();
-        let mut trial = Names::new();
-        for (member, target) in &group {
-            spellings(&from.join(member), &to.join(target), &mut trial)?;
+        let mut names = Names::new();
+        for (member, target) in members.iter().zip(&group) {
+            spellings(&from.join(member), &to.join(target), &mut names)?;
         }
         let mut all = true;
-        for (member, target) in &group {
-            all = all && fits(&from.join(member), &to.join(target), &trial)?;
+        for (member, target) in members.iter().zip(&group) {
+            all = all && fits(&from.join(member), &to.join(target), &names)?;
         }
         if all {
-            break (group, trial);
+            return Ok(group);
         }
         step += 1;
-    };
-    for (member, target) in &group {
-        let (source, target) = (from.join(member), to.join(target));
-        carry(&source, &target, &trial, free)?;
-        drill::point("next-file")?;
-        spellings(&source, &target, names)?;
-        if !fsio::same_file(&source, &target)
-            && let (Some(old), Some(new)) =
-                (witness::path_fact(&source)?, witness::path_fact(&target)?)
-        {
-            names.insert(quoted(&old), quoted(&new));
-        }
     }
-    Ok(group)
 }
 
-fn carry(
-    from: &Path,
-    to: &Path,
-    names: &Names,
+/// Whether the whiteboard of this group is in its place. Its save may have been settled since.
+fn is_here(group: &[(PathBuf, PathBuf)]) -> bool {
+    group.first().is_some_and(|(_, to)| {
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        to.with_file_name(subject(&name)).symlink_metadata().is_ok()
+    })
+}
+
+/// Copies what is not there yet. A journal comes after the files it describes.
+fn carry_group(
+    group: &[(PathBuf, PathBuf)],
+    names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
+    made: &mut Vec<(PathBuf, String)>,
 ) -> io::Result<()> {
-    if to.symlink_metadata().is_ok() {
+    let Some(folder) = group.first().and_then(|(_, to)| to.parent()) else {
         return Ok(());
+    };
+    fsio::ensure_dir(folder)?;
+    let part = folder.join(PART);
+    fsio::remove(&part)?;
+    let (journals, files): (Vec<_>, Vec<_>) = group.iter().partition(|(from, _)| is_journal(from));
+    for (from, to) in files.into_iter().chain(journals) {
+        spellings(from, to, names)?;
+        let new = to.symlink_metadata().is_err();
+        if is_journal(from) {
+            let journal = fs::read(from)?;
+            let journal = rewritten(&journal, names, REPLACEMENT);
+            fsio::write_atomic(to, &replace::journal_of_copies(&journal, group)?)?;
+        } else if new {
+            // It takes the name only when it is complete.
+            copy_file(from, &part, free)
+                .and_then(|()| fsio::move_to_missing(&part, to, false))
+                .inspect_err(|_| {
+                    let _ = fsio::remove(&part);
+                })?;
+        }
+        if let (Some(old), Some(fact)) = (witness::path_fact(from)?, witness::path_fact(to)?) {
+            // The file itself comes before a backup that is another name of it.
+            names.entry(quoted(&old)).or_insert_with(|| quoted(&fact));
+            if new {
+                made.push((to.clone(), fact));
+            }
+        }
+        drill::point("next-file")?;
     }
-    if is_journal(from) {
-        return fsio::write_atomic(to, &rewritten(&fs::read(from)?, names, REPLACEMENT));
-    }
-    let linked =
-        drill::point("next-link").and_then(|()| fsio::retry_windows(|| fs::hard_link(from, to)));
-    if linked.is_ok() {
-        return Ok(());
-    }
-    // A disk without links gets a copy. It takes the name only when it is complete.
-    let copy = replace::sibling_temp(to);
-    copy_file(from, &copy, free)
-        .and_then(|()| fsio::move_to_missing(&copy, to, false))
-        .inspect_err(|_| {
-            let _ = fsio::remove(&copy);
-        })
+    fsio::sync_dir(folder)
 }
 
 // ---- Next's document store.
@@ -1031,7 +1178,12 @@ fn copy_file(from: &Path, to: &Path, free: fn(&Path) -> io::Result<u64>) -> io::
         }
         fsio::copy_new_working(from, to)?;
     }
-    OpenOptions::new().write(true).open(to)?.sync_all()
+    let copy = OpenOptions::new().write(true).open(to)?;
+    // Not every copy keeps the date the user sorts by.
+    let _ = from
+        .symlink_metadata()
+        .and_then(|meta| copy.set_modified(meta.modified()?));
+    copy.sync_all()
 }
 
 fn write_new(to: &Path, bytes: &[u8]) -> io::Result<()> {

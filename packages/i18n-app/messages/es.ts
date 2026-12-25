@@ -2895,6 +2895,8 @@ export default {
         leftDescription: 'Algunos elementos se quedaron en la carpeta antigua y se conservan allí: {path}',
         laterTitle: 'EVB Viewer Next aún no se ha trasladado',
         laterDescription: 'No se ha perdido nada. EVB Viewer lo intentará de nuevo la próxima vez que se inicie.',
+        fullDescription:
+            'No se ha perdido nada, pero no hay suficiente espacio libre en el disco. Libere espacio y vuelva a iniciar EVB Viewer.',
         sharedDescription:
             '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y su trabajo sigue en EVB Viewer Next. Dé a cada aplicación su propia carpeta y vuelva a iniciar EVB Viewer.',
         linkedDescription:

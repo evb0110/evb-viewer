@@ -2948,6 +2948,8 @@ export default {
         leftDescription: 'Einige Elemente blieben im alten Ordner und werden dort aufbewahrt: {path}',
         laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
         laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
+        fullDescription:
+            'Es ist nichts verloren, aber der freie Speicherplatz reicht nicht aus. Geben Sie Speicherplatz frei und starten Sie EVB Viewer erneut.',
         sharedDescription:
             '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
         linkedDescription:
