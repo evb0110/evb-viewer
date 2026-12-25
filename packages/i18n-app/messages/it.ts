@@ -469,6 +469,7 @@ export default {
         },
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
+        notSavedYet: 'Non ancora salvato.',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
         outputClosedBeforeSaveAs:
             'Salva con nome non è più disponibile da questa notifica. Usa Salva con nome nella scheda del PDF pulito oppure riapri il PDF.',
@@ -897,8 +898,8 @@ export default {
         saveOptions: 'Opzioni di salvataggio',
         print: 'Stampa',
         printCurrentPage: 'Stampa pagina corrente',
-        exportDocx: 'Esporta DOCX',
-        cancelDocxExport: 'Annulla esportazione DOCX',
+        exportDocx: 'Esporta documento Word',
+        cancelDocxExport: 'Annulla esportazione Word',
         undo: 'Annulla',
         redo: 'Ripristina',
         navigateBack: 'Indietro',
@@ -1321,8 +1322,9 @@ export default {
         partialComplete: 'OCR completato con avvisi',
         existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
         noPagesToProcess: 'Nessuna pagina richiedeva l’OCR',
-        exportDocx: 'Esporta DOCX',
+        exportDocx: 'Esporta documento Word',
         start: 'Avvia OCR',
+        keepReading: 'Puoi chiudere questa finestra e continuare a leggere o ad aggiungere note.',
         cancel: 'Annulla OCR',
         stillRunning: {
             title: 'L’OCR è ancora in corso',
@@ -2534,6 +2536,8 @@ export default {
             readingAnnotations: 'Attendi il completamento della lettura delle annotazioni prima di salvare.',
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
             signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
+            incompleteOriginal:
+                'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
             reservedTarget:
                 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
@@ -2541,6 +2545,8 @@ export default {
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
             savedWithoutRecovered:
                 'Salvato, tranne le modifiche recuperate a segnalibri, etichette di pagina o pagina iniziale. Non è stato possibile leggere completamente questo PDF. Queste modifiche sono conservate e verrà fatto un nuovo tentativo al prossimo avvio.',
+            savedWithoutLeftOut:
+                'Salvato, tranne le modifiche recuperate che non è stato possibile leggere. Una copia completa è conservata in {path}.',
             savedLostRights:
                 'Salvato. Non è stato possibile conservare i diritti di accesso di questo file. Ora ha i diritti di accesso della sua cartella.',
             savedOtherKept:
@@ -2724,6 +2730,8 @@ export default {
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
             documentLeftOut:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            changesLeftOut:
+                'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
@@ -2734,6 +2742,8 @@ export default {
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
+            pagesMissingDescription:
+                '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
             workingCopyLostTitle: 'Modifiche non salvate non trovate',

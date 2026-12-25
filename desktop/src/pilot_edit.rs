@@ -43,6 +43,7 @@ pub mod combine;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
+mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
@@ -193,6 +194,14 @@ struct Slot {
 }
 
 impl Slot {
+    /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
+    fn keep_draft_copy(&self) -> Result<(), String> {
+        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+            return Ok(());
+        };
+        keep_draft_copy(store, directory)
+    }
+
     fn projection(&self, source: &Path) -> DocumentProjection {
         let slot = self.directory.lock().unwrap();
         self.projection_locked(source, &slot)
@@ -209,6 +218,7 @@ impl Slot {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
                 version: self.fact.clone(),
             };
@@ -223,6 +233,7 @@ impl Slot {
             published_destination,
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
+            pages_missing: document.snapshot().pages_missing(),
             working,
             version: state.baseline,
         }
@@ -481,11 +492,11 @@ fn copy_version(
         target.write_all(&buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
-            target.sync_data()?;
+            store::fsio::sync_file(&target)?;
             unsynced = 0;
         }
     }
-    target.sync_data()?;
+    store::fsio::sync_file(&target)?;
     Ok(same(&source))
 }
 
@@ -620,6 +631,8 @@ pub(crate) struct DocumentProjection {
     pub published_destination: bool,
     pub directory: Option<String>,
     pub requires_save_as: bool,
+    /// The bytes come from a damaged destination and may lack pages it still holds.
+    pub pages_missing: bool,
     pub working: Option<store::lease::ReadLease>,
     /// The version of the destination's file these edits were made on.
     pub(crate) version: Option<String>,
@@ -652,6 +665,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
+    /// Recovered work that waits for the read of the bytes.
+    late: Vec<late_edits::LateEdit>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
@@ -733,6 +748,23 @@ pub struct SaveDone {
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
+    /// The copy of changes that never came back, on the first Save since.
+    pub left_out: Option<PathBuf>,
+}
+
+/// Also marks the document, so that its next Save names the copy.
+fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    let Some(name) = directory.snapshot().drafts.as_deref() else {
+        return Ok(());
+    };
+    store::installed::left_out::keep_changes(
+        store.root(),
+        directory.id(),
+        name,
+        &directory.path(name),
+    )
+    .map(drop)
+    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1157,6 +1189,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             moved: None,
+            late: Vec::new(),
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
@@ -1302,6 +1335,7 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
+        self.apply_late_edits();
         Ok(())
     }
 
@@ -1396,6 +1430,11 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
+            edits.late = recovered.late;
+            // The next edit replaces the stored draft.
+            if recovered.unread {
+                keep_draft_copy(store, &directory)?;
+            }
         }
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -2165,7 +2204,7 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.unpublished || self.history.dirty()
+        self.unpublished || !self.late.is_empty() || self.history.dirty()
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2757,6 +2796,7 @@ impl SaveTicket {
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(saved()),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         if let Some(path) = &save_as
@@ -2768,6 +2808,7 @@ impl SaveTicket {
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         let mut slot = document.directory.lock().unwrap();
@@ -2806,12 +2847,24 @@ impl SaveTicket {
             Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
         };
+        let left_out = match (&document.store, &*slot) {
+            (Some(store), Some(directory)) if result.is_ok() => {
+                store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
+                    |error| {
+                        log::warn!("Cannot name the copy of unsaved changes: {error}");
+                        None
+                    },
+                )
+            }
+            _ => None,
+        };
         SaveDone {
             pending,
             history_revision,
             outcome,
             result,
             kept_originals,
+            left_out,
         }
     }
 }
@@ -2910,6 +2963,26 @@ fn try_optimize_save_as(
     Some((scratch, candidate))
 }
 
+/// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
+/// is. A plain Save ends here; the store refuses a Save As that names the same file.
+fn keep_incomplete_original(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
+            .protect_incomplete_original(Path::new(&destination))
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -2971,7 +3044,19 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                let written = write(
+                    &repaired.path,
+                    deletes,
+                    written,
+                    metadata,
+                    pages,
+                    Some(slot),
+                );
                 rebuilt = Some(repaired);
                 match written {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
@@ -2993,7 +3078,14 @@ fn publish(
             Some(pages.len()),
             &|| false,
         ) {
-            Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
+            Ok(repaired) => {
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                (Some(repaired.scratch), Some(repaired.path))
+            }
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
@@ -3305,6 +3397,10 @@ fn store_error(error: StoreError) -> Error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",
             "That file is a signed original. Choose another name; your edits are still open.",
+        ),
+        StoreError::IncompleteOriginal => Error::new(
+            "incomplete-original",
+            "The damaged original may hold more pages. Choose another name; your edits are still open.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
