@@ -1,0 +1,19 @@
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_7aeeabf2671210 249,251,1434-1437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "89c8d8c8c1471708a7ec5423e61c4d76b67ca63c",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
