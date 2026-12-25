@@ -330,6 +330,8 @@ struct Engine {
     cohort: Option<String>,
     /// Where the silence of this app's own feed is noted. Another app's has none.
     silence: Option<Arc<HealthStore>>,
+    /// Whether this one updates the copy that the user has alone.
+    own_copy: OwnCopy,
 }
 
 impl Engine {
@@ -365,10 +367,12 @@ impl Engine {
             {
                 self.installer
                     .for_this_user()
-                    .is_some_and(|own| own.obstacle(&candidate.tag).is_none())
+                    .filter(|own| own.obstacle(&candidate.tag).is_none())
+                    .map(|_| OwnCopy::Possible)
             }
-            _ => false,
+            _ => None,
         };
+        let own_copy = own_copy.unwrap_or(self.own_copy);
         Done::Checked(Box::new(selection), obstacle, own_copy)
     }
 }
@@ -451,8 +455,8 @@ pub struct Progress {
 enum Done {
     /// See [`Event::Unsettled`].
     Unsettled(String),
-    /// With what is in the way, and whether a copy for this user alone is not.
-    Checked(Box<Selection>, Option<Blocked>, bool),
+    /// With what is in the way, and what the user's own copy means for this offer.
+    Checked(Box<Selection>, Option<Blocked>, OwnCopy),
     /// This user has a newer copy already.
     NewerCopy(ReleaseTag),
     /// See [`Event::CopyKept`].
@@ -577,6 +581,7 @@ impl Updates {
                     channel: Channel::Stable,
                     cohort: None,
                     silence: None,
+                    own_copy: OwnCopy::No,
                 });
             }
             (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
@@ -598,6 +603,7 @@ impl Updates {
         }
         Some(Engine {
             installer: engine.installer.for_this_user()?,
+            own_copy: OwnCopy::Chosen,
             ..engine
         })
     }
@@ -607,9 +613,9 @@ impl Updates {
         self.skipped = version;
     }
 
-    /// The versions of this app that must not keep the reader from the move to
-    /// EVB Viewer: the skipped one, and one that is held back because it did
-    /// not start.
+    /// The versions of this app that must not keep the reader from a newer one or
+    /// from the move to EVB Viewer: the skipped one, and one that is held back
+    /// because it did not start.
     fn passed_over(&self) -> Vec<String> {
         let held_back = self.engine.as_ref().zip(self.health.as_ref());
         // If this cannot be read, the offer of that version says so.
@@ -739,6 +745,7 @@ impl Updates {
                     channel: settings.channel,
                     cohort: settings.cohort,
                     silence: Some(store.clone()),
+                    own_copy: OwnCopy::No,
                 }),
                 State::Idle,
             ),
@@ -861,11 +868,6 @@ impl Updates {
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
-        let suppressed = self
-            .health
-            .as_ref()?
-            .store
-            .suppressed_version(engine.running.version());
         let passed_over = self.passed_over();
         let store = self.health.as_ref()?.store.clone();
         self.state = State::Checking;
@@ -905,7 +907,7 @@ impl Updates {
                     settled(previous)?;
                 }
                 if let Some(tag) = engine.installer.newer_copy().and_then(|copy| copy.version)
-                    && !matches!(&suppressed, Ok(Some(version)) if version == tag.version())
+                    && !passed_over.iter().any(|version| version == tag.version())
                 {
                     return Ok(Done::NewerCopy(tag));
                 }
@@ -1131,9 +1133,7 @@ impl Updates {
             }
             Done::Checked(selection, obstacle, own_copy) => {
                 self.state = State::Idle;
-                if own_copy {
-                    self.own_copy = OwnCopy::Possible;
-                }
+                self.own_copy = own_copy;
                 let candidate = match *selection {
                     Selection::UpToDate { latest, cohort } => {
                         engine.cohort = cohort;

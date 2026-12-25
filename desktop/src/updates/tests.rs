@@ -688,6 +688,18 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
 }
 
 #[test]
+fn a_skipped_newer_copy_of_this_user_does_not_end_the_updates() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.newer_copy.lock().unwrap() = Some(VERSION);
+    let mut app = probe.start(&server, "0.1.630");
+    app.set_skipped(Some(VERSION.to_owned()));
+    publish(&server, NEWER);
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(offer, _) if offer.tag == release(NEWER)));
+}
+
+#[test]
 fn no_network_at_restart_keeps_the_downloaded_update_ready() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
@@ -1679,6 +1691,8 @@ enum Start {
 /// A computer on which EVB Viewer can be installed, run and started.
 #[derive(Default)]
 struct Computer {
+    /// The same computer for this user alone.
+    for_me: Mutex<Option<Arc<Computer>>>,
     root: PathBuf,
     /// EVB Viewer's profile.
     profile: PathBuf,
@@ -1738,6 +1752,9 @@ impl Place for Computer {
     }
     fn obstacle(&self) -> Option<Blocked> {
         self.obstacle.lock().unwrap().clone()
+    }
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        Some(self.for_me.lock().unwrap().clone()?)
     }
     fn recover(&self) -> Result<bool, String> {
         match self.unsettled.lock().unwrap().clone() {
@@ -1947,6 +1964,32 @@ fn next_asks_its_own_feed_once_more_before_it_moves() {
     );
     assert!(moving.computer.native().is_none());
     assert_eq!(moving.starts(), 0);
+    moving.stays();
+}
+
+/// The choice was made for EVB Viewer. Next can update itself.
+#[test]
+fn a_newer_next_does_not_inherit_the_choice_of_an_own_copy() {
+    let mut moving = Moving::new(true);
+    let own = Arc::new(Computer {
+        root: moving.probe.root.path().join("own"),
+        ..Computer::default()
+    });
+    *moving.computer.for_me.lock().unwrap() = Some(own);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    *moving.computer.obstacle.lock().unwrap() = Some(obstacle);
+    assert_eq!(moving.check(), Event::Available);
+    let download = moving.app.download_for_me(|_| {}).unwrap();
+    assert_eq!(moving.app.finish(download.run()), Event::Ready);
+    assert_eq!(moving.app.own_copy(), OwnCopy::Chosen);
+
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
+    assert_eq!(moving.app.own_copy(), OwnCopy::No);
+    let download = moving.app.download(|_| {}).unwrap();
+    assert_eq!(moving.app.finish(download.run()), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release(NEWER)));
+    assert!(moving.probe.dir.exists());
     moving.stays();
 }
 
