@@ -1,0 +1,188 @@
+desktop/src/workspace/session.rs
+  s_451c95bed59f39::t_c291142883f715 44,275-276,334,849-851,856,861-889
+  s_451c95bed59f39::t_4a9eaa8b2de300 854-855,893-895
+  s_451c95bed59f39::t_2df2fc442abbc2 852-853,857-860,890-892
+packages/i18n-app/messages/en.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1998-2000,2029
+  s_451c95bed59f39::t_aab12e3d3082bf 1853-1856
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 517-534
+packages/i18n-app/messages/de.ts
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1097-1114
+  s_451c95bed59f39::t_aab12e3d3082bf 1892-1895
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2040-2042,2071
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_aab12e3d3082bf 1870-1873
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2016-2018,2047
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1084-1101
+desktop/src/selection/copy_process_tests.rs
+  s_84b357b50b1ccc::t_6c0c6080c1ada9 51-59
+  s_84b357b50b1ccc::t_20f2ed08e21fcd 38-42,47-50,60-74,122-124,134
+desktop/src/viewport/export/annotations_tests.rs
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1-86,115-146,148-165,167-181,183-229,270-278,280-282
+  s_84b357b50b1ccc::t_b4fc96acb8d848 87-114,230-266
+  s_84b357b50b1ccc::t_b2da69a47448da 147,166,182,279
+desktop/src/pilot_edit.rs
+  s_86ef4164e03ed8::t_9b189000f54154 215,229,626-627
+packages/i18n-app/messages/ru.ts
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 526-547
+  s_451c95bed59f39::t_aab12e3d3082bf 1915-1920
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2072-2074,2103
+desktop/scripts/windows/stable.nsh
+  s_451c95bed59f39::t_4a9eaa8b2de300 25-28,31-34,45
+desktop/src/output.rs
+  s_84b357b50b1ccc::t_81e602aa61091e 2,38
+packages/i18n-app/messages/fr.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2033-2035,2064
+  s_451c95bed59f39::t_aab12e3d3082bf 1883-1886
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1092-1109
+desktop/ARCHITECTURE.md
+  s_451c95bed59f39::t_3faa25cd588df3 90
+  s_84b357b50b1ccc::t_b2da69a47448da 66
+desktop/src/jobs/mod.rs
+  s_451c95bed59f39::t_3faa25cd588df3 536-544
+desktop/src/application/instance/predecessor.rs
+  s_451c95bed59f39::t_aab12e3d3082bf 111,427,436,438-439,581,583,586
+desktop/src/application/instance.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 2,81-82,92,98-112,157,195-197,287,294,306,308,311,313-332,335-337,342,350,399,406-410,426
+  s_451c95bed59f39::t_aab12e3d3082bf 6,30-31,60-62,65-66,86-88,118,131,135,158,231-236,286,293,307,310,312,333-334,341,398,405,425
+desktop/src/main.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 228,238-239,289-290
+desktop/src/shell/commands.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 110,166-167,378,567,777,923,1085-1086,1183,1369,1696,1793,2044,2116
+desktop/src/viewport/controls/protected.rs
+  s_8a3809da10e7ee::t_3fbec578202dd0 582-583
+desktop/src/viewport/controls.rs
+  s_8a3809da10e7ee::t_3fbec578202dd0 1693
+  s_84b357b50b1ccc::t_81e602aa61091e 7,46,49,98-99,460,1556-1560
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 3244-3278
+  s_84b357b50b1ccc::t_2af5e3505fb547 200-208
+  s_84b357b50b1ccc::t_813bc3f7b02c06 644-665,670-682,697,707,753-759,2605-2608,2797-2798,2807-2809,2816,2819,2867,2869,3233
+desktop/src/workspace/document_scan.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 83,87,110,128,154-157,435,1117,1119,1419,1422
+desktop/src/jobs/tests.rs
+  s_451c95bed59f39::t_3faa25cd588df3 644
+packages/i18n-app/messages/it.ts
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1087-1104
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2023-2025,2054
+  s_451c95bed59f39::t_aab12e3d3082bf 1877-1880
+desktop/src/application/startup.rs
+  s_451c95bed59f39::t_c291142883f715 5,77-78,82-101,112-114,359-376
+  s_451c95bed59f39::t_aab12e3d3082bf 2-4,6-9,48-76,79-81,102-111,115-120,342-357
+packages/i18n-app/messages/nl.ts
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1089-1106
+  s_451c95bed59f39::t_aab12e3d3082bf 1879-1882
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2026-2028,2057
+desktop/src/workspace/window.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 5420
+  s_86ef4164e03ed8::t_1d603645ea32a8 2333-2336
+  s_451c95bed59f39::t_c291142883f715 865-876,882-885
+  s_451c95bed59f39::t_36db461bcce50a 831,840-841
+  s_451c95bed59f39::t_4a9eaa8b2de300 832-839,842-864,877-881,886-887,2619
+desktop/src/viewport/context_menu.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 72,105,398,406-413,595-596,670-674,953-955
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 8-11
+desktop/src/workspace/session/tests.rs
+  s_451c95bed59f39::t_c291142883f715 7781-7838,7844-7846,7848-7853,7855-7856
+  s_451c95bed59f39::t_2df2fc442abbc2 7839-7843,7847,7854
+  s_451c95bed59f39::t_36db461bcce50a 7857-7902
+  s_86ef4164e03ed8::t_9b189000f54154 11056-11126
+  s_451c95bed59f39::t_4a9eaa8b2de300 7748-7750,7752-7776,7778-7780
+  s_451c95bed59f39::t_aab12e3d3082bf 7751,7777
+packages/i18n-app/messages/ptBr.ts
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1091-1108
+  s_451c95bed59f39::t_aab12e3d3082bf 1875-1878
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2023-2025,2054
+desktop/src/viewport/controls/numbering.rs
+  s_84b357b50b1ccc::t_c8fb9bd6f30744 274-275,294-303,319,347-361,363,383-391,817,1167-1259
+  s_84b357b50b1ccc::t_2af5e3505fb547 67-68
+  s_84b357b50b1ccc::t_813bc3f7b02c06 56-66,69-71,82-84,168-183,201-202,205-212,276-277,292-293,304-312,362,364,474,479-480,483-491,544,612-639,643-650,672,704-707,722,745,807-816,818-819,947
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 20-21,640-642,1053-1163
+desktop/src/selection/tests.rs
+  s_84b357b50b1ccc::t_20f2ed08e21fcd 66-110
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 352,371-372
+desktop/src/viewport/controls/combine.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 358,364-378
+  s_86ef4164e03ed8::t_52862810631d80 1644-1655
+  s_451c95bed59f39::t_aab12e3d3082bf 32-35,47-48,75-76,125-167,181,191-203,246,267,279-312,345,427-440,447,1683-1745
+packages/i18n-app/messages/pt.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2027-2029,2058
+  s_451c95bed59f39::t_aab12e3d3082bf 1878-1881
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 1092-1109
+desktop/src/application.rs
+  s_451c95bed59f39::t_3faa25cd588df3 612-629,740
+  s_451c95bed59f39::t_aab12e3d3082bf 648,659-666,707,709,712,902,910,934,936
+  s_451c95bed59f39::t_4a9eaa8b2de300 65-68,357-369,644,647,759-763,830-832,834-835,837-844,904,911,935,938
+desktop/src/viewport/editor.rs
+  s_8a3809da10e7ee::t_6deb1e8fa7b140 8
+desktop/scripts/package.test.mjs
+  s_451c95bed59f39::t_4a9eaa8b2de300 244-248
+desktop/src/shell/menus.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 209-210
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 102-103,537,546,706-707,709-724,730
+desktop/src/pilot_edit/protected.rs
+  s_86ef4164e03ed8::t_9b189000f54154 117,151,153,156,159,171-181
+  s_86ef4164e03ed8::t_1d603645ea32a8 20,140-141
+  s_86ef4164e03ed8::t_1a889a6565f798 272-296
+desktop/src/viewport/comments.rs
+  s_84b357b50b1ccc::t_20f2ed08e21fcd 2018-2067
+  s_84b357b50b1ccc::t_9bdc56910be4df 430-436
+  s_84b357b50b1ccc::t_81e602aa61091e 9-14,33-34,77,106-110,414,638-659,661-702,865-874,911-936
+  s_84b357b50b1ccc::t_12972f27d9b512 6,78-79,98-99,146-158,415,457,583,587,590-596,629,861,1295-1311,1313
+  s_84b357b50b1ccc::t_bd4076f7ad4e4d 35-38
+  s_84b357b50b1ccc::t_f679c70a43107a 660
+desktop/src/workspace/document_protected.rs
+  s_86ef4164e03ed8::t_9b189000f54154 16-17,19-26,32,35,39-58
+  s_86ef4164e03ed8::t_1d603645ea32a8 6-10
+desktop/src/workspace/document.rs
+  s_86ef4164e03ed8::t_9b189000f54154 155,167,451
+  s_86ef4164e03ed8::t_1a889a6565f798 72-73
+  s_8a3809da10e7ee::t_6196fc01c6b01a 281-283
+desktop/src/viewport/export.rs
+  s_84b357b50b1ccc::t_81e602aa61091e 31-32,57,72-73,80-92,96,119-121,124,126-127,383,447,450,455
+desktop/src/selection/layer.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1177-1193
+  s_84b357b50b1ccc::t_fb0d5912a80bad 1050
+desktop/src/history/metadata.rs
+  s_84b357b50b1ccc::t_c8fb9bd6f30744 58-60,64-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6b525f65912176281de0885b97d28543d6205abe",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_84b357b50b1ccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "65c15f40-9c2e-4559-89fd-7140f33a62a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_86ef4164e03ed8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0891337d-18ff-4848-9389-0bed94a4a9a9",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
