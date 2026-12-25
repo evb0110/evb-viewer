@@ -1,15 +1,15 @@
 //! The history file has one writer. Preserve request order across opens, settled
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
-use crate::workspace::recent::{Entry, LIMIT};
+use crate::workspace::recent::{Entry, LIMIT, is_missing};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{collections::HashSet, sync::Arc};
 
 enum Request {
     Opened(PathBuf),
     Position(PathBuf, ReadingView),
-    /// A recent file chosen, in a new tab or in the one in front.
-    Select(PathBuf, bool),
+    /// A recent file was chosen and is gone.
+    Missing(PathBuf),
     Remove(PathBuf),
     Reload,
     Clear,
@@ -21,7 +21,6 @@ enum Update {
         entries: Arc<[Entry]>,
         load_failed: bool,
     },
-    Open(PathBuf, bool),
     Error(&'static str, Option<PathBuf>),
 }
 
@@ -102,17 +101,10 @@ impl History {
                                 stderr_line!("Cannot save recent reading position: {error}")
                             }
                         },
-                        Request::Select(path, new_tab) => {
-                            // A native menu can outlive a reorder or a clear.
-                            if !recent
-                                .entries()
-                                .iter()
-                                .any(|e| Path::new(&e.original_path) == path)
-                            {
-                                continue;
-                            }
-                            let action = match recent.remove_missing(&path) {
-                                Ok(false) => Update::Open(path, new_tab),
+                        Request::Missing(path) => {
+                            let answer = match recent.remove(&path) {
+                                // Cleared or removed since the click.
+                                Ok(false) => continue,
                                 Ok(true) => {
                                     publish(&recent);
                                     Update::Error("errors.recent.notFoundDescription", Some(path))
@@ -125,7 +117,7 @@ impl History {
                                     Update::Error("errors.recent.remove", Some(path))
                                 }
                             };
-                            let _ = updates.unbounded_send(action);
+                            let _ = updates.unbounded_send(answer);
                             continue;
                         }
                         Request::Remove(path) => {
@@ -196,8 +188,6 @@ impl History {
                             cx.refresh_windows();
                         }
                     }
-                    Update::Open(path, false) => crate::application::submit(vec![path], cx),
-                    Update::Open(path, true) => crate::application::submit_in_new_tab(path, cx),
                     Update::Error(key, path) => super::show_error(key, path, cx),
                 })
             }
@@ -246,11 +236,55 @@ pub fn opened_file(path: &Path, cx: &App) {
 }
 
 pub fn open_recent(path: PathBuf, cx: &App) {
-    enqueue(Request::Select(path, false), cx);
+    choose(path, false, cx);
 }
 
 pub fn open_recent_in_new_tab(path: PathBuf, cx: &App) {
-    enqueue(Request::Select(path, true), cx);
+    choose(path, true, cx);
+}
+
+/// Opens a recent file, or takes it off the list when it is gone. A network folder can stall
+/// this check indefinitely, so neither the history writer nor the next file chosen waits for it.
+fn choose(path: PathBuf, new_tab: bool, cx: &App) {
+    let session = cx.global::<Session>();
+    // A native menu can outlive a reorder or a clear.
+    if session.profile.is_none()
+        || !session
+            .recent
+            .entries
+            .iter()
+            .any(|e| Path::new(&e.original_path) == path)
+    {
+        return;
+    }
+    let (tx, rx) = oneshot::channel();
+    let file = path.clone();
+    // Without a thread the open itself reports what is wrong with the file.
+    let _ = std::thread::Builder::new()
+        .name("evb-recent-check".into())
+        .spawn(move || {
+            let _ = tx.send(is_missing(&file));
+        });
+    cx.spawn(async move |cx| {
+        let missing = rx.await.unwrap_or(false);
+        cx.update(|cx| {
+            if missing {
+                enqueue(Request::Missing(path), cx);
+            } else if new_tab {
+                crate::application::submit_in_new_tab(path, cx);
+            } else {
+                crate::application::submit(vec![path], cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Ends the history writer: from here on it answers as little as one held up by a dead share.
+#[cfg(test)]
+pub(super) fn stop_writer_for_test(cx: &App) {
+    let (done, _) = oneshot::channel();
+    enqueue(Request::Flush(done), cx);
 }
 
 pub fn clear_recent(cx: &App) {
