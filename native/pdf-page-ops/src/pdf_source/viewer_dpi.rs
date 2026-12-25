@@ -1186,14 +1186,15 @@ mod tests {
         bytes.extend(vec![b'\n'; 1 << 20]);
         bytes.extend(pointer);
         let len = bytes.len() as u64;
-        let tail = len - 9;
+        // Without the last byte, which every reading looks at for a line end.
+        let (tail, end) = (len - 9, len - 1);
         let source = RecordingSource::new(&bytes);
         let clipped = super::ClippedPageCoverage::new(&source, len);
         assert!(clipped.is_mixed(1).unwrap());
-        assert!(source.overlaps(tail, len));
+        assert!(source.overlaps(tail, end));
         source.reads.borrow_mut().clear();
         assert!(clipped.is_mixed(1).unwrap());
         assert!(!source.reads.borrow().is_empty());
-        assert!(!source.overlaps(tail, len));
+        assert!(!source.overlaps(tail, end));
     }
 }
