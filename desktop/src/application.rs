@@ -590,7 +590,25 @@ pub(crate) fn start_jobs(
     ready: impl Future<Output = Option<crate::jobs::Supervisor>> + 'static,
     cx: &App,
 ) {
-    cx.spawn(async move |_| drop(ready.await)).detach();
+    cx.spawn(async move |cx| {
+        let Some(supervisor) = ready.await else {
+            return;
+        };
+        let mut changes = supervisor.sleep_changes();
+        let mut inhibitor = None;
+        while changes.next().await.is_some() {
+            if supervisor.prevents_idle_sleep() {
+                // The task owns its result, including the guard. Dropping it cancels
+                // a late acquisition or releases its guard; no job waits on the OS.
+                inhibitor.get_or_insert_with(|| {
+                    cx.update(|cx| cx.prevent_idle_sleep("EVB Viewer Next"))
+                });
+            } else {
+                inhibitor = None;
+            }
+        }
+    })
+    .detach();
 }
 
 pub fn run(
@@ -669,12 +687,12 @@ pub fn run(
         }
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
+        start_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
-            let ready = cx
-                .background_executor()
-                .spawn(async { crate::jobs::app().ok() });
-            start_jobs(ready, cx);
+            cx.background_executor()
+                .spawn(async { drop(crate::jobs::app()) })
+                .detach();
         }
         update::observe_session(cx);
         crate::shell::install(cx);
