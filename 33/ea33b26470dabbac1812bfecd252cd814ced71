@@ -1,0 +1,11 @@
+native/pdf-page-ops/src/tests/equalize_sizes.rs
+  ai_agent 2131
+native/pdf-page-ops/src/page_sizes.rs
+  ai_agent 850
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "33ea33b26470dabbac1812bfecd252cd814ced71",
+  "prompts": {}
+}
