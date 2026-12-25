@@ -1027,7 +1027,6 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
 }
 
 #[gpui::test]
-#[ignore = "requires evb-engine beside the test executable"]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
     let (a, b, dir) = cx.read(|cx| {

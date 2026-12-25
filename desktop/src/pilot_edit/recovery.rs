@@ -584,10 +584,14 @@ pub(super) fn encode(
             recorded["identity"][DRAFT_DETACHED] = json!(true);
             recorded["identity"][DRAFT_STYLE] = json!(style);
         } else if held.is_none() {
-            // A new editor has nothing earlier to go back to.
-            entity.fields.extend(style);
+            // A new editor has nothing earlier to go back to, but its style still counts as chosen by hand.
+            entity.fields.extend(style.clone());
             changes.insert(id, json!(entity.changed_since(None)));
-            entities.push(json!(entity));
+            let mut recorded = json!(entity);
+            if !style.is_empty() {
+                recorded["identity"][DRAFT_STYLE] = json!(style);
+            }
+            entities.push(recorded);
         } else {
             let written = !changes.contains_key(&id);
             if written {
@@ -684,6 +688,7 @@ pub(super) fn encode(
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
+    // A part nobody changed is absent, a removed one is there and empty.
     let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
     if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
         return Ok(None);
@@ -1134,7 +1139,7 @@ impl Reader<'_> {
             ] {
                 let valid = usable(entity.fields.get(key));
                 if let Some(patch) = explicit {
-                    if let Some(value) = patch.get(key).filter(|&v| !fresh && usable(Some(v))) {
+                    if let Some(value) = patch.get(key).filter(|&v| usable(Some(v))) {
                         style.insert(key.into(), value.clone());
                     }
                 } else if !fresh && self.native && valid {

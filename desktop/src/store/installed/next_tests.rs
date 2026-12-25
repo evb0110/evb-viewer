@@ -635,7 +635,13 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
         let file = pair.next.join("Whiteboards").join(format!("{page}.pdf"));
         write(&file, format!("%PDF-1.7 {page}").as_bytes());
         there.opened(&file).unwrap();
-        there.remember(&file, place(page)).unwrap();
+        there
+            .remember(
+                &file,
+                &witness::path_fact(&file).unwrap().unwrap(),
+                place(page),
+            )
+            .unwrap();
         let file = pair.profile.join("Whiteboards").join(format!("{page}.pdf"));
         expected.insert(text(&file));
     }
