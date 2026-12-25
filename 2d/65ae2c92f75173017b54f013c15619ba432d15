@@ -1,0 +1,9 @@
+desktop/src/viewport/comments.rs
+  ai_agent 309,329-336,338,340,474-475,1463-1468,1477-1484,1560,1935,1941,1944,1967,1974,1988,2049
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2d65ae2c92f75173017b54f013c15619ba432d15",
+  "prompts": {}
+}
