@@ -525,10 +525,13 @@ fn interrupted_batch() {
 #[test]
 fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
     use std::io::{Seek, SeekFrom};
-    for crash in [false, true] {
+    for (crash, has_change_time) in [(false, true), (true, true), (false, false), (true, false)] {
         let b = Batch::new();
         let path = b.path("book.docx");
         fs::write(&path, b"approved").unwrap();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
         let chosen = b.select("book.docx");
         let change = || {
             // The system's clock for the last change moves in steps of some milliseconds.
@@ -579,7 +582,54 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
                 "{line}"
             );
         }
+        testing::clear();
         assert_eq!(fs::read(&path).unwrap(), b"complete");
         assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+    }
+}
+
+/// FAT tells no change time, and under Windows a move there gives a file another id. The content decides then.
+#[test]
+fn a_move_that_gives_another_id_is_no_change_of_the_file() {
+    for (renumbers, changes) in [(false, false), (true, false), (true, true)] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        let folder = path.parent().unwrap().to_owned();
+        testing::on("s4-displaced", move || {
+            for entry in fs::read_dir(&folder)? {
+                let hidden = entry?.path();
+                if !renumbers || hidden.extension().is_none_or(|kind| kind != "tmp") {
+                    continue;
+                }
+                let modified = fs::metadata(&hidden)?.modified()?;
+                let mut bytes = fs::read(&hidden)?;
+                if changes && bytes == b"approved" {
+                    bytes = b"other's!".into();
+                }
+                let next = hidden.with_extension("next");
+                fs::write(&next, bytes)?;
+                let file = OpenOptions::new().write(true).open(&next)?;
+                file.set_modified(modified)?;
+                drop(file);
+                fs::rename(next, hidden)?;
+            }
+            Ok(())
+        });
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        let copy = b.path("book (original).docx");
+        if changes {
+            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+            assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+        } else {
+            result.unwrap();
+            assert!(!copy.exists());
+        }
     }
 }

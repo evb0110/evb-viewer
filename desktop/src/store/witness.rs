@@ -104,7 +104,12 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
 pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
-    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    same_as_file(left, &mut File::open(right)?, length)
+}
+
+/// `same_bytes` with a file that is already open and not read yet.
+pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bool> {
+    let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
     let mut rest = length;
     while rest > 0 {
@@ -230,29 +235,122 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
 /// Leads the fact of a file's last change of any kind, which only `approval` adds.
 const CHANGED: &str = " changed-v1:";
 
+/// The last change where the system does not tell it. It equals no other one, itself included.
+const UNKNOWN: &str = "unknown";
+
 /// The version of `path` a reader approves replacing: its metadata fact, and when the system last saw the
-/// file change. A program can put the modification time back after a write, but not this one. Where it cannot
-/// be read, the metadata decides alone.
+/// file change. A program can put the modification time back after a write, but not this one.
 pub fn approval(path: &Path) -> io::Result<Option<String>> {
-    let file = match open_for_metadata(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let stat = stat(&file)?;
+    match open_for_metadata(path) {
+        Ok(file) => approval_of_file(&file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The `approval` of an open file.
+pub fn approval_of_file(file: &File) -> io::Result<String> {
+    let stat = stat(file)?;
     let changed = super::drill::point("change-time")
-        .and_then(|()| change_time(&file, &stat))
-        .unwrap_or_default();
-    Ok(Some(format!("{}{CHANGED}{changed}", stat.fact())))
+        .and_then(|()| change_time(file, &stat))
+        .ok()
+        .flatten()
+        .map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
+    Ok(format!("{}{CHANGED}{changed}", stat.fact()))
+}
+
+/// Whether two approvals prove that nothing changed the file between them.
+pub fn proves_unchanged(left: &str, right: &str) -> bool {
+    left == right && tells_last_change(left)
+}
+
+fn tells_last_change(approval: &str) -> bool {
+    approval
+        .split_once(CHANGED)
+        .is_some_and(|(_, changed)| changed != UNKNOWN)
+}
+
+/// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
+/// Can read the whole file.
+pub fn choice(path: &Path) -> io::Result<Option<String>> {
+    match approval(path)? {
+        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
+        approval => Ok(approval),
+    }
+}
+
+/// `approved`, or where that proves nothing, the content of the file while its metadata is still the approved
+/// one. What cannot be read stays an approval that matches no file.
+pub fn complete_approval(path: &Path, approved: String) -> String {
+    let Some(fact) = approved_fact(&approved).filter(|_| !tells_last_change(&approved)) else {
+        return approved;
+    };
+    match file_witness(path, true) {
+        Ok(Some(found)) if found.split(' ').next() == Some(fact) => found,
+        _ => approved,
+    }
 }
 
 #[cfg(not(windows))]
-fn change_time(_file: &File, stat: &Stat) -> io::Result<i128> {
-    Ok(stat.ctime_ns)
+fn change_time(file: &File, stat: &Stat) -> io::Result<Option<i128>> {
+    let is_told = match volume(file)? {
+        Volume::Native => true,
+        Volume::Fat => false,
+        Volume::Relayed => stat.ctime_ns != stat.mtime_ns,
+    };
+    Ok(is_told.then_some(stat.ctime_ns))
+}
+
+/// Who answers for the time of the last change.
+#[cfg(not(windows))]
+enum Volume {
+    Native,
+    /// FAT and exFAT store none, and the system answers the modification time.
+    Fat,
+    /// A server or another program, which may have none and then answers the modification time.
+    Relayed,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn volume(file: &File) -> io::Result<Volume> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: an all-zero statfs is a valid value of this plain C struct.
+    let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the descriptor stays open for the call and `info` is a valid, writable out pointer.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[cfg(target_os = "linux")]
+    return Ok(match info.f_type as u32 {
+        // MSDOS_SUPER_MAGIC and EXFAT_SUPER_MAGIC.
+        0x4d44 | 0x2011_bab0 => Volume::Fat,
+        // SMB, CIFS, SMB2 and FUSE.
+        0x517b | 0xff53_4d42 | 0xfe53_4d42 | 0x6573_5546 => Volume::Relayed,
+        _ => Volume::Native,
+    });
+    #[cfg(target_os = "macos")]
+    {
+        let name: Vec<u8> = info
+            .f_fstypename
+            .iter()
+            .map(|&byte| byte as u8)
+            .take_while(|&byte| byte != 0)
+            .collect();
+        Ok(match name.as_slice() {
+            b"msdos" | b"exfat" => Volume::Fat,
+            b"apfs" | b"hfs" => Volume::Native,
+            _ => Volume::Relayed,
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn volume(_file: &File) -> io::Result<Volume> {
+    Ok(Volume::Native)
 }
 
 #[cfg(windows)]
-fn change_time(file: &File, _stat: &Stat) -> io::Result<i128> {
+fn change_time(file: &File, _stat: &Stat) -> io::Result<Option<i128>> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
@@ -271,7 +369,8 @@ fn change_time(file: &File, _stat: &Stat) -> io::Result<i128> {
     if read == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.ChangeTime.into())
+    // FAT and some shares answer zero.
+    Ok((info.ChangeTime != 0).then(|| info.ChangeTime.into()))
 }
 
 /// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
@@ -280,7 +379,8 @@ pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
         Some(version) if content_fact(version).is_some() => {
             same(path_fact(path)?.as_deref(), Some(version))
         }
-        version => approval(path)?.as_deref() == version,
+        Some(version) => approval(path)?.is_some_and(|found| proves_unchanged(&found, version)),
+        None => approval(path)?.is_none(),
     })
 }
 

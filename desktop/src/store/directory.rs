@@ -1383,8 +1383,24 @@ impl DocumentDirectory {
                 return Err(StoreError::publication(error, None, pending));
             }
         };
+        // Another program can write the new file until the Save is written down as done.
+        let mut acknowledged = Ok(());
+        let (published, kept_original) = match published {
+            publication::Outcome::Published {
+                mut installed,
+                kept_original,
+                lost_rights,
+            } => {
+                acknowledged = drill::point("s5-before-acknowledge");
+                match installed.witness() {
+                    Some(witness) => (Some((witness, lost_rights)), kept_original),
+                    None => (None, kept_original),
+                }
+            }
+            publication::Outcome::Conflict { kept_original } => (None, kept_original),
+        };
         match published {
-            publication::Outcome::Conflict { kept_original } => {
+            None => {
                 // The staged witness named a file the destination did not end up holding.
                 if staged {
                     let next = Manifest {
@@ -1406,11 +1422,7 @@ impl DocumentDirectory {
                     pending_publish: left_staged,
                 })
             }
-            publication::Outcome::Published {
-                witness: published,
-                kept_original,
-                lost_rights,
-            } => {
+            Some((published, lost_rights)) => {
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -1424,7 +1436,7 @@ impl DocumentDirectory {
                 next.acknowledge_publication(destination_text.clone(), published);
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
-                let acknowledged = drill::point("s5-before-acknowledge")
+                let acknowledged = acknowledged
                     .map_err(StoreError::from)
                     .and_then(|()| self.commit(next));
                 if let Err(error) = acknowledged {

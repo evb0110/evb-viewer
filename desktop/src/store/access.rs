@@ -55,13 +55,15 @@ pub fn keep(destination: &Path, temp: &Path) -> io::Result<Kept> {
 
 impl Kept {
     /// Repeats `keep` if another program has changed the rights of the replaced file, now at `replaced`.
-    pub fn follow(&mut self, replaced: &Path, staged: &Path) -> io::Result<()> {
+    /// Answers whether it did.
+    pub fn follow(&mut self, replaced: &Path, staged: &Path) -> io::Result<bool> {
         let now = rights(replaced);
         // A list Windows cannot read for a moment tells of no change.
-        if now != self.found && !(cfg!(windows) && now.is_none()) {
+        let has_changed = now != self.found && !(cfg!(windows) && now.is_none());
+        if has_changed {
             *self = keep(replaced, staged)?;
         }
-        Ok(())
+        Ok(has_changed)
     }
 }
 
