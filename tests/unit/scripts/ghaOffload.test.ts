@@ -745,34 +745,42 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(macosRun).toContain('--project unit-policy');
     });
 
-    it.skipIf(process.platform === 'win32')('runs every platform breakpoint test program after a red one, and ends red', () => {
-        const breakpoint = v.parse(
-            workflowSchema,
-            parse(readFileSync(path.resolve(process.cwd(), '.github/workflows/platform-breakpoint.yml'), 'utf8')),
+    it.skipIf(process.platform === 'win32').each([
+        ['platform-breakpoint.yml', 2],
+        ['ci.yml', 1],
+    ])('%s runs every desktop test command after a red one, and ends red', (file, steps) => {
+        const workflow = v.parse(
+            v.object({ jobs: v.record(v.string(), v.object({ steps: v.array(v.object({ run: v.optional(v.string()) })) })) }),
+            parse(readFileSync(path.resolve(process.cwd(), '.github/workflows', file), 'utf8')),
         );
-        const testRuns = Object.values(breakpoint.jobs)
+        const testRuns = Object.values(workflow.jobs)
             .flatMap((job) => job.steps)
             .flatMap((step) => (step.run?.includes('needs_desktop_integration') ? [step.run] : []));
-        expect(testRuns).toHaveLength(2);
-        const run = (script: string, tests: 'red' | 'green', needsIntegration: boolean) => {
+        expect(testRuns).toHaveLength(steps);
+        const run = (script: string, tests: 'red' | 'green', needsIntegration: boolean, crates: string) => {
             const commands = [
                 `node() { echo ${String(needsIntegration)}; }`,
                 `cargo() { echo "cargo $*"; [ "$1" = build ] || [ ${tests} = green ]; }`,
                 script,
             ].join('\n');
-            const { status, stdout } = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', commands], { encoding: 'utf8' });
+            const { status, stdout } = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', commands], {
+                encoding: 'utf8',
+                env: { ...process.env, RUNNER_OS: 'Windows', TARGET: 'x86_64-pc-windows-msvc', DESKTOP_CRATES: crates },
+            });
             return { status, tests: stdout.split('\n').filter((line) => line.startsWith('cargo test')) };
         };
         for (const script of testRuns) {
-            const red = run(script, 'red', false);
-            expect(red.status).toBe(1);
-            expect(red.tests).toHaveLength(2);
-            const joined = run(script, 'red', true);
-            expect(joined.status).toBe(1);
-            expect(joined.tests).toHaveLength(1);
-            expect([...red.tests, ...joined.tests].filter((line) => !line.endsWith('--no-fail-fast'))).toEqual([]);
-            expect(run(script, 'green', false).status).toBe(0);
-            expect(run(script, 'green', true).status).toBe(0);
+            for (const needsIntegration of [false, true]) {
+                for (const crates of ['[]', '["evb-desktop","evb-updater"]']) {
+                    const green = run(script, 'green', needsIntegration, crates);
+                    const red = run(script, 'red', needsIntegration, crates);
+                    expect(green.status).toBe(0);
+                    expect(red.status).toBe(1);
+                    expect(red.tests).toEqual(green.tests);
+                    expect(red.tests.length).toBeGreaterThanOrEqual(needsIntegration ? 1 : 2);
+                    expect(red.tests.filter((line) => !line.includes(' --no-fail-fast'))).toEqual([]);
+                }
+            }
         }
     });
 });
