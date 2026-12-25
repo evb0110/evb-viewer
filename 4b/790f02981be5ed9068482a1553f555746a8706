@@ -1,0 +1,9 @@
+desktop/src/viewport/export/annotations.rs
+  ai_agent 219-220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4b790f02981be5ed9068482a1553f555746a8706",
+  "prompts": {}
+}
