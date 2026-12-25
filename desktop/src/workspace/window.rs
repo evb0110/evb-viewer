@@ -653,6 +653,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::app_log::log_graphics_adapter(window);
+        Settings::follow_display(window, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -822,6 +823,63 @@ impl WorkspaceWindow {
         workspace.sync_menus(window, cx);
         cx.defer(shell::menus);
         workspace
+    }
+
+    /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
+    /// `idle` passes over a page that is making a PDF, as its list is closed.
+    fn show_combine_page(
+        &mut self,
+        idle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Viewer>> {
+        let tabs = self.model.tabs();
+        let active = self.model.active_tab().cloned();
+        let open = active.iter().chain(&tabs).find(|tab| {
+            let viewer = self.tabs[*tab].read(cx);
+            viewer.is_combine_page() && !(idle && viewer.combine_busy())
+        });
+        if let Some(tab) = open {
+            self.activate(tab, window, cx);
+            return self.tabs.get(tab).cloned();
+        }
+        let viewer = if let Some(viewer) = self.active_viewer().cloned()
+            && viewer.read(cx).vacant()
+        {
+            viewer
+        } else {
+            let tab = tabs
+                .into_iter()
+                .find(|tab| self.tabs[tab].read(cx).vacant())
+                .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+            self.activate(&tab, window, cx);
+            self.tabs.get(&tab).cloned()?
+        };
+        viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        Some(viewer)
+    }
+
+    /// The tab of `list` while that is a Combine list that takes files.
+    pub(super) fn combine_tab(&self, list: &Entity<Viewer>, cx: &App) -> Option<String> {
+        let viewer = list.read(cx);
+        if !viewer.is_combine_page() || viewer.combine_busy() {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find_map(|(tab, viewer)| (viewer == list).then(|| tab.clone()))
+    }
+
+    /// Adds files to the Combine list and shows it. Returns the list.
+    pub(super) fn combine_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Viewer>> {
+        let viewer = self.show_combine_page(true, window, cx)?;
+        viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+        Some(viewer)
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).
@@ -2269,12 +2327,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let tab = self.model.tabs().into_iter().find(|tab| {
-            self.tabs[tab].read(cx).owner().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .published_path()
-                    .is_some_and(|source| crate::store::fsio::same_file(source, path))
-            })
+            self.tabs[tab]
+                .read(cx)
+                .owner()
+                .is_some_and(|owner| owner.read(cx).holds_file(path))
         });
         let Some(tab) = tab else {
             return false;
@@ -2443,6 +2499,11 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            TabEvent::StopOcr => {
+                if let Some(viewer) = self.tabs.get(tab).cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.show_stop_ocr(window, cx));
+                }
+            }
             TabEvent::ScanOutput {
                 document,
                 requested_here,
@@ -2509,10 +2570,7 @@ impl WorkspaceWindow {
             Action::NewWhiteboard => {
                 let has_doc = self.active_viewer().is_some_and(|v| {
                     let v = v.read(cx);
-                    !v.vacant()
-                        && !v.is_settings_page()
-                        && !v.is_combine_page()
-                        && !v.is_task_manager_page()
+                    !v.vacant() && !v.is_tool_page()
                 });
                 let split = has_doc.then(|| (self.model.active_pane.clone(), Direction::Right));
                 self.new_whiteboard(split, window, cx);
@@ -2555,38 +2613,7 @@ impl WorkspaceWindow {
                 }
             }
             Action::CombineFiles => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_combine_page())
-                {
-                    self.activate(&tab, window, cx);
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    return;
-                }
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).vacant())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    }
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                }
+                self.show_combine_page(false, window, cx);
             }
             Action::Reader(crate::shell::catalog::Command::Settings) => {
                 if let Some(tab) = self
@@ -3706,7 +3733,7 @@ impl WorkspaceWindow {
         // A tab whose view is already open (a blank one) answers at once.
         let viewer = self.tabs[&id].read(cx);
         if viewer.settled() {
-            let ok = viewer.opened_ok() || viewer.vacant();
+            let ok = viewer.opened_ok() || viewer.vacant() || viewer.is_tool_page();
             self.arrived(&id, ok, window, cx);
         }
     }
@@ -3865,6 +3892,8 @@ impl WorkspaceWindow {
         let Some((target, mut remaining)) = self.merge.take() else {
             return;
         };
+        // A tab closed while it waited is no longer part of the merge.
+        remaining.retain(|tab| self.tabs.contains_key(tab));
         if let Some(tab) = remaining.pop_front() {
             self.transfer(&tab, Target::Window(target), window, cx);
             if self.outgoing.contains_key(&tab) && !remaining.is_empty() {
@@ -5125,8 +5154,34 @@ impl WorkspaceWindow {
     }
 }
 
+/// Another window may have been drawn since this one was. What handles the mouse here reads the size
+/// too, so the first listener takes this window's.
+fn display_follower() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|_: &gpui::MouseMoveEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::ScrollEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before anything of this window reads its size.
+        Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
         // Before the chrome is built, so it names a document on the frame it appears.
@@ -5401,6 +5456,7 @@ impl Render for WorkspaceWindow {
             commands::PenTabletMode => Action::PenTabletMode,
             commands::NewWhiteboard => Action::NewWhiteboard,
             commands::CopyPath => Action::CopyPath,
+            commands::CopyAsParagraphs => Action::CopyAsParagraphs,
             // Focused `Field` elements consume these before they reach `Workspace`.
             field::SelectAll => Action::SelectAll,
             field::Copy => Action::Copy,
@@ -5491,6 +5547,8 @@ impl Render for WorkspaceWindow {
                 workspace.middle_press = None;
             }),
         )
+        .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
+        .child(display_follower())
         .children(top_strip)
         .children(shared_toolbar)
         .child(
