@@ -28,10 +28,12 @@ jobs:
           set -euo pipefail
           git fetch --depth 1 origin tag v0.1.637 --no-tags
           rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      # Not Git's bash: its tar reads D: as a host name.
       - name: Build
+        shell: pwsh
         run: >-
           node scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version 999.0.3
-          --origin http://127.0.0.1:47311 --target win-x64 --work-dir "$RUNNER_TEMP\\electron-drill"
+          --origin http://127.0.0.1:47311 --target win-x64 --work-dir "$env:RUNNER_TEMP\electron-drill"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: drill only

@@ -31,7 +31,7 @@ const shots = join(work, 'shots');
 const text = 'Draft of the old version';
 
 async function powershell(script: string) {
-    const result = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    const result = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script + '; exit 0'], {
         timeout: 120_000,
         maxBuffer: 16 * 1024 * 1024,
         encoding: 'utf8',
