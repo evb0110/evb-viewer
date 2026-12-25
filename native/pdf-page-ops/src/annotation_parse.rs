@@ -2071,7 +2071,7 @@ fn is_dangling_reference(
     false
 }
 
-fn resolve_optional<'a>(
+pub(crate) fn resolve_optional<'a>(
     document: &'a impl PdfObjectSource,
     dict: &'a Dictionary,
     key: &[u8],

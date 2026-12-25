@@ -1452,15 +1452,30 @@ pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, mo
 }
 
 /// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
-/// new text can be compared with it. The object itself stays as it is.
+/// new text can be compared with it; also in a popup the annotation holds inline. The object itself
+/// stays as it is. A reference to a text that cannot be read stays, one to nothing becomes null.
 fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
-    let old = match document.dictionary(object_id)?.get(b"Contents") {
-        Ok(contents @ Object::Reference(_)) => {
-            document.resolved(contents).cloned().unwrap_or(Object::Null)
-        }
-        _ => return Ok(()),
+    let taken_in = |dict: &Dictionary| {
+        dict.get(b"Contents").and_then(Object::as_reference).ok()?;
+        let text = resolve_optional(document, dict, b"Contents").ok()?;
+        Some(text.cloned().unwrap_or(Object::Null))
     };
-    document.dictionary_mut(object_id)?.set("Contents", old);
+    let dict = document.dictionary(object_id)?;
+    let own = taken_in(dict);
+    let popup = match dict.get(b"Popup") {
+        Ok(Object::Dictionary(popup)) => taken_in(popup),
+        _ => None,
+    };
+    if own.is_none() && popup.is_none() {
+        return Ok(());
+    }
+    let dict = document.dictionary_mut(object_id)?;
+    if let Some(contents) = own {
+        dict.set("Contents", contents);
+    }
+    if let (Some(contents), Ok(Object::Dictionary(inline))) = (popup, dict.get_mut(b"Popup")) {
+        inline.set("Contents", contents);
+    }
     Ok(())
 }
 
@@ -1468,13 +1483,16 @@ fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> 
 /// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
 /// formatting. A text that cannot be read counts as another one.
 fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
-    let old = dict.get(b"Contents").ok().and_then(pdf_string_to_text).unwrap_or_default();
+    let old = match dict.get(b"Contents") {
+        Err(_) | Ok(Object::Null) => Some(String::new()),
+        Ok(contents) => pdf_string_to_text(contents),
+    };
     let lines = |text: &str| {
         text.trim_matches('\0')
             .replace("\r\n", "\n")
             .replace('\r', "\n")
     };
-    if lines(&old) != lines(text) {
+    if old.is_none_or(|old| lines(&old) != lines(text)) {
         dict.remove(b"RC");
     }
 }
