@@ -28,6 +28,7 @@ struct Inputs {
     partial_tail: String,
     draft: Value,
     saved: Value,
+    read: work::Parts,
     work: Option<work::Work>,
 }
 
@@ -167,8 +168,8 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         let later = sandbox.external.join("later/report.pdf");
         assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
         if let Some(work) = &inputs.work {
-            let (id, protected) =
-                work::record(sandbox, &original, work, &inputs.saved, &inputs.edited);
+            let read = work::Read::new(inputs.saved, &inputs.read);
+            let (id, protected) = work::record(sandbox, &original, work, &read, &inputs.edited);
             work::show(sandbox, &id, &original, protected);
             crash(name);
         }

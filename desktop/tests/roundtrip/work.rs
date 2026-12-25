@@ -5,7 +5,7 @@ use crate::{
     engine,
     history::{
         annotations::{Entity, Kind},
-        metadata::{LabelRange, Metadata, Opening},
+        metadata::{Metadata, Opening},
     },
     layout::PageBox,
     pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, geometry::Rect},
@@ -49,13 +49,8 @@ struct Added {
     fields: Map<String, Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Parts {
-    bookmarks: Vec<Value>,
-    page_labels: Vec<LabelRange>,
-    opening_page: u32,
-}
+/// Bookmarks, page labels and the opening page by name; a part that is not there is not touched.
+pub(super) type Parts = Map<String, Value>;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -65,26 +60,42 @@ enum Rewrite {
     Decrypted,
 }
 
-/// What a read of the opaque document reports beside the saved notes.
-fn read_metadata() -> Metadata {
-    Metadata {
-        labels: Some(vec![LabelRange {
-            start_page: 1,
-            style: Some("D".into()),
-            prefix: String::new(),
-            start_number: 1,
-        }]),
-        bookmarks: Some(Vec::new()),
-        opening: Some(Opening(None)),
+fn with_parts(mut metadata: Metadata, parts: &Parts) -> Metadata {
+    for (key, value) in parts {
+        let given = value.clone();
+        match key.as_str() {
+            "bookmarks" => metadata.bookmarks = Some(serde_json::from_value(given).unwrap()),
+            "pageLabels" => metadata.labels = Some(serde_json::from_value(given).unwrap()),
+            "openingPage" => {
+                let page: Option<u32> = serde_json::from_value(given).unwrap();
+                metadata.opening = Some(Opening(page.map(|page| page - 1)));
+            }
+            _ => panic!("unknown part {key}"),
+        }
     }
+    metadata
 }
 
-fn read_document(edits: &mut PilotEdit, saved: &Value, revision: u64) {
-    let saved: Vec<Entity> = serde_json::from_value(saved.clone()).unwrap();
-    edits
-        .import_with_pages(saved, &revision.to_string(), &[PAGE; 5])
-        .unwrap();
-    edits.import_metadata(read_metadata());
+/// What a read of the opaque document reports.
+pub(super) struct Read {
+    annotations: Vec<Entity>,
+    metadata: Metadata,
+}
+
+impl Read {
+    pub(super) fn new(annotations: Value, metadata: &Parts) -> Self {
+        Self {
+            annotations: serde_json::from_value(annotations).unwrap(),
+            metadata: with_parts(Metadata::default(), metadata),
+        }
+    }
+
+    fn import(&self, edits: &mut PilotEdit, revision: u64) {
+        edits
+            .import_with_pages(self.annotations.clone(), &revision.to_string(), &[PAGE; 5])
+            .unwrap();
+        edits.import_metadata(self.metadata.clone());
+    }
 }
 
 fn number(fields: &Map<String, Value>, key: &str) -> f64 {
@@ -258,7 +269,7 @@ pub(super) fn record(
     sandbox: &Sandbox,
     original: &Path,
     work: &Work,
-    saved: &Value,
+    read: &Read,
     edited: &str,
 ) -> (String, bool) {
     let pages = |index: u32| (index < 5).then_some(PAGE);
@@ -291,9 +302,9 @@ pub(super) fn record(
         None => PilotEdit::new(original.to_owned(), Some(sandbox.store.clone())),
     };
     edits.set_author(work.added.iter().find_map(|added| added.author.clone()));
-    read_document(&mut edits, saved, revision);
-    for (note, contents) in saved.as_array().unwrap().iter().zip(&work.saved) {
-        let id = note["identity"]["id"].as_str().unwrap();
+    read.import(&mut edits, revision);
+    for (note, contents) in read.annotations.iter().zip(&work.saved) {
+        let id = note.identity.id.as_str();
         match contents {
             Some(contents) => {
                 let mut patch = Map::new();
@@ -311,11 +322,7 @@ pub(super) fn record(
         }
     }
     if let Some(parts) = &work.metadata {
-        let next = Metadata {
-            labels: Some(parts.page_labels.clone()),
-            bookmarks: Some(parts.bookmarks.clone()),
-            opening: Some(Opening(Some(parts.opening_page - 1))),
-        };
+        let next = with_parts(edits.metadata().clone(), parts);
         assert!(edits.set_metadata(next).unwrap());
     }
     let file = engine::file_revision(original).unwrap();
@@ -346,13 +353,16 @@ pub(super) fn recorded(doc: &DocumentDirectory) -> bool {
 /// What the app shows after it reopens the document and replays the drafts over the same read.
 pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
     let inputs: Value = serde_json::from_str(&std::env::var("RT_INPUTS").unwrap()).unwrap();
+    let read = Read::new(inputs["saved"].clone(), inputs["read"].as_object().unwrap());
+    let recorded =
+        doc.drafts().unwrap().unwrap()["annotationRecovery"]["payload"]["metadata"].take();
     let source = doc.snapshot().destination.as_deref().unwrap().into();
     let revision = doc.snapshot().current.as_ref().map_or(1, |r| r.id);
     let pages = |index: u32| (index < 5).then_some(PAGE);
     let (mut edits, mut notes) =
         PilotEdit::recover(source, &sandbox.store, doc, TAB, pages).unwrap();
     assert!(!edits.changed_since_crash());
-    read_document(&mut edits, &inputs["saved"], revision);
+    read.import(&mut edits, revision);
     edits.reconcile_recovered_notes(&mut notes, &[PAGE; 5]);
     let mut shown = edits
         .live()
@@ -383,15 +393,22 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
             json!(entity)
         })
         .collect::<Vec<_>>();
-    let read = read_metadata();
+    // A part the draft repeats counts as changed too, so that nobody records what the user left alone.
     let now = edits.metadata();
+    let mut metadata = Parts::new();
+    if recorded.get("bookmarks").is_some() || now.bookmarks != read.metadata.bookmarks {
+        metadata.insert("bookmarks".into(), json!(now.bookmarks));
+    }
+    if recorded.get("pageLabels").is_some() || now.labels != read.metadata.labels {
+        metadata.insert("pageLabels".into(), json!(now.labels));
+    }
+    if recorded.get("openingPage").is_some() || now.opening != read.metadata.opening {
+        let page = now.opening.unwrap().0.map(|index| index + 1);
+        metadata.insert("openingPage".into(), json!(page));
+    }
     json!({
         "annotations": annotations,
-        "metadata": {
-            "bookmarks": (now.bookmarks != read.bookmarks).then(|| json!(now.bookmarks)),
-            "pageLabels": (now.labels != read.labels).then(|| json!(now.labels)),
-            "openingPage": now.opening.and_then(|opening| opening.0).map(|index| index + 1),
-        },
+        "metadata": metadata,
         "lostEditors": 0,
     })
 }

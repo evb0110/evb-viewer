@@ -97,13 +97,11 @@ function recordWork(name: TWorkScenario, revision: string) {
     const part = { revision: 1, dirty: true };
     return {
         ...captureCanonicalAnnotationRecovery(annotations, drafts),
-        metadata: metadata
-            ? {
-                  bookmarks: { ...part, items: metadata.bookmarks },
-                  pageLabels: { ...part, ranges: metadata.pageLabels },
-                  openingPage: { ...part, page: metadata.openingPage },
-              }
-            : {},
+        metadata: {
+            ...(metadata?.bookmarks ? { bookmarks: { ...part, items: metadata.bookmarks } } : {}),
+            ...(metadata?.pageLabels ? { pageLabels: { ...part, ranges: metadata.pageLabels } } : {}),
+            ...(metadata?.openingPage !== undefined ? { openingPage: { ...part, page: metadata.openingPage } } : {}),
+        },
     };
 }
 

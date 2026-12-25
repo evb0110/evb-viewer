@@ -4,7 +4,12 @@ import { scenarioSchema } from './scenarios';
 /** What the reader's own app would show of the unsaved work. */
 const workSchema = v.object({
     annotations: v.array(v.record(v.string(), v.unknown())),
-    metadata: v.object({ bookmarks: v.unknown(), pageLabels: v.unknown(), openingPage: v.unknown() }),
+    /** Only the parts the draft changes: one that is there and empty was removed, an absent one was not touched. */
+    metadata: v.object({
+        bookmarks: v.optional(v.unknown()),
+        pageLabels: v.optional(v.unknown()),
+        openingPage: v.optional(v.unknown()),
+    }),
     /** Open editors whose text the app could not put back. */
     lostEditors: v.number(),
 });

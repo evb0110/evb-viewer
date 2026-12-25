@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { decodeStoredWorkspaceCheckpoint, workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
@@ -51,14 +51,6 @@ const recent = legacy
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };
 
-/** What a read of the opaque document reports, as `read_metadata` of the native reader. */
-const READ = {
-    bookmarks: [],
-    pageLabels: [{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }],
-};
-/** Drafts may repeat what the bytes hold; only a difference is work. */
-const changed = (value: unknown, read: unknown): unknown => (isDeepStrictEqual(value, read) ? null : (value ?? null));
-
 /** What the released app shows after it replays the drafts over its read of the document. */
 function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: string): TObservedWork {
     const { annotationRecovery, annotationRecoveryInvalid } = app.decodeWorkspaceTabDrafts(stored, () => undefined);
@@ -68,7 +60,8 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
     const annotations = new app.AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
     const { drafts, draftErrors } = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
-    const metadata = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload);
+    // The released app marks every part it finds as changed, so a part that only repeats the file is a fault.
+    const { bookmarks, pageLabels, openingPage } = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload) ?? {};
     return {
         annotations: annotations.list().map((annotation) => {
             const draft = drafts.find(({ annotationId }) => annotationId === annotation.identity.id);
@@ -80,9 +73,9 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
                 : { ...annotation, contents: draft.text };
         }),
         metadata: {
-            bookmarks: changed(metadata?.bookmarks?.items, READ.bookmarks),
-            pageLabels: changed(metadata?.pageLabels?.ranges, READ.pageLabels),
-            openingPage: metadata?.openingPage?.page ?? null,
+            ...(bookmarks ? { bookmarks: bookmarks.items } : {}),
+            ...(pageLabels ? { pageLabels: pageLabels.ranges } : {}),
+            ...(openingPage ? { openingPage: openingPage.page } : {}),
         },
         lostEditors: draftErrors?.length ?? 0,
     };

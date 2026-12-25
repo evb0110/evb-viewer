@@ -12,6 +12,8 @@ export const workScenarioSchema = v.picklist([
     'draft-highlight-comment-crash',
     'draft-text-box-crash',
     'draft-metadata-crash',
+    'draft-metadata-removed-crash',
+    'draft-bookmarks-removed-crash',
     'draft-saved-crash',
     'draft-page-change-crash',
     'draft-recognized-crash',
@@ -27,6 +29,14 @@ interface IWorkAnnotation {
     readonly [field: string]: unknown;
 }
 
+/** What a document says beside its annotations. */
+interface IWorkMetadata {
+    readonly bookmarks: readonly unknown[];
+    readonly pageLabels: readonly unknown[];
+    /** One-based; `null` is no opening page of its own. */
+    readonly openingPage: number | null;
+}
+
 interface IWork {
     /** Added on top of the saved ones. */
     readonly added: readonly IWorkAnnotation[];
@@ -34,12 +44,8 @@ interface IWork {
     readonly editing?: true;
     /** What becomes of the saved notes, by their order in `SAVED`. Kept as they are when absent. */
     readonly saved?: readonly [string, null];
-    readonly metadata?: {
-        readonly bookmarks: readonly unknown[];
-        readonly pageLabels: readonly unknown[];
-        /** One-based. */
-        readonly openingPage: number;
-    };
+    /** The parts the user changed; the others stay as `READ` has them and out of the draft. */
+    readonly metadata?: Partial<IWorkMetadata>;
     /**
      * The bytes were rewritten before the work, by a page change, or under it, by a finished text recognition, or the
      * file has a password and the open itself made a decrypted copy.
@@ -74,6 +80,18 @@ export const SAVED = [
     savedNote('saved-note-one', '12 0 R', 'Saved before', 0.7),
     savedNote('saved-note-two', '14 0 R', 'Saved as well', 0.8),
 ] as const;
+
+const bookmark = (title: string, pageIndex: number) =>
+    ({ title, pageIndex, namedDest: null, bold: false, italic: false, color: null, items: [] }) as const;
+/** The bookmarks, page labels and opening page the same read reports. */
+export const READ = {
+    bookmarks: [{ ...bookmark('Preface', 0), items: [bookmark('Thanks', 1)] }, bookmark('Text', 2)],
+    pageLabels: [
+        { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+        { startPage: 3, style: 'D', prefix: '', startNumber: 1 },
+    ],
+    openingPage: 2,
+} as const satisfies IWorkMetadata;
 
 const PICTURE = {
     kind: 'raster',
@@ -263,6 +281,13 @@ export const WORK = {
             openingPage: 3,
         },
     },
+    // On rewritten bytes nothing tells the app what the saved file held, so it must not take that for a change.
+    'draft-metadata-removed-crash': {
+        added: [],
+        metadata: { bookmarks: [], pageLabels: [{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }], openingPage: null },
+        rewrite: 'before',
+    },
+    'draft-bookmarks-removed-crash': { added: [], metadata: { bookmarks: [] }, rewrite: 'before' },
     'draft-saved-crash': { added: [], saved: ['Changed after the last save', null] },
     'draft-page-change-crash': { added: [INK, highlight('')], saved: ['Changed after the pages', null], rewrite: 'before' },
     'draft-recognized-crash': { added: [INK, highlight('')], rewrite: 'recognized' },
@@ -306,9 +331,5 @@ export function checkWork(name: TWorkScenario, observed: TObservedWork | null) {
         left.splice(found, 1);
     }
     assert.deepEqual(left, [], 'Annotations nobody made');
-    assert.deepEqual(
-        observed.metadata,
-        metadata ?? { bookmarks: null, pageLabels: null, openingPage: null },
-        'Lost or changed page labels, bookmarks or opening page',
-    );
+    assert.deepEqual(observed.metadata, metadata ?? {}, 'Lost, changed or repeated page labels, bookmarks or opening page');
 }

@@ -5,7 +5,7 @@ import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contra
 import { DRAFT, PAYLOADS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
-import { SAVED, WORK } from './work';
+import { READ, SAVED, WORK } from './work';
 
 export type TAdapter = string | { readonly testBinary: string };
 
@@ -39,6 +39,7 @@ function run(
             ...PAYLOADS,
             draft: DRAFT,
             saved: SAVED,
+            read: READ,
             ...(crashScenario && isWorkScenario(crashScenario) ? { work: WORK[crashScenario] } : {}),
         });
     } else if (adapter) {
