@@ -1,0 +1,11 @@
+desktop/src/pilot_edit/tests.rs
+  ai_agent 1326-1329,1335,1340-1341
+desktop/src/pilot_edit.rs
+  ai_agent 3544
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "cf2c70f07b86a948a056cf3a1e4f22d808f5e6a8",
+  "prompts": {}
+}
