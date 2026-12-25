@@ -4552,38 +4552,65 @@ fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
 }
 
 /// A file can still be opening, and a restored window can be minimised. The user
-/// who quits then has seen an app that works. A crash never gets here.
+/// who quits then has seen an app that works. No other end shows that.
 #[gpui::test]
-fn a_normal_quit_after_the_first_painted_window_is_a_usable_start(cx: &mut gpui::TestAppContext) {
-    use crate::application::update::{StateSummary, file_card_shown, test_support};
+fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::{
+            shutdown,
+            update::{StateSummary, test_support},
+        },
+        jobs::shutdown::Reason,
+    };
+    // The last window closed, or `Some`: a quit with open windows.
+    let launched = |finish_quit, reason, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            assert!(!test_support::launched(cx));
+            shutdown::leave(finish_quit, reason, cx);
+        });
+        cx.run_until_parked();
+        cx.read(test_support::launched)
+    };
     // Before any window there is nothing to judge by.
-    cx.update(|cx| {
-        test_support::install_mock(StateSummary::Idle, cx);
-        test_support::quit(cx);
-        assert!(!test_support::launched(cx));
-    });
+    crate::engine::ANSWERED_HERE.set(true);
+    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
     let (_root, _handle, mut view) = window_of("quit-start", &[], cx);
-    // An engine that a PDF ended has answered before, so it can start.
-    for (engine_failed, answered, usable) in [
-        (false, false, true),
-        (true, false, false),
-        (true, true, true),
-    ] {
-        crate::engine::ANSWERED_HERE.set(false);
+    let paint = |view: &mut gpui::VisualTestContext| {
         view.update(|window, cx| {
             test_support::install_mock(StateSummary::Idle, cx);
             window.refresh();
             window.draw(cx).clear(cx);
-            // This Start page only stands in for a file on its way.
-            assert!(!test_support::launched(cx));
-            if engine_failed {
-                file_card_shown("errors.file.open", cx);
-            }
-            crate::engine::ANSWERED_HERE.set(answered);
-            test_support::quit(cx);
-            assert_eq!(test_support::launched(cx), usable);
         });
+    };
+    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
+    assert!(
+        !launched(Some(true), Reason::Graceful, cx),
+        "no painted window"
+    );
+
+    for reason in [
+        Reason::SystemShutdown,
+        Reason::RecoveryRelaunch,
+        Reason::Fatal,
+    ] {
+        paint(&mut view);
+        assert!(!launched(None, reason, cx), "{reason:?}");
     }
+    // A log-off on the Mac takes the reader's way, unless a prompt called it off.
+    paint(&mut view);
+    shutdown::test_support::log_off();
+    assert!(!launched(None, Reason::Graceful, cx), "log-off");
+    shutdown::quit_cancelled();
+
+    crate::engine::ANSWERED_HERE.set(false);
+    paint(&mut view);
+    assert!(!launched(None, Reason::Graceful, cx), "no engine");
+    crate::engine::ANSWERED_HERE.set(true);
+
+    paint(&mut view);
+    assert!(launched(None, Reason::Graceful, cx), "last window closed");
+    paint(&mut view);
+    assert!(launched(Some(true), Reason::Graceful, cx), "quit");
 }
 
 #[gpui::test]
