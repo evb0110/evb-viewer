@@ -1,0 +1,9 @@
+desktop/src/application/shutdown.rs
+  ai_agent 448
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e326e008f8081ad9e2b989bb54a3394c508c43a8",
+  "prompts": {}
+}
