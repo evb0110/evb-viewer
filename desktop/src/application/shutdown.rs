@@ -537,22 +537,19 @@ fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
 }
 
 /// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
-fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) {
+/// The calling thread is the shutdown's own and has nothing else to do, so it is the clock of the rest: no
+/// other thread has to start for the process to end.
+fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
     let code = match exit {
         Exit::Finished { code } => code,
         Exit::Forced { code, .. } => std::process::exit(code),
     };
-    // From here on this thread is the clock of the shutdown, whatever the rest waits for.
-    let _ = thread::Builder::new()
-        .name("evb-shutdown-exit".into())
-        .spawn(move || {
-            thread::sleep(until.saturating_duration_since(Instant::now()));
-            std::process::exit(code);
-        });
-    if !send(Request::Exit { finish_quit, until }) {
+    if send(Request::Exit { finish_quit, until }) {
+        thread::sleep(until.saturating_duration_since(Instant::now()));
+    } else {
         leave_traces(TRACES_WAIT, write_traces);
-        std::process::exit(code);
     }
+    std::process::exit(code)
 }
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
@@ -600,7 +597,7 @@ pub fn install(cx: &mut App) {
                 supervisor.sweep();
             }
         },
-        process_exit,
+        |exit, finish_quit, until| process_exit(exit, finish_quit, until),
     );
     if OWNER.set(owner).is_err() {
         return;
@@ -791,10 +788,13 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
     let (requests, _stalled) = mpsc::unbounded();
     let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
     assert!(OWNER.set(owner).is_ok());
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(2));
+        eprintln!("the process outlived its moment");
+        std::process::exit(1);
+    });
     let until = Instant::now() + Duration::from_millis(100);
     process_exit(Exit::Finished { code: 0 }, None, until);
-    thread::sleep(Duration::from_secs(2));
-    panic!("the process outlived its moment");
 }
 
 #[cfg(test)]
