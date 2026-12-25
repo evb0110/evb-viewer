@@ -1076,7 +1076,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
         view.update_in(cx, |viewer, window, cx| {
             viewer.log = crate::workspace::session::Trace::open(&dir.join("viewer.jsonl"));
-            viewer.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
+            viewer.toggle_sidebar(window, cx);
         });
         for _ in 0..3 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
