@@ -13,6 +13,7 @@ use super::{
 use crate::{
     application::grant::Grant,
     engine::Error,
+    history::annotations::Entity as Annotation,
     history::pages::PageMap,
     jobs::Stop,
     pilot_edit::{
@@ -91,7 +92,7 @@ pub struct SharedDocument {
     pub pages_missing: bool,
     views: usize,
     notes: NoteDrafts,
-    pictures: Vec<std::sync::Weak<()>>,
+    pictures: Vec<Picture>,
     drafts: Drafts,
     persist: bool,
     /// The read of the bytes' annotations is running.
@@ -127,6 +128,21 @@ pub struct SharedDocument {
     unprotected_ok: bool,
 }
 
+/// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
+/// placed now, so that the recovery record holds it.
+struct Picture {
+    lease: std::sync::Weak<()>,
+    placed: Option<Annotation>,
+}
+
+/// What a recovery record is written from.
+#[derive(Clone, PartialEq)]
+struct Drafting {
+    generation: u64,
+    notes: NoteDrafts,
+    pictures: Vec<Annotation>,
+}
+
 #[derive(Default)]
 struct Drafts {
     /// Invalidated when a new byte generation, Save or final close takes ownership of the directory.
@@ -134,8 +150,8 @@ struct Drafts {
     writing: bool,
     again: bool,
     failure: Option<Error>,
-    /// What the directory holds: the history generation and the note.
-    stored: Option<(u64, NoteDrafts)>,
+    /// What the directory holds.
+    stored: Option<Drafting>,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -471,6 +487,10 @@ impl SharedDocument {
         self.published_destination.then_some(&self.destination)
     }
 
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     /// A newly combined PDF only has a private working copy until its first Save As.
     pub fn saved_path(&self) -> Option<&Path> {
         (!self.requires_save_as).then_some(&self.destination)
@@ -539,7 +559,7 @@ impl SharedDocument {
             return;
         }
         let discarded = discarded && !self.leaves_waiting();
-        if !discarded && (self.dirty() || !self.notes.is_empty()) {
+        if !discarded && self.unsaved() {
             return;
         }
         // Now, not on a worker: a quit that follows must not leave discarded work to come back.
@@ -712,14 +732,10 @@ impl SharedDocument {
         }
     }
 
-    fn note_is_unsaved(&self, note: &NoteDraft) -> bool {
-        note.has_local_changes()
-    }
-
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
-        let note = note.filter(|note| self.note_is_unsaved(note));
+        let note = note.filter(NoteDraft::worth_recovering);
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
@@ -735,8 +751,9 @@ impl SharedDocument {
         }
     }
 
+    /// A note or label whose text is not saved yet. An emptied label is only kept for recovery.
     pub fn has_open_note(&self) -> bool {
-        !self.notes.is_empty()
+        self.notes.values().any(NoteDraft::has_local_changes)
     }
 
     /// A picture's target is fixed before the picker or decoder starts. The view owns
@@ -754,15 +771,61 @@ impl SharedDocument {
             )
             .with_reason(crate::engine::UserReason::FinishPageOperation));
         }
-        self.pictures.retain(|lease| lease.strong_count() != 0);
+        self.pictures
+            .retain(|picture| picture.lease.strong_count() != 0);
         let lease = std::sync::Arc::new(());
-        self.pictures.push(std::sync::Arc::downgrade(&lease));
+        self.pictures.push(Picture {
+            lease: std::sync::Arc::downgrade(&lease),
+            placed: None,
+        });
         cx.notify();
         Ok(lease)
     }
 
     pub fn has_open_picture(&self) -> bool {
-        self.pictures.iter().any(|lease| lease.strong_count() != 0)
+        self.pictures
+            .iter()
+            .any(|picture| picture.lease.strong_count() != 0)
+    }
+
+    /// The picture of `lease` is placed like this now; `None` once the view let it go.
+    pub fn set_picture(
+        &mut self,
+        lease: &std::sync::Arc<()>,
+        placed: Option<Annotation>,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = std::sync::Arc::downgrade(lease);
+        let Some(index) = self
+            .pictures
+            .iter()
+            .position(|picture| picture.lease.ptr_eq(&weak))
+        else {
+            return;
+        };
+        if placed.is_some() {
+            self.pictures[index].placed = placed;
+        } else {
+            self.pictures.remove(index);
+            cx.notify();
+        }
+        self.persist_drafts(cx);
+    }
+
+    /// The pictures being placed, without those still picked or read from their file.
+    fn placed_pictures(&self) -> impl Iterator<Item = &Annotation> {
+        self.pictures
+            .iter()
+            .filter(|picture| picture.lease.strong_count() != 0)
+            .filter_map(|picture| picture.placed.as_ref())
+    }
+
+    fn drafting(&self, edits: &PilotEdit) -> Drafting {
+        Drafting {
+            generation: edits.generation(),
+            notes: self.notes.clone(),
+            pictures: self.placed_pictures().cloned().collect(),
+        }
     }
 
     /// Apply against the live shared history, never a stale pane projection.
@@ -771,7 +834,7 @@ impl SharedDocument {
         &mut self,
         tab: &str,
         lease: &std::sync::Arc<()>,
-        image: crate::history::annotations::Entity,
+        image: Annotation,
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
@@ -783,22 +846,24 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::FinishPageOperation));
         }
         let weak = std::sync::Arc::downgrade(lease);
-        if !self
+        let Some(index) = self
             .pictures
             .iter()
-            .any(|current| std::sync::Weak::ptr_eq(current, &weak))
-        {
+            .position(|picture| picture.lease.ptr_eq(&weak))
+        else {
             return Err(
                 Error::new("image", "The document changed. Your picture was kept.")
                     .with_reason(crate::engine::UserReason::PictureKept),
             );
-        }
+        };
         let mut edits = self.edits.clone().ok_or_else(|| {
             Error::new("image", "The document is not editable.")
                 .with_reason(crate::engine::UserReason::DocumentNotEditable)
         })?;
         edits.set_author(author);
         edits.accept_image(image)?;
+        // From here on the history holds it.
+        self.pictures.remove(index);
         self.set_edits(tab, edits, cx);
         Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
@@ -835,9 +900,9 @@ impl SharedDocument {
             .filter(|error| !(settling && error.code == "drafts-superseded"))
     }
 
-    /// Unsaved edits or an open note, which a crash checkpoint keeps.
+    /// Unsaved edits, an open note or a picture being placed, which a crash checkpoint keeps.
     pub fn unsaved(&self) -> bool {
-        self.dirty() || !self.notes.is_empty()
+        self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
@@ -865,14 +930,10 @@ impl SharedDocument {
     pub fn unsaved_work_proven(&self) -> bool {
         self.drafts.proven
             && !self.drafts.writing
-            && self.edits.as_ref().is_some_and(|edits| {
-                self.drafts
-                    .stored
-                    .as_ref()
-                    .is_some_and(|(generation, notes)| {
-                        *generation == edits.generation() && *notes == self.notes
-                    })
-            })
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
     }
 
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
@@ -885,13 +946,7 @@ impl SharedDocument {
         let deferred = self.persist
             && self.edits.as_ref().is_some_and(|edits| {
                 edits.recovering_drafts()
-                    && self
-                        .drafts
-                        .stored
-                        .as_ref()
-                        .is_none_or(|(generation, notes)| {
-                            *generation != edits.generation() || *notes != self.notes
-                        })
+                    && self.drafts.stored.as_ref() != Some(&self.drafting(edits))
             });
         if deferred && self.importing.is_some() {
             return;
@@ -916,7 +971,7 @@ impl SharedDocument {
         if !self.persist || self.saving || self.paging {
             return;
         }
-        let wanted = (edits.generation(), self.notes.clone());
+        let wanted = self.drafting(edits);
         let stored = self.drafts.stored.as_ref() == Some(&wanted);
         // Until the baseline arrives, the drafts on disk can be read back but not replaced.
         if edits.recovering_drafts() && !(self.drafts.prove && stored) {
@@ -936,9 +991,20 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let edits = edits.clone();
+        let mut edits = edits.clone();
+        let mut complete = true;
+        // The record holds a picture being placed as an image already on its page.
+        if !wanted.pictures.is_empty() {
+            edits.set_author(crate::shell::settings::Settings::author_name(cx));
+            for picture in &wanted.pictures {
+                if let Err(error) = edits.accept_image(picture.clone()) {
+                    complete = false;
+                    stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
+                }
+            }
+        }
         let revision = self.revision.clone();
-        let notes = self.notes.clone();
+        let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
         let task = cx.background_executor().spawn(async move {
@@ -951,7 +1017,7 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
-                document.drafts.proven = prove && result.is_ok();
+                document.drafts.proven = prove && complete && result.is_ok();
                 document.settle_draft_receipt(permit, wanted, result, projection, cx);
             });
         })
@@ -963,7 +1029,7 @@ impl SharedDocument {
     fn settle_draft_receipt(
         &mut self,
         permit: std::sync::Weak<()>,
-        wanted: (u64, NoteDrafts),
+        wanted: Drafting,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
         cx: &mut Context<Self>,
@@ -1162,7 +1228,11 @@ pub fn recovered(
         let mut document = SharedDocument::new(source, revision, Some(edits), cx);
         document.notes = notes.clone();
         let generation = document.edits.as_ref().map_or(0, PilotEdit::generation);
-        document.drafts.stored = Some((generation, notes));
+        document.drafts.stored = Some(Drafting {
+            generation,
+            notes,
+            pictures: Vec::new(),
+        });
         document
     });
     session::register(&entity, cx);
