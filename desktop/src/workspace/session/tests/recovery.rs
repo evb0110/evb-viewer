@@ -383,6 +383,7 @@ fn typing_a_title(root: &Path, cx: &mut TestAppContext) -> Disk {
     cx.update(|cx| {
         let seed = disk.seed("Book.pdf", None, cx);
         let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
         shared.update(cx, |shared, _| {
             let bookmark = serde_json::json!({"title": "Old title", "pageIndex": 0, "items": []});
             let metadata = crate::history::metadata::Metadata {
