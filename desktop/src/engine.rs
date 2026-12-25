@@ -851,6 +851,9 @@ pub enum Reply {
     /// A DjVu document opened, with its page count and upright page sizes.
     DjvuOpened(DjvuDocument),
     Tile(Tile),
+    /// A tile of a page that draws a damaged picture: its last rows are blank.
+    /// Only a view that tells the reader so may take it. Nothing stores it.
+    PartialTile(Tile),
     DjvuTile(DjvuTile),
     Data {
         generation: u64,
@@ -945,6 +948,7 @@ enum WireReply {
         width: u32,
         height: u32,
         reused: bool,
+        partial: bool,
     },
     Data {
         generation: u64,
@@ -1042,13 +1046,21 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             width,
             height,
             reused,
-        } => Reply::Tile(Tile {
-            generation,
-            width,
-            height,
-            reused,
-            pixels: payload,
-        }),
+            partial,
+        } => {
+            let tile = Tile {
+                generation,
+                width,
+                height,
+                reused,
+                pixels: payload,
+            };
+            if partial {
+                Reply::PartialTile(tile)
+            } else {
+                Reply::Tile(tile)
+            }
+        }
         WireReply::Data { generation, data } => Reply::Data {
             generation,
             data,
@@ -1498,9 +1510,19 @@ mod tests {
 
     fn tile_frame(width: u32, height: u32, bytes: usize, payload: &[u8]) -> Vec<u8> {
         let header = format!(
-            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"bytes":{bytes}}}"#
+            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"partial":false,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
+    }
+
+    #[test]
+    fn a_partial_tile_is_no_plain_tile() {
+        let header = r#"{"type":"tile","generation":3,"width":1,"height":1,"reused":true,"partial":true,"bytes":4}"#;
+        let bytes = frame(header, &[7; 4]);
+        assert!(matches!(
+            read_reply(&mut bytes.as_slice()),
+            Ok(Reply::PartialTile(Tile { generation: 3, .. }))
+        ));
     }
 
     #[test]

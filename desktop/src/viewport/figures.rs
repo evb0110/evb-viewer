@@ -360,7 +360,9 @@ fn saved_pixels(
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;
-    let Reply::Tile(mut tile) = answer(session, READ_TIMEOUT)? else {
+    // The page behind the picture carries the notice when rows are missing.
+    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
+    else {
         return Err(unexpected());
     };
     super::rgba_to_bgra(&mut tile.pixels);

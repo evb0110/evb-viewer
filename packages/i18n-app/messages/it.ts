@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Il posizionamento a inchiostro non è disponibile per documenti con più di 20.000 pagine. Seleziona un intervallo limitato o un altro allineamento.',
             corruptXref: 'L’indice del PDF è danneggiato e non può essere letto.',
+            damagedImage: 'Un’immagine di questo PDF è danneggiata e non può essere letta.',
             unsupportedFilter: 'Questo PDF usa un filtro immagine non supportato.',
             invalidRequest: 'La richiesta di pulizia della scansione non è valida. Controlla il documento e le impostazioni, poi riprova.',
             io: 'Non è stato possibile leggere il PDF o scrivere il risultato pulito.',
@@ -1336,7 +1337,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Il testo originale non è stato incluso. Il PDF convertito contiene solo immagini delle pagine. Esegui OCR per aggiungere testo per la ricerca e la copia.',
+            'Non è stato possibile conservare parte del testo originale. Esegui OCR per aggiungere testo per la ricerca e la copia.',
+        textLostPages: plural({
+            one: 'Il testo non è stato conservato in {count} pagina: {pages}.',
+            other: 'Il testo non è stato conservato in {count} pagine: {pages}.',
+        }),
         bannerHint: 'Questo file DjVu è di sola lettura – convertilo in PDF per modificarlo',
         convertToPdf: 'Converti in PDF...',
         overlayConverting: 'Conversione DjVu in PDF...',
@@ -1391,6 +1396,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Pagina PDF {page}',
         pageRenderFailed: 'Impossibile visualizzare questa pagina',
+        pageImageIncomplete: 'Un’immagine di questa pagina è danneggiata. Ne viene mostrata solo una parte.',
         pageInteractionFailed: 'Impossibile caricare i collegamenti e le interazioni con le annotazioni della pagina {page}.',
     },
     print: {
@@ -2352,6 +2358,8 @@ export default {
         availableTitle: 'Aggiornamento disponibile',
         availableDescription: 'È disponibile la versione {version}. Scaricarla in background?',
         offerDescription: 'La versione {version} è disponibile.',
+        byHandDescription:
+            'La versione {version} è disponibile. Questa copia di EVB Viewer non può aggiornarsi da sola: scarica la nuova versione e installala.',
         toolbarAvailableTooltip: 'È disponibile l’aggiornamento {version}. Fai clic per scaricare.',
         toolbarDownloadFailedTooltip: 'Download di {version} non riuscito. Fai clic per riprovare.',
         toolbarReadyTooltip: 'La versione {version} è pronta. Fai clic per installare e riavviare.',
@@ -2381,6 +2389,15 @@ export default {
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
             'Non hai il permesso di aggiornare questa app. Chiedi all’amministratore di installare l’aggiornamento o usa una copia nella tua cartella Applicazioni.',
+        installPasswordReason: 'Per aggiornare {name} è necessaria la password di amministratore.',
+        installNotAuthorized:
+            'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
+        noPasswordDialog:
+            'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        packagesBusy:
+            'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
+        dependenciesMissing:
+            'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
         storeUpdates: 'Gli aggiornamenti di questa versione vengono distribuiti tramite Microsoft Store.',
         signedBuildRequired: 'Gli aggiornamenti richiedono una versione dell’applicazione distribuita e firmata.',
@@ -2397,6 +2414,7 @@ export default {
         systemInstalling: 'Installazione dell’aggiornamento…',
         installAction: 'Installa e riavvia',
         downloadAction: 'Scarica',
+        downloadPageAction: 'Apri la pagina di download',
         deferAction: 'Più tardi',
         skipAction: 'Salta questa versione',
         checkingAction: 'Controllo...',

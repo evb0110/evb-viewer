@@ -12,7 +12,7 @@ pub(super) struct Windows {
 
 #[cfg(windows)]
 pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
-    use evb_updater::{Identity, windows::APP_EXECUTABLE};
+    use evb_updater::windows::APP_EXECUTABLE;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let install = exe
         .parent()
@@ -22,11 +22,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("missing local application data directory")?;
-    let dir = local.join(match Identity::THIS_BUILD {
-        // `evb-viewer-updater` is the Electron updater's own cache.
-        Identity::Stable | Identity::Store => "evb-viewer-native-updater",
-        Identity::Development | Identity::Next => "evb-viewer-next-updater",
-    });
+    let dir = local.join(staging_name());
     // Reject overlap before the selector writes or discards any files.
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
@@ -102,7 +98,8 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-    ) -> Result<Release, String> {
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
         if self.running() {
             return Err("another launcher is active".into());
         }

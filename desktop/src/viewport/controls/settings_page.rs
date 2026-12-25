@@ -1997,6 +1997,7 @@ impl Viewer {
                 &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
+            let offer = update::offer(cx).0;
             let checking = update::is_checking(cx);
             let downloading = update::is_downloading(cx);
             let panel_status = update::panel_status(cx);
@@ -2136,14 +2137,14 @@ impl Viewer {
                         update::Command::Defer.enabled(cx),
                         update::Command::Defer,
                     ));
-            } else if update::Command::Download.enabled(cx) {
+            } else if offer.enabled(cx) {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-download",
-                        t(update::Command::Download.label(cx)),
+                        t(offer.label(cx)),
                         true,
                         true,
-                        update::Command::Download,
+                        offer,
                     ))
                     .child(action_btn(
                         "settings-updates-skip",
