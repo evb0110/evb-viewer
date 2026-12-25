@@ -258,6 +258,34 @@ impl Inventory {
         Some(start + unit)
     }
 
+    /// Where a logical UTF-16 offset stands in the page's searchable text, which
+    /// leaves out such things as the hyphen of a broken word.
+    pub(crate) fn searchable_offset(&self, offset: usize) -> usize {
+        let Some(search) = &self.search else {
+            return offset;
+        };
+        let mut starts = HashMap::with_capacity(self.runs.len());
+        let (mut byte, mut utf16) = (0, 0);
+        for run in &self.runs {
+            utf16 += self.text[byte..run.bytes.start].encode_utf16().count();
+            byte = run.bytes.start;
+            starts.insert(run.index, utf16);
+        }
+        let ends = |source: &crate::search::text::Source| {
+            let end = starts.get(&(source.entry as usize))? + source.end as usize;
+            (source.end > source.start).then_some(end)
+        };
+        // The index may read the page in another order than the text layer.
+        search
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(unit, source)| Some((ends(source)?, unit)))
+            .filter(|&(end, _)| end > offset)
+            .min()
+            .map_or(search.sources.len(), |(_, unit)| unit)
+    }
+
     /// Map this result window through the displayed page's source spans
     /// to grapheme-aligned UTF-16 offsets.
     pub(crate) fn visual_hit_range(

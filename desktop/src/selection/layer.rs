@@ -50,12 +50,13 @@ pub(in crate::selection) const MAX_ELEMENTS: usize = 100_000;
 /// The longest selection that becomes a search query, in characters.
 const MAX_PHRASE: usize = 100;
 
-/// Selected words to search for, and which of their places on the page they are.
+/// Selected words to search for, and where they start in the page's searchable
+/// text, in the UTF-16 units of `Hit::start_offset`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Phrase {
     pub text: String,
     pub page: u32,
-    pub nth: usize,
+    pub at: usize,
 }
 
 /// Page text as the search index reads it, with line breaks as spaces.
@@ -1263,15 +1264,12 @@ impl Layer {
         if text.is_empty() || text.chars().count() > MAX_PHRASE {
             return None;
         }
-        let nth = one_line(&page.text()[..selected.bytes.end])
-            .to_lowercase()
-            .matches(&text.to_lowercase())
-            .count()
-            .saturating_sub(1);
+        let blank = selected.text.len() - selected.text.trim_start().len();
+        let start = selected.utf16.start + selected.text[..blank].encode_utf16().count();
         Some(Phrase {
             text,
             page: first.page as u32,
-            nth,
+            at: page.searchable_offset(start),
         })
     }
 
