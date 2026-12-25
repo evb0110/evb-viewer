@@ -1,0 +1,145 @@
+desktop/src/assistant/runtime/tests.rs
+  ai_agent 424-485
+desktop/src/pilot_edit/kinds.rs
+  ai_agent 128-147,156,168
+desktop/src/viewport/editor/save_tests.rs
+  ai_agent 210,214-224,226
+desktop/src/workspace/window/first_frame.rs
+  ai_agent 443,452-455,457-458
+desktop/src/store/directory.rs
+  ai_agent 1116-1126
+desktop/src/assistant/providers/codex.rs
+  ai_agent 12-16,19-22,24,120-124,129-145,150,210,218,279,293-336,339-340,343-347,369-385,426-433,435,438-443,446,472,493-513,557-561,572
+desktop/src/output/pdf_copy.rs
+  ai_agent 73-76,142-173
+desktop/src/pilot_edit/protected.rs
+  ai_agent 239-249
+desktop/src/viewport.rs
+  ai_agent 43,7809-7816
+desktop/src/viewport/controls/agent_save.rs
+  ai_agent 1-132
+desktop/src/workspace/document_ocr.rs
+  ai_agent 11,13,21-27,56-58,63,97-103,105-123,152,154,157,160,173,245,250-251,253-256,262,265,268-276,279,286,294,305,322,365-366,516,571-651,715-716,756-757
+desktop/src/workspace/document_pages.rs
+  ai_agent 14,38-47,57-71,79-120,332-333,335,346-349,903-1013,1225-1276
+desktop/src/viewport/scan/mod.rs
+  ai_agent 5273-5276,5286-5287
+desktop/src/output/tests.rs
+  ai_agent 318-338
+desktop/src/output/extract.rs
+  ai_agent 5,37-57,59,71-73,79
+desktop/src/assistant/bridge.rs
+  s_b23b612bb230f1::t_ec23417e53fb11 20
+desktop/src/viewport/controls/ocr.rs
+  ai_agent 440-444,448-449,2691-2722
+desktop/src/workspace/session/tests/assistant_save.rs
+  ai_agent 1-330
+scripts/verify.mjs
+  ai_agent 8,338-340
+desktop/src/viewport/agent/jobs.rs
+  s_b23b612bb230f1::t_ec23417e53fb11 4
+app/modules/scan-cleanup/runtime/scanCleanupReadingOrderApplies.ts
+  ai_agent 1-48
+desktop/src/shell/commands.rs
+  ai_agent 806
+desktop/src/assistant/workspace.rs
+  ai_agent 9,257,260-261,263-264,297-305,329-330,337-359,374,376,479,481
+desktop/src/viewport/agent/annotations.rs
+  ai_agent 11,518-519,526-535,544
+desktop/src/viewport/controls.rs
+  ai_agent 35,50,166-167,373,1157,2162,2752,2758,2781,2867,2938
+desktop/src/pilot_edit/page_process_tests.rs
+  ai_agent 3404,3413-3414,5073-5094
+desktop/src/assistant/chat/tests.rs
+  ai_agent 816,818,820-821,839-892,1475,1494
+desktop/src/assistant/providers/claude.rs
+  ai_agent 14,483-487,515
+desktop/src/assistant/providers/mod.rs
+  ai_agent 694-699,701-703
+tests/unit/scripts/chanceTests.test.ts
+  ai_agent 1-119
+desktop/src/ocr/run.rs
+  ai_agent 168
+desktop/src/viewport/controls/stop_ocr.rs
+  ai_agent 7,14-15,141-143,185-189,293-314,398-413
+desktop/src/ocr/models.rs
+  ai_agent 870-876
+desktop/src/assistant/scope.rs
+  ai_agent 53-79
+desktop/src/ocr/models_tests.rs
+  ai_agent 223-246
+desktop/src/assistant/panel/tests.rs
+  ai_agent 1257-1260,1329-1366
+desktop/src/store/manifest.rs
+  ai_agent 25-26,350-362,368
+desktop/src/viewport/pages.rs
+  ai_agent 6,301-311,325,345,348-354,374,447,452,455-460,462,512,519,531,749,773-774,791,814,845,852,868,874-875,878-880,882,1206-1209,1236-1239
+desktop/src/assistant/runtime.rs
+  ai_agent 15,123-124,389,712,1378,1394,1396,1404-1406
+desktop/src/assistant/codex_registration.rs
+  ai_agent 14,18,110,114-116,118-134,311,313-358
+desktop/src/assistant/providers/pi.rs
+  ai_agent 13,444-448,469
+desktop/src/assistant/providers/rpc.rs
+  ai_agent 18-19
+desktop/src/assistant/secrets/linux.rs
+  ai_agent 251-252
+desktop/src/pilot_edit.rs
+  ai_agent 767-776,802-803,1369,2772-2774
+tests/unit/app/modules/scan-cleanup/scanCleanupReadingOrderApplies.test.ts
+  ai_agent 1-46
+desktop/src/pilot_edit/pages.rs
+  ai_agent 179,320,329-335
+desktop/src/pilot_edit/ocr.rs
+  ai_agent 75-88
+tests/e2e/electron/drawing/annotationControls.e2e.test.ts
+  ai_agent 23,308-310,435,457
+desktop/src/assistant/mcp/mod.rs
+  ai_agent 16,410-411,437-443,447-448,451,454
+app/modules/scan-cleanup/components/ScanCleanupWorkspace.vue
+  ai_agent 386,965-971
+desktop/src/ocr/session.rs
+  ai_agent 4,9,11-15,44-71,74,79-83,124-127,132-157
+desktop/src/assistant/mcp/tests.rs
+  ai_agent 1225-1271
+desktop/src/viewport/tab.rs
+  ai_agent 3782,4124,4686
+desktop/src/workspace/document.rs
+  ai_agent 126-129,149-150,223,251,383-394,423-465,467,470,472-490,866,1045,1247,1291-1295
+scripts/check-chance-tests.mjs
+  ai_agent 1-268
+desktop/src/assistant/process.rs
+  ai_agent 15-19,26-27,67-68,70,74-76,80-81,83-85,89-98,112-113,120-121,135-142,145-156,166,172-181,240-287,530-568
+desktop/src/viewport/controls/crop.rs
+  ai_agent 585,603
+desktop/src/assistant/providers/account.rs
+  ai_agent 4,64,72
+tests/unit/scripts/verify.test.ts
+  ai_agent 202,564-575
+desktop/src/viewport/agent.rs
+  ai_agent 10-15,68,70-71,102-139,233-255,328-330,332-336,343-354,448-451,460,477,479-483,485-488,490-501
+desktop/src/whiteboard.rs
+  ai_agent 231-240
+desktop/src/main.rs
+  ai_agent 104-122
+desktop/examples/fake-provider.rs
+  ai_agent 295,339-360
+desktop/src/assistant/shell_environment.rs
+  ai_agent 60-63,114,146,154-157,307-308,310-315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8fb3e7fbb833baa1df00de687c2e423186800738",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
