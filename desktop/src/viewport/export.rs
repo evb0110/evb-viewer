@@ -141,7 +141,9 @@ impl Viewer {
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
         let (kind, stop) = match running {
-            Running::Docx(stop) | Running::Engine(stop, _) => (JobKind::Export, stop),
+            Running::Docx(stop) | Running::Annotations(stop) | Running::Engine(stop, _) => {
+                (JobKind::Export, stop)
+            }
             Running::PreparingPrint(stop) | Running::SystemPrint(Some(stop)) => {
                 (JobKind::Print, stop)
             }
@@ -1546,30 +1548,33 @@ mod tests {
     fn closing_asks_before_it_stops_a_running_export(cx: &mut gpui::TestAppContext) {
         use crate::workspace::close::{Confirmations, Decision, Scope};
         let (dir, view, cx) = editable_tab("export-close", cx);
-        let stop = Stop::default();
-        view.update(cx, |viewer, _| {
-            viewer.export.running = Some((Running::Docx(stop.clone()), 120, 500));
-        });
-        for (scope, survives) in [
-            (Scope::Tab, false),
-            (Scope::Tab, true),
-            (Scope::Window, false),
-            (Scope::Quit, false),
-        ] {
-            let decision = view.update_in(cx, |viewer, window, cx| {
-                viewer.may_close(scope, survives, &Confirmations::default(), window, cx)
+        for (running, stop) in [Running::Docx as fn(Stop) -> Running, Running::Annotations]
+            .map(|running| (running, Stop::default()))
+        {
+            view.update(cx, |viewer, _| {
+                viewer.export.running = Some((running(stop.clone()), 120, 500));
             });
-            assert_eq!(decision, Decision::Prompted, "{scope:?} {survives}");
-            cx.run_until_parked();
-            assert_eq!(
-                cx.read(|cx| view.read(cx).dialog_kind()),
-                Some("confirm-close")
-            );
-            // Enter keeps the export running.
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
-            assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
-            assert!(!stop.stopped());
+            for (scope, survives) in [
+                (Scope::Tab, false),
+                (Scope::Tab, true),
+                (Scope::Window, false),
+                (Scope::Quit, false),
+            ] {
+                let decision = view.update_in(cx, |viewer, window, cx| {
+                    viewer.may_close(scope, survives, &Confirmations::default(), window, cx)
+                });
+                assert_eq!(decision, Decision::Prompted, "{scope:?} {survives}");
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).dialog_kind()),
+                    Some("confirm-close")
+                );
+                // Enter keeps the export running.
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+                assert!(!stop.stopped());
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
