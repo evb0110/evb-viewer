@@ -379,10 +379,17 @@ impl Session {
                 }
             }
         }
-        if reply.is_err()
-            && let Some(process) = self.process.take()
-        {
-            let _ = process.kill();
+        match &reply {
+            Ok(Reply::Failed { error, .. }) => {
+                crate::crash_report::record_engine("view", error, None)
+            }
+            Err(error) => {
+                if let Some(mut process) = self.process.take() {
+                    process.report_failure("view", error);
+                    let _ = process.kill();
+                }
+            }
+            Ok(_) => {}
         }
         Some(reply)
     }
