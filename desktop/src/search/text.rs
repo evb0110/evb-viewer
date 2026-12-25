@@ -809,9 +809,9 @@ pub fn normalize(text: &str) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// DjVu page text: zones joined with a line break between lines and a space
-/// within one (`buildParsedTextPage` in `electron/features/djvu`), with
-/// each zone's UTF-16 span of the page text.
+/// DjVu page text as it is printed: zones joined with a line break between
+/// lines and a space within one (`buildParsedTextPage` in
+/// `electron/features/djvu`), with each zone's UTF-16 span of the page text.
 pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<(usize, usize)>) {
     let mut raw = String::new();
     let mut last: Option<char> = None;
@@ -864,7 +864,7 @@ pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<
             _ => {}
         }
     }
-    djvu_spans(&raw, spans)
+    (raw, spans)
 }
 
 // Character leaves do not carry word boundaries. Consume them in order
@@ -883,7 +883,7 @@ pub fn djvu_character_text(
         let trimmed = remaining.trim_start_matches(space);
         offset += utf16_len(&remaining[..remaining.len() - trimmed.len()]);
         let Some(rest) = trimmed.strip_prefix(leaf) else {
-            return (normalize(raw), Vec::new());
+            return (raw.to_owned(), Vec::new());
         };
         let end = offset + utf16_len(leaf);
         spans.push((offset, end));
@@ -893,10 +893,11 @@ pub fn djvu_character_text(
     if !remaining.is_empty() {
         spans.clear();
     }
-    djvu_spans(raw, spans)
+    (raw.to_owned(), spans)
 }
 
-fn djvu_spans(raw: &str, spans: Vec<(usize, usize)>) -> (String, Vec<(usize, usize)>) {
+/// The text search reads for a DjVu page, with the spans moved into it.
+pub fn djvu_search_text(raw: &str, spans: &[(usize, usize)]) -> (String, Vec<(usize, usize)>) {
     // Hyphenation and repeated layers move later offsets; DjVu highlights
     // map zones by their spans in the joined text.
     let removed = hyphenation(raw);
@@ -910,8 +911,8 @@ fn djvu_spans(raw: &str, spans: Vec<(usize, usize)>) -> (String, Vec<(usize, usi
     let text = normalize(raw);
     let total = utf16_len(&text);
     let spans = spans
-        .into_iter()
-        .map(|(s, e)| (shift(s), shift(e).min(total)))
+        .iter()
+        .map(|&(s, e)| (shift(s), shift(e).min(total)))
         .map(|(s, e)| if s < e { (s, e) } else { (0, 0) })
         .collect();
     (text, spans)
