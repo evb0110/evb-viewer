@@ -2019,11 +2019,11 @@ export default {
         lettersUpper: 'Letras (A, B)',
         prefixOnly: 'Solo prefijo',
         rangeError: 'Introduzca una página (7) o un rango (7-14).',
-        targetUnavailableRange: 'Destino no disponible: introduzca una página (7) o un rango (7-14).',
+        targetUnavailableRange: 'Introduzca una página (7) o un rango (7-14).',
         targetPages: 'Destino: páginas {range}.',
         targetSelectedPages: 'Destino: páginas seleccionadas {range}.',
         targetAllPages: 'Destino: todas las páginas ({count}).',
-        targetUnavailableNonContiguous: 'Destino no disponible: la selección no es contigua.',
+        targetUnavailableNonContiguous: 'Selecciona páginas consecutivas, sin saltos.',
         targetNone: 'Destino: ninguno. Introduzca un rango o seleccione miniaturas contiguas.',
         pageWord: plural({
             one: 'página',
@@ -2394,7 +2394,7 @@ export default {
         },
         recent: {
             load: 'No se pudieron cargar los archivos recientes',
-            remove: 'No se pudo eliminar el archivo',
+            remove: 'No se pudo quitar el archivo de la lista',
             clear: 'No se pudieron borrar los archivos recientes',
             notFoundTitle: 'El archivo reciente ya no está disponible',
             notFoundDescription: '«{name}» no se encontró y se eliminó de los archivos recientes',
@@ -2402,10 +2402,10 @@ export default {
         },
         file: {
             renderFailedDescription: 'No se pudo mostrar la página. Vuelve a intentarlo.',
-            renderMemoryTiles: 'El límite de memoria impidió procesar partes de la imagen ({count}).',
-            renderUndrawnTiles: 'No se pudieron mostrar algunas partes de la imagen ({count}).',
-            renderEngineSilent: 'El motor de documentos no ha respondido.',
-            renderIncomplete: 'La página no terminó de mostrarse.',
+            renderMemoryTiles: 'No hay memoria suficiente para mostrar esta página. Cierra otras pestañas y vuelve a intentarlo.',
+            renderUndrawnTiles: 'No se pudieron mostrar partes de esta página. Vuelve a intentarlo.',
+            renderEngineSilent: 'Esta página tarda mucho en aparecer. Espera un momento y vuelve a intentarlo.',
+            renderIncomplete: 'Esta página no se mostró por completo. Vuelve a intentarlo.',
             open: 'No se pudo abrir el archivo',
             openDescription: 'No se pudo abrir el archivo. «Copiar detalles» incluye el motivo técnico.',
             unsupportedFileType: 'Tipo de archivo no compatible. EVB Viewer abre archivos PDF, DjVu e imágenes.',
@@ -2495,6 +2495,7 @@ export default {
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
             writeFailed:
                 'No se pudo escribir el archivo. Comprueba los permisos de escritura y el espacio libre, o guárdalo en otro lugar.',
+            otherFailure: 'No se pudo guardar. Tus cambios siguen abiertos aquí. Prueba Guardar como en otra carpeta.',
             annotationIdentityTooLong:
                 'El identificador de una anotación importada supera el límite de {limit} bytes UTF-8. Elimine o vuelva a crear esa anotación en otro editor de PDF y luego abra de nuevo el PDF. Sus cambios siguen abiertos aquí.',
             nativeFailure: 'El motor PDF no pudo aplicar los cambios. Tus ediciones siguen abiertas aquí.',
@@ -2548,7 +2549,7 @@ export default {
             noLanguages: 'Selecciona un idioma OCR',
             noValidPages: 'No se seleccionaron páginas válidas',
             timeout: 'La operación de OCR excedió el límite de 30 minutos',
-            start: 'No se pudo iniciar el trabajo de OCR',
+            start: 'No se pudo iniciar el OCR',
             noPdfData: 'No hay datos PDF ni ruta en la respuesta',
             createSearchablePdf: 'No se pudo crear el PDF con búsqueda',
             changedReload:
@@ -2563,7 +2564,7 @@ export default {
             errorCode: {
                 invalidPayload: 'La solicitud de OCR no es válida',
                 internal: 'El OCR falló inesperadamente',
-                queueBackpressure: 'La cola de OCR está llena',
+                queueBackpressure: 'Hay otro reconocimiento de texto en espera. Inicia este cuando termine.',
                 workerUnavailable: 'El trabajador de OCR no está disponible',
                 workerMessageError: 'El trabajador de OCR no pudo entregar un resultado',
                 toolsValidationFailed: 'Las herramientas de OCR no están listas',
@@ -2575,6 +2576,7 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'El documento no ha cambiado.',
             prepare: 'No se pudo preparar el documento de forma segura para esta operación. Sus cambios siguen abiertos aquí.',
             deleteAll: 'No se pueden eliminar todas las páginas del documento',
             changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelva a elegir las páginas.',
@@ -2584,7 +2586,7 @@ export default {
             insert: 'No se pudieron insertar las páginas',
             insertFile: 'No se pudieron insertar las páginas desde el archivo',
             dropCancelled: 'Se canceló la inserción porque las páginas cambiaron. Puedes volver a arrastrar los archivos.',
-            reorder: 'No se pudieron reordenar las páginas',
+            reorder: 'No se pudieron mover las páginas',
             crop: 'No se pudieron recortar las páginas',
             removeCrop: 'No se pudo quitar el recorte',
             equalizeSizes: 'No se pudo cambiar el tamaño de las páginas',

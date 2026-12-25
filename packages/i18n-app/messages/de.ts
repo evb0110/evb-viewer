@@ -2043,11 +2043,11 @@ export default {
         lettersUpper: 'Buchstaben (A, B)',
         prefixOnly: 'Nur Präfix',
         rangeError: 'Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
-        targetUnavailableRange: 'Ziel nicht verfügbar: Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
+        targetUnavailableRange: 'Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
         targetPages: 'Ziel: Seiten {range}.',
         targetSelectedPages: 'Ziel: ausgewählte Seiten {range}.',
         targetAllPages: 'Ziel: alle Seiten ({count}).',
-        targetUnavailableNonContiguous: 'Ziel nicht verfügbar: Auswahl ist nicht zusammenhängend.',
+        targetUnavailableNonContiguous: 'Wählen Sie aufeinanderfolgende Seiten ohne Lücken aus.',
         targetNone: 'Ziel: keines. Geben Sie einen Bereich ein oder wählen Sie zusammenhängende Miniaturansichten.',
         pageWord: plural({
             one: 'Seite',
@@ -2422,7 +2422,7 @@ export default {
         },
         recent: {
             load: 'Zuletzt verwendete Dateien konnten nicht geladen werden',
-            remove: 'Datei konnte nicht entfernt werden',
+            remove: 'Datei konnte nicht aus der Liste entfernt werden',
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
@@ -2430,10 +2430,11 @@ export default {
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
-            renderMemoryTiles: 'Wegen der Speichergrenze konnten Bildkacheln nicht bereitgestellt werden ({count}).',
-            renderUndrawnTiles: 'Einige Bildkacheln konnten nicht dargestellt werden ({count}).',
-            renderEngineSilent: 'Die Dokument-Engine hat nicht geantwortet.',
-            renderIncomplete: 'Die Seite wurde nicht vollständig dargestellt.',
+            renderMemoryTiles:
+                'Der Speicher reicht nicht aus, um diese Seite anzuzeigen. Schließen Sie andere Tabs und versuchen Sie es erneut.',
+            renderUndrawnTiles: 'Teile dieser Seite konnten nicht dargestellt werden. Versuchen Sie es erneut.',
+            renderEngineSilent: 'Diese Seite braucht sehr lange. Warten Sie einen Moment und versuchen Sie es dann erneut.',
+            renderIncomplete: 'Diese Seite wurde nicht vollständig angezeigt. Versuchen Sie es erneut.',
             open: 'Datei konnte nicht geöffnet werden',
             openDescription: 'Die Datei konnte nicht geöffnet werden. „Details kopieren“ enthält den technischen Grund.',
             unsupportedFileType: 'Nicht unterstützter Dateityp. EVB Viewer öffnet PDF-, DjVu- und Bilddateien.',
@@ -2533,6 +2534,8 @@ export default {
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
+            otherFailure:
+                'Speichern war nicht möglich. Ihre Änderungen bleiben hier geöffnet. Versuchen Sie „Speichern unter“ in einem anderen Ordner.',
             annotationIdentityTooLong:
                 'Die Kennung einer importierten Anmerkung überschreitet das UTF-8-Limit von {limit} Byte. Entfernen Sie die Anmerkung oder erstellen Sie sie in einem anderen PDF-Editor neu. Öffnen Sie die PDF danach erneut. Ihre Änderungen bleiben hier geöffnet.',
             nativeFailure: 'Der PDF-Writer konnte Ihre Änderungen nicht anwenden. Ihre Bearbeitungen bleiben hier geöffnet.',
@@ -2547,8 +2550,8 @@ export default {
         export: {
             documentChanged:
                 'Das Dokument wurde vor dem Export geändert. Es wurde nichts geschrieben. Öffnen Sie es erneut und versuchen Sie es noch einmal.',
-            images: 'Bilderexport fehlgeschlagen',
-            multiPageTiff: 'TIFF-Export fehlgeschlagen',
+            images: 'Bilder konnten nicht exportiert werden',
+            multiPageTiff: 'TIFF konnte nicht exportiert werden',
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
@@ -2592,14 +2595,14 @@ export default {
             noLanguages: 'Wählen Sie eine OCR-Sprache aus',
             noValidPages: 'Keine gültigen Seiten ausgewählt',
             timeout: 'OCR-Vorgang nach 30 Minuten abgelaufen',
-            start: 'OCR-Vorgang konnte nicht gestartet werden',
+            start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
             changedReload:
                 'OCR-Ergebnisse wurden nicht angewendet, weil das Dokument geändert wurde. Laden Sie die Datei neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
-            exportDocx: 'DOCX-Export fehlgeschlagen',
-            cancel: 'Fehler beim Abbrechen der OCR',
+            exportDocx: 'DOCX konnte nicht exportiert werden',
+            cancel: 'OCR konnte nicht abgebrochen werden',
             alreadyRunning: 'OCR wird bereits ausgeführt',
             disabled: 'OCR ist derzeit nicht verfügbar',
             noDocument: 'Kein OCR-bereites PDF-Dokument verfügbar',
@@ -2607,7 +2610,7 @@ export default {
             errorCode: {
                 invalidPayload: 'Die OCR-Anfrage ist ungültig',
                 internal: 'OCR ist unerwartet fehlgeschlagen',
-                queueBackpressure: 'Die OCR-Warteschlange ist voll',
+                queueBackpressure: 'Eine andere Texterkennung wartet bereits. Starten Sie diese, wenn sie fertig ist.',
                 workerUnavailable: 'Der OCR-Worker ist nicht verfügbar',
                 workerMessageError: 'Der OCR-Worker konnte kein Ergebnis liefern',
                 toolsValidationFailed: 'Die OCR-Tools sind nicht bereit',
@@ -2621,6 +2624,7 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'Das Dokument ist unverändert.',
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Es können nicht alle Seiten aus dem Dokument gelöscht werden',
             changed:
@@ -2631,7 +2635,7 @@ export default {
             insert: 'Seiten konnten nicht eingefügt werden',
             insertFile: 'Seiten aus Datei konnten nicht eingefügt werden',
             dropCancelled: 'Das Ablegen wurde abgebrochen, weil sich die Seiten geändert haben. Sie können die Dateien erneut ablegen.',
-            reorder: 'Seiten konnten nicht neu angeordnet werden',
+            reorder: 'Seiten konnten nicht verschoben werden',
             crop: 'Seiten konnten nicht zugeschnitten werden',
             removeCrop: 'Zuschnitt konnte nicht entfernt werden',
             equalizeSizes: 'Seitengröße konnte nicht angepasst werden',

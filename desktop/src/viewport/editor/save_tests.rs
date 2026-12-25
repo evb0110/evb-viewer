@@ -179,6 +179,34 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
 }
 
 #[gpui::test]
+fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("save-other-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "Could not save. Your changes are still open here. Try Save As in another folder."
+            );
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_saved(
     cx: &mut gpui::TestAppContext,
 ) {

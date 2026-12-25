@@ -109,7 +109,7 @@ function createPresentationHarness() {
     let pageScale = 2;
     let availableSurfaceBytes = 0;
     const presentation = createDocumentPageSourcePresentation({
-        t: ((key: string) => (key === 'common.pageRenderFailed' ? 'Unable to render this page' : key)) as TTranslateFn,
+        t: ((key: string) => (key === 'common.pageRenderFailed' ? 'Could not render this page' : key)) as TTranslateFn,
         chassisAuthority: null,
         emit,
         ensureExactPageMetric: vi.fn(async () => ({
@@ -323,12 +323,12 @@ describe('document page-source presentation lifecycle', () => {
         harness.presentation.beginSourceGeneration();
 
         await harness.presentation.renderPage(1);
-        expect(harness.presentation.pageStates.get(1)?.error).toBe('Unable to render this page');
+        expect(harness.presentation.pageStates.get(1)?.error).toBe('Could not render this page');
         expect(harness.emit).toHaveBeenCalledWith('loadError', refusal);
 
         // Another render request leaves the refused page failed.
         await harness.presentation.renderPage(1);
-        expect(harness.presentation.pageStates.get(1)?.error).toBe('Unable to render this page');
+        expect(harness.presentation.pageStates.get(1)?.error).toBe('Could not render this page');
     });
 
     it('keeps canceled renders pending when the transport rejects with an ordinary error', async () => {
