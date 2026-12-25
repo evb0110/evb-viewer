@@ -1078,30 +1078,69 @@ fn a_waiting_export_of_new_files_only_is_not_told() {
 /// The drive goes away while the export is made, and another one can have its name at once.
 #[test]
 fn an_export_whose_drive_goes_away_keeps_its_record() {
-    for has_other in [false, true] {
-        let b = Batch::new();
-        fs::create_dir(b.path("out")).unwrap();
-        let path = b.path("out").join("book.docx");
-        fs::write(&path, b"approved").unwrap();
-        let target = Destination::select(&path, &[&b.output], &b.store).unwrap();
-        let (folder, away) = (b.path("out"), b.path("away"));
-        testing::on("export-installed", move || {
-            fs::rename(&folder, &away)?;
-            if has_other {
-                fs::create_dir(&folder)?;
-                fs::write(folder.join("book.docx"), b"other's!")?;
+    // The drive that takes the name can hold another file there, or the same export from before.
+    let others = [None, Some(b"other's!".as_slice()), Some(b"complete")];
+    for (point, replaces) in [
+        ("export-installed", true),
+        ("export-installed", false),
+        ("export-committed", true),
+    ] {
+        for other in others {
+            let case = format!("{point} {replaces} {other:?}");
+            let b = Batch::new();
+            let (folder, away) = (b.path("out"), b.path("away"));
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("book.docx");
+            if replaces {
+                fs::write(&path, b"approved").unwrap();
             }
-            Err(io::ErrorKind::NotFound.into())
-        });
-        let result = target.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
-        testing::clear();
-        let Err(Failure::Recovery(_, pending)) = result else {
-            panic!("the record is lost")
-        };
-        assert_eq!(pending, std::slice::from_ref(&path));
-        assert!(Cut::record(&b.store).unwrap().is_file());
-        if has_other {
-            assert_eq!(fs::read(&path).unwrap(), b"other's!");
+            let target = Destination::select(&path, &[&b.output], &b.store).unwrap();
+            let is_committed = point == "export-committed";
+            let (from, to) = (folder.clone(), away.clone());
+            testing::on(point, move || {
+                fs::rename(&from, &to)?;
+                if let Some(other) = other {
+                    fs::create_dir(&from)?;
+                    fs::write(from.join("book.docx"), other)?;
+                }
+                if is_committed {
+                    return Ok(());
+                }
+                Err(io::ErrorKind::NotFound.into())
+            });
+            let result = target.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+            testing::clear();
+            // Beside another file, only the number of the volume tells of a new one. Here it is the same.
+            if !replaces && other == Some(b"other's!") {
+                assert!(matches!(result, Err(Failure::Failed(_))), "{case}");
+                assert_eq!(fs::read(&path).unwrap(), b"other's!", "{case}");
+                continue;
+            }
+            let Err(Failure::Recovery(_, pending)) = result else {
+                panic!("the record is lost: {case}")
+            };
+            assert_eq!(pending, std::slice::from_ref(&path), "{case}");
+            // A start with the other drive settles nothing.
+            assert_eq!(recover([b.store.as_path()]).problems.len(), 1, "{case}");
+            assert!(Cut::record(&b.store).unwrap().is_file(), "{case}");
+            if let Some(other) = other {
+                assert_eq!(fs::read(&path).unwrap(), other, "{case}");
+                fs::remove_dir_all(&folder).unwrap();
+            }
+            // The drive is back.
+            fs::rename(&away, &folder).unwrap();
+            assert!(settled(&b.store).is_empty(), "{case}");
+            assert!(Cut::record(&b.store).is_none(), "{case}");
+            let left: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect();
+            let expected: &[&[u8]] = match (is_committed, replaces) {
+                (true, _) => &[b"complete"],
+                (false, true) => &[b"approved"],
+                (false, false) => &[],
+            };
+            assert_eq!(left, expected, "{case}");
         }
     }
 }

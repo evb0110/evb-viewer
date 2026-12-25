@@ -574,19 +574,32 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     // Another program has put its own file where an export was.
     let mut is_replaced = false;
     let proven = proven_volume(files).ok().flatten();
-    for file in files.iter().rev() {
-        match file.settle(committed, &mut kept) {
-            Ok(installed) => is_replaced |= committed && !installed,
-            Err(_) => pending.push(file.target.clone()),
+    let replaces = files
+        .iter()
+        .any(|file| file.staged.is_some() && file.before.is_some());
+    // Another drive can hold the same export from before. That one is not ours to undo, and a replaced file can
+    // wait on the drive that is gone.
+    let is_foreign = proven.is_none()
+        && (replaces
+            || (!committed
+                && files.iter().any(|file| {
+                    file.staged.is_some() && file.is_export(&file.target).unwrap_or(true)
+                })));
+    if !is_foreign {
+        for file in files.iter().rev() {
+            match file.settle(committed, &mut kept) {
+                Ok(installed) => is_replaced |= committed && !installed,
+                Err(_) => pending.push(file.target.clone()),
+            }
         }
     }
-    // With the drive gone nothing is left to settle under these names, and a replaced file can wait on it.
-    if pending.is_empty() && (!committed || is_replaced) && !files.is_empty() {
-        let replaces = |file: &Entry| file.staged.is_some() && file.before.is_some();
-        let own = proven.or_else(|| (!files.iter().any(replaces)).then_some(files[0].device));
-        if own.is_none() || volume(files).ok().flatten() != own {
-            pending.extend(files.iter().map(|file| file.target.clone()));
-        }
+    // A drive that went away meanwhile looks settled too.
+    let is_away = || {
+        let own = proven.or_else(|| files.first().map(|file| file.device));
+        (replaces || !committed || is_replaced) && volume(files).ok().flatten() != own
+    };
+    if is_foreign || (pending.is_empty() && !files.is_empty() && is_away()) {
+        pending.extend(files.iter().map(|file| file.target.clone()));
     }
     if !pending.is_empty() {
         pending.extend(kept.into_iter().map(|item| item.copy));
