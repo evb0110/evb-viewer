@@ -520,7 +520,14 @@ describe('browser Scan Cleanup workspace', () => {
                 await openWorkspace(page, await createFixture(0.25));
                 await assertBrowserScope(page);
                 await waitForPixels(page, 1);
-                const previous = await cleanedPixels(page);
+                // Margins are paper around the picture, so the picture takes a
+                // smaller share of its page while its own pixels stay the same.
+                const pictureShare = () =>
+                    page.evaluate(() => {
+                        const frame = document.querySelector<HTMLElement>('.cleaned-outputs .uniform-canvas')!;
+                        return frame.querySelector('.placed-image')!.getBoundingClientRect().width / frame.getBoundingClientRect().width;
+                    });
+                const previous = await pictureShare();
                 const starts = () => page.evaluate(() => (Reflect.get(window, '__sc3bProbe') as IProbe).detectionStarts);
                 const initialStarts = await starts();
                 expect(initialStarts).toBeGreaterThan(0);
@@ -536,7 +543,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await margin.press('0');
                 await margin.press('Tab');
                 await expect.poll(() => margin.inputValue()).toBe('10');
-                await expect.poll(() => cleanedPixels(page)).not.toBe(previous);
+                await expect.poll(pictureShare).toBeLessThan(previous * 0.8);
                 await waitForPixels(page, 1);
                 await assertBrowserScope(page);
                 expect(await starts()).toBe(initialStarts);
