@@ -1,0 +1,24 @@
+desktop/src/svg.rs
+  ai_agent 82
+  s_451c95bed59f39::t_24c7797d8d15f3 5-7,11-12,22-24,60,66-81,83-96,98,129-133,150-161,250-265
+desktop/tests/draw_svg.rs
+  s_451c95bed59f39::t_24c7797d8d15f3 4,7,14-16,18-23,44-51
+desktop/ARCHITECTURE.md
+  ai_agent 78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4fa9e49c7ed29cf95a4e0567029eae6d839d2d51",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
