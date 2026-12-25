@@ -17,6 +17,13 @@ const [ref, name = 'app'] = process.argv.slice(2);
 if (!ref || !['app', 'older'].includes(name)) {
     throw new Error('usage: freeze.mjs RELEASE_TAG [app|older]');
 }
+// What `start.mjs` needs beside the store to read a whole profile.
+const PROFILE_READERS = `
+    export * as keptOriginals from '@electron/file-access/keptOriginalNotices';
+    export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
+    export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
+    export { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+`;
 const here = import.meta.dirname;
 const root = path.resolve(here, '../../..');
 const commit = execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
@@ -35,10 +42,7 @@ try {
                 export * as settings from '@electron/settings';
                 export * as recentFiles from '@electron/recentFiles';
                 export * as checkpoints from '@electron/workspaceCheckpointStore';
-                export * as keptOriginals from '@electron/file-access/keptOriginalNotices';
-                export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
-                export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
-                export { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+                ${name === 'app' ? PROFILE_READERS : ''}
                 export { createDesktopPublication } from '@electron/file-access/documentPublication';
                 export { contentWitness } from '@document-store/contentWitness';
                 export { openDocument } from '@document-store/documentDirectory';
