@@ -2263,8 +2263,7 @@ export default {
         performance: 'Performance',
         performanceDescription: 'Control how EVB Viewer balances responsiveness and background work.',
         performanceMode: 'Performance mode',
-        performanceModeDescription:
-            'Auto adapts to this device. Manual changes apply after restarting the desktop app or reloading the web app.',
+        performanceModeDescription: 'Auto adapts to this device. Manual changes apply the next time EVB Viewer starts.',
         performanceModeAuto: 'Auto (recommended)',
         performanceModeLow: 'Low — minimize background work',
         performanceModeMedium: 'Medium — balanced',
@@ -2427,6 +2426,8 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            failedSaveKeptOriginal:
+                'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2574,6 +2575,9 @@ export default {
             finishPageOperation: 'Finish the page operation before placing a picture.',
             pictureKept: 'The document changed. Your picture was kept.',
             documentNotEditable: 'The document cannot be edited now.',
+            historyBusy: 'The document is busy. Try again in a moment.',
+            historyAfterSave: 'This change cannot be undone or redone after saving.',
+            historyFileChanged: 'The file was changed or moved outside the app. Use Save As, then try again.',
             bookmarkDepth: 'This edit would make the outline deeper than {limit} levels.',
             update: 'Unable to update this annotation.',
             history: 'Unable to undo or redo this change.',
@@ -2610,6 +2614,8 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
+            graphicsDriverFailed:
+                'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
@@ -2780,7 +2786,10 @@ export default {
         restartTooltip: 'Restart this page reader at the same page and zoom',
         restartBusyTooltip: 'Cannot restart while saving or modifying this document',
         total: 'Total',
-        processCount: '{count} processes',
+        processCount: plural({
+            one: '{count} process',
+            other: '{count} processes',
+        }),
         sectionTasks: 'Active tasks',
         sectionCaches: 'Memory caches & graphics',
         sectionComputer: 'Computer & mode',

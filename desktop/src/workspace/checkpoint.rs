@@ -23,6 +23,7 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         fsio,
+        kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
 };
@@ -54,6 +55,9 @@ pub struct TabState {
     pub requires_save_as_on_first_save: Option<bool>,
     #[serde(default)]
     pub is_djvu: bool,
+    /// Whether the document opened as a decrypted copy, so a Save removes its protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was_encrypted: Option<bool>,
     pub current_page: Option<u64>,
     pub zoom: Option<f64>,
     pub zoom_mode: Option<String>,
@@ -372,10 +376,7 @@ impl Checkpoints {
         self.unshown_settled(named).0
     }
 
-    fn unshown_settled(
-        &self,
-        named: &BTreeSet<String>,
-    ) -> (Vec<Recovered>, Vec<(PathBuf, PathBuf)>) {
+    fn unshown_settled(&self, named: &BTreeSet<String>) -> (Vec<Recovered>, Vec<KeptOriginal>) {
         let mut found = Vec::new();
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
@@ -477,7 +478,7 @@ pub struct Claim {
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 impl Claim {
