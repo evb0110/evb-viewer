@@ -2247,15 +2247,15 @@ mod tests {
             black_pixel: 0,
         };
         let both = set(Some(visual(2)), Some(visual(3)));
-        let visual =
+        let picked =
             |compositing, adapter| pick_visual(&both, can_be_transparent(compositing, adapter)).id;
         // the adapter is unknown until the first window has one
         for adapter in [None, Some(wgpu::DeviceType::IntegratedGpu)] {
-            assert_eq!(visual(true, adapter), 3);
-            assert_eq!(visual(false, adapter), 2);
+            assert_eq!(picked(true, adapter), 3);
+            assert_eq!(picked(false, adapter), 2);
         }
-        assert_eq!(visual(true, Some(wgpu::DeviceType::Cpu)), 2);
-        assert_eq!(visual(false, Some(wgpu::DeviceType::Cpu)), 2);
+        assert_eq!(picked(true, Some(wgpu::DeviceType::Cpu)), 2);
+        assert_eq!(picked(false, Some(wgpu::DeviceType::Cpu)), 2);
         // whichever there is, else the root window's
         assert_eq!(pick_visual(&set(Some(visual(2)), None), true).id, 2);
         assert_eq!(pick_visual(&set(None, Some(visual(3))), false).id, 3);
