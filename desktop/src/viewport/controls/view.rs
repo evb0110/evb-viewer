@@ -3753,7 +3753,7 @@ impl Viewer {
                         (_, 0) => crate::ui::DialogButton::ghost(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 2) => crate::ui::DialogButton::new(
-                            crate::ui::dialog::ButtonKind::DangerGhost,
+                            crate::ui::ButtonKind::DangerGhost,
                             label,
                             row(index),
                         )

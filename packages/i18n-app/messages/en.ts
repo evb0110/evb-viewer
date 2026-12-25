@@ -2382,6 +2382,10 @@ export default {
             renderEngineSilent: 'The document engine has not answered.',
             renderIncomplete: 'The page did not finish rendering.',
             open: 'Failed to open file',
+            openMany: plural({
+                one: '{count} file could not be opened',
+                other: '{count} files could not be opened',
+            }),
             openDescription: 'The file could not be opened. "Copy details" includes the technical reason.',
             unsupportedFileType: 'Unsupported file type. EVB Viewer opens PDF, DjVu, and image files.',
 

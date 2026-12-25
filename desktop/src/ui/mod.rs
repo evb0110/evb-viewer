@@ -1,6 +1,7 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+pub mod button;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
@@ -27,6 +28,7 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
+pub use button::{ButtonKind, TextButton, pressed};
 #[allow(unused_imports)]
 pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, CheckboxVariant};
 #[allow(unused_imports)]

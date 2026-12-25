@@ -577,6 +577,7 @@ fn settings_button(
     if enabled {
         btn.keyboard_control(theme)
             .hover(move |s| s.bg(theme.hover))
+            .active(move |s| s.bg(ui::pressed(theme.hover, theme)))
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
@@ -2017,6 +2018,7 @@ impl Viewer {
                     if enabled {
                         b.keyboard_control(theme)
                             .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
+                            .active(move |s| s.bg(ui::pressed(primary_hover, theme)))
                             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                                 window.prevent_default()
                             })

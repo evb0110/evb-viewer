@@ -213,6 +213,14 @@ impl OutputDialog {
         rows
     }
 
+    /// Where the keyboard starts: the first field, on its checked choice.
+    fn first_field(&self) -> usize {
+        self.rows()
+            .iter()
+            .position(|row| *row == Row::Conversion || *row == self.scope)
+            .unwrap_or(0)
+    }
+
     pub(super) fn ids(&self) -> Vec<String> {
         self.rows().into_iter().map(|r| format!("{r:?}")).collect()
     }
@@ -654,7 +662,11 @@ impl Viewer {
             range_touched: false,
         };
         self.rested = false;
+        let first_field = dialog.first_field();
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
+        if let Some(dialog) = &mut self.controls.dialog {
+            dialog.selected = first_field;
+        }
         if is_djvu {
             self.start_djvu_info_load(cx);
         }
@@ -1142,7 +1154,15 @@ impl Viewer {
             "left" | "right" if !in_field && row.cycles() => {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
             }
-            "enter" | "space" if !in_field && !event.is_held => self.choose_row(row, 1, window, cx),
+            "space" if !in_field && !event.is_held => self.choose_row(row, 1, window, cx),
+            // Enter presses the button it stands on, and the main one from a field.
+            "enter" if !in_field && !event.is_held => {
+                let pressed = match row {
+                    Row::Close | Row::Cancel | Row::AdvancedRaster => row,
+                    _ => Row::Apply,
+                };
+                self.choose_row(pressed, 1, window, cx)
+            }
             _ => {}
         }
         cx.notify();
@@ -2210,10 +2230,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn print_opened_by_keyboard_enter_on_close_cue_dismisses_and_preserves_selection(
+    fn print_starts_on_its_first_field_and_enter_there_runs_the_main_action(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-keyboard-close", cx);
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-first-field", cx);
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -2225,59 +2245,80 @@ mod tests {
                 viewer.rail.selection.toggle(2);
                 viewer.rail.selection.toggle(4);
                 viewer.open_output(Action::Reader(Command::Print), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        // The scope the dialog shows, and the row the keyboard is on.
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.read(|cx| {
                 let Some(Dialog {
                     panel: Panel::Output(dialog),
                     selected,
                     ..
-                }) = &viewer.controls.dialog
+                }) = &view.read(cx).controls.dialog
                 else {
                     panic!("print dialog should be open");
                 };
-                assert_eq!(dialog.scope, Row::Selected);
-                assert_eq!(*selected, 0);
-            });
-        });
-        cx.run_until_parked();
+                (dialog.scope, dialog.rows()[*selected])
+            })
+        };
+        assert_eq!(state(cx), (Row::Selected, Row::Selected));
 
-        // Focus cue is on header Close at initial index 0: Enter must dismiss, not switch to All.
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.read(|cx| {
-            assert!(
-                view.read(cx).controls.dialog.is_none(),
-                "Enter on the initial Close focus cue must dismiss Print"
-            );
-        });
+        // Space takes a choice and leaves the dialog open.
+        cx.simulate_keystrokes("up up space");
+        assert_eq!(state(cx), (Row::All, Row::All));
 
-        // Reopening still offers the two selected pages; Tab moves to All and Enter selects All.
+        // Enter presses the main button from a field: without pages it asks for them.
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(state(cx).1, Row::Close);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
                 let Some(Dialog {
                     panel: Panel::Output(dialog),
+                    selected,
                     ..
-                }) = &viewer.controls.dialog
+                }) = &mut viewer.controls.dialog
                 else {
-                    panic!("print dialog should reopen");
+                    panic!("print dialog should be open");
                 };
-                assert_eq!(dialog.scope, Row::Selected);
-                assert_eq!(dialog.selection, vec![2, 4]);
+                dialog.scope = Row::Range;
+                *selected = dialog
+                    .rows()
+                    .iter()
+                    .position(|row| *row == Row::Layout)
+                    .unwrap();
+                cx.notify();
             });
+            window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        cx.read(|cx| {
+        assert_eq!(state(cx).0, Row::Range);
+        let asked = cx.update(|window, cx| {
             let Some(Dialog {
                 panel: Panel::Output(dialog),
                 ..
             }) = &view.read(cx).controls.dialog
             else {
-                panic!("Print must stay open after selecting All");
+                panic!("print dialog should be open");
             };
-            assert_eq!(dialog.scope, Row::All);
+            dialog.range_touched && dialog.field.focus_handle(cx).is_focused(window)
         });
+        assert!(asked, "Enter on a field runs Print, which needs the pages");
+
+        // On the close cross it closes.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss(window, cx);
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+            });
+        });
+        assert_eq!(state(cx).0, Row::Selected);
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        assert_eq!(state(cx).1, Row::Close);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

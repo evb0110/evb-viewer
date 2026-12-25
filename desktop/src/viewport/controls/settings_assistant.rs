@@ -700,6 +700,10 @@ fn action_button(
                     s.bg(theme.hover)
                 }
             })
+            .active(move |s| {
+                let hover = if primary { primary_hover } else { theme.hover };
+                s.bg(crate::ui::pressed(hover, theme))
+            })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -783,6 +787,7 @@ fn compact_button(
         .when(!disabled, |d| {
             d.keyboard_control(theme)
                 .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(crate::ui::pressed(hover, theme)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
         })
@@ -2508,14 +2513,14 @@ pub(super) fn render_modal(
                     "assistant.resetProviderTitle",
                     "assistant.resetProviderConfirm",
                     "assistant.resetProvider",
-                    ui::dialog::ButtonKind::Primary,
+                    ui::ButtonKind::Primary,
                 )
             } else {
                 (
                     "assistant.deleteProviderTitle",
                     "assistant.deleteProviderConfirm",
                     "assistant.deleteInstance",
-                    ui::dialog::ButtonKind::Danger,
+                    ui::ButtonKind::Danger,
                 )
             };
             let remove = act(state, |s, window, cx| s.remove(window, cx));

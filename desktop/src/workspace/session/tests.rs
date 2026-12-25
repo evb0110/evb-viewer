@@ -4121,7 +4121,7 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
+fn one_message_names_every_file_that_did_not_open_and_retries_them_all(
     cx: &mut gpui::TestAppContext,
 ) {
     let (root, handle, mut view) = window_of("open-failure-messages", &[], cx);
@@ -4160,30 +4160,40 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     wait_for_open(&mut view);
     let retry = view.update(|_, cx| {
         let host = toasts.read(cx);
-        assert_eq!(host.dismissible_count(), 2);
-        let ids = host.ids();
-        for (id, name) in ids.iter().zip(["first.pdf", "second.pdf"]) {
-            let item = host.item_for_test(id).unwrap();
-            assert_eq!(item.title.as_ref(), "Failed to open file");
+        assert_eq!(host.dismissible_count(), 1);
+        let item = host.item_for_test(&host.ids()[0]).unwrap();
+        assert_eq!(item.title.as_ref(), "2 files could not be opened");
+        for path in [&first, &second] {
+            let name = path.file_name().unwrap().to_str().unwrap();
             assert!(item.description.as_ref().unwrap().contains(name));
-            assert!(item.details.is_some());
+            assert!(
+                item.details
+                    .as_ref()
+                    .unwrap()
+                    .contains(&path.display().to_string())
+            );
         }
-        host.item_for_test(&ids[0]).unwrap().actions[0]
-            .on_click
-            .clone()
+        assert_eq!(item.lifetime, crate::ui::ToastLifetime::Persistent);
+        assert_eq!(item.actions.len(), 1);
+        item.actions[0].on_click.clone()
     });
 
-    // A repeat failure updates its card. A good file reuses the only tab.
+    // A repeat failure is counted once. A good file reuses the only tab.
     view.update(|_, cx| crate::application::submit(vec![second.clone(), good.clone()], cx));
     wait_for_open(&mut view);
     cx.read(|cx| {
-        assert_eq!(toasts.read(cx).dismissible_count(), 2);
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 1);
+        assert_eq!(
+            host.item_for_test(&host.ids()[0]).unwrap().title.as_ref(),
+            "2 files could not be opened"
+        );
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].3.read(cx).opened_ok());
     });
 
-    // Make only the first file readable, then use its original Retry action.
+    // Make only the first file readable, then retry: the second stays, on its own.
     let first_reader = view.update(|window, cx| {
         let reader = seed_pdf(&first, cx);
         retry(window, cx);
@@ -4195,13 +4205,26 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
         assert_eq!(host.dismissible_count(), 1);
         let ids = host.ids();
         let item = host.item_for_test(&ids[0]).unwrap();
-        assert!(item.description.as_ref().unwrap().contains("second.pdf"));
+        assert_eq!(item.title.as_ref(), "Failed to open file");
+        let description = item.description.as_ref().unwrap();
+        assert!(description.contains("second.pdf") && !description.contains("first.pdf"));
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 2);
     });
     view.update(|window, cx| {
         toasts.update(cx, |host, cx| assert_eq!(host.dismiss_all(window, cx), 1));
         assert!(toasts.read(cx).is_empty());
+    });
+
+    // A closed message does not come back with the next one.
+    let third = root.join("third.pdf");
+    view.update(|_, cx| crate::application::submit(vec![third], cx));
+    wait_for_open(&mut view);
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        let item = host.item_for_test(&host.ids()[0]).unwrap();
+        assert_eq!(item.title.as_ref(), "Failed to open file");
+        assert!(item.description.as_ref().unwrap().contains("third.pdf"));
     });
     drop((good_reader, first_reader));
     std::fs::remove_dir_all(root).unwrap();

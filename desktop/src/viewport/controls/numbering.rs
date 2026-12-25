@@ -712,6 +712,7 @@ impl Viewer {
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.apply_sidebar_numbering(cx);
                 }))
+                .active(move |s| s.bg(ui::pressed(theme.primary, theme)))
             })
             .child(apply_label);
 

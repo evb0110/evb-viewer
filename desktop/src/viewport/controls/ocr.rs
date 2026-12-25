@@ -18,8 +18,8 @@ use crate::{
     },
     shell::{settings::Settings, status, theme::Theme},
     ui::{
-        self, Badge, BadgeSize, BadgeTone, BadgeVariant, Checkbox, CheckboxSize, DialogButton,
-        IconButton, Kept, ProgressBar, dialog::ButtonKind, tokens,
+        self, Badge, BadgeSize, BadgeTone, BadgeVariant, ButtonKind, Checkbox, CheckboxSize,
+        DialogButton, IconButton, Kept, ProgressBar, tokens,
     },
     workspace::document::SharedDocument,
 };

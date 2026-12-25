@@ -22,7 +22,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, rgba, svg,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, svg,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -34,6 +34,9 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 const PAGE_MAX_WIDTH: f32 = 1040.0;
 const NARROW_LAYOUT_WIDTH: f32 = 640.0;
+/// Room the name column gets before Activity has a column of its own. Below it the
+/// activity stands under the name.
+const NAME_MIN_WIDTH: f32 = 300.0;
 
 #[derive(Default)]
 pub(super) struct TaskManagerPage {
@@ -753,59 +756,24 @@ impl Viewer {
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
         let free_label = text(cx, "taskManager.freeMemory");
         let copy_label = text(cx, "taskManager.copyReport");
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
-
-        let free_btn = div()
-            .id("tm-free-memory")
-            .debug_selector(|| "tm-free-memory".into())
-            .role(Role::Button)
-            .aria_label(free_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.strong_border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .hover(move |st| st.bg(theme.hover))
-            .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
-            .child(free_label)
-            .on_click(cx.listener(|viewer, _, _, cx| {
-                viewer.free_all_rebuildable_memory(cx);
-            }));
-
-        let copy_btn = div()
-            .id("tm-copy-report")
-            .debug_selector(|| "tm-copy-report".into())
-            .role(Role::Button)
-            .aria_label(copy_label.clone())
-            .keyboard_control(theme)
-            .h(s(32.0))
-            .px(s(12.0))
-            .rounded(s(tokens::RADIUS))
-            .border_1()
-            .border_color(theme.primary)
-            .bg(theme.primary)
-            .text_color(primary_fg)
-            .text_size(s(tokens::FONT_SIZE_XS))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .items_center()
-            .gap(s(6.0))
-            .hover(move |st| st.bg(primary_hover).border_color(primary_hover))
-            .child(svg().path("ph:copy").size(s(14.0)).text_color(primary_fg))
-            .child(copy_label)
-            .on_click(cx.listener(|viewer, _, window, cx| {
-                viewer.copy_task_manager_report(window, cx);
-            }));
+        let viewer = cx.entity();
+        let free_btn = ui::TextButton::new(
+            "tm-free-memory",
+            ui::ButtonKind::Secondary,
+            free_label,
+            move |_, cx| viewer.update(cx, |viewer, cx| viewer.free_all_rebuildable_memory(cx)),
+        )
+        .icon("ph:trash");
+        let viewer = cx.entity();
+        let copy_btn = ui::TextButton::new(
+            "tm-copy-report",
+            ui::ButtonKind::Primary,
+            copy_label,
+            move |window, cx| {
+                viewer.update(cx, |viewer, cx| viewer.copy_task_manager_report(window, cx))
+            },
+        )
+        .icon("ph:copy");
 
         let mut header = div()
             .flex()
@@ -849,6 +817,10 @@ impl Viewer {
         let cpu_col_w = s(if narrow { 82.0 } else { 104.0 });
         let act_col_w = s(168.0);
         let end_col_w = s(if narrow { 78.0 } else { 96.0 });
+        // The page's and the rows' padding on both sides, and the card's border.
+        let row_width = pane_width.min(PAGE_MAX_WIDTH * scale) - (24.0 + 12.0) * 2.0 * scale - 2.0;
+        let other_columns = f32::from(mem_col_w + cpu_col_w + act_col_w + end_col_w);
+        let show_activity = !narrow && row_width - other_columns >= NAME_MIN_WIDTH * scale;
 
         let sort_caret = |col: SortColumn| -> Option<&'static str> {
             (sort_col == col).then_some(if sort_desc {
@@ -961,7 +933,7 @@ impl Viewer {
                     ))
                     .child(cpu_info_btn),
             )
-            .when(!narrow, |el| {
+            .when(show_activity, |el| {
                 el.child(
                     div()
                         .w(act_col_w)
@@ -1093,7 +1065,7 @@ impl Viewer {
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));
                 let select_id = row_id;
-                let subtitle_line = if narrow && !row.descriptor.activity.is_empty() {
+                let subtitle_line = if !show_activity && !row.descriptor.activity.is_empty() {
                     if row.descriptor.subtitle.is_empty() {
                         row.descriptor.activity.clone()
                     } else {
@@ -1123,6 +1095,7 @@ impl Viewer {
                     }))
                     .child(
                         div()
+                            .debug_selector(|| "tm-name".into())
                             .flex_1()
                             .min_w(px(0.))
                             .flex()
@@ -1146,7 +1119,8 @@ impl Viewer {
                                             .text_size(s(tokens::FONT_SIZE_SM - 1.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.strong)
-                                            .truncate()
+                                            .line_clamp(2)
+                                            .text_ellipsis()
                                             .child(row.descriptor.title()),
                                     )
                                     .when(!subtitle_line.is_empty(), |el| {
@@ -1188,9 +1162,10 @@ impl Viewer {
                             })
                             .child(cpu_text),
                     )
-                    .when(!narrow, |el| {
+                    .when(show_activity, |el| {
                         el.child(
                             div()
+                                .debug_selector(|| "tm-activity".into())
                                 .w(act_col_w)
                                 .flex_shrink_0()
                                 .pl(s(12.0))
@@ -1257,7 +1232,7 @@ impl Viewer {
                     .justify_end()
                     .child(total_cpu_text),
             )
-            .when(!narrow, |el| {
+            .when(show_activity, |el| {
                 el.child(
                     div()
                         .w(act_col_w)
@@ -1779,6 +1754,38 @@ mod tests {
             viewer.update(cx, |v, cx| v.close_task_manager_page(window, cx));
         });
         cx.run_until_parked();
+    }
+
+    /// The name keeps its room at every width: Activity has a column of its own only when
+    /// the name has enough beside it.
+    #[gpui::test]
+    fn the_name_column_keeps_its_room(cx: &mut TestAppContext) {
+        install_test_app(cx);
+        let handle = cx.open_window(size(px(1000.), px(640.)), |window, cx| {
+            Viewer::new(test_options(), "tm-columns".into(), window, cx)
+        });
+        let viewer = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+        });
+        for (width, activity) in [(1000., true), (720., false), (520., false)] {
+            cx.simulate_resize(size(px(width), px(640.)));
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            let name = cx.debug_bounds("tm-name").unwrap();
+            assert!(name.size.width > px(200.), "{width}: {:?}", name.size);
+            assert_eq!(
+                cx.debug_bounds("tm-activity").is_some(),
+                activity,
+                "{width}"
+            );
+        }
     }
 
     #[gpui::test]

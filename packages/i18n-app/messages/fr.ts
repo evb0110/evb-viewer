@@ -2434,6 +2434,10 @@ export default {
             renderEngineSilent: 'Le moteur de document n’a pas répondu.',
             renderIncomplete: 'L’affichage de la page n’a pas pu être terminé.',
             open: 'Échec de l’ouverture du fichier',
+            openMany: plural({
+                one: '{count} fichier n’a pas pu être ouvert',
+                other: '{count} fichiers n’ont pas pu être ouverts',
+            }),
             openDescription: 'Le fichier n’a pas pu être ouvert. « Copier les détails » inclut la raison technique.',
             unsupportedFileType: 'Type de fichier non pris en charge. EVB Viewer ouvre les fichiers PDF, DjVu et image.',
 

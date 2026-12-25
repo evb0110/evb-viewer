@@ -2413,6 +2413,10 @@ export default {
             renderEngineSilent: 'Il motore del documento non ha risposto.',
             renderIncomplete: 'La pagina non è stata visualizzata completamente.',
             open: 'Impossibile aprire il file',
+            openMany: plural({
+                one: 'Impossibile aprire {count} file',
+                other: 'Impossibile aprire {count} file',
+            }),
             openDescription: 'Impossibile aprire il file. «Copia dettagli» include il motivo tecnico.',
             unsupportedFileType: 'Tipo di file non supportato. EVB Viewer apre file PDF, DjVu e immagini.',
 

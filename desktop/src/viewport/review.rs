@@ -1839,6 +1839,7 @@ impl Viewer {
                 copy_button
                     .keyboard_control(theme)
                     .hover(move |s| s.bg(theme.elevated))
+                    .active(move |s| s.bg(crate::ui::pressed(theme.elevated, theme)))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Copy, window, cx);
                     }))
@@ -1881,6 +1882,7 @@ impl Viewer {
                 export_button
                     .keyboard_control(theme)
                     .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
+                    .active(move |s| s.bg(crate::ui::pressed(primary_hover, theme)))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::ExportDocx, window, cx);
                     }))
@@ -1995,6 +1997,7 @@ impl Viewer {
                     apply_button
                         .keyboard_control(theme)
                         .hover(move |s| s.bg(theme.elevated))
+                        .active(move |s| s.bg(crate::ui::pressed(theme.elevated, theme)))
                         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.review_activate(Tool::Apply, window, cx);
                         }))

@@ -1517,6 +1517,7 @@ impl Viewer {
                     .text_color(theme.strong)
                     .whitespace_nowrap()
                     .hover(move |st| st.bg(hover_bg))
+                    .active(move |st| st.bg(ui::pressed(hover_bg, theme)))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -1549,6 +1550,7 @@ impl Viewer {
                     .whitespace_nowrap()
                     .when(can_run, |el| {
                         el.hover(move |st| st.bg(primary_hover))
+                            .active(move |st| st.bg(ui::pressed(primary_hover, theme)))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })

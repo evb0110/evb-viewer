@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::{tokens, tooltip::TooltipExt as _};
+use super::{ButtonKind, TextButton, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -24,20 +24,6 @@ use std::rc::Rc;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut App)>;
-
-/// A footer button's look and role.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ButtonKind {
-    /// The action the dialog is for; Enter presses it when nothing else is selected.
-    Primary,
-    /// Cancel and other neutral choices.
-    Secondary,
-    /// Neutral text on the dialog surface, with a fill on hover only.
-    Ghost,
-    /// A choice that loses work or data, such as Discard.
-    Danger,
-    DangerGhost,
-}
 
 /// One footer button.
 pub struct DialogButton {
@@ -190,8 +176,7 @@ impl Dialog {
     /// Adds a footer button. The footer reads: leading extras, Cancel as plain text, then the
     /// filled main button last.
     pub fn button(mut self, button: DialogButton) -> Self {
-        let filled =
-            |button: &DialogButton| matches!(button.kind, ButtonKind::Primary | ButtonKind::Danger);
+        let filled = |button: &DialogButton| button.kind.filled();
         debug_assert!(
             button.leading
                 || filled(&button)
@@ -456,6 +441,34 @@ impl RenderOnce for Dialog {
         let description_size = self.description_size.unwrap_or(tokens::FONT_SIZE_SM);
         let buttons = Rc::new(self.buttons);
         let selected = self.selected;
+        // A split pane can be narrower than the window: its width is known once laid out.
+        let full = if self.fullscreen {
+            f32::from(viewport.width)
+        } else {
+            width
+        };
+        let laid_out =
+            window.use_keyed_state((ElementId::from(&self.focus), "width"), cx, |_, _| {
+                None::<f32>
+            });
+        let surface_width = laid_out.read(cx).map_or(full, |seen| seen.min(full));
+        // One more pixel on each side for the surface's border.
+        let footer_room = surface_width - 2. * inline * scale - 2.;
+        let stacked = buttons.len() > 1 && {
+            let line: f32 = buttons
+                .iter()
+                .map(|button| {
+                    TextButton::line_width(
+                        button.kind,
+                        &button.label,
+                        button.icon.is_some(),
+                        scale,
+                        window,
+                    )
+                })
+                .sum();
+            line + (buttons.len() - 1) as f32 * tokens::SPACE_3XL * scale > footer_room
+        };
 
         let compact_header = self.fullscreen && self.flush_body;
         let mut header = div()
@@ -604,96 +617,20 @@ impl RenderOnce for Dialog {
         let has_leading =
             self.footer_leading.is_some() || buttons.iter().any(|button| button.leading);
         let render_button = |(index, button): (usize, &DialogButton)| {
-            let (bg, fg, border, hover) = match button.kind {
-                ButtonKind::Primary => (
-                    theme.primary,
-                    color(palette.primary_fg),
-                    theme.primary,
-                    color(palette.primary_hover),
-                ),
-                ButtonKind::Danger => (
-                    theme.error,
-                    color(palette.primary_fg),
-                    theme.error,
-                    theme.error.opacity(0.9),
-                ),
-                ButtonKind::Secondary => {
-                    (theme.overlay, theme.text, theme.strong_border, theme.hover)
-                }
-                ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.hover),
-                ButtonKind::DangerGhost => (
-                    theme.overlay,
-                    theme.error,
-                    theme.overlay,
-                    theme.error.opacity(0.1),
-                ),
-            };
             let press = button.on_press.clone();
-            let ring = Some(index) == selected;
-            div()
-                .id(("dialog-button", index))
-                .debug_selector(|| format!("dialog-button-{index}"))
-                .role(Role::Button)
-                .aria_label(button.label.clone())
-                // A selected state would make UIA offer SelectionItem
-                // instead of Invoke, so the ring reports focus instead.
-                .when(ring, |s| s.aria_active_descendant())
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(pad(tokens::CONTROL_HEIGHT_SM))
-                .rounded(pad(tokens::CONTROL_RADIUS))
-                .bg(bg)
-                .when(
-                    !matches!(button.kind, ButtonKind::Ghost | ButtonKind::DangerGhost),
-                    |s| s.border_1().border_color(border),
-                )
-                .px(pad(tokens::SPACE_6XL))
-                .font_weight(match button.kind {
-                    ButtonKind::Primary | ButtonKind::Danger => gpui::FontWeight::SEMIBOLD,
-                    ButtonKind::Secondary | ButtonKind::Ghost | ButtonKind::DangerGhost => {
-                        gpui::FontWeight::MEDIUM
-                    }
-                })
-                .text_color(fg)
-                .text_size(pad(tokens::FONT_SIZE_SM))
-                .when(ring, move |s| {
-                    s.shadow(vec![
-                        BoxShadow {
-                            color: theme.chrome,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: theme.primary,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(tokens::FOCUS_RING_WIDTH),
-                            inset: false,
-                        },
-                    ])
-                })
-                .when(button.disabled, |s| {
-                    s.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
-                .when(!button.disabled, move |s| {
-                    s.hover(move |s| s.bg(hover))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
-                })
-                .when_some(button.icon.clone(), |s, path| {
-                    s.gap(pad(tokens::SPACE_3XL)).child(
-                        svg()
-                            .path(path)
-                            .flex_none()
-                            .size(pad(tokens::CONTROL_ICON_MD))
-                            .text_color(fg),
-                    )
-                })
-                .child(button.label.clone())
+            let element = TextButton::new(
+                ("dialog-button", index),
+                button.kind,
+                button.label.clone(),
+                move |window, cx| press(window, cx),
+            )
+            .disabled(button.disabled)
+            .full_width(stacked)
+            .in_dialog(Some(index) == selected);
+            match button.icon.clone() {
+                Some(icon) => element.icon(icon),
+                None => element,
+            }
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
             let mut row = div()
@@ -706,7 +643,20 @@ impl RenderOnce for Dialog {
                 .py(pad(chrome))
                 .border_t_1()
                 .border_color(theme.border);
-            if has_leading {
+            if stacked {
+                // The main button is the last one of a row and the first one of a stack.
+                let (leading, trailing): (Vec<_>, Vec<_>) = buttons
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .partition(|(_, button)| button.leading);
+                row = row
+                    .flex_col()
+                    .flex_nowrap()
+                    .items_stretch()
+                    .children(self.footer_leading)
+                    .children(trailing.into_iter().chain(leading).map(render_button));
+            } else if has_leading {
                 let leading_buttons: Vec<_> = buttons
                     .iter()
                     .enumerate()
@@ -841,12 +791,24 @@ impl RenderOnce for Dialog {
                 }
             })
             .child(surface)
-            .when_some(on_bounds, |scrim, on_bounds| {
-                scrim.on_children_prepainted(move |bounds, _, cx| {
-                    if let Some(surface) = bounds.first() {
-                        on_bounds(*surface, cx)
-                    }
-                })
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(surface) = bounds.first() else {
+                    return;
+                };
+                let seen = f32::from(surface.size.width);
+                if (seen - surface_width).abs() > 0.5 {
+                    // A notice given while the frame is drawn asks for no new frame.
+                    let laid_out = laid_out.clone();
+                    window.defer(cx, move |_, cx| {
+                        laid_out.update(cx, |width, cx| {
+                            *width = Some(seen);
+                            cx.notify();
+                        });
+                    });
+                }
+                if let Some(on_bounds) = &on_bounds {
+                    on_bounds(*surface, cx)
+                }
             });
         // A dialog that replaces another has its own focus, so it fades in too.
         super::motion::overlay_in(layer, &self.focus)
@@ -866,6 +828,7 @@ mod tests {
         header_border: bool,
         leading_slot: bool,
         leading_button: bool,
+        pane: Option<f32>,
         seen: Rc<RefCell<Vec<String>>>,
     }
 
@@ -911,7 +874,11 @@ mod tests {
                         .child("1 pack to download"),
                 );
             }
-            div().size_full().relative().child(dialog)
+            div()
+                .size_full()
+                .when_some(self.pane, |pane, width| pane.w(px(width)))
+                .relative()
+                .child(dialog)
         }
     }
 
@@ -927,6 +894,7 @@ mod tests {
             header_border: true,
             leading_slot: false,
             leading_button: false,
+            pane: None,
             seen: Rc::default(),
         });
         cx.update(|window, cx| {
@@ -1128,6 +1096,44 @@ mod tests {
         press(cx, "tab enter");
         let seen = cx.read(|cx| host.read(cx).seen.clone());
         assert_eq!(*seen.borrow(), ["remove"]);
+    }
+
+    /// A row of buttons too wide for its dialog becomes a stack, the main button on top. The
+    /// dialog follows its pane, not the window, and the keyboard order stays.
+    #[gpui::test]
+    fn footer_buttons_stack_in_a_narrow_pane(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(684.)));
+        host.update(cx, |host, cx| {
+            host.pane = Some(220.);
+            cx.notify();
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        let discard = cx.debug_bounds("dialog-button-1").unwrap();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        assert!(save.bottom() < discard.top() && discard.bottom() < cancel.top());
+        assert_eq!(save.size, cancel.size);
+        assert_eq!(save.left(), cancel.left());
+        assert!(save.size.width > px(100.) && save.right() < px(220.));
+        press(cx, "tab enter");
+        let seen = cx.read(|cx| host.read(cx).seen.clone());
+        assert_eq!(*seen.borrow(), ["cancel"]);
+
+        host.update(cx, |host, cx| {
+            host.pane = None;
+            cx.notify();
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        assert!(cancel.right() < save.left() && cancel.top() == save.top());
     }
 
     /// A dialog mounted inside a pane below a tab bar (or in a 600px window or half-height

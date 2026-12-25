@@ -2418,6 +2418,10 @@ export default {
             renderEngineSilent: 'De documentengine heeft niet geantwoord.',
             renderIncomplete: 'De pagina is niet volledig weergegeven.',
             open: 'Kan bestand niet openen',
+            openMany: plural({
+                one: '{count} bestand kan niet worden geopend',
+                other: '{count} bestanden kunnen niet worden geopend',
+            }),
             openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
 

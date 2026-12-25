@@ -2420,6 +2420,10 @@ export default {
             renderEngineSilent: 'O mecanismo de processamento do documento não respondeu.',
             renderIncomplete: 'A renderização da página não foi concluída.',
             open: 'Falha ao abrir arquivo',
+            openMany: plural({
+                one: 'Não foi possível abrir {count} arquivo',
+                other: 'Não foi possível abrir {count} arquivos',
+            }),
             openDescription: 'Não foi possível abrir o arquivo. "Copiar detalhes" inclui o motivo técnico.',
             unsupportedFileType: 'Tipo de arquivo não compatível. O EVB Viewer abre arquivos PDF, DjVu e de imagem.',
 

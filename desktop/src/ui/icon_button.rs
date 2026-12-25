@@ -404,6 +404,7 @@ impl RenderOnce for IconButton {
             button = button
                 .keyboard_control(theme)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .active(move |s| s.bg(super::pressed(hover_bg, theme)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
