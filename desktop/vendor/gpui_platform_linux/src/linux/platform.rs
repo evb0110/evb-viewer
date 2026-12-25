@@ -83,7 +83,8 @@ async fn portal_stopped() {
             .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop")])
             .await?;
         while let Some(change) = changes.next().await {
-            if change.args()?.new_owner().is_none() {
+            // Not when it starts: the first request may do that.
+            if change.args()?.old_owner().is_some() {
                 return Ok(());
             }
         }

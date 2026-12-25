@@ -28,7 +28,8 @@ const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
 const COHORT_COOKIE: &str = "evb_release_cohort";
 const RECEIPT: &str = "stage.json";
 const RECEIPT_SCHEMA: u32 = 1;
-const LOCK: &str = ".lock";
+/// The staging directory's lock file.
+pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
 const ARTIFACT_PREFIX: &str = "EVB-Viewer-Next-";
 
@@ -54,6 +55,13 @@ pub enum Selection {
         cohort: Option<String>,
     },
     Available(Candidate),
+}
+
+impl Selection {
+    /// Whether `tag` is the release to install.
+    pub fn selects(&self, tag: &ReleaseTag) -> bool {
+        matches!(self, Self::Available(candidate) if candidate.tag == *tag)
+    }
 }
 
 /// An eligible, strictly newer release whose installer is bound to this target.
@@ -178,6 +186,22 @@ impl Updater {
         })
     }
 
+    /// The same updater with connections of its own, so one job can be ended
+    /// with [`Self::close`] without disturbing the next.
+    pub fn reconnected(&self) -> Self {
+        Self {
+            transport: self.transport.reconnected(),
+            endpoints: self.endpoints.clone(),
+            target: self.target,
+            policy: self.policy,
+        }
+    }
+
+    /// Ends every request of this updater. It cannot be used afterwards.
+    pub fn close(&self) {
+        self.transport.close();
+    }
+
     pub fn target(&self) -> Target {
         self.target
     }
@@ -279,7 +303,13 @@ impl Updater {
             if progress(None).is_break() {
                 return Err(Refusal::Cancelled);
             }
+            let request = CheckRequest {
+                cohort: candidate.cohort.as_deref().or(request.cohort),
+                ..*request
+            };
             if !self.holds(dir, candidate)? {
+                // An offer can be hours old. Do not fetch what was replaced.
+                self.still_selected(&request, &candidate.tag)?;
                 clear_stage(dir)?;
                 self.download(candidate, dir, &mut progress)?;
                 write_receipt(dir, candidate)?;
@@ -287,10 +317,6 @@ impl Updater {
             if progress(None).is_break() {
                 return Err(Refusal::Cancelled);
             }
-            let request = CheckRequest {
-                cohort: candidate.cohort.as_deref().or(request.cohort),
-                ..*request
-            };
             let fresh = self.reselect(&request, &candidate.tag)?;
             if candidate.artifact != fresh.artifact {
                 return Err(Refusal::Integrity(
@@ -501,18 +527,26 @@ impl Updater {
     ) -> Result<Candidate, Refusal> {
         // A different selection invalidates the stage immediately, even when the
         // replacement's GitHub record is unavailable.
+        let cohort = self.still_selected(request, staged)?;
+        let artifact = self.authenticate(staged)?.ok_or_else(|| {
+            Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
+        })?;
+        Ok(Candidate {
+            tag: staged.clone(),
+            cohort,
+            artifact,
+        })
+    }
+
+    /// Returns the cohort when Landing still selects `staged`.
+    fn still_selected(
+        &self,
+        request: &CheckRequest<'_>,
+        staged: &ReleaseTag,
+    ) -> Result<Option<String>, Refusal> {
         let (now, cohort) = self.select_tag(request)?;
         match now {
-            Some(tag) if tag == *staged => {
-                let artifact = self.authenticate(&tag)?.ok_or_else(|| {
-                    Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
-                })?;
-                Ok(Candidate {
-                    tag,
-                    cohort,
-                    artifact,
-                })
-            }
+            Some(tag) if tag == *staged => Ok(cohort),
             Some(now) if now > *staged => Err(Refusal::Superseded {
                 staged: staged.clone(),
                 now,
@@ -572,6 +606,7 @@ impl Updater {
             }
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
             Err(TransportError::Cancelled) => Refusal::Cancelled,
+            Err(TransportError::Sink(message)) => Refusal::Storage(message),
             Err(error) => unavailable(error),
         };
         drop(file);
@@ -981,7 +1016,7 @@ impl StageLock {
                 "the staging path is not a directory".to_owned(),
             ));
         }
-        let path = dir.join(LOCK);
+        let path = dir.join(STAGE_LOCK_FILE);
         let file = match File::create_new(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {

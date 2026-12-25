@@ -1003,17 +1003,9 @@ impl Worker<'_> {
                     u64::from(page),
                     json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
                 )?;
-                match djvu::answer(&mut session, DJVU_TIMEOUT)? {
-                    Reply::Data {
-                        generation,
-                        data: Some(data),
-                        ..
-                    } if generation == u64::from(page) => PageText::Text {
-                        text: djvu_page(&data["value"]),
-                        incomplete: false,
-                    },
-                    _ => return Err(Error::new("protocol", "expected DjVu page text")),
-                }
+                djvu_reply(page, session.next(DJVU_TIMEOUT), || {
+                    djvu::recheck(grant, components)
+                })?
             };
             let text = budgeted(text, &mut total_bytes);
             write_record(file, page, &text)?;
@@ -1101,6 +1093,37 @@ pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
         geometry.page_number,
         text::page_text(text.content.as_ref(), ViewBox::from_view(geometry.view)),
     ))
+}
+
+/// The answer to one DjVu page's text request. A page the engine refuses is
+/// unavailable by itself; a file that changed since the book was opened, or a
+/// process that ended, fails the search.
+fn djvu_reply(
+    page: u32,
+    reply: Option<Result<Reply, Error>>,
+    unchanged: impl FnOnce() -> Result<(), Error>,
+) -> Result<PageText, Error> {
+    let asked = u64::from(page);
+    match reply {
+        None => Err(Error::new("timeout", "no reply from the view process")),
+        Some(Ok(Reply::Data {
+            generation,
+            data: Some(data),
+            ..
+        })) if generation == asked => Ok(PageText::Text {
+            text: djvu_page(&data["value"]),
+            incomplete: false,
+        }),
+        Some(Ok(Reply::Failed {
+            generation: Some(generation),
+            ..
+        })) if generation == asked => {
+            unchanged()?;
+            Ok(PageText::Unavailable)
+        }
+        Some(Ok(Reply::Failed { error, .. }) | Err(error)) => Err(error),
+        Some(Ok(_)) => Err(Error::new("protocol", "expected DjVu page text")),
+    }
 }
 
 /// A DjVu `page-text` value as search text.

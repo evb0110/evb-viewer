@@ -189,9 +189,15 @@ pub(crate) fn dialog_parent(window: &gpui::Window) -> DialogParent {
 
 /// An empty list means the system dialog handles printer selection. On a portal-less
 /// Linux desktop the user must choose a queue explicitly before sending anything.
-pub(crate) fn queues() -> Result<Vec<String>, Error> {
+pub(crate) async fn queues(
+    stop: &crate::jobs::Stop,
+    _executor: &gpui::BackgroundExecutor,
+) -> Result<Vec<String>, Error> {
+    if stop.stopped() {
+        return Err(Error::new("cancelled", "the print job was cancelled"));
+    }
     #[cfg(target_os = "linux")]
-    return platform::queues();
+    return platform::queues(stop, _executor).await;
     #[cfg(not(target_os = "linux"))]
     Ok(Vec::new())
 }
@@ -249,7 +255,7 @@ mod platform {
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
         // dialog has been shown, every outcome is the user's or the portal's.
-        let Some((connection, portal)) = available_portal()? else {
+        let Some((connection, portal)) = block_on(available_portal())? else {
             if request.dialog_parent.is_some() {
                 return Err(Error::new(
                     "no-service",
@@ -265,16 +271,27 @@ mod platform {
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
     }
 
-    pub(super) fn queues() -> Result<Vec<String>, Error> {
-        if available_portal()?.is_some() {
+    pub(super) async fn queues(
+        stop: &crate::jobs::Stop,
+        executor: &gpui::BackgroundExecutor,
+    ) -> Result<Vec<String>, Error> {
+        let portal = futures_lite::future::race(available_portal(), async {
+            while !stop.stopped() {
+                executor.timer(std::time::Duration::from_millis(20)).await;
+            }
+            Err(Error::new("cancelled", "the print job was cancelled"))
+        })
+        .await?;
+        if stop.stopped() {
+            return Err(Error::new("cancelled", "the print job was cancelled"));
+        }
+        if portal.is_some() {
             return Ok(Vec::new());
         }
-        let list = Command::new("lpstat")
-            .env("LC_ALL", "C")
-            .arg("-a")
-            .output()
-            .map_err(|e| Error::new("no-service", e))?;
-        let queues: Vec<_> = String::from_utf8_lossy(&list.stdout)
+        let mut command = Command::new("lpstat");
+        command.env("LC_ALL", "C").arg("-a");
+        let (status, stdout) = queue_listing(command, stop)?;
+        let queues: Vec<_> = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();
@@ -282,13 +299,88 @@ mod platform {
                 (words.next() == Some("accepting")).then(|| queue.to_owned())
             })
             .collect();
-        if !list.status.success() || queues.is_empty() {
+        if !status.success() || queues.is_empty() {
             return Err(Error::new(
                 "no-service",
                 "No available print dialog or accepting print queue",
             ));
         }
         Ok(queues)
+    }
+
+    fn queue_listing(
+        mut command: Command,
+        stop: &crate::jobs::Stop,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
+        use std::{fs, process::Stdio, time::Duration};
+        let cancelled = || Error::new("cancelled", "the print job was cancelled");
+        if stop.stopped() {
+            return Err(cancelled());
+        }
+        // A file, rather than a pipe, lets a cancelled listing be reaped
+        // immediately even if the process does not read its standard streams.
+        let scratch = super::Scratch::create()?;
+        let listing = scratch.path().join("queues.txt");
+        let mut child = command
+            .stdout(Stdio::from(File::create(&listing)?))
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::new("no-service", e))?;
+        let status = loop {
+            if stop.stopped() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(cancelled());
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::new("no-service", error));
+                }
+            }
+        };
+        if stop.stopped() {
+            return Err(cancelled());
+        }
+        Ok((status, fs::read(listing)?))
+    }
+
+    #[test]
+    fn stopped_printer_discovery_does_not_start_the_command() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let stop = crate::jobs::Stop::default();
+        stop.stop();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf x > \"$1\"", "sh"]).arg(&marker);
+        assert_eq!(
+            queue_listing(command, &stop).err().unwrap().code,
+            "cancelled"
+        );
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn printer_discovery_retires_a_running_command_when_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let stop = crate::jobs::Stop::default();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"])
+            .arg(&marker);
+        let cancel = stop.clone();
+        let running = std::thread::spawn(move || queue_listing(command, &cancel));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marker.exists());
+        stop.stop();
+        assert_eq!(running.join().unwrap().err().unwrap().code, "cancelled");
     }
 
     fn portal_error(error: zbus::Error) -> Error {
@@ -305,8 +397,8 @@ mod platform {
     }
 
     // A refusal must never turn into a submission through a different route.
-    fn available_portal() -> Result<Option<(Connection, Proxy<'static>)>, Error> {
-        match block_on(reach()).map_err(portal_error) {
+    async fn available_portal() -> Result<Option<(Connection, Proxy<'static>)>, Error> {
+        match reach().await.map_err(portal_error) {
             Ok(portal) => Ok(Some(portal)),
             Err(error) if error.code == "denied" => Err(error),
             Err(_) => Ok(None),
@@ -452,7 +544,8 @@ mod platform {
                 .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop")])
                 .await?;
             while let Some(change) = changes.next().await {
-                if change.args()?.new_owner().is_none() {
+                // Not when it starts: the first request may do that.
+                if change.args()?.old_owner().is_some() {
                     return zbus::Result::Ok(());
                 }
             }
