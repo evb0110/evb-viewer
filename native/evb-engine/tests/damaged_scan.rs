@@ -139,7 +139,10 @@ fn refuses_a_partial_scan(name: &str, kinds: &[(Kind, &str)], job: &Value) {
         assert_eq!(event["type"], "result", "{name} {label}, whole: {event}");
         let cut = Scan::new(&format!("{name}-{label}"), kind, kind.side / 10 * 9);
         let event = cut.run(job.clone());
-        if event["type"] != "error" || !REFUSALS.contains(&event["message"].as_str().unwrap()) {
+        if event["type"] != "error"
+            || event["code"] != "damaged-image"
+            || !REFUSALS.contains(&event["message"].as_str().unwrap())
+        {
             wrong.push(format!("{label}: {event}"));
         }
     }
@@ -216,15 +219,11 @@ fn optimize_keeps_the_original_of_a_partial_scan() {
         assert_eq!(event.pointer(replaced), Some(&json!(1)), "{label}: {event}");
         let cut = Scan::new(&format!("optimize-{label}"), kind, kind.side / 10 * 9);
         let event = cut.run(optimize.clone());
+        assert_eq!(event.pointer(replaced), Some(&json!(0)), "{label}: {event}");
         let Some(output) = event["result"]["output"].as_str() else {
-            // The original stays, but is too large for the lossless pass.
-            assert_eq!(
-                event["message"], "Flate stream exceeds decompression limit",
-                "{label}: {event}"
-            );
+            // No stream got smaller, so there is no new file.
             continue;
         };
-        assert_eq!(event.pointer(replaced), Some(&json!(0)), "{label}: {event}");
         let pdf = fs::read(cut.dir.join("scratch").join(output)).unwrap();
         assert!(
             inflated_streams(&pdf).contains(&inflated(&cut.data).unwrap()),

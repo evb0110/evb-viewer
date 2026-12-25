@@ -3397,7 +3397,10 @@ pub(crate) fn image_samples_read<'d>(
                 .checked_mul(height as usize)
                 .ok_or("image byte length overflow")?;
             if data.len() < expected_bytes {
-                return Err("image stream is shorter than its size".into());
+                return Err(domain_error(
+                    NativeErrorCode::DamagedImage,
+                    "image stream is shorter than its size",
+                ));
             }
             let mut data = data.into_owned();
             data.truncate(expected_bytes);
