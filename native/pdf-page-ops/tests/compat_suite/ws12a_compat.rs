@@ -1204,3 +1204,88 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert_eq!(after[1]["kind"], "note");
     assert_eq!(after[1]["contents"], "Added beside inline");
 }
+
+/// Comments written directly in a page's `/Annots` list are not shown, so nobody would notice
+/// their loss. Save, page moves and Extract keep every key of them.
+#[test]
+fn comments_written_in_the_page_list_survive_save_page_moves_and_extract() {
+    let inline = |text: &str| {
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Text",
+            "Rect" => rect(10.0, 10.0, 30.0, 30.0),
+            "Contents" => Object::string_literal(text),
+            "T" => Object::string_literal("Reader"),
+            "C" => vec![1.into(), 0.into(), 0.into()],
+            "PrivateKey" => Object::string_literal("kept"),
+        }
+    };
+    let input = temp_path("inline-kept", "pdf");
+    let saved = temp_path("inline-kept-saved", "pdf");
+    let _inputs = Cleanup(vec![input.clone(), saved.clone()]);
+    let (mut doc, first, pages) =
+        save_single_page_doc(vec![Object::Dictionary(inline("On page one"))]);
+    let second = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages,
+        "MediaBox" => rect(0.0, 0.0, 240.0, 180.0),
+        "Annots" => vec![Object::Dictionary(inline("On page two"))],
+    });
+    doc.get_dictionary_mut(pages).unwrap().set(
+        "Kids",
+        vec![Object::Reference(first), Object::Reference(second)],
+    );
+    doc.get_dictionary_mut(pages).unwrap().set("Count", 2);
+    doc.save(&input).unwrap();
+
+    // Both pages must hold their own comment, unchanged and still in the list itself.
+    let assert_kept = |file: &Path, expected: &[&str]| {
+        let doc = Document::load(file).unwrap();
+        let pages: Vec<_> = doc.get_pages().into_values().collect();
+        assert_eq!(pages.len(), expected.len());
+        for (page, text) in pages.into_iter().zip(expected) {
+            let page = doc.get_dictionary(page).unwrap();
+            let (_, list) = doc.dereference(page.get(b"Annots").unwrap()).unwrap();
+            let kept = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| doc.dereference(entry).unwrap().1.as_dict().unwrap())
+                .filter(|entry| entry.has(b"PrivateKey"))
+                .collect::<Vec<_>>();
+            assert_eq!(kept.len(), 1, "{text}");
+            let wanted = inline(text);
+            for (key, value) in wanted.iter().filter(|(key, _)| *key != b"Rect") {
+                assert_eq!(kept[0].get(key).unwrap(), value, "{text}");
+            }
+            let edges = |entry: &lopdf::Dictionary| -> Vec<f32> {
+                let edges = entry.get(b"Rect").unwrap().as_array().unwrap();
+                edges.iter().map(|edge| edge.as_float().unwrap()).collect()
+            };
+            assert_eq!(edges(kept[0]), edges(&wanted), "{text}");
+        }
+    };
+
+    let reply = run_save_mutations(
+        &input,
+        &saved,
+        &json!({"notes": [{
+            "pageIndex": 0, "stableKey": "new-note", "text": "New", "author": "Tester",
+            "markerRect": {"left": 0.5, "top": 0.5, "width": 0.08, "height": 0.08},
+            "color": "#ffeb3b", "open": false
+        }]}),
+        true,
+    );
+    assert!(reply.is_ok(), "{}", String::from_utf8_lossy(&reply.error));
+    assert_kept(&saved, &["On page one", "On page two"]);
+
+    for (operation, pages, expected) in [
+        (Op::ReorderPages, vec![2, 1], vec!["On page two", "On page one"]),
+        (Op::ExtractPages, vec![2], vec!["On page two"]),
+        (Op::DeletePages, vec![1], vec!["On page two"]),
+    ] {
+        let output = temp_path("inline-kept-pages", "pdf");
+        let _output = Cleanup(vec![output.clone()]);
+        let reply = requests::run(operation, &[&saved], Some(&output), 0, &pages, b"");
+        assert!(reply.is_ok(), "{}", String::from_utf8_lossy(&reply.error));
+        assert_kept(&output, &expected);
+    }
+}
