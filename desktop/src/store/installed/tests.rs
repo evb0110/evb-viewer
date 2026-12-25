@@ -4,6 +4,7 @@ use crate::store::{
     directory::DocumentDirectory,
     drill::testing as hooks,
     manifest::{self, Manifest, Revision},
+    signed,
     testing::scratch,
 };
 use crate::workspace::checkpoint::Checkpoints;
@@ -238,7 +239,7 @@ fn activation_records_renderer_exclusions_without_importing_or_resetting_electro
 }
 
 #[test]
-fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consumed() {
+fn unresolved_references_and_unknown_drafts_are_never_consumed() {
     let copy = Copy::new();
     let dir = copy.document("book");
     let original = dir.join("manifest.json");
@@ -265,13 +266,46 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
     fs::write(&original, manifest::encode_bytes(&manifest)).unwrap();
     copy.refuses_only("book");
     assert_eq!(fs::read(&witness).unwrap(), b"owner bytes");
-    manifest.pending_publish = None;
-    fs::write(&original, manifest::encode_bytes(&manifest)).unwrap();
-    let signed = copy.root.join("signed-originals/book.json");
-    fs::create_dir_all(signed.parent().unwrap()).unwrap();
-    fs::write(&signed, br#"{"version":7}"#).unwrap();
-    assert!(copy.open().is_err());
-    fs::remove_file(&signed).unwrap();
+}
+
+#[test]
+fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let destination = copy.base.join("book").join("same.pdf");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::write(&destination, b"signed bytes").unwrap();
+    let records = copy.root.join("signed-originals");
+    fs::create_dir_all(&records).unwrap();
+    let damaged: &[u8] = br#"{"version":7}"#;
+    fs::write(records.join("book.json"), damaged).unwrap();
+    // Nothing opens the document of this one.
+    fs::write(records.join("gone.json"), damaged).unwrap();
+    assert!(copy.start().unwrap().0.is_empty());
+    let protected = signed::read(&copy.root, "book").unwrap();
+    assert!(signed::is_same(&destination, &protected));
+    assert_eq!(fs::read(records.join("gone.json")).unwrap(), damaged);
+    let kept = copy.root.join("left-out/signed-originals");
+    let names = fsio::list(&kept).unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(fs::read(kept.join(&names[0])).unwrap(), damaged);
+    let untold = left_out::untold(&copy.root).unwrap();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&names[0]), "{notices:?}");
+    untold.told(&copy.root).unwrap();
+    copy.open().unwrap();
+    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert_eq!(fsio::list(&kept).unwrap().len(), 1);
+    // Without its original the document cannot be protected, so it is left alone.
+    let mut manifest =
+        manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    manifest.destination = None;
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    fs::write(records.join("book.json"), damaged).unwrap();
+    copy.refuses_only("book");
+    assert_eq!(fs::read(records.join("book.json")).unwrap(), damaged);
 }
 
 fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
@@ -403,14 +437,120 @@ fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
     assert_eq!(receipt.documents_checked, 1);
     assert_eq!(copy.files(), before);
-    // A directory with such a name is not known to be harmless.
-    fs::create_dir(copy.root.join("documents/not a document")).unwrap();
-    assert!(copy.start().is_err());
+    // A folder with such a name can hold work of a later version.
+    let strange = copy.root.join("documents/not a document");
+    fs::create_dir(&strange).unwrap();
+    fs::write(strange.join("work"), b"later format").unwrap();
+    let before = copy.files();
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, BTreeSet::from(["not a document".to_owned()]));
+    checkpoints(&copy, refused).remove_leftovers();
+    assert_eq!(copy.files(), before);
+    let untold = left_out::untold(&copy.root).unwrap();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(strange.to_str().unwrap()));
 }
 
 #[cfg(unix)]
 #[test]
-fn a_document_directory_that_cannot_be_read_stops_the_start() {
+fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let strings = crate::shell::catalog::Strings::new(0);
+    for folder in ["documents", "workspaces"] {
+        let copy = Copy::new();
+        copy.document("book");
+        copy.window("one", &["book"]);
+        fs::create_dir(copy.root.join("signed-originals")).unwrap();
+        fs::create_dir(copy.root.join("documents/loose")).unwrap();
+        let before = copy.files();
+        let place = copy.root.join(folder);
+        mode(&place, 0o000);
+        if fs::read_dir(&place).is_ok() {
+            mode(&place, 0o755);
+            return; // Root reads everything.
+        }
+        copy.start().unwrap();
+        assert!(!place.exists());
+        let untold = left_out::untold(&copy.root).unwrap();
+        let notices = untold.notices(&copy.root, &strings);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let aside = fsio::list(&copy.root)
+            .unwrap()
+            .into_iter()
+            .find(|name| name.starts_with(&format!("{folder}.unread-")))
+            .unwrap();
+        assert!(notices[0].contains(&aside), "{notices:?}");
+        untold.told(&copy.root).unwrap();
+        // New work goes to a new folder and stays when the old one returns.
+        fs::create_dir(&place).unwrap();
+        fs::write(place.join(".DS_Store"), b"new").unwrap();
+        copy.start().unwrap();
+        assert!(left_out::untold(&copy.root).unwrap().is_empty());
+        mode(&copy.root.join(&aside), 0o755);
+        let (refused, _) = copy.start().unwrap();
+        assert!(!copy.root.join(&aside).exists());
+        assert_eq!(refused, BTreeSet::from(["loose".to_owned()]));
+        checkpoints(&copy, refused).remove_leftovers();
+        assert!(copy.root.join("documents/loose").is_dir());
+        fs::remove_file(place.join(".DS_Store")).unwrap();
+        assert_eq!(copy.files(), before);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_store_or_protection_folder_does_not_stop_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let copy = Copy::new();
+    copy.document("book");
+    let records = copy.root.join("signed-originals");
+    fs::create_dir(&records).unwrap();
+    mode(&records, 0o000);
+    if fs::read_dir(&records).is_ok() {
+        return; // Root reads everything.
+    }
+    // Which documents are protected is unknown, so none of them opens.
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, BTreeSet::from(["book".to_owned()]));
+    assert!(records.exists());
+    let untold = left_out::untold(&copy.root).unwrap();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = untold.notices(&copy.root, &strings);
+    assert!(notices[0].contains(records.to_str().unwrap()));
+    mode(&records, 0o755);
+    assert!(copy.start().unwrap().0.is_empty());
+
+    let before = copy.files();
+    mode(&copy.root, 0o000);
+    assert!(copy.start().unwrap().0.is_empty());
+    assert!(copy.files().is_empty());
+    let beside = copy.root.parent().unwrap();
+    let aside = fsio::list(beside)
+        .unwrap()
+        .into_iter()
+        .find(|name| name.starts_with("document-store.unread-"))
+        .unwrap();
+    let untold = left_out::untold(&copy.root).unwrap();
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&aside), "{notices:?}");
+    mode(&beside.join(&aside), 0o755);
+    fs::remove_dir_all(&copy.root).unwrap();
+    fs::rename(beside.join(&aside), &copy.root).unwrap();
+    assert_eq!(copy.files(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_directory_that_cannot_be_read_is_left_alone() {
     use std::os::unix::fs::PermissionsExt;
     let copy = Copy::new();
     let dir = copy.document("book");
@@ -420,7 +560,8 @@ fn a_document_directory_that_cannot_be_read_stops_the_start() {
     let readable_as_root = fs::read_dir(&dir).is_ok();
     let started = copy.start();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(readable_as_root || started.is_err());
+    let refused = started.unwrap().0;
+    assert_eq!(refused.contains("book"), !readable_as_root);
     assert_eq!(copy.files(), before);
 }
 

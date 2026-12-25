@@ -2657,6 +2657,11 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
+            protectionLeftOut:
+                'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
+            secretsNotCarried:
+                'Não é possível ler os segredos do assistente salvos pela versão anterior. Digite-os novamente nas configurações para: {accounts}.',
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',

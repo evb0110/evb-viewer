@@ -872,6 +872,11 @@ pub(crate) fn decode(
     tab: &str,
     page: impl Fn(u32) -> Option<PageBox>,
 ) -> Result<Recovered, String> {
+    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
+    // move into another profile.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return legacy(value, tab, page);
+    }
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
     let envelope = record.annotation_recovery;
     let mut payload = envelope.payload;
@@ -1117,9 +1122,9 @@ pub(crate) fn decode(
     Ok(recovered)
 }
 
-/// Read-only compatibility for pre-cutover Next sessions. No installed
-/// profile can enter this path, and the next edit always writes v3.
-pub(super) fn legacy(
+/// Read-only compatibility for sessions of early Next versions. The next edit
+/// always writes v3.
+fn legacy(
     value: &Value,
     tab: &str,
     page: impl Fn(u32) -> Option<PageBox>,

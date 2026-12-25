@@ -2643,6 +2643,11 @@ export default {
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
+            folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
+            protectionLeftOut:
+                'El registro que protege un archivo firmado estaba dañado. Al guardar ese documento, EVB Viewer pedirá un archivo nuevo. El registro se conserva en {path}.',
+            secretsNotCarried:
+                'No se pueden leer los secretos del asistente que guardó la versión anterior. Vuelve a introducirlos en Ajustes para: {accounts}.',
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',

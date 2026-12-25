@@ -2676,6 +2676,12 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            folderLeftOut:
+                'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            protectionLeftOut:
+                'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
+            secretsNotCarried:
+                'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les réglages pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',

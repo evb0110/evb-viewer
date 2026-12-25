@@ -2607,6 +2607,11 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
+            folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
+            protectionLeftOut:
+                'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
+            secretsNotCarried:
+                'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',

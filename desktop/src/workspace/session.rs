@@ -24,6 +24,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory, installed::left_out},
@@ -1784,10 +1785,15 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
+    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
-        let task = cx
-            .background_executor()
-            .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
+        let profile = profile_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            if let Some(profile) = profile {
+                crate::scan::completed::bring_in(&profile, &checkpoints.store);
+            }
+            claim(&checkpoints).map(|restore| (restore, checkpoints))
+        });
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -1963,6 +1969,23 @@ pub async fn start(
             startup_notices.extend(untold.notices(root, strings));
         });
     }
+    let unread_secrets = match profile_dir {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move { UnreadSecrets::find(&profile) })
+                .await
+        }
+        None => None,
+    };
+    if let Some(unread) = &unread_secrets {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.push(unread.notice(strings));
+        });
+    }
     if session_restore_issue {
         cx.update(|cx| {
             let text = cx
@@ -2018,6 +2041,10 @@ pub async fn start(
                     .is_ok()
             })
         });
+        if shown && let Some(unread) = unread_secrets {
+            // On this thread, as every other change of that file.
+            cx.update(|_| unread.told());
+        }
         if shown && let Some((root, untold)) = untold {
             let written = cx
                 .background_executor()

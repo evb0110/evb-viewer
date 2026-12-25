@@ -2659,6 +2659,11 @@ export default {
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            protectionLeftOut:
+                'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
+            secretsNotCarried:
+                'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',

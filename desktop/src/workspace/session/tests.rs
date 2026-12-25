@@ -10356,6 +10356,32 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
+#[test]
+fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
+    use crate::scan::completed::{self, testing};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let uuid = "0b7c2d1e-1111-4222-8333-444455556666";
+    let entry = testing::finished(root.path(), uuid, "Book-clean.pdf", &bytes);
+    std::fs::write(testing::journal(root.path()), json!([entry]).to_string()).unwrap();
+    completed::bring_in(root.path(), &store);
+
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Book-clean.pdf"));
+    let (_, recovered) = restored.recovered.into_iter().next().unwrap();
+    let recovered = recovered.expect("the result must reopen");
+    assert!(recovered.edits.needs_save_as());
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
+}
+
 /// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.
 fn full_name(path: &Path) -> PathBuf {
     crate::store::fsio::resolve_destination(path).unwrap()
