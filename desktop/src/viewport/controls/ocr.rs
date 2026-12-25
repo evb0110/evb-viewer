@@ -2892,6 +2892,8 @@ mod tests {
                 rows.insert("syr", State::Downloading);
                 states.set_ready(key, rows);
             });
+            // Without an engine the run could fail before the cancel.
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
             other.update(cx, |doc, cx| {
                 doc.start_ocr(chooser::Pages::All { count: 1 }, cx).unwrap();
                 doc.cancel_ocr(cx);
