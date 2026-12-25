@@ -1242,6 +1242,55 @@ switch ($Part) {
             Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
         }
 
+        # The first setup cannot read a file while it records the old version. The file is
+        # free again before the move, and the new version is damaged: the old one returns.
+        foreach ($name in 'ffmpeg.dll', 'EVB Viewer.exe') {
+            Reset-Old
+            [Scanner]::Start($engine, '', '', '')
+            $lock = [IO.File]::Open((Join-Path $app $name), 'Open', 'Read', 'None')
+            $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+            $null = $setupRun.Handle
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            while (-not [IO.Directory]::GetDirectories($root, 'app.new-*').Length) {
+                Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) "setup did not unpack beside an unreadable $name"
+            }
+            $known = Value "HKCU:\$record" OldApp
+            $lock.Dispose()
+            Assert ($known -like "*|$name|*") "the record does not call $name unknown: $known"
+            Assert ($setupRun.WaitForExit(180000)) 'setup after an unreadable file did not end'
+            [Scanner]::End()
+            Assert ($setupRun.ExitCode -eq 2) "setup after an unreadable file ended with $($setupRun.ExitCode)"
+            Assert ([Scanner]::Taken) 'no file of the new version was taken'
+            Assert-Old "A setup that could not read $name at first"
+            Write-Host "ok: the old version returns although $name was unknown"
+        }
+
+        # A cut between the two moves: no app is in its place, and somebody has opened the
+        # native one in the folder set aside. It is not moved under the open app.
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Stop-Setup '--updated /S /currentuser' $app 'old'
+        $aside = Value "HKCU:\$record" Aside
+        $known = Value "HKCU:\$record" OldApp
+        if (Test-Path -LiteralPath $app) { [IO.Directory]::Move($app, $aside.Replace('.old-', '.new-')) }
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'evb-engine.exe')) 'the native version is not set aside'
+        $running = Start-Process -FilePath (Join-Path $aside 'EVB Viewer.exe') -PassThru
+        Start-Sleep -Seconds 5
+        Assert (-not $running.HasExited) 'the app in the folder set aside does not run'
+        Invoke-Setup $Setup '--updated /S /currentuser' 32
+        Close-Notice 'A native app in the folder set aside' 'notice-second-try'
+        Assert (-not $running.HasExited) 'setup ended the app in the folder set aside'
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'evb-engine.exe')) 'setup moved the folder of an open app'
+        Assert (-not (Test-Path -LiteralPath $app)) 'setup put something in the place of an open app'
+        Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'setup forgot the folder of an open app'
+        Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'setup forgot what proves an open app'
+        $running.Kill($true)
+        $running.WaitForExit()
+        Start-Sleep -Seconds 2
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after a native app in the folder set aside'
+        Assert-UserFiles $app 'The setup after a native app in the folder set aside'
+        Write-Host 'ok: a native app in the folder set aside'
+
         # A file of the old version that stays unreadable does not stop the update.
         Reset-Old
         Set-Damaged
