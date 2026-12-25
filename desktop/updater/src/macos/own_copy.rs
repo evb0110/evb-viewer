@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use super::install::bundle_idle;
 use super::signature::MacVerifier;
-use super::successor::{exists, put_in_place};
+use super::successor::{Folder, exists, place_over};
 use super::{Error, Reason, SCRATCH_DIR, bundle};
 use crate::successor::Native;
 use crate::{Identity, PublisherPolicy, ReleaseTag, Target};
@@ -118,11 +118,11 @@ pub(super) fn place(
         _ => {}
     }
     bundle::copy(bundle, &copy)?;
-    let new = !exists(target);
-    put_in_place(&copy, target, staging, id)?;
+    let there = Folder::at(target).map_err(failed)?;
+    place_over(&copy, target, there.as_ref(), staging, id)?;
     Ok(Placed {
         app: target.to_owned(),
-        new,
+        new: there.is_none(),
     })
 }
 

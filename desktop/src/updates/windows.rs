@@ -9,10 +9,28 @@ use std::io::{self, Read, Write};
 pub(super) struct Windows {
     pub(super) dir: PathBuf,
     pub(super) install: PathBuf,
+    /// Of this app's profile.
+    pub(super) store: HealthStore,
+    /// What stands in the way of a setup that replaces this folder.
+    pub(super) rights: fn(&Path) -> Option<Blocked>,
+}
+
+impl Windows {
+    /// Older launchers do not say which version they were to install. It is the
+    /// one that was asked for, unless that was asked only after this result.
+    fn asked_for(&self, result: &serde_json::Value) -> Option<ReleaseTag> {
+        let asked = self.store.requested_install()?;
+        // In whole seconds, rounded down.
+        let finished = result.get("finished_at_unix")?.as_f64()?;
+        if asked.install_requested_at >= (finished + 1.0) * 1000.0 {
+            return None;
+        }
+        ReleaseTag::parse_version(&asked.pending_version)
+    }
 }
 
 #[cfg(windows)]
-pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
+pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     use evb_updater::windows::APP_EXECUTABLE;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let install = exe
@@ -31,7 +49,13 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
     if dir.starts_with(&install) || install.starts_with(&dir) {
         return Err("staging and installation directories overlap".into());
     }
-    Ok(Arc::new(Windows { dir, install }))
+    let store = HealthStore::new(profile);
+    Ok(Arc::new(Windows {
+        dir,
+        install,
+        store,
+        rights: evb_updater::windows::obstacle,
+    }))
 }
 
 impl PublisherVerifier for Windows {
@@ -64,9 +88,8 @@ impl Installer for Windows {
         self
     }
 
-    #[cfg(windows)]
     fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
-        evb_updater::windows::obstacle(&self.install)
+        (self.rights)(&self.install)
     }
 
     fn running(&self) -> bool {
@@ -98,6 +121,7 @@ impl Installer for Windows {
             let installed = outcome == "installed"
                 || text("version")
                     .and_then(ReleaseTag::parse_version)
+                    .or_else(|| self.asked_for(&value))
                     .is_some_and(|version| version <= *running);
             // Launchers up to 0.1.637 name no problem.
             let unnamed = if outcome == "replaced" {
@@ -134,6 +158,7 @@ impl Installer for Windows {
         let handoff = self.dir.join(HANDOFF_FILE).with_extension("partial");
         let manifest = serde_json::json!({
             "schema": HANDOFF_SCHEMA, "app_pid": std::process::id(), "install_dir": self.install,
+            "version": stage.tag().version(),
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });

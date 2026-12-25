@@ -1139,6 +1139,8 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
     let launcher = Arc::new(windows::Windows {
         dir: probe.dir.clone(),
         install: probe.root.path().join("install"),
+        store: probe.store(),
+        rights: |_| None,
     });
     let start = || {
         Updates::assemble(
@@ -1201,6 +1203,8 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     let launcher = Arc::new(windows::Windows {
         dir: probe.dir.clone(),
         install: install.clone(),
+        store: probe.store(),
+        rights: |_| None,
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -1219,6 +1223,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     let manifest: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(manifest.schema, evb_updater::windows::HANDOFF_SCHEMA);
     assert_eq!(manifest.install_dir, install);
+    assert_eq!(manifest.version, VERSION);
     assert_eq!(manifest.app_pid, std::process::id());
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
@@ -1843,8 +1848,8 @@ struct Computer {
     setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Called just before that.
     preparing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// An earlier move was cut and is not settled.
-    unsettled: AtomicBool,
+    /// An earlier move was cut and is not over, or cannot be settled.
+    unsettled: Mutex<Option<Result<(), String>>>,
     itself: Weak<Computer>,
 }
 
@@ -1903,7 +1908,10 @@ impl Place for Computer {
         Some(self.others.lock().unwrap().as_ref()?[1].clone())
     }
     fn recover(&self) -> Result<bool, String> {
-        Ok(!self.unsettled.load(Ordering::SeqCst))
+        match self.unsettled.lock().unwrap().clone() {
+            Some(left) => left.map(|()| false),
+            None => Ok(true),
+        }
     }
     fn install(
         &self,
@@ -2327,21 +2335,48 @@ fn cancel_comes_back_when_the_installed_evb_viewer_does_not_start() {
     moving.stays();
 }
 
+/// As the reader sees it: Next is up to date, but the move is not over.
 #[test]
 fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
     let mut moving = Moving::new(true);
-    moving.computer.unsettled.store(true, Ordering::SeqCst);
-    assert!(matches!(moving.check(), Event::UpToDate(_)));
-    moving.computer.unsettled.store(false, Ordering::SeqCst);
+    let left = |moving: &Moving, how| *moving.computer.unsettled.lock().unwrap() = how;
+    left(&moving, Some(Ok(())));
+    assert_eq!(moving.check(), Event::Refused(Refusal::Busy));
+    let reason = "version 0.1.637 is kept at /Caches/swap.app";
+    left(&moving, Some(Err(reason.to_owned())));
+    assert_eq!(moving.check(), Event::Unsettled(reason.to_owned()));
+    // It can be tried again.
+    assert_eq!(moving.app.state(), &State::Idle);
+    left(&moving, None);
     assert_eq!(moving.check(), Event::Available);
+}
+
+/// The next start of 0.1.630.
+fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Updates> {
+    fs::create_dir_all(&probe.dir).unwrap();
+    fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
+    let launch = Updates::assemble(
+        admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+        probe.settings(),
+        || updater(server),
+        || {
+            Ok(Arc::new(windows::Windows {
+                dir: probe.dir.clone(),
+                install: probe.root.path().join("install"),
+                store: probe.store(),
+                rights: |_| None,
+            }))
+        },
+    );
+    let Launch::Run(app) = launch else {
+        panic!("unexpected yield")
+    };
+    app
 }
 
 #[test]
 fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
     let (probe, server) = (Probe::new(), feed());
-    let install = probe.root.path().join("install");
-    fs::create_dir_all(&install).unwrap();
-    fs::create_dir_all(&probe.dir).unwrap();
     for (result, problem, counted) in [
         (
             r#"{"outcome":"installer-failed","code":1223,"problem":"not-authorized"}"#,
@@ -2377,6 +2412,21 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         ),
         // A newer version than that one was installed by hand since.
         (
+            r#"{"outcome":"installer-failed","version":"0.1.629","code":2,"problem":"other"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"deferred","version":"0.1.629","problem":"still-running"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"rejected","version":"0.1.629","problem":"unverified"}"#,
+            None,
+            true,
+        ),
+        (
             r#"{"outcome":"installed-unverified","version":"0.1.629","problem":"other"}"#,
             None,
             true,
@@ -2388,25 +2438,59 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         ),
     ] {
         let _commit = probe.store().commit_install(VERSION).unwrap();
-        fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
-        let launch = Updates::assemble(
-            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
-            probe.settings(),
-            || updater(&server),
-            || {
-                Ok(Arc::new(windows::Windows {
-                    dir: probe.dir.clone(),
-                    install: install.clone(),
-                }))
-            },
-        );
-        let Launch::Run(app) = launch else {
-            panic!("unexpected yield")
-        };
+        let app = after_windows_result(&probe, &server, result);
         let report = app.startup_report().unwrap();
         let previous = report.previous_handoff.as_ref().unwrap();
         assert_eq!(previous.problem(), problem, "{result}");
         assert_eq!(report.legacy.is_some(), counted, "{result}");
         let _ = fs::remove_file(probe.store().legacy_marker_path());
+    }
+}
+
+/// From a launcher that did not say which version it was to install.
+#[test]
+fn an_old_windows_result_is_about_the_version_that_was_asked_for_before_it() {
+    const HOUR: i64 = 60 * 60;
+    for (asked, finished, told) in [
+        (Some("0.1.629"), 0, false),
+        (Some("0.1.630"), 0, false),
+        (Some("0.1.631"), 0, true),
+        // It can be about any version.
+        (None, 0, true),
+        (Some("0.1.629"), -HOUR, true),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        if let Some(version) = asked {
+            let _commit = probe.store().commit_install(version).unwrap();
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let result = format!(
+            r#"{{"finished_at_unix":{},"outcome":"installer-failed","code":2,"relaunched":true}}"#,
+            now.checked_add_signed(finished).unwrap()
+        );
+        let app = after_windows_result(&probe, &server, &result);
+        let report = app.startup_report().unwrap();
+        let problem = report.previous_handoff.as_ref().unwrap().problem();
+        assert_eq!(
+            problem,
+            told.then_some(Problem::Other),
+            "{asked:?} {finished}"
+        );
+    }
+}
+
+#[test]
+fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
+    for how in [Ok(()), Err("damaged".to_owned())] {
+        let mut moving = Moving::new(true);
+        publish(&moving.server, NEWER);
+        *moving.computer.unsettled.lock().unwrap() = Some(how);
+        assert_eq!(moving.check(), Event::Available);
+        assert!(
+            matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+        );
     }
 }
