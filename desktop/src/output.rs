@@ -423,14 +423,10 @@ impl Export {
             }
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
-            let display_name = if format == Format::Pdf {
-                None
-            } else {
-                source
-                    .destination
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            };
+            let display_name = source
+                .destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
             let (mut output, report) = run_job_named(
                 source.owner,
                 snapshot.inputs,

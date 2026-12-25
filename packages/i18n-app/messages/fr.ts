@@ -2425,9 +2425,9 @@ export default {
         downloadFailed:
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
-            'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
+            'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : vérifiez l’espace disque libre et réessayez.',
         installNoSpace:
-            'L’espace disque était insuffisant pour installer la mise à jour, mais votre version actuelle continue de fonctionner : libérez de l’espace et réessayez.',
+            'La mise à jour n’a pas pu être installée, car ses fichiers n’ont pas pu être écrits, mais votre version actuelle continue de fonctionner : vérifiez l’espace disque libre et réessayez.',
         installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
@@ -2445,6 +2445,10 @@ export default {
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
         couldNotStart:
             'Les mises à jour n’ont pas pu démarrer cette fois, mais votre version actuelle continue de fonctionner : redémarrez EVB Viewer ou téléchargez la nouvelle version et installez-la vous-même.',
+        sessionsEndedEarly:
+            'Cette version ne s’est pas fermée normalement à plusieurs reprises. EVB Viewer recherche maintenant une version plus récente.',
+        recordUnavailable:
+            'EVB Viewer n’a pas pu lire ou écrire ses informations sur la dernière mise à jour. L’application continue de fonctionner. Si ce message revient, vérifiez l’espace disque libre.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
         unsupportedTitle: 'Mises à jour indisponibles',
@@ -2586,6 +2590,10 @@ export default {
                 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             reservedTarget:
                 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
+            endingPdf:
+                'Le fichier n’a pas été enregistré. Choisissez un nom de fichier se terminant par .pdf. Vos modifications sont toujours ouvertes.',
+            endingDjvu:
+                'Le fichier n’a pas été enregistré. Choisissez un nom de fichier se terminant par .djvu ou .djv. Vos modifications sont toujours ouvertes.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',

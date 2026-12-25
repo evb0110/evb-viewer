@@ -2379,9 +2379,9 @@ export default {
         feedUnavailable: 'Version {version} cannot be installed automatically. Download it manually.',
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
-            'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
+            'The update could not be saved, but your current version keeps working: check the free disk space and try again.',
         installNoSpace:
-            'There was not enough disk space to install the update, but your current version keeps working: free up some space and try again.',
+            'The update could not be installed because its files could not be written, but your current version keeps working: check the free disk space and try again.',
         installFailed: 'The update could not be installed. Download the release manually.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
@@ -2399,6 +2399,9 @@ export default {
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         couldNotStart:
             'Updates could not start this time, but your current version keeps working: restart EVB Viewer, or download the new version and install it yourself.',
+        sessionsEndedEarly: 'This version did not close normally several times. EVB Viewer now checks for a newer version.',
+        recordUnavailable:
+            'EVB Viewer could not read or write its record of the last update. The app keeps working. If this message comes back, check the free disk space.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
         unsupportedTitle: 'Updates unavailable',
@@ -2535,6 +2538,8 @@ export default {
             incompleteOriginal:
                 'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
+            endingPdf: 'The file was not saved. Choose a file name ending in .pdf. Your edits are still open.',
+            endingDjvu: 'The file was not saved. Choose a file name ending in .djvu or .djv. Your edits are still open.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',

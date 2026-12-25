@@ -1353,27 +1353,27 @@ impl DocumentDirectory {
                 "Choose a file name that uses valid Unicode".into(),
             ));
         }
+        if !target.is_absolute() {
+            return Err(StoreError::ReservedTarget(format!(
+                "Save As needs an absolute path: {}",
+                target.display()
+            )));
+        }
         let extension = target
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default()
             .trim_end();
-        let pdf = extension.eq_ignore_ascii_case("pdf");
-        let djvu = extension.eq_ignore_ascii_case("djvu") || extension.eq_ignore_ascii_case("djv");
-        if !(target.is_absolute() && (pdf || djvu)) {
-            return Err(StoreError::ReservedTarget(format!(
-                "Save As needs an absolute PDF or DjVu path: {}",
-                target.display()
-            )));
-        }
-        let source_djvu =
-            source_ext.eq_ignore_ascii_case("djvu") || source_ext.eq_ignore_ascii_case("djv");
-        if source_djvu != djvu {
-            return Err(StoreError::Invalid(if source_djvu {
-                "Choose a .djvu or .djv extension for this DjVu document".into()
-            } else {
-                "Choose a .pdf extension for this PDF document".into()
-            }));
+        let is_djvu =
+            |ext: &str| ext.eq_ignore_ascii_case("djvu") || ext.eq_ignore_ascii_case("djv");
+        let djvu = is_djvu(source_ext);
+        let fits = if djvu {
+            is_djvu(extension)
+        } else {
+            extension.eq_ignore_ascii_case("pdf")
+        };
+        if !fits {
+            return Err(StoreError::Ending { djvu });
         }
         Ok(())
     }

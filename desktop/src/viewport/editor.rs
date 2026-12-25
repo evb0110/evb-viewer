@@ -1775,6 +1775,8 @@ impl Viewer {
             }
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
+            "ending-pdf" => "errors.save.endingPdf",
+            "ending-djvu" => "errors.save.endingDjvu",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",

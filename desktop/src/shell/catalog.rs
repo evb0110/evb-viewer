@@ -623,6 +623,8 @@ mod tests {
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.reservedTarget"),
+                NoticeText::Key("errors.save.endingPdf"),
+                NoticeText::Key("errors.save.endingDjvu"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
                 NoticeText::Key("errors.save.reopenFailed"),

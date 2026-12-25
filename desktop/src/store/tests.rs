@@ -231,7 +231,7 @@ fn save_as_requires_the_document_format_before_committing_edits() {
             save_as: Some(&wrong),
             ..SaveOptions::default()
         }),
-        Err(StoreError::Invalid(_))
+        Err(StoreError::Ending { djvu: false })
     ));
     assert_eq!(fs::read(&wrong).unwrap(), EXTERNAL);
     assert_eq!(
@@ -242,7 +242,7 @@ fn save_as_requires_the_document_format_before_committing_edits() {
     let no_extension = fixture.files.join("copy");
     assert!(matches!(
         save_as(&mut doc, &no_extension),
-        Err(StoreError::ReservedTarget(_))
+        Err(StoreError::Ending { djvu: false })
     ));
     assert!(!no_extension.exists());
     let copy = fixture.files.join("copy.PDF");
@@ -803,11 +803,16 @@ fn a21_save_as_keeps_the_edit_and_never_replaces_a_signed_original() {
     for target in [
         fixture.store.root().join("documents").join("inside.pdf"),
         PathBuf::from("relative.pdf"),
-        fixture.files.join("notes.txt"),
     ] {
         assert!(matches!(
             save_as(&mut doc, &target),
             Err(StoreError::ReservedTarget(_))
+        ));
+    }
+    for name in ["notes.txt", "notes"] {
+        assert!(matches!(
+            save_as(&mut doc, &fixture.files.join(name)),
+            Err(StoreError::Ending { djvu: false })
         ));
     }
     // Each refusal, like a cancelled picker, left the document exactly as it was.

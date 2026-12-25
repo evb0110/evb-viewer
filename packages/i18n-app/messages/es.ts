@@ -2404,9 +2404,9 @@ export default {
         downloadFailed:
             'No se pudo descargar la actualización, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         downloadStorageFailed:
-            'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: libera espacio en el disco e inténtalo de nuevo.',
+            'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: comprueba el espacio libre en el disco e inténtalo de nuevo.',
         installNoSpace:
-            'No había suficiente espacio en el disco para instalar la actualización, pero tu versión actual sigue funcionando: libera espacio e inténtalo de nuevo.',
+            'No se pudo instalar la actualización porque no se pudieron escribir sus archivos, pero tu versión actual sigue funcionando: comprueba el espacio libre en el disco e inténtalo de nuevo.',
         installFailed: 'No se pudo instalar la actualización. Descarga la versión manualmente.',
         installNotConfirmed:
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intenta actualizar de nuevo o descarga la versión manualmente.',
@@ -2424,6 +2424,9 @@ export default {
         installPreparationFailed: 'No se pudo preparar la actualización para instalarla. Inténtalo de nuevo más tarde.',
         couldNotStart:
             'Las actualizaciones no pudieron iniciarse esta vez, pero tu versión actual sigue funcionando: reinicia EVB Viewer o descarga la nueva versión e instálala tú mismo.',
+        sessionsEndedEarly: 'Esta versión no se cerró con normalidad varias veces. EVB Viewer busca ahora una versión más reciente.',
+        recordUnavailable:
+            'EVB Viewer no pudo leer o escribir su registro de la última actualización. La aplicación sigue funcionando. Si este mensaje vuelve a aparecer, comprueba el espacio libre en el disco.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',
         unsupportedTitle: 'Actualizaciones no disponibles',
@@ -2563,6 +2566,10 @@ export default {
             incompleteOriginal:
                 'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
+            endingPdf:
+                'El archivo no se ha guardado. Elige un nombre de archivo que termine en .pdf. Tus cambios siguen disponibles en el editor.',
+            endingDjvu:
+                'El archivo no se ha guardado. Elige un nombre de archivo que termine en .djvu o .djv. Tus cambios siguen disponibles en el editor.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',

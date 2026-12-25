@@ -2434,9 +2434,9 @@ export default {
         downloadFailed:
             'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         downloadStorageFailed:
-            'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.',
         installNoSpace:
-            'Der Speicherplatz reichte für die Installation des Updates nicht aus, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            'Das Update konnte nicht installiert werden, weil seine Dateien nicht geschrieben werden konnten, Ihre aktuelle Version funktioniert aber weiter: Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.',
         installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
         installNotConfirmed:
             'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
@@ -2454,6 +2454,9 @@ export default {
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         couldNotStart:
             'Updates konnten dieses Mal nicht gestartet werden, Ihre aktuelle Version funktioniert aber weiter: Starten Sie EVB Viewer neu oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        sessionsEndedEarly: 'Diese Version wurde mehrmals nicht normal beendet. EVB Viewer sucht jetzt nach einer neueren Version.',
+        recordUnavailable:
+            'EVB Viewer konnte seine Aufzeichnung zum letzten Update nicht lesen oder schreiben. Die App funktioniert weiter. Erscheint diese Meldung erneut, prüfen Sie den freien Speicherplatz.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
         unsupportedTitle: 'Updates nicht verfügbar',
@@ -2598,6 +2601,10 @@ export default {
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
             reservedTarget:
                 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
+            endingPdf:
+                'Die Datei wurde nicht gespeichert. Wählen Sie einen Dateinamen mit der Endung .pdf. Ihre Änderungen sind noch geöffnet.',
+            endingDjvu:
+                'Die Datei wurde nicht gespeichert. Wählen Sie einen Dateinamen mit der Endung .djvu oder .djv. Ihre Änderungen sind noch geöffnet.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',

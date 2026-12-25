@@ -3751,6 +3751,10 @@ fn store_error(error: StoreError) -> Error {
             "incomplete-original",
             "The damaged original may hold more pages. Choose another name; your edits are still open.",
         ),
+        StoreError::Ending { djvu } => Error::new(
+            if djvu { "ending-djvu" } else { "ending-pdf" },
+            format!("{error}. Your edits are still open."),
+        ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
             "The file cannot be saved there. Choose another folder; your edits are still open.",

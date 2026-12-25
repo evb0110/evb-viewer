@@ -47,6 +47,10 @@ pub enum StoreError {
     SignedOriginal,
     /// Save As would replace a damaged original that may hold pages the working copy lacks.
     IncompleteOriginal,
+    /// Save As to a name without the ending of the document's format.
+    Ending {
+        djvu: bool,
+    },
     /// Save As to a path the store reserves or cannot publish to.
     ReservedTarget(String),
     /// The store root lies in a live profile of an installed EVB Viewer.
@@ -94,6 +98,12 @@ impl fmt::Display for StoreError {
             Self::IncompleteOriginal => f.write_str(
                 "Cannot overwrite the damaged original PDF, which may hold more pages; choose a different file location.",
             ),
+            Self::Ending { djvu: true } => {
+                f.write_str("Choose a .djvu or .djv extension for this DjVu document")
+            }
+            Self::Ending { djvu: false } => {
+                f.write_str("Choose a .pdf extension for this PDF document")
+            }
             Self::ReservedTarget(reason) => write!(f, "Invalid file path: {reason}"),
             Self::LiveProfile(root) => write!(
                 f,

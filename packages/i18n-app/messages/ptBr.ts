@@ -2418,9 +2418,9 @@ export default {
         downloadFailed:
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
-            'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
+            'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: verifique o espaço livre em disco e tente novamente.',
         installNoSpace:
-            'Não havia espaço suficiente em disco para instalar a atualização, mas sua versão atual continua funcionando: libere espaço e tente novamente.',
+            'Não foi possível instalar a atualização porque os arquivos dela não puderam ser gravados, mas sua versão atual continua funcionando: verifique o espaço livre em disco e tente novamente.',
         installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
@@ -2438,6 +2438,9 @@ export default {
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         couldNotStart:
             'Desta vez não foi possível iniciar as atualizações, mas sua versão atual continua funcionando: reinicie o EVB Viewer ou baixe a nova versão e instale-a.',
+        sessionsEndedEarly: 'Esta versão não fechou normalmente várias vezes. O EVB Viewer procura agora uma versão mais recente.',
+        recordUnavailable:
+            'O EVB Viewer não conseguiu ler ou gravar o registro da última atualização. O aplicativo continua funcionando. Se esta mensagem aparecer de novo, verifique o espaço livre em disco.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão do aplicativo empacotada e assinada.',
         unsupportedTitle: 'Atualizações indisponíveis',
@@ -2576,6 +2579,9 @@ export default {
             incompleteOriginal:
                 'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
             reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
+            endingPdf: 'O arquivo não foi salvo. Escolha um nome de arquivo que termine em .pdf. Suas alterações continuam abertas aqui.',
+            endingDjvu:
+                'O arquivo não foi salvo. Escolha um nome de arquivo que termine em .djvu ou .djv. Suas alterações continuam abertas aqui.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',

@@ -2411,9 +2411,9 @@ export default {
         downloadFailed:
             'Non è stato possibile scaricare l’aggiornamento, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         downloadStorageFailed:
-            'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
+            'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: controlla lo spazio libero su disco e riprova.',
         installNoSpace:
-            'Lo spazio su disco non bastava per installare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio e riprova.',
+            'Non è stato possibile installare l’aggiornamento perché i suoi file non sono stati scritti, ma la versione attuale continua a funzionare: controlla lo spazio libero su disco e riprova.',
         installFailed: 'Non è stato possibile installare l’aggiornamento. Scarica la versione manualmente.',
         installNotConfirmed:
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
@@ -2431,6 +2431,9 @@ export default {
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
         couldNotStart:
             'Questa volta non è stato possibile avviare gli aggiornamenti, ma la versione attuale continua a funzionare: riavvia EVB Viewer oppure scarica la nuova versione e installala tu.',
+        sessionsEndedEarly: 'Questa versione non si è chiusa normalmente più volte. EVB Viewer cerca ora una versione più recente.',
+        recordUnavailable:
+            'EVB Viewer non ha potuto leggere o scrivere i dati sull’ultimo aggiornamento. L’app continua a funzionare. Se questo messaggio ricompare, controlla lo spazio libero su disco.',
         storeUpdates: 'Gli aggiornamenti di questa versione vengono distribuiti tramite Microsoft Store.',
         signedBuildRequired: 'Gli aggiornamenti richiedono una versione dell’applicazione distribuita e firmata.',
         unsupportedTitle: 'Aggiornamenti non disponibili',
@@ -2571,6 +2574,9 @@ export default {
                 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
             reservedTarget:
                 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
+            endingPdf: 'Il file non è stato salvato. Scegli un nome file che termini con .pdf. Le tue modifiche sono ancora aperte.',
+            endingDjvu:
+                'Il file non è stato salvato. Scegli un nome file che termini con .djvu o .djv. Le tue modifiche sono ancora aperte.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',

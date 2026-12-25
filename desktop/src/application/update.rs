@@ -583,7 +583,7 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             let reason = "update candidate health record is unreadable".to_owned();
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             Some(UpdateToastKind::Error {
-                key: "updates.installPreparationFailed",
+                key: "updates.recordUnavailable",
                 version: None,
                 reason,
                 step: UpdateStep::Install,
@@ -597,7 +597,7 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             );
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             Some(UpdateToastKind::Error {
-                key: "updates.installPreparationFailed",
+                key: "updates.sessionsEndedEarly",
                 version: None,
                 reason,
                 step: UpdateStep::Install,
@@ -723,7 +723,7 @@ pub(super) fn observe_session(cx: &mut App) {
             {
                 stderr_line!("Cannot record update session inspection: {error}");
                 owner.set_toast(UpdateToastKind::Error {
-                    key: "updates.installPreparationFailed",
+                    key: "updates.recordUnavailable",
                     version: None,
                     reason: format!("update session inspection failed: {error}"),
                     step: UpdateStep::Install,
@@ -768,7 +768,7 @@ pub(crate) fn page_ready(cx: &mut App) {
             Some(Err(error)) => {
                 stderr_line!("Cannot record update launch: {error}");
                 owner.set_toast(UpdateToastKind::Error {
-                    key: "updates.installPreparationFailed",
+                    key: "updates.recordUnavailable",
                     version: None,
                     reason: format!("update launch health recording failed: {error}"),
                     step: UpdateStep::Install,
@@ -2894,6 +2894,8 @@ mod tests {
                 "updates.checkingAction",
                 "updates.installPreparationFailed",
                 "updates.couldNotStart",
+                "updates.recordUnavailable",
+                "updates.sessionsEndedEarly",
                 "updates.installNoSpace",
                 "updates.installFailed",
                 "updates.downloadingDescription",

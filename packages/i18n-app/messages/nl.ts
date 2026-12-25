@@ -2415,9 +2415,9 @@ export default {
         downloadFailed:
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
-            'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
+            'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: controleer de vrije schijfruimte en probeer het opnieuw.',
         installNoSpace:
-            'Er was te weinig schijfruimte om de update te installeren, maar uw huidige versie blijft werken: maak ruimte vrij en probeer het opnieuw.',
+            'De update kon niet worden geïnstalleerd omdat de bestanden niet konden worden geschreven, maar uw huidige versie blijft werken: controleer de vrije schijfruimte en probeer het opnieuw.',
         installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
@@ -2435,6 +2435,9 @@ export default {
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
         couldNotStart:
             'Updates konden deze keer niet worden gestart, maar uw huidige versie blijft werken: start EVB Viewer opnieuw of download de nieuwe versie en installeer deze zelf.',
+        sessionsEndedEarly: 'Deze versie is meerdere keren niet normaal afgesloten. EVB Viewer zoekt nu naar een nieuwere versie.',
+        recordUnavailable:
+            'EVB Viewer kon de gegevens over de laatste update niet lezen of schrijven. De app blijft werken. Komt deze melding terug, controleer dan de vrije schijfruimte.',
         storeUpdates: 'Updates voor deze versie worden geleverd via Microsoft Store.',
         signedBuildRequired: 'Updates vereisen een ondertekende, verpakte applicatieversie.',
         unsupportedTitle: 'Updates niet beschikbaar',
@@ -2575,6 +2578,9 @@ export default {
             incompleteOriginal:
                 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam. Je wijzigingen staan nog open.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
+            endingPdf: 'Het bestand is niet opgeslagen. Kies een bestandsnaam die eindigt op .pdf. Uw wijzigingen staan nog open.',
+            endingDjvu:
+                'Het bestand is niet opgeslagen. Kies een bestandsnaam die eindigt op .djvu of .djv. Uw wijzigingen staan nog open.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Uw wijzigingen staan nog open.',
