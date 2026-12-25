@@ -241,7 +241,8 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
 }
 
 /// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
-/// saved into a rebuilt file, when Undo ran before the Save ended, and after a crash.
+/// saved into a rebuilt file, when Undo ran before the Save ended, and after a crash. A picture that is
+/// neither in the file nor kept is named, and without it everything else is saved.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
@@ -252,8 +253,17 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
     .unwrap();
     let mut failed = Vec::new();
-    for case in ["saved", "rebuilt", "during the save", "crash"] {
+    for case in [
+        "saved",
+        "rebuilt",
+        "during the save",
+        "crash",
+        "rebuilt and crash",
+        "rebuilt without a copy and crash",
+    ] {
         let name = format!("undo-picture-{}", case.replace(' ', "-"));
+        let rebuilt = case.starts_with("rebuilt");
+        let lost = case.contains("without a copy");
         let mut doc = check(&name, 1);
         let pages = boxes(&doc);
         let prepared = super::prepare_image(&png).unwrap();
@@ -272,12 +282,16 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         doc.edits.remove(&id).unwrap();
         let ticket = doc
             .edits
-            .begin_save(None, &revision, pages.clone(), case == "rebuilt")
+            .begin_save(None, &revision, pages.clone(), rebuilt)
             .unwrap();
         if case == "during the save" {
             assert!(doc.edits.undo());
         }
-        let done = ticket.run();
+        let mut done = ticket.run();
+        if lost {
+            // As when Save could not read the picture, or had already kept as much as it may.
+            done.kept_pictures.clear();
+        }
         doc.edits.finish_save(done).unwrap();
         assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
         if case != "during the save" {
@@ -286,7 +300,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         // The view paints an unsaved picture from its own bytes.
         let bytes = doc.edits.get(&id).unwrap().image_data_base64().is_some();
         highlight(&mut doc, 0);
-        if case == "crash" {
+        if case.ends_with("crash") {
             store_drafts(&doc);
             let directory = doc.edits.directory_id().unwrap();
             drop(doc.edits);
@@ -305,6 +319,18 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             let read = PilotEdit::read_annotations(&current(&doc)).unwrap();
             doc.edits.import(read, &revision).unwrap();
         }
+        if lost {
+            let written = fs::read(&doc.source).unwrap();
+            let error = doc.edits.save(None, &revision, &pages).unwrap_err();
+            if !error.message.contains("picture on page 1") {
+                failed.push(format!("{case}: not named: {}", error.message));
+            }
+            assert_eq!(fs::read(&doc.source).unwrap(), written, "{case}");
+            doc.edits.remove(&id).unwrap();
+            doc.edits.save(None, &revision, &pages).unwrap();
+            assert_eq!(highlighted(&doc.source), [0], "{case}");
+            continue;
+        }
         if let Err(error) = doc.edits.save(None, &revision, &pages) {
             failed.push(format!("{case}: [{}] {}", error.code, error.message));
             continue;
@@ -316,7 +342,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             .find(|entity| entity.identity.id == id)
             .unwrap();
         assert_eq!(picture.fields["rect"], before[0].fields["rect"], "{case}");
-        if case != "rebuilt" {
+        if !rebuilt {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
