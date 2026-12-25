@@ -4,12 +4,20 @@ import { payloadDigest } from './payloads';
 import { STORE } from './sandbox';
 import { expectation, isWorkScenario, type TScenario } from './scenarios';
 import type { TMutation, TSnapshot } from './treeSnapshot';
-import { checkWork } from './work';
+import { checkWork, type IWorkHistory } from './work';
 
 const original = 'external/report.pdf';
 const later = 'external/later/report.pdf';
 
-export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot, away = false) {
+interface ICircumstances {
+    /** The file cannot be reached. */
+    readonly away?: boolean;
+    /** The observing app alone, unless others replayed the work before it. */
+    readonly work?: IWorkHistory;
+}
+
+export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot, circumstances: ICircumstances = {}) {
+    const { away = false, work = { readers: [data.reader] } } = circumstances;
     const expected = expectation(name);
     const published = name.startsWith('publish-');
     const earlier = name === 'earlier-unsettled-crash';
@@ -51,7 +59,7 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     if (isWorkScenario(name)) {
         assert.ok(doc.drafts, 'Lost draft');
         if (!inspecting) {
-            checkWork(name, doc.work);
+            checkWork(name, doc.work, work);
         }
     } else {
         assert.equal(doc.drafts, expected.drafts ?? null, 'Lost draft');

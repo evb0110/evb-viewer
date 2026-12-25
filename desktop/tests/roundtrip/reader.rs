@@ -20,8 +20,17 @@ fn prefix(dir: &Path, revision: &Revision) -> String {
     digest(&bytes[..usize::try_from(revision.length).unwrap()])
 }
 
+/// What a pass does with a document, as `readerModeSchema` in `contract.ts` describes it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Inspect,
+    Recover,
+    Claim,
+    Cancel,
+}
+
 /// `encrypted`: its tab says the file has a password, as a document the released app decrypted does.
-fn document(sandbox: &Sandbox, id: &str, encrypted: bool, recover: bool) -> Value {
+fn document(sandbox: &Sandbox, id: &str, encrypted: bool, mode: Mode) -> Value {
     assert!(manifest::is_store_id(id));
     let dir = sandbox.store.root().join(DOCUMENTS_DIR).join(id);
     let raw = manifest::decode_bytes(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
@@ -37,7 +46,7 @@ fn document(sandbox: &Sandbox, id: &str, encrypted: bool, recover: bool) -> Valu
             sandbox.path(temp);
         }
     }
-    let doc = recover.then(|| DocumentDirectory::open(&sandbox.store, id).unwrap());
+    let doc = (mode != Mode::Inspect).then(|| DocumentDirectory::open(&sandbox.store, id).unwrap());
     let manifest = doc
         .as_ref()
         .map(DocumentDirectory::snapshot)
@@ -95,17 +104,19 @@ fn document(sandbox: &Sandbox, id: &str, encrypted: bool, recover: bool) -> Valu
         "protected":manifest.opened_decrypted() || encrypted,
     });
     if let Some(doc) = doc.filter(work::recorded) {
-        observed["work"] = work::replay(sandbox, doc);
+        observed["work"] = work::replay(sandbox, doc, mode);
     }
     observed
 }
 
 // Until the workspace owner is wired in, check the fixture's versioned envelope and
 // references independently. This does not claim startup collection or UI restoration.
-pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
-    let recover = match mode {
-        "inspect" => false,
-        "recover" => true,
+pub(super) fn observe(sandbox: &Sandbox, name: &str) -> Value {
+    let mode = match name {
+        "inspect" => Mode::Inspect,
+        "recover" => Mode::Recover,
+        "claim" => Mode::Claim,
+        "cancel" => Mode::Cancel,
         _ => panic!("unknown reader mode"),
     };
     let user = &sandbox.user;
@@ -158,7 +169,7 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
     };
     let found = stored().len();
     // The cleanup of a start must keep the work of a window whose record it cannot read.
-    if recover && unreadable > 0 {
+    if mode != Mode::Inspect && unreadable > 0 {
         checkpoints.remove_leftovers();
     }
     let ids = stored();
@@ -167,10 +178,10 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
     assert_eq!(references, ids, "unclaimed or missing document");
     let documents = ids
         .iter()
-        .map(|id| document(sandbox, id, encrypted.contains(id), recover))
+        .map(|id| document(sandbox, id, encrypted.contains(id), mode))
         .collect::<Vec<_>>();
     json!({
-        "version":1, "reader":"native", "mode":mode, "documents":documents,
+        "version":1, "reader":"native", "mode":name, "documents":documents,
         "checkpoints":references, "removedDocuments":found - ids.len(),
         "strays":{"unreadable":unreadable, "dangling":dangling.len()}, "recentFiles":recent,
         "settings":{

@@ -2,15 +2,22 @@ import * as v from 'valibot';
 import { scenarioSchema } from './scenarios';
 
 /** What the reader's own app would show of the unsaved work. */
+const annotationSchema = v.record(v.string(), v.unknown());
 const workSchema = v.object({
-    annotations: v.array(v.record(v.string(), v.unknown())),
+    /** With the text of an open editor in place of the accepted one. */
+    annotations: v.array(annotationSchema),
+    /**
+     * The editors that are open, each with its annotation as it is without the editor: what Cancel goes back to.
+     * Null when only the editor holds the annotation.
+     */
+    editors: v.array(v.object({ annotationId: v.string(), accepted: v.nullable(annotationSchema) })),
     /** Only the parts the draft changes: one that is there and empty was removed, an absent one was not touched. */
     metadata: v.object({
         bookmarks: v.optional(v.unknown()),
         pageLabels: v.optional(v.unknown()),
         openingPage: v.optional(v.unknown()),
     }),
-    /** Open editors whose text the app could not put back. */
+    /** Stored editors whose text the app shows nowhere. */
     lostEditors: v.number(),
 });
 export type TObservedWork = v.InferOutput<typeof workSchema>;
@@ -18,12 +25,17 @@ export type TObservedWork = v.InferOutput<typeof workSchema>;
 export const RESULT_PREFIX = 'ROUNDTRIP-RESULT ';
 const digest = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u));
 const role = v.picklist(['legacy', 'native']);
+export type TRole = v.InferOutput<typeof role>;
 const path = v.pipe(v.string(), v.regex(/^external\/(?!.*(?:\.\.|\\))[^\0]+$/u));
 
 export const writerSchema = v.strictObject({ writer: role, scenario: scenarioSchema, end: v.picklist(['exit', 'crash']) });
 
-/** To claim is to recover and then store the work again, as the reader's own app does while the document is open. */
-export const readerModeSchema = v.picklist(['inspect', 'recover', 'claim']);
+/**
+ * To claim is to recover and then store the work again, as the reader's own app does while the document is open. To
+ * cancel is to claim after Cancel in every open editor; the report then shows the work without them. Only labels have
+ * Cancel in both apps.
+ */
+export const readerModeSchema = v.picklist(['inspect', 'recover', 'claim', 'cancel']);
 export type TReaderMode = v.InferOutput<typeof readerModeSchema>;
 
 export const readerSchema = v.object({

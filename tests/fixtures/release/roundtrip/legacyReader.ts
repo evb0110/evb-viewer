@@ -16,7 +16,8 @@ const { values } = parseArgs({ options: { mode: { type: 'string' } } });
 const mode = v.parse(readerModeSchema, values.mode);
 const sandbox = childSandbox();
 // Who claims a document continues the window record that names it; both writers use window 7.
-const owner = mode === 'claim' ? 7 : 9;
+const stores = mode === 'claim' || mode === 'cancel';
+const owner = stores ? 7 : 9;
 const port = createNodeStorePort(sandbox.storeRoot);
 
 function external(path: string) {
@@ -67,7 +68,8 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
     }
     const annotations = new app.AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
-    const { drafts, draftErrors } = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
+    const restored = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
+    const drafts = mode === 'cancel' ? [] : restored.drafts;
     // The released app marks every part it finds as changed, so a part that only repeats the file is a fault.
     const { bookmarks, pageLabels, openingPage } = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload) ?? {};
     const payload = {
@@ -94,12 +96,14 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
                 ? { ...annotation, text: draft.text, rect: draft.geometry ?? annotation.rect }
                 : { ...annotation, contents: draft.text };
         }),
+        editors: drafts.map(({ annotationId }) => ({ annotationId, accepted: annotations.get(annotationId) })),
         metadata: {
             ...(bookmarks ? { bookmarks: bookmarks.items } : {}),
             ...(pageLabels ? { pageLabels: pageLabels.ranges } : {}),
             ...(openingPage ? { openingPage: openingPage.page } : {}),
         },
-        lostEditors: draftErrors?.length ?? 0,
+        lostEditors:
+            (restored.draftErrors?.length ?? 0) + restored.drafts.filter(({ annotationId }) => !annotations.get(annotationId)).length,
     };
     return { work, payload };
 }
@@ -181,7 +185,7 @@ for (const id of ids) {
             const token = legacy.store.documentRevisionToken(entry);
             const replayed = replay(legacy, draft, token);
             work = replayed.work;
-            if (mode === 'claim') {
+            if (stores) {
                 const { payload } = replayed;
                 const stored = await legacy.checkpoints.setWorkspaceDocumentDrafts(
                     {

@@ -1,6 +1,6 @@
 //! Unsaved work through the app's own history and drafts. The table in
 //! `scripts/release/roundtrip/work.ts` says what to do and what both apps must show.
-use super::{Sandbox, writer};
+use super::{Sandbox, reader::Mode, writer};
 use crate::{
     engine,
     history::{
@@ -18,7 +18,11 @@ use crate::{
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const TAB: &str = "tab-1";
 const PAGE: PageBox = PageBox {
@@ -400,13 +404,45 @@ pub(super) fn recorded(doc: &DocumentDirectory) -> bool {
         .is_some_and(|drafts| drafts["annotationRecovery"]["artifactId"] == "document-drafts")
 }
 
-/// What the app shows after it reopens the document and replays the drafts over the same read.
-pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
+/// The annotation and the typed text of every editor the record holds. The one of a comment on a markup lies in its
+/// annotation in this app's own records, which name no working copy; the released app has no such place.
+fn stored_editors(record: &Value) -> Vec<(String, String)> {
+    let payload = &record["payload"];
+    let folded = payload["entities"].as_array().unwrap().iter();
+    let folded = folded
+        .map(|entity| &entity["identity"]["draftEditor"]["draft"])
+        .filter(|draft| record["workingCopyRef"].is_null() && draft.is_object());
+    let drafts = payload["drafts"].as_array().unwrap().iter();
+    let word = |value: &Value| value.as_str().unwrap().to_owned();
+    drafts
+        .chain(folded)
+        .map(|draft| (word(&draft["annotationId"]), word(&draft["text"])))
+        .collect()
+}
+
+/// The field a note's editor writes.
+fn text_key(entity: &Entity) -> &'static str {
+    match entity.kind {
+        Kind::TextBox => "text",
+        _ => "contents",
+    }
+}
+
+fn reported(mut entity: Entity) -> Value {
+    entity.materialize_image_data();
+    json!(entity)
+}
+
+/// What the app shows after it reopens the document and replays the drafts over the same read. To claim, it then
+/// stores the work again; to cancel, it closes every open editor without its text first.
+pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory, mode: Mode) -> Value {
     let inputs: Value = serde_json::from_str(&std::env::var("RT_INPUTS").unwrap()).unwrap();
     let read = Read::new(inputs["saved"].clone(), inputs["read"].as_object().unwrap());
-    let recorded =
-        doc.drafts().unwrap().unwrap()["annotationRecovery"]["payload"]["metadata"].take();
-    let source = doc.snapshot().destination.as_deref().unwrap().into();
+    let record = doc.drafts().unwrap().unwrap()["annotationRecovery"].take();
+    let recorded = &record["payload"]["metadata"];
+    let id = doc.id().to_owned();
+    let source: PathBuf = doc.snapshot().destination.as_deref().unwrap().into();
+    let file = engine::file_revision(&source);
     let revision = doc.snapshot().current.as_ref().map_or(1, |r| r.id);
     let pages = |index: u32| (index < 5).then_some(PAGE);
     let (mut edits, mut notes) =
@@ -414,6 +450,29 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
     assert!(!edits.changed_since_crash());
     read.import(&mut edits, revision);
     edits.reconcile_recovered_notes(&mut notes, &[PAGE; 5]);
+    let lost = stored_editors(&record)
+        .into_iter()
+        .filter(|(id, text)| {
+            let open = notes
+                .values()
+                .any(|note| note.id() == id && note.text == *text);
+            let accepted = edits.live().any(|entity| {
+                entity.identity.id == *id && entity.fields[text_key(entity)] == **text
+            });
+            !open && !accepted
+        })
+        .count();
+    if mode == Mode::Cancel {
+        // As `cancel_note` in the view does.
+        notes.clear();
+    }
+    let editors = notes
+        .values()
+        .map(|note| {
+            let accepted = edits.get(note.id()).cloned().map(reported);
+            json!({"annotationId": note.id(), "accepted": accepted})
+        })
+        .collect::<Vec<_>>();
     let mut shown = edits
         .live()
         .cloned()
@@ -423,10 +482,9 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
         let entity = shown
             .entry(note.id().to_owned())
             .or_insert_with(|| note.annotation().clone());
-        let label = entity.kind == Kind::TextBox;
-        let key = if label { "text" } else { "contents" };
+        let key = text_key(entity);
         entity.fields.insert(key.into(), json!(note.text));
-        if label {
+        if entity.kind == Kind::TextBox {
             entity
                 .fields
                 .insert("rect".into(), json!(note.marker().unwrap()));
@@ -436,13 +494,7 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
             }
         }
     }
-    let annotations = shown
-        .into_values()
-        .map(|mut entity| {
-            entity.materialize_image_data();
-            json!(entity)
-        })
-        .collect::<Vec<_>>();
+    let annotations = shown.into_values().map(reported).collect::<Vec<_>>();
     // A part the draft repeats counts as changed too, so that nobody records what the user left alone.
     let now = edits.metadata();
     let mut metadata = Parts::new();
@@ -456,9 +508,17 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
         let page = now.opening.unwrap().0.map(|index| index + 1);
         metadata.insert("openingPage".into(), json!(page));
     }
+    if matches!(mode, Mode::Claim | Mode::Cancel) {
+        let permit = Arc::new(());
+        let stored = edits
+            .store_drafts(&file.unwrap(), &notes, &Arc::downgrade(&permit))
+            .unwrap();
+        assert_eq!(stored, Some(id));
+    }
     json!({
         "annotations": annotations,
+        "editors": editors,
         "metadata": metadata,
-        "lostEditors": 0,
+        "lostEditors": lost,
     })
 }

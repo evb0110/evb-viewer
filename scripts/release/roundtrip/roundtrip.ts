@@ -4,13 +4,15 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
+import { checkStored, readProfile } from './claim';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
-import { isTestBinary, readFixture, writeFixture, type TAdapter } from './runChild';
-import { createSandbox, createWorkDir, REPO_ROOT } from './sandbox';
+import { readFixture, writeFixture, type TAdapter } from './runChild';
+import { createSandbox, createWorkDir, REPO_ROOT, type TSandbox } from './sandbox';
 import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
+import { canCancel, type TWorkScenario } from './work';
 
 interface IDirection {
     readonly label: string;
@@ -18,7 +20,25 @@ interface IDirection {
     readonly reader?: TAdapter;
 }
 
-async function runScenario(root: string, name: TScenario, direction: IDirection) {
+/**
+ * The reader's app stores the work it took over, after Cancel in every open editor if `mode` says so. The writer's app
+ * then takes it back and must show the same work without changing a file.
+ */
+async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'cancel', { reader, writer }: IDirection) {
+    const cancelled = mode === 'cancel';
+    const before = await readProfile(clone);
+    const claim = await readFixture(clone, mode, reader);
+    const claimed = await readProfile(clone);
+    checkStored(before, claimed, cancelled);
+    checkObservation(name, claim, claimed.files, { work: { readers: [claim.reader], cancelled } });
+    const returned = await readFixture(clone, 'recover', writer);
+    const after = await snapshot(clone);
+    checkObservation(name, returned, after, { work: { readers: [claim.reader, returned.reader], cancelled } });
+    assert.deepEqual(after, claimed.files, 'Taking the work back changed persisted bytes');
+    return { claim, returned };
+}
+
+export async function runScenario(root: string, name: TScenario, direction: IDirection) {
     await mkdir(root);
     const fixture = await createSandbox(join(root, 'fixture'));
     const clone = await createSandbox(join(root, 'clone'));
@@ -47,7 +67,7 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
         const before = await snapshot(clone);
         const inspection = await readFixture(clone, 'inspect', direction.reader);
         assert.deepEqual(await snapshot(clone), before, 'Inspection mutated the profile');
-        checkObservation(name, inspection, before, !!away);
+        checkObservation(name, inspection, before, { away: !!away });
         const recovery = await readFixture(clone, 'recover', direction.reader);
         const after = await snapshot(clone);
         const mutations = diffSnapshots(before, after);
@@ -59,7 +79,7 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
             return { ...evidence, status: 'blocked', reason: 'quarantine' };
         }
         assert.notEqual(name, 'newer-settings-schema', 'Missing quarantine control');
-        checkObservation(name, recovery, after, !!away);
+        checkObservation(name, recovery, after, { away: !!away });
         checkMutations(name, writer.writer, inspection, recovery, mutations);
         const reread = await readFixture(clone, 'recover', direction.reader);
         assert.deepEqual(reread, recovery, 'Second process saw different recovery state');
@@ -71,16 +91,18 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
             checkObservation(name, returned, whole);
             return { ...evidence, reread, returned, status: 'pass' };
         }
-        if (!isWorkScenario(name) || !isTestBinary(direction.writer)) {
+        if (!isWorkScenario(name)) {
             return { ...evidence, reread, status: 'pass' };
         }
-        // The user goes back to the native app after the released one stored the same work in its own form.
-        await readFixture(clone, 'claim', direction.reader);
-        const claimed = await snapshot(clone);
-        assert.ok(diffSnapshots(after, claimed).length, 'The released app did not store the work');
-        const returned = await readFixture(clone, 'recover', direction.writer);
-        checkObservation(name, returned, await snapshot(clone));
-        return { ...evidence, reread, returned, status: 'pass' };
+        const { claim, returned } = await handBack(clone, name, 'claim', direction);
+        if (!canCancel(name)) {
+            return { ...evidence, reread, claim, returned, status: 'pass' };
+        }
+        await mkdir(join(root, 'cancel'));
+        const second = await createSandbox(join(root, 'cancel', 'clone'));
+        await cloneProfile(fixture, second);
+        const cancelled = await handBack(second, name, 'cancel', direction);
+        return { ...evidence, reread, claim, returned, cancelled, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
     }
