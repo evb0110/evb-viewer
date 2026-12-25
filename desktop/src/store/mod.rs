@@ -7,6 +7,7 @@
 //! - `directory`: one document directory, its recovery and its Save transaction (section 10.2, S0 to S6).
 //! - `publication` and `replace`: publication to a user's file, kept originals, the replacement journal.
 //! - `lease`: destination locks and read leases on revision files.
+//! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
 
@@ -22,6 +23,8 @@ pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod publication;
+#[allow(dead_code, reason = "the next commit uses it")]
+pub(crate) mod reach;
 pub mod replace;
 pub mod signed;
 pub mod witness;
