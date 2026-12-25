@@ -335,25 +335,6 @@ pub(super) fn resolve_mixed<T: PartialEq>(values: impl IntoIterator<Item = T>) -
     }
 }
 
-pub(super) fn clean_up_pages_label(
-    selected_pages: &[u32],
-    leader: u32,
-    strings: &Strings,
-) -> String {
-    if selected_pages.len() >= 2 {
-        fill(
-            strings.text("scanCleanup.cleanUpPages"),
-            &[("count", selected_pages.len().to_string())],
-        )
-    } else {
-        let target_page = selected_pages.first().copied().unwrap_or(leader);
-        fill(
-            strings.text("scanCleanup.cleanUpPage"),
-            &[("page", target_page.to_string())],
-        )
-    }
-}
-
 fn apply_scope_menu_entries(is_multi: bool, strings: &Strings) -> Vec<MenuEntry<CopyScope>> {
     let mut entries = vec![MenuEntry::Label(
         strings
@@ -2734,6 +2715,10 @@ impl Viewer {
             })
             .child(tab_bar)
             .child(scroll_body)
+            // A narrow pane has it below everything, where nothing scrolls it away.
+            .when(!self.scan_foot_below(cx), |el| {
+                el.child(self.scan_foot(theme, cx))
+            })
             .into_any_element()
     }
 
@@ -4461,6 +4446,32 @@ impl Viewer {
         if !is_multi && let Some(record) = current_record.as_ref() {
             advanced.push(self.scan_technical_details(record, strings, theme, scale, cx));
         }
+        // The button at the foot cleans a selection.
+        if !is_multi {
+            let viewer_clean = cx.entity();
+            advanced.push(panel_action_button(
+                "scan-page-cleanup",
+                Some("scan-cleanuppage"),
+                fill(
+                    strings.text("scanCleanup.cleanUpPage"),
+                    &[("page", page.to_string())],
+                ),
+                Some("ph:play"),
+                None,
+                theme.accent_soft,
+                theme.selected,
+                theme.primary,
+                gpui::transparent_black(),
+                run_active || options.page(page).excluded,
+                move |_, _, cx| {
+                    viewer_clean.update(cx, |viewer, cx| {
+                        viewer.scan_start_run(true, cx);
+                    });
+                },
+                theme,
+                scale,
+            ));
+        }
         if !advanced.is_empty() {
             root = root.child(
                 div()
@@ -4539,11 +4550,6 @@ impl Viewer {
                 .inset_0(),
             );
 
-        let clean_pages_label = clean_up_pages_label(&selected_pages, page, strings);
-        let all_selected_excluded = selected_pages.iter().all(|&p| options.page(p).excluded);
-        let can_clean_selection = !run_active && !all_selected_excluded;
-        let viewer_clean = cx.entity();
-
         let scope_pages = self.scan_scope_pages();
         let (reset_page_label, reset_page_enabled) = if scope_pages.len() >= 2 {
             (
@@ -4573,25 +4579,6 @@ impl Viewer {
             .border_color(theme.border)
             .gap(s(tokens::SPACE_3XL))
             .child(apply_trigger)
-            .child(panel_action_button(
-                "scan-page-cleanup",
-                Some("scan-cleanuppage"),
-                clean_pages_label,
-                Some("ph:play"),
-                None,
-                theme.accent_soft,
-                theme.selected,
-                theme.primary,
-                gpui::transparent_black(),
-                !can_clean_selection,
-                move |_, _, cx| {
-                    viewer_clean.update(cx, |viewer, cx| {
-                        viewer.scan_start_run(true, cx);
-                    });
-                },
-                theme,
-                scale,
-            ))
             .when(reset_page_enabled, |el| {
                 el.child(panel_action_button(
                     "scan-page-reset-overrides",

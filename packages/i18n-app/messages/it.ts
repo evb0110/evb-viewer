@@ -415,6 +415,24 @@ export default {
         cleanUp: 'Pulisci',
         cleanUpPage: 'Pulisci pagina {page}',
         cleanUpPages: 'Pulisci {count} pagine',
+        cleanUpAll: plural({
+            one: 'Pulisci {count} pagina',
+            other: 'Pulisci {count} pagine',
+        }),
+        cleanUpSelected: plural({
+            one: 'Pulisci {count} pagina selezionata',
+            other: 'Pulisci {count} pagine selezionate',
+        }),
+        start: {
+            copy: 'Crea una copia pulita. L’originale resta invariato.',
+            checking: 'Controllo delle pagine: {done} di {total}. Puoi già iniziare.',
+            step: 'Controllo delle pagine',
+            ready: 'Pronto. Avvia la pulizia o regola prima una pagina.',
+            worthALook: plural({
+                one: '{count} pagina merita un’occhiata',
+                other: '{count} pagine meritano un’occhiata',
+            }),
+        },
         estimateExact: '{input} pagine di origine → {output} pagine di output',
         estimateAbout: '{input} pagine di origine → circa {output} pagine di output',
         detectAll: {

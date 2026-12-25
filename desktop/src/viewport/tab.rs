@@ -1626,7 +1626,11 @@ impl Viewer {
         }
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
-            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+            let view = cx.weak_entity();
+            shared.update(cx, |shared, cx| {
+                shared.leave_scan(&view, cx);
+                shared.detach(discarded, cx);
+            });
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;

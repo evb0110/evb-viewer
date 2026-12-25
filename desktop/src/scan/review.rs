@@ -1,7 +1,7 @@
 //! A document's scan cleanup review (section 11.2 "lifetimes"): the reader's choices, their undo, and
 //! the detection measured for them. It belongs to the shared document, so it outlives the workspace
-//! that shows it and every view of the document sees the same review; closing the document's last
-//! view stops its detection.
+//! that shows it and every view of the document sees the same review. Detection only prepares a
+//! cleanup, so leaving the last workspace drops it, unless a cleanup was asked for.
 //!
 //! Detection is asked for a pair, the bytes and the detection signature of the choices. Only the
 //! detection asked for last may settle: one that finishes after the bytes or the choices moved on is
@@ -33,6 +33,35 @@ const UNDO_LIMIT: usize = 100;
 const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
 /// Deleted-page scan overrides kept per page-operation checkpoint for Undo/Redo.
 const DELETED_OVERRIDES_KEPT: usize = 32;
+
+/// A page takes about this much longer to clean than to check.
+const CLEANING: f32 = 3.0;
+/// The part of a run's rest that measuring takes before the pages are converted.
+const MEASURING: f32 = 0.3;
+
+/// How full the one bar of an asked-for cleanup is, from the request to its end. Checking the rest
+/// of the pages, measuring and cleaning each fill a part of it, so it never goes back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Filled {
+    now: f32,
+    from: f32,
+    to: f32,
+}
+
+impl Filled {
+    /// The next phase fills `share` of what is left.
+    fn phase(&mut self, share: f32) {
+        self.from = self.now;
+        self.to = self.now + (1.0 - self.now) * share;
+    }
+
+    fn at(&mut self, done: u32, total: u32) {
+        if total > 0 {
+            let part = (done as f32 / total as f32).clamp(0.0, 1.0);
+            self.now = self.now.max(self.from + (self.to - self.from) * part);
+        }
+    }
+}
 
 /// A detection that runs.
 pub struct Detecting {
@@ -302,6 +331,11 @@ pub struct Review {
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
     pub run: Option<Running>,
+    filled: Filled,
+    /// Pages the detection had checked when the queued cleanup was asked for.
+    checked_before: u32,
+    /// The last workspace showing the review closed, so only a queued cleanup needs detection.
+    left: bool,
     /// Source pages already completed in the current or most recent cleanup run (PR-S14).
     pub processed_pages: BTreeSet<u32>,
     #[cfg(test)]
@@ -554,6 +588,9 @@ impl Review {
     /// Whether detection should start for `generation`: no records fit, none runs for it, and it did
     /// not end for it already. A detection for anything else is stopped by `begin`.
     pub fn wants_detection(&self, generation: u64) -> bool {
+        if self.left && self.queued_run.is_none() {
+            return false;
+        }
         let signature = self.detection_options(generation).detection_signature();
         self.records.as_ref().is_none_or(|records| {
             records.basis.generation != generation || records.detection != signature
@@ -573,6 +610,7 @@ impl Review {
         self.expire_queued_run(basis.generation);
         self.serial += 1;
         self.ended = None;
+        self.plan_checking(0, total);
         let detection = self
             .detection_options(basis.generation)
             .detection_signature();
@@ -593,10 +631,35 @@ impl Review {
             Some(d) if d.serial == serial => {
                 (d.done, d.total) = (done, total);
                 d.estimate.observe(done, total);
+                if self.queued_run.is_some() {
+                    let before = self.checked_before.min(total);
+                    self.filled.at(done.saturating_sub(before), total - before);
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    /// How full the bar of the queued or running cleanup is.
+    pub fn run_filled(&self) -> f32 {
+        self.filled.now
+    }
+
+    /// A workspace shows the review.
+    pub fn enter(&mut self) {
+        self.left = false;
+    }
+
+    /// The last workspace showing the review closed. A detection nobody asked a cleanup of stops and
+    /// is forgotten, so the next workspace starts one again. Returns whether it stopped one.
+    pub fn leave(&mut self) -> bool {
+        self.left = true;
+        if self.queued_run.is_some() {
+            return false;
+        }
+        self.stop();
+        self.detecting.take().is_some()
     }
 
     /// Detection `serial` ended. Only the one running now settles; an earlier one's result is dropped.
@@ -696,6 +759,20 @@ impl Review {
     pub fn queue_run(&mut self, queued: QueuedRun) {
         self.queued_run = Some(queued);
         self.ran = None;
+        if let Some((done, total)) = self.detecting.as_ref().map(|d| (d.done, d.total)) {
+            self.plan_checking(done, total);
+        }
+    }
+
+    /// Gives the pages left to check their part of the queued cleanup's bar.
+    fn plan_checking(&mut self, done: u32, total: u32) {
+        self.checked_before = done;
+        if let Some(queued) = &self.queued_run {
+            let pages = queued.pages.as_ref().map_or(total, |p| p.len() as u32);
+            let checking = total.saturating_sub(done) as f32;
+            let cleaning = CLEANING * pages.max(1) as f32;
+            self.filled.phase(checking / (checking + cleaning));
+        }
     }
 
     pub fn has_queued_run(&self) -> bool {
@@ -755,6 +832,7 @@ impl Review {
     /// The number of a cleanup that was just accepted. It names that run, queued or started.
     pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
+        self.filled = Filled::default();
         self.serial
     }
 
@@ -772,6 +850,11 @@ impl Review {
         options: Options,
     ) -> &Running {
         self.queued_run = None;
+        self.filled.phase(if options.preserve_original_quality {
+            MEASURING
+        } else {
+            1.0
+        });
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
@@ -801,7 +884,9 @@ impl Review {
         if run.converting != converting {
             // Measuring and converting a page do not take the same time.
             run.estimate = Default::default();
+            self.filled.phase(if converting { 1.0 } else { MEASURING });
         }
+        self.filled.at(run.done, run.total);
         run.converting = converting;
         run.estimate.observe(run.done, run.total);
         if run.converting
@@ -953,6 +1038,82 @@ mod tests {
         assert!(review.wants_detection(1), "other bytes are measured again");
         review.retry();
         assert!(review.wants_detection(0));
+    }
+
+    fn progress_of(phase: &str, completed: u32, total: u32) -> crate::engine::Progress {
+        crate::engine::Progress {
+            phase: Some(phase.into()),
+            ..converted(completed, total, completed)
+        }
+    }
+
+    #[test]
+    fn the_bar_of_an_asked_for_cleanup_never_goes_back() {
+        for lossless in [false, true] {
+            let mut review = Review::default();
+            review.options.preserve_original_quality = lossless;
+            let detecting = review.begin(basis(1), 10).serial;
+            assert!(review.progress(detecting, 4, 10));
+            assert_eq!(review.run_filled(), 0.0, "checking fills no bar by itself");
+            let serial = review.admit_run();
+            let mut seen = vec![review.run_filled()];
+            review.begin_admitted_run(serial, (1..=10).collect(), review.options.clone());
+            for (phase, done) in [
+                ("analyzing", 0),
+                ("analyzing", 5),
+                ("analyzing", 10),
+                ("converting", 0),
+                ("converting", 5),
+                ("converting", 10),
+            ] {
+                review.run_progress(serial, &progress_of(phase, done, 10));
+                seen.push(review.run_filled());
+            }
+            assert!(seen.is_sorted(), "{lossless}: {seen:?}");
+            assert!(
+                seen[3] < 0.5,
+                "{lossless}: measuring is the smaller part {seen:?}"
+            );
+            assert!((seen.last().unwrap() - 1.0).abs() < 0.001, "{seen:?}");
+
+            // The next cleanup starts at nothing again.
+            review.end_run(serial, RunEnd::Stopped);
+            review.admit_run();
+            assert_eq!(review.run_filled(), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_later_phase_of_the_bar_starts_where_the_last_one_stood() {
+        let mut filled = Filled::default();
+        filled.phase(0.25);
+        filled.at(10, 10);
+        assert_eq!(filled.now, 0.25);
+        // Fewer pages were left than planned: the next phase takes the rest.
+        filled.phase(MEASURING);
+        filled.at(1, 2);
+        let half = filled.now;
+        filled.at(0, 2);
+        assert_eq!(filled.now, half, "a smaller count does not take it back");
+        filled.phase(1.0);
+        filled.at(0, 0);
+        assert_eq!(filled.now, half);
+        filled.at(3, 3);
+        assert!((filled.now - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn leaving_forgets_a_detection_nobody_asked_a_cleanup_of() {
+        let mut review = Review::default();
+        let detecting = review.begin(basis(1), 2);
+        let (first, stop) = (detecting.serial, detecting.stop.clone());
+        assert!(review.leave());
+        assert!(stop.stopped() && review.detecting.is_none());
+        // Its late end says nothing, and nothing starts while no workspace is open.
+        assert!(!review.settle(first, Err(Ended::Stopped)));
+        assert!(!review.wants_detection(1));
+        review.enter();
+        assert!(review.wants_detection(1), "the next workspace checks again");
     }
 
     #[test]

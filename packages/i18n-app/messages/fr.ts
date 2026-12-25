@@ -415,6 +415,24 @@ export default {
         cleanUp: 'Nettoyer',
         cleanUpPage: 'Nettoyer la page {page}',
         cleanUpPages: 'Nettoyer {count} pages',
+        cleanUpAll: plural({
+            one: 'Nettoyer {count} page',
+            other: 'Nettoyer {count} pages',
+        }),
+        cleanUpSelected: plural({
+            one: 'Nettoyer {count} page sélectionnée',
+            other: 'Nettoyer {count} pages sélectionnées',
+        }),
+        start: {
+            copy: 'Crée une copie nettoyée. L’original reste inchangé.',
+            checking: 'Vérification des pages : {done} sur {total}. Vous pouvez déjà commencer.',
+            step: 'Vérification des pages',
+            ready: 'Prêt. Lancez le nettoyage ou ajustez d’abord une page.',
+            worthALook: plural({
+                one: '{count} page mérite un coup d’œil',
+                other: '{count} pages méritent un coup d’œil',
+            }),
+        },
         estimateExact: '{input} pages sources → {output} pages de sortie',
         estimateAbout: '{input} pages sources → environ {output} pages de sortie',
         detectAll: {

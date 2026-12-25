@@ -1208,6 +1208,30 @@ export default {
         cleanUp: 'Очистить',
         cleanUpPage: 'Очистить страницу {page}',
         cleanUpPages: 'Очистить страницы ({count})',
+        cleanUpAll: plural({
+            one: 'Очистить {count} страницу',
+            few: 'Очистить {count} страницы',
+            many: 'Очистить {count} страниц',
+            other: 'Очистить {count} страниц',
+        }),
+        cleanUpSelected: plural({
+            one: 'Очистить {count} выбранную страницу',
+            few: 'Очистить {count} выбранные страницы',
+            many: 'Очистить {count} выбранных страниц',
+            other: 'Очистить {count} выбранных страниц',
+        }),
+        start: {
+            copy: 'Создаёт очищенную копию. Оригинал не изменится.',
+            checking: 'Проверка страниц: {done} из {total}. Можно начинать.',
+            step: 'Проверка страниц',
+            ready: 'Готово. Запустите очистку или сначала поправьте страницу.',
+            worthALook: plural({
+                one: 'Стоит взглянуть на {count} страницу',
+                few: 'Стоит взглянуть на {count} страницы',
+                many: 'Стоит взглянуть на {count} страниц',
+                other: 'Стоит взглянуть на {count} страниц',
+            }),
+        },
         estimateExact: '{input} исходных страниц → {output} страниц результата',
         estimateAbout: '{input} исходных страниц → примерно {output} страниц результата',
         detectAll: {

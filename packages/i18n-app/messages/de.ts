@@ -416,6 +416,24 @@ export default {
         cleanUp: 'Bereinigen',
         cleanUpPage: 'Seite {page} bereinigen',
         cleanUpPages: '{count} Seiten bereinigen',
+        cleanUpAll: plural({
+            one: '{count} Seite bereinigen',
+            other: '{count} Seiten bereinigen',
+        }),
+        cleanUpSelected: plural({
+            one: '{count} ausgewählte Seite bereinigen',
+            other: '{count} ausgewählte Seiten bereinigen',
+        }),
+        start: {
+            copy: 'Erstellt eine bereinigte Kopie. Ihr Original bleibt unverändert.',
+            checking: 'Seiten werden geprüft: {done} von {total}. Sie können jetzt starten.',
+            step: 'Seiten werden geprüft',
+            ready: 'Bereit. Starten Sie die Bereinigung oder passen Sie erst eine Seite an.',
+            worthALook: plural({
+                one: '{count} Seite ist einen Blick wert',
+                other: '{count} Seiten sind einen Blick wert',
+            }),
+        },
         estimateExact: '{input} Quellseiten → {output} Ausgabeseiten',
         estimateAbout: '{input} Quellseiten → ca. {output} Ausgabeseiten',
         detectAll: {

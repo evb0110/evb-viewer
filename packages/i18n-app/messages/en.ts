@@ -1182,6 +1182,24 @@ export default {
         cleanUp: 'Clean up',
         cleanUpPage: 'Clean up page {page}',
         cleanUpPages: 'Clean up {count} pages',
+        cleanUpAll: plural({
+            one: 'Clean up {count} page',
+            other: 'Clean up {count} pages',
+        }),
+        cleanUpSelected: plural({
+            one: 'Clean up {count} selected page',
+            other: 'Clean up {count} selected pages',
+        }),
+        start: {
+            copy: 'Makes a cleaned copy. Your original stays unchanged.',
+            checking: 'Checking pages: {done} of {total}. You can start now.',
+            step: 'Checking pages',
+            ready: 'Ready. Press Clean up, or adjust a page first.',
+            worthALook: plural({
+                one: '{count} page is worth a look',
+                other: '{count} pages are worth a look',
+            }),
+        },
         estimateExact: '{input} source pages → {output} output pages',
         estimateAbout: '{input} source pages → about {output} output pages',
         detectAll: {

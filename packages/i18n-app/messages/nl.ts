@@ -416,6 +416,24 @@ export default {
         cleanUp: 'Opschonen',
         cleanUpPage: 'Pagina {page} opschonen',
         cleanUpPages: "{count} pagina's opschonen",
+        cleanUpAll: plural({
+            one: '{count} pagina opschonen',
+            other: '{count} pagina’s opschonen',
+        }),
+        cleanUpSelected: plural({
+            one: '{count} geselecteerde pagina opschonen',
+            other: '{count} geselecteerde pagina’s opschonen',
+        }),
+        start: {
+            copy: 'Maakt een opgeschoonde kopie. Het origineel blijft ongewijzigd.',
+            checking: 'Pagina’s controleren: {done} van {total}. U kunt nu al beginnen.',
+            step: 'Pagina’s controleren',
+            ready: 'Klaar. Start het opschonen of pas eerst een pagina aan.',
+            worthALook: plural({
+                one: '{count} pagina is het bekijken waard',
+                other: '{count} pagina’s zijn het bekijken waard',
+            }),
+        },
         estimateExact: "{input} bronpagina's → {output} uitvoerpagina's",
         estimateAbout: "{input} bronpagina's → ongeveer {output} uitvoerpagina's",
         detectAll: {
