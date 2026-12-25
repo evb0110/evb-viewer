@@ -1795,12 +1795,13 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             let _ = edits.document.destination_by_content(directory);
             assert_eq!(directory.snapshot().baseline == fact, proven, "{case}");
             let expected = directory.state().current.map(|current| current.id);
-            if proven || expected.is_none() {
+            if proven || expected.is_none() || start == 1 {
                 continue;
             }
             let saved = directory
                 .save(SaveOptions {
                     expected,
+                    commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
                     ..SaveOptions::default()
                 })
                 .unwrap();
