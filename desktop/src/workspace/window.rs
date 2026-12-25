@@ -3568,8 +3568,7 @@ impl WorkspaceWindow {
             self.tabs.get(tab).is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
-                    && (scope == Scope::UpdateRestart
-                        || viewer.owner().is_some())
+                    && (scope == Scope::UpdateRestart || viewer.owner().is_some())
             })
         })
     }
