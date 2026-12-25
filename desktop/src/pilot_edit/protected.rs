@@ -413,6 +413,67 @@ mod secret_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// After a crash the stored answer of the opening counts: a password file cannot be asked itself.
+    #[test]
+    fn a_recovered_password_file_is_saved_to_its_own_file() {
+        use crate::store::drill::{Forced, testing as hooks};
+        NO_SIGNATURE.set(true);
+        let dir = crate::store::testing::scratch("prepared-recovered");
+        let store = Store::open(&dir.join("store")).unwrap();
+        let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
+        for signed in [false, true] {
+            let original = b"%PDF-1.4\n% locked\n";
+            std::fs::write(&source, original).unwrap();
+            let bytes: &[u8] = if signed {
+                b"%PDF-1.4\n/ByteRange\n"
+            } else {
+                b"%PDF-1.4\n% open\n"
+            };
+            std::fs::write(&copy, bytes).unwrap();
+            let version = witness::path_fact(&source).unwrap();
+            let edits =
+                PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
+                    .unwrap();
+            let id = edits.directory_id().unwrap();
+            drop(edits);
+            let mut directory = DocumentDirectory::open(&store, &id).unwrap();
+            let current = directory.state().current.map(|revision| revision.id);
+            let edited: &[u8] = b"%PDF-1.4\n% without the page\n";
+            directory
+                .mutate(
+                    current,
+                    Mutation::new(Change::Rewrite {
+                        source: Source::Bytes(edited),
+                        imported: false,
+                        open_only: false,
+                        destination: None,
+                    }),
+                )
+                .unwrap();
+            drop(directory);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (mut edits, _) =
+                PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+            // The working copy answers, the file itself does not.
+            let mut asked = 0;
+            hooks::on("signature-asked", move || {
+                asked += 1;
+                if asked == 1 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(Forced))
+                }
+            });
+            let saved = edits.save(None, "", &[]);
+            hooks::clear();
+            let wanted = if signed { &original[..] } else { edited };
+            assert_eq!(saved.is_ok(), !signed);
+            assert_eq!(std::fs::read(&source).unwrap(), wanted);
+            edits.retire(true).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {
         let mut secret = Secret::default();

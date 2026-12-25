@@ -550,6 +550,22 @@ fn a_missing_working_copy_names_the_loss_and_keeps_the_destination_untouched() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+const EDITED: &[u8] = b"%PDF-1.7\n% without the page\n%%EOF\n";
+const SIGNED: &[u8] = b"%PDF-1.7\n<< /Type /Sig /ByteRange [0 1 2 3] >>\n%%EOF\n";
+
+/// A document whose edits took the page away that could hold a signature.
+fn without_signature_page(original: &[u8]) -> (PathBuf, PilotEdit) {
+    recovered_copy(
+        original,
+        Change::Rewrite {
+            source: crate::store::directory::Source::Bytes(EDITED),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+}
+
 /// Answers the question for a signature of the working copy, and holds every other file until `clear`.
 fn hold_the_original() {
     use crate::store::drill::{Forced, testing as hooks};
@@ -569,20 +585,10 @@ fn hold_the_original() {
 #[test]
 fn a_save_keeps_an_original_it_could_not_ask_for_a_signature() {
     use crate::engine::UserReason;
-    use crate::store::{directory::Source, drill::testing as hooks};
+    use crate::store::drill::testing as hooks;
     use std::fs;
-    const EDITED: &[u8] = b"%PDF-1.7\n% without the page\n%%EOF\n";
-    const SIGNED: &[u8] = b"%PDF-1.7\n<< /Type /Sig /ByteRange [0 1 2 3] >>\n%%EOF\n";
     for original in [ORIGINAL, SIGNED] {
-        let (root, mut recovered) = recovered_copy(
-            original,
-            Change::Rewrite {
-                source: Source::Bytes(EDITED),
-                imported: false,
-                open_only: false,
-                destination: None,
-            },
-        );
+        let (root, mut recovered) = without_signature_page(original);
         let source = root.join("source.pdf");
         // The same file under another name. A link changes what the system tells of the file.
         let linked = root.join("linked.pdf");
@@ -655,6 +661,54 @@ fn a_save_asks_a_held_original_again() {
     assert_eq!(saved.unwrap(), Saved::Done);
     recovered.retire(false).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The reader renames the opened file and then picks it in Save As: it is the document's own file still.
+#[test]
+fn a_save_as_to_the_renamed_original_asks_it_for_a_signature() {
+    use crate::engine::UserReason;
+    use std::fs;
+    for original in [ORIGINAL, SIGNED] {
+        let (root, mut recovered) = without_signature_page(original);
+        let renamed = root.join("renamed.pdf");
+        fs::rename(root.join("source.pdf"), &renamed).unwrap();
+        let saved = recovered.save(Some(&renamed), "", &[]);
+        if original == ORIGINAL {
+            assert_eq!(saved.unwrap(), Saved::Done);
+            assert_eq!(fs::read(&renamed).unwrap(), EDITED);
+        } else {
+            let refused = saved.unwrap_err();
+            assert_eq!(refused.code, "signed-original");
+            assert_eq!(refused.user_reason, Some(UserReason::SignedOriginal));
+            // The record knows the file, not only the name it had.
+            let refused = recovered.save(Some(&renamed), "", &[]).unwrap_err();
+            assert_eq!(refused.code, "signed-original");
+            assert_eq!(fs::read(&renamed).unwrap(), original);
+        }
+        recovered.retire(true).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Another program puts a signed version there during a Save, which ends in a conflict. What was learned of the
+/// version before says nothing of this one.
+#[test]
+fn a_save_as_after_a_conflict_asks_the_file_that_is_there_now() {
+    use crate::{engine::UserReason, store::drill::testing as hooks};
+    use std::fs;
+    let (root, mut recovered) = without_signature_page(ORIGINAL);
+    let source = root.join("source.pdf");
+    let path = source.clone();
+    hooks::on("s2a-committed", move || fs::write(&path, SIGNED));
+    let refused = recovered.save(None, "", &[]).unwrap_err();
+    hooks::clear();
+    assert_eq!(refused.code, "conflict");
+    let refused = recovered.save(Some(&source), "", &[]).unwrap_err();
+    assert_eq!(refused.code, "signed-original");
+    assert_eq!(refused.user_reason, Some(UserReason::SignedOriginal));
+    assert_eq!(fs::read(&source).unwrap(), SIGNED);
+    recovered.retire(true).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// Its drive goes while the working copy is asked, and is back for the publication.
