@@ -1,0 +1,38 @@
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 490,573-577,2695,2741
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 34,46,53,355-361
+  ai_agent 364-367
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_710927fb0e887e 6,52-53,351-355,357-365,368-370,372-392,394-396,399,401-403,407-423,425-495,498-499,502-505,509-523,525-526
+  ai_agent 496-497,500-501
+desktop/updater/src/problem.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 42-44,69
+docs/gpui-migration.md
+  s_1f15482e47b125::t_710927fb0e887e 109
+desktop/updater/tests/selector/linux.rs
+  ai_agent 504,565
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 17,151,332,370,374,513-533,536-548,576-582,585,705-717,719-720,723-724,727,729-730
+  s_1f15482e47b125::t_710927fb0e887e 134-137
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 22,32-35,69-70,315-316,318,345-348,350-355,359-365,367,369-372,374-391,402
+  s_1f15482e47b125::t_710927fb0e887e 6,393-401
+  ai_agent 366
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ae506408e63c54183dd5fb45b9453cfb6da5d32c",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
