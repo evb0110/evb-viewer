@@ -625,3 +625,21 @@ fn interrupted_batch() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
+    let batch = Batch::new();
+    let first = batch.path("out-001.png");
+    fs::write(&first, b"old").unwrap();
+    testing::full_sync_answers(testing::EIO);
+    assert!(batch.publish(&|| Ok(())).is_err());
+    assert_eq!(fs::read(&first).unwrap(), b"old");
+    assert!(!batch.path("out-002.png").exists());
+    fs::remove_file(&first).unwrap();
+
+    testing::full_sync_answers(testing::ENOTSUP);
+    let written = batch.publish(&|| Ok(())).unwrap();
+    assert_eq!(fs::read(&written[0]).unwrap(), b"first");
+    assert_eq!(fs::read(&written[1]).unwrap(), b"second");
+}

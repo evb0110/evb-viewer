@@ -492,11 +492,11 @@ fn copy_version(
         target.write_all(&buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
-            target.sync_data()?;
+            store::fsio::sync_file(&target)?;
             unsynced = 0;
         }
     }
-    target.sync_data()?;
+    store::fsio::sync_file(&target)?;
     Ok(same(&source))
 }
 

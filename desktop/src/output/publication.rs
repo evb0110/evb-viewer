@@ -291,7 +291,7 @@ impl Entry {
             return Err(replace::changed());
         }
         write(&mut file)?;
-        file.sync_all()?;
+        fsio::sync_file(&file)?;
         // Windows can defer the final write timestamp until the write handle closes.
         drop(file);
         let staged = witness::path_stat(&self.temp)?.ok_or_else(replace::changed)?;
