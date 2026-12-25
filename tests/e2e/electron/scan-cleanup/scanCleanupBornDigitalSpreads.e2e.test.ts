@@ -207,7 +207,7 @@ describe('scan cleanup of a born-digital spread export', () => {
         const { session, sourcePath } = await openSpreadExportInScanCleanup(false);
         expect(await readPageLayoutLabels(session)).toEqual(['1 Single', '2 Spread', '3 Spread']);
         expect(await cleanUp(session, sourcePath)).toEqual(['TITLE PAGE', '', '', '', '']);
-        await waitForFunctionInPage(session.page, () => document.body.innerText.includes('source pages became'), { timeout: 20_000 });
+        await waitForFunctionInPage(session.page, () => document.body.innerText.includes('Output pages: '), { timeout: 20_000 });
         expect(await session.page.evaluate(() => document.body.innerText)).toContain(
             'Source text was omitted from outputs of 2 source page(s): 2, 3. Search and copy are unavailable on the affected output pages.',
         );
