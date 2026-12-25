@@ -1041,7 +1041,7 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
         match job {
             Job::Write { window, stored, .. } => checkpoints.write(&window, &stored).unwrap(),
-            Job::Remove { window, .. } => checkpoints.remove(&window).unwrap(),
+            Job::Remove { window, heir, .. } => checkpoints.hand_over(&window, &[heir]).unwrap(),
             Job::Barrier(done) => {
                 let _ = done.send(true);
             }
@@ -7492,6 +7492,30 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     assert!(cx.read(can_restart));
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
+        set_next_import(crate::store::installed::next::Notice::Moved(vec![kept]), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts().read(cx);
+        assert_eq!(host.ids().len(), 1);
+        let item = host.item_for_test("next-import-notice").unwrap();
+        assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
+        // What did not move is named, so the reader can find it.
+        let description = item.description.as_ref().unwrap();
+        assert!(description.contains("EVB Viewer Next moved 1"));
+    });
+    assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
 #[gpui::test]

@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Le placement par encre n’est pas disponible pour les documents de plus de 20 000 pages. Sélectionnez une plage limitée ou un autre alignement.',
             corruptXref: 'L’index du PDF est corrompu et n’a pas pu être lu.',
+            damagedImage: 'Une image de ce PDF est endommagée et n’a pas pu être lue.',
             unsupportedFilter: 'Ce PDF utilise un filtre d’image non pris en charge.',
             invalidRequest: 'La demande de nettoyage du scan est invalide. Vérifiez le document et les réglages, puis réessayez.',
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
@@ -1340,7 +1341,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Le texte source n’a pas été inclus. Le PDF converti ne contient que des images de pages. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+            'Une partie du texte source n’a pas pu être conservée. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+        textLostPages: plural({
+            one: 'Le texte n’a pas été conservé sur {count} page : {pages}.',
+            other: 'Le texte n’a pas été conservé sur {count} pages : {pages}.',
+        }),
         bannerHint: 'Ce fichier DjVu est en lecture seule — convertissez-le en PDF pour le modifier',
         convertToPdf: 'Convertir en PDF...',
         overlayConverting: 'Conversion de DjVu en PDF...',
@@ -1395,6 +1400,7 @@ export default {
         unitTerabyte: 'To',
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
+        pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
@@ -2381,6 +2387,10 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent}%',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
+        successorDescription:
+            'Téléchargez EVB Viewer. Il reprend vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres.',
+        successorReadyDescription: 'EVB Viewer s’ouvre avec tout votre travail et remplace EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
         noNewerVersionTitle: 'Aucune version plus récente',
@@ -2992,5 +3002,22 @@ export default {
         partScanCleanup: 'nettoyage des scans',
         partAssistantProviders: 'comptes de l’assistant',
         partOcrModels: 'modèles OCR',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next devient EVB Viewer',
+        movedDescription: 'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici.',
+        leftDescription: 'Certains éléments sont restés dans l’ancien dossier et y sont conservés : {path}',
+        laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
+        laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
+        fullDescription: 'Rien n’est perdu, mais l’espace disque libre est insuffisant. Libérez de l’espace, puis redémarrez EVB Viewer.',
+        sharedDescription:
+            '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
+        linkedDescription:
+            'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next est toujours installé',
+        appKeptDescription:
+            'Son dossier {path} contient aussi des fichiers qui ne font pas partie de l’application, donc rien n’y a été supprimé. Déplacez vos fichiers ailleurs, et EVB Viewer supprimera l’ancienne application lors d’un prochain démarrage.',
+        unfinishedDescription:
+            'Une partie de votre travail dans EVB Viewer Next n’est pas arrivée. Le dossier {path} contient tout. S’il manque, restaurez-le depuis une sauvegarde. Redémarrez ensuite EVB Viewer.',
     },
 };

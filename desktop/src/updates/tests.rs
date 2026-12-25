@@ -4,6 +4,7 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
+use evb_updater::successor::{Native, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
@@ -38,14 +39,27 @@ fn installer(version: &str) -> String {
 
 /// Publishes a complete release and makes it the one Landing selects.
 fn publish(server: &Server, version: &str) {
+    let tag = format!("next-v{version}");
     let artifact = installer(version);
+    let names = ["next-win-x64.yml", artifact.as_str()];
+    publish_as(server, version, &tag, LATEST, names, &[]);
+}
+
+fn publish_as(
+    server: &Server,
+    version: &str,
+    tag: &str,
+    landing: &str,
+    [feed, artifact]: [&str; 2],
+    more: &[&str],
+) {
     let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(BYTES));
     let metadata = format!(
         "version: {version}\nfiles:\n  - url: {artifact}\n    sha512: {digest}\n    size: {}\npath: {artifact}\nsha512: {digest}\n",
         BYTES.len()
     );
     let asset = |name: &str, bytes: &[u8]| {
-        let path = format!("/gh/evb0110/evb-viewer/releases/download/next-v{version}/{name}");
+        let path = format!("/gh/evb0110/evb-viewer/releases/download/{tag}/{name}");
         // The feed has one name in every release, the installer has not.
         let target = if name == artifact {
             format!("/assets/{name}")
@@ -60,21 +74,21 @@ fn publish(server: &Server, version: &str) {
             "browser_download_url": format!("{}{path}", server.origin),
         })
     };
+    let mut assets = vec![asset(feed, metadata.as_bytes()), asset(artifact, BYTES)];
+    assets.extend(more.iter().map(|name| asset(name, b"{}")));
     let record = serde_json::json!({
-        "tag_name": format!("next-v{version}"), "draft": false, "prerelease": true,
-        "assets": [asset("next-win-x64.yml", metadata.as_bytes()), asset(&artifact, BYTES)],
+        "tag_name": tag, "draft": false, "prerelease": landing == LATEST, "assets": assets,
     });
     server.set(
-        &format!("/api/repos/evb0110/evb-viewer/releases/tags/next-v{version}"),
+        &format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}"),
         Response::ok(record.to_string()),
     );
     server.set(
-        LATEST,
-        Response::ok(serde_json::json!({"release":{"tag":format!("next-v{version}")}}).to_string())
-            .header(
-                "Set-Cookie",
-                &format!("evb_release_cohort={COHORT}; Secure"),
-            ),
+        landing,
+        Response::ok(serde_json::json!({"release":{"tag":tag}}).to_string()).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
     );
 }
 
@@ -98,6 +112,10 @@ fn release(version: &str) -> ReleaseTag {
 }
 
 fn updater(server: &Server) -> Result<Updater, Refusal> {
+    updater_of(server, Channel::Nightly)
+}
+
+fn updater_of(server: &Server, channel: Channel) -> Result<Updater, Refusal> {
     Updater::fixture(FixtureConfig {
         origin: server.origin.clone(),
         ca_der: server.ca.clone(),
@@ -106,7 +124,8 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
-        channel: Channel::Nightly,
+        channel,
+        native_only: channel == Channel::Stable,
     })
 }
 
@@ -1283,4 +1302,336 @@ fn only_the_files_of_the_electron_updater_are_removed() {
     remove_electron_updater(&caches, &profile, true);
     assert!(!shipit.exists());
     assert!(native.join("file").exists() && profile.join("file").exists());
+}
+
+/// The first EVB Viewer that is the native app.
+const SUCCESSOR: &str = "0.1.700";
+
+fn publish_evb_viewer(server: &Server, native: bool) {
+    let artifact = format!("EVB-Viewer-{SUCCESSOR}-x64-setup.exe");
+    let marker: &[&str] = if native {
+        &["evb-viewer-native.json"]
+    } else {
+        &[]
+    };
+    publish_as(
+        server,
+        SUCCESSOR,
+        &format!("v{SUCCESSOR}"),
+        "/landing/api/releases/latest",
+        ["latest-win-x64.yml", &artifact],
+        marker,
+    );
+}
+
+/// What an EVB Viewer does after the system has started it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Start {
+    #[default]
+    Works,
+    /// The system does not start it at all.
+    Refused,
+    /// It ends, or hangs, before it has claimed its profile.
+    Silent,
+    /// It ends just after that.
+    Dies,
+}
+
+/// A computer on which EVB Viewer can be installed, run and started.
+#[derive(Default)]
+struct Computer {
+    root: PathBuf,
+    /// EVB Viewer's profile.
+    profile: PathBuf,
+    installed: Mutex<Option<(ReleaseTag, Start)>>,
+    /// How an app starts that the setup installed.
+    setup: Mutex<Start>,
+    claim: Mutex<Option<StageLock>>,
+    running: AtomicBool,
+    broken_setup: AtomicBool,
+    starts: AtomicUsize,
+}
+
+impl Computer {
+    fn put(&self, version: &str, start: Start) {
+        let version = ReleaseTag::parse_version(version).unwrap();
+        *self.installed.lock().unwrap() = Some((version, start));
+    }
+
+    /// The start of an instance, as `application::Instance::claim` does it.
+    fn claim(&self) {
+        fs::create_dir_all(&self.profile).unwrap();
+        let lock = File::create(self.profile.join("native-instance.lock")).unwrap();
+        *self.claim.lock().unwrap() = Some(StageLock::try_lock(lock).unwrap());
+        let id = format!("start {}", self.starts.load(Ordering::SeqCst));
+        fs::write(self.profile.join("native-instance"), id).unwrap();
+    }
+}
+
+impl PublisherVerifier for Computer {
+    fn verify(&self, _: &Path, _: &Path, _: &PublisherPolicy) -> Result<String, String> {
+        panic!("the unenrolled test policy uses independent digests")
+    }
+}
+
+impl Place for Computer {
+    fn staging(&self) -> &Path {
+        &self.root
+    }
+    fn native(&self) -> Option<Native> {
+        let installed = self.installed.lock().unwrap();
+        installed.as_ref().map(|(version, _)| Native {
+            app: "EVB Viewer".into(),
+            version: Some(version.clone()),
+        })
+    }
+    fn occupied(&self) -> Result<bool, String> {
+        Ok(self.running.load(Ordering::SeqCst))
+    }
+    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
+        assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+        if self.broken_setup.load(Ordering::SeqCst) {
+            return Err("the disk is full".into());
+        }
+        self.put(stage.tag().version(), *self.setup.lock().unwrap());
+        Ok("EVB Viewer".into())
+    }
+    fn launch(&self, app: &Path) -> Result<(), String> {
+        assert_eq!(app, Path::new("EVB Viewer"));
+        let start = self.installed.lock().unwrap().as_ref().unwrap().1;
+        if start == Start::Refused {
+            return Err("it does not start".into());
+        }
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        if start != Start::Silent {
+            self.claim();
+        }
+        if start == Start::Dies {
+            // A crash leaves the id.
+            self.claim.lock().unwrap().take();
+        }
+        Ok(())
+    }
+}
+
+/// EVB Viewer Next, up to date, on a computer beside EVB Viewer's own feed.
+struct Moving {
+    probe: Arc<Probe>,
+    server: Server,
+    computer: Arc<Computer>,
+    app: Box<Updates>,
+}
+
+impl Moving {
+    fn new(native: bool) -> Self {
+        let (probe, server) = (Probe::new(), feed());
+        publish_evb_viewer(&server, native);
+        let computer = Arc::new(Computer {
+            root: probe.root.path().join("successor"),
+            profile: probe.root.path().join("EVB Viewer"),
+            ..Computer::default()
+        });
+        let mut app = probe.start(&server, VERSION);
+        app.follow(
+            updater_of(&server, Channel::Stable),
+            Ok(Arc::new(successor::Successor {
+                place: computer.clone(),
+                profile: probe.root.path().to_owned(),
+                target: computer.profile.clone(),
+                patience: std::time::Duration::from_millis(600),
+            })),
+        );
+        Self {
+            probe,
+            server,
+            computer,
+            app,
+        }
+    }
+
+    fn check(&mut self) -> Event {
+        let job = self.app.check().unwrap();
+        self.app.finish(job.run())
+    }
+
+    fn ready(&mut self) {
+        assert_eq!(self.check(), Event::Available);
+        let job = self.app.download(|_| {}).unwrap();
+        assert_eq!(self.app.finish(job.run()), Event::Ready);
+        assert_eq!(self.app.state(), &State::Ready(release(SUCCESSOR)));
+    }
+
+    fn install(&mut self) -> Event {
+        let ticket = self.app.begin_install().unwrap();
+        let job = preserved(&mut self.app, ticket);
+        self.app.finish(job.run())
+    }
+
+    fn starts(&self) -> usize {
+        self.computer.starts.load(Ordering::SeqCst)
+    }
+
+    fn handover(&self) -> bool {
+        self.probe.root.path().join(HANDOVER_FILE).exists()
+    }
+
+    fn downloaded(&self) -> bool {
+        self.server
+            .requests()
+            .iter()
+            .any(|(url, _)| url.ends_with("-setup.exe"))
+    }
+
+    /// Next keeps working and nothing counts as a failed update of it.
+    fn stays(&self) {
+        assert!(self.app.accepts_mutations());
+        assert!(!self.handover());
+        self.probe.uncharged();
+    }
+}
+
+#[test]
+fn next_installs_evb_viewer_hands_over_and_exits() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.stays();
+    assert_eq!(moving.starts(), 0);
+    assert_eq!(moving.install(), Event::Exit);
+    assert!(!moving.app.accepts_mutations());
+    assert!(moving.handover());
+    assert_eq!(moving.starts(), 1);
+    moving.probe.uncharged();
+}
+
+#[test]
+fn an_electron_release_is_never_offered_to_next() {
+    let mut moving = Moving::new(false);
+    assert!(matches!(moving.check(), Event::UpToDate(_)));
+    publish_evb_viewer(&moving.server, true);
+    assert_eq!(moving.check(), Event::Available);
+    // The website is down for EVB Viewer only. That is no failure of Next.
+    moving
+        .server
+        .set("/landing/api/releases/latest", Response::status(503));
+    assert!(matches!(moving.check(), Event::UpToDate(_)));
+    moving.stays();
+}
+
+#[test]
+fn next_updates_itself_before_it_moves() {
+    let mut moving = Moving::new(true);
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.check(), Event::Available);
+    assert!(matches!(moving.app.state(), State::Available(offer) if offer.tag == release(NEWER)));
+}
+
+#[test]
+fn an_installed_native_evb_viewer_is_only_started() {
+    for version in [SUCCESSOR, "0.1.701"] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(version, Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit);
+        assert!(moving.handover());
+        assert_eq!(moving.starts(), 1);
+        assert!(!moving.downloaded());
+    }
+}
+
+#[test]
+fn an_older_native_evb_viewer_is_replaced_before_it_starts() {
+    let mut moving = Moving::new(true);
+    moving.computer.put("0.1.699", Start::Works);
+    moving.ready();
+    assert!(moving.downloaded());
+    assert_eq!(moving.install(), Event::Exit);
+    assert_eq!(moving.starts(), 1);
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release(SUCCESSOR)));
+}
+
+#[test]
+fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(SUCCESSOR, start);
+        moving.ready();
+        assert!(!moving.downloaded());
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+        assert!(moving.downloaded() && moving.handover());
+    }
+}
+
+#[test]
+fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put("0.1.701", start);
+        for _ in 0..2 {
+            moving.ready();
+            let event = moving.install();
+            assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+            moving.stays();
+            let installed = moving.computer.native().unwrap().version;
+            assert_eq!(installed, Some(release("0.1.701")));
+            assert!(!moving.downloaded());
+        }
+        moving.computer.put("0.1.701", Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
+    // It arrives after Next has downloaded the older one.
+    let mut moving = Moving::new(true);
+    moving.ready();
+    assert!(moving.downloaded());
+    moving.computer.put("0.1.701", Start::Silent);
+    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release("0.1.701")));
+}
+
+#[test]
+fn next_stays_open_until_evb_viewer_runs() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        *moving.computer.setup.lock().unwrap() = start;
+        moving.ready();
+        let event = moving.install();
+        assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+        moving.stays();
+        // The next try installs it again, and that one runs.
+        *moving.computer.setup.lock().unwrap() = Start::Works;
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
+}
+
+#[test]
+fn an_evb_viewer_that_runs_has_to_quit_first() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.computer.running.store(true, Ordering::SeqCst);
+    assert_eq!(moving.install(), Event::Occupied);
+    assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
+    moving.stays();
+    moving.computer.running.store(false, Ordering::SeqCst);
+    // The same, seen by its hold on its profile.
+    moving.computer.claim();
+    assert_eq!(moving.install(), Event::Occupied);
+    moving.stays();
+    assert_eq!(moving.starts(), 0);
+    moving.computer.claim.lock().unwrap().take();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+#[test]
+fn a_move_that_fails_leaves_next_as_it_was() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.computer.broken_setup.store(true, Ordering::SeqCst);
+    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    moving.stays();
+    moving.computer.broken_setup.store(false, Ordering::SeqCst);
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
 }

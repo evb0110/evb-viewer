@@ -72,8 +72,7 @@ impl Copy {
     fn prepare(&self, spelled: Option<PathBuf>) -> io::Result<Prepared> {
         prepare_in(
             &self.profile,
-            spelled,
-            &self.state,
+            Chosen::find_in(&self.profile, spelled, &self.state)?,
             &ReleaseTag::parse_version(VERSION).unwrap(),
             space::available,
         )
@@ -170,7 +169,8 @@ fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
         (full, io::ErrorKind::StorageFull),
         (denied, io::ErrorKind::PermissionDenied),
     ] {
-        let result = prepare_in(&copy.profile, None, &copy.state, &build, free);
+        let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+        let result = prepare_in(&copy.profile, chosen, &build, free);
         assert_eq!(result.err().unwrap().kind(), kind);
         assert!(!copy.record.exists());
         assert!(!copy.state.exists());
@@ -1006,15 +1006,41 @@ fn activation_child() {
     let Some(base) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
     };
+    let profile = base.join("EVB Viewer");
+    let chosen = Chosen::find_in(&profile, None, &base.join("evb-viewer-state")).unwrap();
     let prepared = prepare_in(
-        &base.join("EVB Viewer"),
-        None,
-        &base.join("evb-viewer-state"),
+        &profile,
+        chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
         space::available,
     )
     .unwrap();
     prepared.activation.unwrap().ready(2).unwrap();
+}
+
+/// Runs `test` of this binary on `base` and kills it for real at `stage`.
+pub(super) fn kill_child_at(test: &str, env: &str, base: &Path, stage: &str) {
+    let marker = base.join("reached");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--test-threads=1"])
+        .env(env, base)
+        .env(hooks::PAUSE_ENV, stage)
+        .env(hooks::MARKER_ENV, &marker)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !marker.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "exited before {stage}");
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("timeout at {stage}");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    fs::remove_file(marker).unwrap();
 }
 
 #[test]
@@ -1030,30 +1056,12 @@ fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
         let copy = Copy::new();
         let file = copy.document("book").join("r2.pdf");
         let before = fs::read(&file).unwrap();
-        let marker = copy.base.join("reached");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "store::installed::tests::activation_child",
-                "--exact",
-                "--test-threads=1",
-            ])
-            .env(CHILD_ENV, &copy.base)
-            .env(hooks::PAUSE_ENV, stage)
-            .env(hooks::MARKER_ENV, &marker)
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !marker.exists() {
-            assert!(child.try_wait().unwrap().is_none(), "exited before {stage}");
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("timeout at {stage}");
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        child.kill().unwrap();
-        assert!(!child.wait().unwrap().success());
+        kill_child_at(
+            "store::installed::tests::activation_child",
+            CHILD_ENV,
+            &copy.base,
+            stage,
+        );
         eprintln!("activation: killed child at {stage}");
         let pending = copy.open().unwrap();
         assert_eq!(pending.is_none(), stage == "profile-ready");

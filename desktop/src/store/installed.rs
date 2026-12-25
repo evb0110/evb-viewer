@@ -4,6 +4,9 @@
 mod inspection;
 pub(crate) mod left_out;
 pub(super) mod lock;
+pub(crate) mod next;
+#[cfg(test)]
+mod next_tests;
 pub(super) mod space;
 #[cfg(test)]
 mod tests;
@@ -218,16 +221,54 @@ pub(super) struct Prepared {
     pub(super) refused: BTreeSet<String>,
     /// Still to record.
     pub(super) activation: Option<Activation>,
-    pub(super) lock: lock::StoreLock,
+    pub(super) lock: Option<lock::StoreLock>,
 }
 
-pub(super) fn prepare(profile: &Path) -> io::Result<Prepared> {
-    let state = guard::installed_state(&guard::Environment::current())
-        .ok_or_else(|| fsio::invalid("no local application state folder"))?;
+/// The store of this start, held against other processes from the moment it was chosen. What the import
+/// from EVB Viewer Next brings goes into it, so it is chosen before that.
+pub(crate) struct Chosen {
+    root: PathBuf,
+    /// A second store, which this session does not open and has to name.
+    aside: Option<PathBuf>,
+    /// None until the folder of the store exists.
+    lock: Option<lock::StoreLock>,
+}
+
+impl Chosen {
+    pub(crate) fn find(profile: &Path) -> io::Result<Self> {
+        let state = guard::installed_state(&guard::Environment::current())
+            .ok_or_else(|| fsio::invalid("no local application state folder"))?;
+        Self::find_in(profile, crate::application::profile_spelling().ok(), &state)
+    }
+
+    fn find_in(profile: &Path, spelled: Option<PathBuf>, state: &Path) -> io::Result<Self> {
+        let (root, aside) = choose(profile, spelled, state)?;
+        // A store without a folder has nothing to inspect and is locked once it is made.
+        let namespace = root.parent().expect("namespace contains document-store");
+        let lock =
+            lock::StoreLock::of_existing(namespace).map_err(|error| fsio::at(namespace, error))?;
+        Ok(Self { root, aside, lock })
+    }
+
+    /// Makes the folder of the store if needed, keeps other users out of it and locks it.
+    fn own(&mut self) -> io::Result<()> {
+        let namespace = self
+            .root
+            .parent()
+            .expect("namespace contains document-store");
+        let in_store = |error| fsio::at(namespace, error);
+        private(namespace).map_err(in_store)?;
+        if self.lock.is_none() {
+            self.lock = Some(lock::StoreLock::new(namespace).map_err(in_store)?);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn prepare(profile: &Path, chosen: Chosen) -> io::Result<Prepared> {
     let build = ReleaseTag::this_build()
         .ok_or_else(|| fsio::invalid("missing installed release version"))?;
-    let spelled = crate::application::profile_spelling().ok();
-    prepare_in(profile, spelled, &state, &build, space::available)
+    prepare_in(profile, chosen, &build, space::available)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -264,24 +305,38 @@ impl Activation {
     }
 }
 
+/// Creates the namespace if needed and keeps other users out of it.
+fn private(namespace: &Path) -> io::Result<()> {
+    fsio::ensure_dir(namespace)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = fs::symlink_metadata(namespace)?;
+        // SAFETY: getuid takes no arguments and always returns the real UID.
+        if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
+            return Err(fsio::invalid("the local state directory has another owner"));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 /// The store format is already shared. Do not copy back, rename or run
 /// recovery on anything until the entire candidate has been inspected. Only
 /// what an earlier start could not read returns to its place before that.
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
-    spelled: Option<PathBuf>,
-    state: &Path,
+    mut chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
 ) -> io::Result<Prepared> {
-    let (root, aside) = choose(profile, spelled, state)?;
+    let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
     // An error without a folder is about the profile.
     let in_store = |error| fsio::at(namespace, error);
-    // Another process may not write between the inspection and the session. A
-    // store without a folder has nothing to inspect and is locked once it is made.
-    let lock = lock::StoreLock::of_existing(namespace).map_err(in_store)?;
     let path = profile
         .join("native-migration")
         .join(format!("{}.json", build.version()));
@@ -351,23 +406,7 @@ fn prepare_in(
         fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
     }
     drill::point("profile-intent")?;
-    fsio::ensure_dir(namespace).map_err(in_store)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let metadata = fs::symlink_metadata(namespace).map_err(in_store)?;
-        // SAFETY: getuid takes no arguments and always returns the real UID.
-        if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
-            return Err(fsio::invalid("the local state directory has another owner"));
-        }
-        if metadata.mode() & 0o077 != 0 {
-            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700)).map_err(in_store)?;
-        }
-    }
-    let lock = match lock {
-        Some(lock) => lock,
-        None => lock::StoreLock::new(namespace).map_err(in_store)?,
-    };
+    chosen.own()?;
     fsio::ensure_dir(&root).map_err(in_store)?;
     drill::point("profile-prepared")?;
     let activation = receipt
@@ -375,12 +414,12 @@ fn prepare_in(
         .is_none()
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let refused = left_out::keep(&root, checked, aside.as_deref());
+    let refused = left_out::keep(&root, checked, chosen.aside.as_deref());
     Ok(Prepared {
         root,
         refused,
         activation,
-        lock,
+        lock: chosen.lock,
     })
 }
 

@@ -228,6 +228,8 @@ enum StepResult {
     Done { copied: bool },
     /// Transient read/write error or Stable file changed mid-read; retry next start (up to 3x).
     Retry { copied: bool },
+    /// One of the two files is not one this version can read, so nothing was copied.
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,17 +429,9 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         }
     }
 
-    type SyncImporter = fn(&Path, &Path) -> StepResult;
     let mut copied = Vec::new();
-    let sync_parts: [(Part, SyncImporter); 4] = [
-        (Part::Settings, import_settings),
-        (Part::RecentFiles, import_recent_files),
-        (Part::ScanCleanup, import_scan_cleanup),
-        (Part::AssistantProviders, import_assistant_providers),
-    ];
-
     let mut dirty = false;
-    for (part, importer) in sync_parts {
+    for (part, importer) in SYNC_PARTS {
         if marker.part_finished(part) {
             continue;
         }
@@ -455,6 +449,7 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
                     copied.push(part);
                 }
             }
+            StepResult::Refused => marker.record_done(part, false),
         }
     }
 
@@ -490,6 +485,188 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         ocr_pending,
         stable_dir: ocr_pending.then(|| stable_dir.to_path_buf()),
     }
+}
+
+type SyncImporter = fn(&Path, &Path) -> StepResult;
+
+const SYNC_PARTS: [(Part, SyncImporter); 4] = [
+    (Part::Settings, import_settings),
+    (Part::RecentFiles, import_recent_files),
+    (Part::ScanCleanup, import_scan_cleanup),
+    (Part::AssistantProviders, import_assistant_providers),
+];
+
+/// The files `merge_profile` reads, relative to a profile.
+pub(crate) const PROFILE_FILES: [&str; 6] = [
+    "settings.json",
+    recent::FILE,
+    recent::OLDER_FILE,
+    scan::preferences::FILE_NAME,
+    "assistant/providers.json",
+    "assistant/preferences.json",
+];
+
+/// Settings that Next has and `import_settings` does not take from Stable.
+const NEXT_SETTINGS: [&str; 4] = [
+    "agentMcpEnabled",
+    "usageCountEnabled",
+    "suppressDefaultViewerPrompt",
+    "nativeWindowPlacement",
+];
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Merged {
+    /// Whether anything was new.
+    pub any: bool,
+    /// The files that could not be read here, or whose counterpart could not.
+    pub refused: Vec<&'static str>,
+}
+
+/// Adds the choices in `from` to `profile`, where every value it already holds wins. Repeating it
+/// changes nothing.
+pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<Merged> {
+    let mut merged = Merged::default();
+    let files: [(&str, SyncImporter); 7] = [
+        ("settings.json", import_settings),
+        ("settings.json", import_next_settings),
+        (recent::FILE, import_all_recent_files),
+        (recent::OLDER_FILE, check_older_recent_files),
+        (scan::preferences::FILE_NAME, import_scan_cleanup),
+        ("assistant/providers.json", import_assistant_providers),
+        ("assistant/preferences.json", import_assistant_preferences),
+    ];
+    for (file, importer) in files {
+        match importer(from, profile) {
+            StepResult::Done { copied } => merged.any |= copied,
+            StepResult::Refused if merged.refused.contains(&file) => {}
+            StepResult::Refused => merged.refused.push(file),
+            StepResult::Retry { .. } => {
+                return Err(io::Error::other(format!("{file} could not be copied")));
+            }
+        }
+    }
+    Ok(merged)
+}
+
+fn import_next_settings(from: &Path, profile: &Path) -> StepResult {
+    let source = match read_next_json(&from.join("settings.json")) {
+        ReadNextJson::Missing => return StepResult::Done { copied: false },
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Refused,
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let path = profile.join("settings.json");
+    let mut settings = match read_next_json(&path) {
+        ReadNextJson::Missing => json!({ "version": 2 }),
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Refused,
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    if ![&source, &settings]
+        .into_iter()
+        .all(crate::shell::settings::Settings::is_supported_schema)
+    {
+        return StepResult::Refused;
+    }
+    let mut changed = false;
+    for key in NEXT_SETTINGS {
+        if settings.get(key).is_none()
+            && let Some(value) = source.get(key)
+        {
+            settings[key] = value.clone();
+            changed = true;
+        }
+    }
+    if !changed {
+        return StepResult::Done { copied: false };
+    }
+    written(fsio::write_atomic(
+        &path,
+        format!("{settings:#}\n").as_bytes(),
+    ))
+}
+
+fn import_all_recent_files(from: &Path, profile: &Path) -> StepResult {
+    merged(recent::merge(from, profile))
+}
+
+/// `import_all_recent_files` leaves an older list out that it cannot read.
+fn check_older_recent_files(from: &Path, _: &Path) -> StepResult {
+    if recent::reads_older(from) {
+        StepResult::Done { copied: false }
+    } else {
+        StepResult::Refused
+    }
+}
+
+fn import_assistant_preferences(from: &Path, profile: &Path) -> StepResult {
+    merged(crate::assistant::models::Preferences::merge(from, profile))
+}
+
+fn written(result: io::Result<()>) -> StepResult {
+    match result {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+/// `None` stands for a file that could not be read.
+fn merged(result: io::Result<Option<bool>>) -> StepResult {
+    match result {
+        Ok(Some(copied)) => StepResult::Done { copied },
+        Ok(None) => StepResult::Refused,
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+/// Moves the OCR models in `from` that `profile` lacks. Only complete models this version knows
+/// are taken.
+pub(crate) fn move_ocr_models(from: &Path, profile: &Path) -> io::Result<()> {
+    move_ocr_models_with_pins(from, profile, |code| {
+        registry::model(code).map(|model| (model.bytes, model.sha256.to_owned()))
+    })
+}
+
+fn move_ocr_models_with_pins(
+    from: &Path,
+    profile: &Path,
+    lookup_pin: impl Fn(&str) -> Option<(u64, String)>,
+) -> io::Result<()> {
+    let (from, to) = (from.join("tessdata"), profile.join("tessdata"));
+    if !from.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    for name in fsio::list(&from)? {
+        let Some((bytes, sha256)) = name.strip_suffix(".traineddata").and_then(&lookup_pin) else {
+            continue;
+        };
+        let (source, target) = (from.join(&name), to.join(&name));
+        let meta = source.symlink_metadata()?;
+        if target.symlink_metadata().is_ok() || !meta.is_file() || meta.len() != bytes {
+            continue;
+        }
+        let mut file = File::open(&source)?;
+        let mut hasher = Sha256::new();
+        let mut chunk = vec![0; COPY_CHUNK_BYTES];
+        loop {
+            let read = file.read(&mut chunk)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&chunk[..read]);
+        }
+        drop(file);
+        if !witness::hex(&hasher.finalize()).eq_ignore_ascii_case(&sha256) {
+            continue;
+        }
+        fsio::ensure_dir(&to)?;
+        match fsio::move_to_missing(&source, &target, false) {
+            // A download finished first.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+    }
+    Ok(())
 }
 
 /// Runs the background OCR model import phase, updates `stable-import.json`, and returns
@@ -533,6 +710,7 @@ fn run_ocr_background_with_space(
                     copied_sync.push(Part::OcrModels);
                 }
             }
+            StepResult::Refused => marker.record_done(Part::OcrModels, false),
         }
         let _ = save_marker(next_dir, &marker);
     }
@@ -545,16 +723,17 @@ fn run_ocr_background_with_space(
 
 fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let bytes = match read_stable_file(&stable_dir.join("settings.json"), MAX_JSON_BYTES) {
-        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Missing => return StepResult::Done { copied: false },
+        ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
     let parsed: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
-        Err(_) => return StepResult::Done { copied: false },
+        Err(_) => return StepResult::Refused,
     };
     let Some(stable) = profile_inspect::validate_stable_settings(&parsed) else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
 
     let next_path = next_dir.join("settings.json");
@@ -562,15 +741,15 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadNextJson::Missing => json!({ "version": 2 }),
         ReadNextJson::Ok(value) => {
             if !crate::shell::settings::Settings::is_supported_schema(&value) {
-                return StepResult::Done { copied: false };
+                return StepResult::Refused;
             }
             value
         }
-        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
     let Some(next) = next_value.as_object_mut() else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
 
     let mut changed = false;
@@ -1023,22 +1202,23 @@ fn parse_stable_recent_entry(raw: &Value) -> Option<StableRecentEntry> {
 
 fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let bytes = match read_stable_file(&stable_dir.join("recentFiles.json"), MAX_JSON_BYTES) {
-        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Missing => return StepResult::Done { copied: false },
+        ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
     let parsed: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
-        Err(_) => return StepResult::Done { copied: false },
+        Err(_) => return StepResult::Refused,
     };
     let Some(stable_obj) = parsed.as_object() else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
     if stable_obj.get("version").and_then(Value::as_f64) != Some(1.0) {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     }
     let Some(stable_files) = stable_obj.get("files").and_then(Value::as_array) else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
 
     // Parse valid Stable entries, deduplicating by path (newest timestamp wins).
@@ -1055,15 +1235,15 @@ fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadNextJson::Missing => json!({ "version": 1, "files": [] }),
         ReadNextJson::Ok(value) => {
             if !crate::shell::settings::Settings::is_supported_schema(&value) {
-                return StepResult::Done { copied: false };
+                return StepResult::Refused;
             }
             value
         }
-        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
     let Some(next_obj) = next_value.as_object_mut() else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
     if next_obj
         .get("version")
@@ -1071,7 +1251,7 @@ fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
         .unwrap_or(1.0)
         != 1.0
     {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     }
     let mut next_files: Vec<Value> = next_obj
         .get("files")
@@ -1140,16 +1320,17 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         &stable_dir.join(scan::preferences::FILE_NAME),
         MAX_JSON_BYTES,
     ) {
-        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Missing => return StepResult::Done { copied: false },
+        ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
     let parsed: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
-        Err(_) => return StepResult::Done { copied: false },
+        Err(_) => return StepResult::Refused,
     };
     let Some(stable_general) = scan::preferences::decode_general(&parsed) else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
     let default_options = scan::settings::Options::default();
     if stable_general == default_options {
@@ -1177,15 +1358,15 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadNextJson::Ok(value) => {
             let schema = value.get("schemaVersion").and_then(Value::as_u64);
             if !matches!(schema, Some(1 | 2)) {
-                return StepResult::Done { copied: false };
+                return StepResult::Refused;
             }
             (value, schema == Some(1))
         }
-        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
     let Some(next_obj) = next_value.as_object_mut() else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
     let mut next_settings = next_obj
         .get("settings")
@@ -1369,16 +1550,17 @@ fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
 fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let stable_path = stable_dir.join("assistant").join("providers.json");
     let bytes = match read_stable_file(&stable_path, MAX_JSON_BYTES) {
-        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Missing => return StepResult::Done { copied: false },
+        ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
     let parsed: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
-        Err(_) => return StepResult::Done { copied: false },
+        Err(_) => return StepResult::Refused,
     };
     let Some(stable_instances) = profile_inspect::validate_stable_providers(&parsed) else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
 
     let sanitized: Vec<(String, Value, bool)> = stable_instances
@@ -1394,18 +1576,18 @@ fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult 
         ReadNextJson::Missing => json!({ "version": 1, "instances": [] }),
         ReadNextJson::Ok(value) => {
             if profile_inspect::validate_stable_providers(&value).is_none() {
-                return StepResult::Done { copied: false };
+                return StepResult::Refused;
             }
             value
         }
-        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
     let Some(next_instances) = next_value
         .get_mut("instances")
         .and_then(Value::as_array_mut)
     else {
-        return StepResult::Done { copied: false };
+        return StepResult::Refused;
     };
 
     let mut existing_ids: HashSet<String> = next_instances
@@ -2409,6 +2591,40 @@ mod tests {
         assert!(second.copied.is_empty());
         let empty = run_ocr_background_with_space(&bg_stable, &bg_next, Vec::new(), |_| Ok(0));
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn only_complete_ocr_models_the_profile_lacks_are_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, profile) = (dir.path().join("moved"), dir.path().join("EVB Viewer"));
+        let good = vec![0x42u8; 4096];
+        let pin = sha256_hex(&good);
+        for (name, bytes) in [
+            ("eng.traineddata", good.clone()),
+            ("deu.traineddata", vec![0x11; 4096]),
+            ("fra.traineddata", good.clone()),
+            ("unknown.traineddata", good.clone()),
+        ] {
+            fsio::write_atomic(&from.join("tessdata").join(name), &bytes).unwrap();
+        }
+        let own = profile.join("tessdata").join("fra.traineddata");
+        fsio::write_atomic(&own, b"own").unwrap();
+        for _ in 0..2 {
+            move_ocr_models_with_pins(&from, &profile, |code| {
+                (code != "unknown").then(|| (good.len() as u64, pin.clone()))
+            })
+            .unwrap();
+            let mut moved = fsio::list(&profile.join("tessdata")).unwrap();
+            moved.sort();
+            assert_eq!(moved, ["eng.traineddata", "fra.traineddata"]);
+            assert_eq!(fs::read(&own).unwrap(), b"own");
+            let mut kept = fsio::list(&from.join("tessdata")).unwrap();
+            kept.sort();
+            assert_eq!(
+                kept,
+                ["deu.traineddata", "fra.traineddata", "unknown.traineddata"]
+            );
+        }
     }
 
     #[test]

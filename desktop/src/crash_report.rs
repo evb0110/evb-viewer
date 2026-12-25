@@ -30,7 +30,7 @@ use std::{
 
 /// The key of the project, given to released builds as Electron's build gets it.
 const DSN: Option<&str> = option_env!("SENTRY_DESKTOP_DSN");
-const DIR: &str = "crash-reports";
+pub(crate) const DIR: &str = "crash-reports";
 /// A program that crashes again and again leaves no more than this.
 const MAX_WAITING: usize = 5;
 const MAX_BYTES: u64 = 4 * 1024;

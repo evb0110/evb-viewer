@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'La colocación por tinta no está disponible para documentos de más de 20.000 páginas. Selecciona un rango limitado u otra alineación.',
             corruptXref: 'El índice del PDF está dañado y no se pudo leer.',
+            damagedImage: 'Una imagen de este PDF está dañada y no se pudo leer.',
             unsupportedFilter: 'Este PDF usa un filtro de imagen no compatible.',
             invalidRequest: 'La solicitud de limpieza del escaneo no es válida. Revisa el documento y los ajustes, y vuelve a intentarlo.',
             io: 'No se pudo leer el PDF ni escribir el resultado limpio.',
@@ -1333,7 +1334,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'No se ha incluido el texto de origen. El PDF convertido solo contiene imágenes de las páginas. Ejecute OCR para añadir texto que permita buscar y copiar.',
+            'No se ha podido conservar parte del texto de origen. Ejecute OCR para añadir texto que permita buscar y copiar.',
+        textLostPages: plural({
+            one: 'No se ha conservado el texto de {count} página: {pages}.',
+            other: 'No se ha conservado el texto de {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este archivo DjVu es de solo lectura — conviértalo a PDF para editarlo',
         convertToPdf: 'Convertir a PDF...',
         overlayConverting: 'Convirtiendo DjVu a PDF...',
@@ -1388,6 +1393,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
+        pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
@@ -2354,6 +2360,9 @@ export default {
         downloadingDescription: 'Descargando {version}: {percent}%',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
+        successorDescription: 'Descargue EVB Viewer. Recibirá sus documentos abiertos, cambios sin guardar, pizarras y ajustes.',
+        successorReadyDescription: 'EVB Viewer se abrirá con todo su trabajo y sustituirá a EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer está abierto. Ciérrelo e inténtelo de nuevo.',
         upToDateTitle: 'Estás al día',
         upToDateDescription: 'Ya tienes la versión más reciente ({version}).',
         noNewerVersionTitle: 'No hay ninguna versión más reciente',
@@ -2956,5 +2965,23 @@ export default {
         partScanCleanup: 'limpieza de escaneos',
         partAssistantProviders: 'cuentas del asistente',
         partOcrModels: 'modelos de OCR',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next ahora es EVB Viewer',
+        movedDescription: 'Sus documentos abiertos, cambios sin guardar, pizarras y ajustes están aquí.',
+        leftDescription: 'Algunos elementos se quedaron en la carpeta antigua y se conservan allí: {path}',
+        laterTitle: 'EVB Viewer Next aún no se ha trasladado',
+        laterDescription: 'No se ha perdido nada. EVB Viewer lo intentará de nuevo la próxima vez que se inicie.',
+        fullDescription:
+            'No se ha perdido nada, pero no hay suficiente espacio libre en el disco. Libere espacio y vuelva a iniciar EVB Viewer.',
+        sharedDescription:
+            '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y su trabajo sigue en EVB Viewer Next. Dé a cada aplicación su propia carpeta y vuelva a iniciar EVB Viewer.',
+        linkedDescription:
+            'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Ponga la carpeta real en lugar del enlace y vuelva a iniciar EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next sigue instalado',
+        appKeptDescription:
+            'Su carpeta {path} también contiene archivos que no son de la aplicación, así que no se ha borrado nada en ella. Mueva sus archivos a otro lugar y EVB Viewer quitará la aplicación antigua en un inicio posterior.',
+        unfinishedDescription:
+            'Una parte de su trabajo de EVB Viewer Next no ha llegado. La carpeta {path} lo contiene todo. Si la carpeta falta, recupérela de una copia de seguridad. Después vuelva a iniciar EVB Viewer.',
     },
 };

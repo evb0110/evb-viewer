@@ -1,0 +1,127 @@
+//! EVB Viewer as an update of EVB Viewer Next. It installs beside Next while
+//! Next still runs, so until its first start nothing about Next has changed.
+//! Next quits only once that EVB Viewer has claimed its own profile.
+use super::*;
+use evb_updater::successor::Place;
+use std::fs;
+use std::time::{Duration, Instant};
+
+/// How long EVB Viewer has to start. The first start of a new app can wait for
+/// the system to check it.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+
+pub(super) struct Successor {
+    pub(super) place: Arc<dyn Place>,
+    pub(super) profile: PathBuf,
+    /// EVB Viewer's profile.
+    pub(super) target: PathBuf,
+    pub(super) patience: Duration,
+}
+
+impl Successor {
+    /// EVB Viewer writes a new id here with every start, after it has taken the
+    /// lock on its profile (`application::Instance::claim`).
+    fn claimant(&self) -> Option<String> {
+        fs::read_to_string(self.target.join("native-instance")).ok()
+    }
+
+    fn holds_its_profile(&self) -> bool {
+        lock_held(&self.target.join("native-instance.lock"))
+    }
+
+    /// Whether another claim than `before` is there and stays for a moment. The
+    /// lock is only tried once the new id is there: a try before that could turn
+    /// away the very app this waits for.
+    fn comes_alive(&self, before: Option<&str>) -> bool {
+        let alive =
+            || self.claimant().is_some_and(|id| Some(&*id) != before) && self.holds_its_profile();
+        let start = Instant::now();
+        while start.elapsed() < self.patience {
+            if alive() {
+                std::thread::sleep(self.patience / 60);
+                if alive() {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Installer for Successor {
+    fn dir(&self) -> &Path {
+        self.place.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &*self.place
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        Ok(None)
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        _: CheckRequest<'_>,
+        policy: &PublisherPolicy,
+    ) -> Result<Release, String> {
+        // It can have been updated since the check.
+        if let Some(native) = self.ready_made(stage.tag())
+            && native.version.as_ref() != Some(stage.tag())
+        {
+            return Err("a newer EVB Viewer is installed already".into());
+        }
+        let app = self.place.install(&stage, policy)?;
+        if self.ready_made(stage.tag()).is_none() {
+            return Err(format!(
+                "the setup finished but EVB Viewer {} is not there",
+                stage.tag().version()
+            ));
+        }
+        self.start(&app)
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.place.native().filter(|native| {
+            native
+                .version
+                .as_ref()
+                .is_some_and(|version| version >= tag)
+        })
+    }
+
+    /// Runs while Next accepts no changes, away from its windows.
+    fn start(&self, app: &Path) -> Result<Release, String> {
+        let handover = self.profile.join(HANDOVER_FILE);
+        let before = self.claimant();
+        fs::write(&handover, "{}").map_err(|error| error.to_string())?;
+        let started = self.place.launch(app).and_then(|()| {
+            if self.comes_alive(before.as_deref()) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "EVB Viewer did not start within {} seconds",
+                    self.patience.as_secs()
+                ))
+            }
+        });
+        if let Err(reason) = started {
+            let _ = fs::remove_file(&handover);
+            return Err(reason);
+        }
+        Ok(Box::new(|| Ok(())))
+    }
+
+    /// An EVB Viewer that holds its profile would only bring its own window up.
+    fn occupied(&self) -> Result<bool, String> {
+        Ok(self.place.occupied()? || (self.claimant().is_some() && self.holds_its_profile()))
+    }
+}

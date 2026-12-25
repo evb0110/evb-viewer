@@ -131,6 +131,32 @@ impl Preferences {
         crate::store::fsio::write_atomic(&Self::path(profile), &bytes)
     }
 
+    /// Adds the choices and favourites in `from` that `profile` lacks. `None` when either file
+    /// cannot be read.
+    pub(crate) fn merge(from: &Path, profile: &Path) -> std::io::Result<Option<bool>> {
+        let (source, mut merged) = (Self::load(from), Self::load(profile));
+        if !source.writable || !merged.writable {
+            return Ok(None);
+        }
+        let before = merged.clone();
+        for (instance, choice) in source.choices {
+            merged.choices.entry(instance).or_insert(choice);
+        }
+        for (instance, models) in source.favorites {
+            let known = merged.favorites.entry(instance).or_default();
+            for model in models {
+                if !known.contains(&model) {
+                    known.push(model);
+                }
+            }
+        }
+        if merged == before {
+            return Ok(Some(false));
+        }
+        merged.save(profile)?;
+        Ok(Some(true))
+    }
+
     pub fn is_favorite(
         favorites: &HashMap<String, Vec<String>>,
         instance_id: &str,

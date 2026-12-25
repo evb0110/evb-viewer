@@ -417,6 +417,22 @@ test('the Windows 10 system imports cover GPUI and exclude redistributable libra
     );
 });
 
+test('the updater knows the registry keys the Windows setups derive from their app ids', () => {
+    // electron-builder: a version 5 UUID of the app id in its own namespace.
+    const namespace = Buffer.from('50e065bc313411e69bab38c9862bdaf3', 'hex');
+    const source = readFileSync(new URL('../updater/src/windows.rs', import.meta.url), 'utf8');
+    for (const [name, appId] of [
+        ['STABLE_KEY', shipping.appId],
+        ['NEXT_KEY', packagePlan({ platform: 'win32', arch: 'x64', developmentVersion: '0.1.0', env }).appId],
+    ]) {
+        const digest = createHash('sha1').update(namespace).update(appId).digest().subarray(0, 16);
+        digest[6] = (digest[6] & 0x0f) | 0x50;
+        digest[8] = (digest[8] & 0x3f) | 0x80;
+        const key = digest.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+        assert.ok(source.includes(`const ${name}: &str = "${key}";`), `${name} must be ${key}`);
+    }
+});
+
 test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {
     requireSigningRunner(env, 'macOS', 'rehearsal');
     assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'rehearsal'));

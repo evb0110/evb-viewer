@@ -680,6 +680,17 @@ pub fn run(
     for name in unknown_switches {
         stderr_line!("evb-viewer-next: unknown option {name}");
     }
+    // Before anything reads this profile, so that the first window shows what moved here.
+    let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
+    let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
+    let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
+    let next_import = match (installed_profile, &mut chosen) {
+        (Some(profile), Some(Ok(chosen))) if takes_over_next => {
+            crate::store::installed::next::run(profile, chosen)
+        }
+        // Without a store the start ends below, and says why.
+        _ => None,
+    };
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
@@ -695,7 +706,9 @@ pub fn run(
             .is_some_and(|owner| owner.installed_profile().is_some()),
     )
     .map_err(failure)?;
-    let store = crate::store::Store::for_session(owner).map_err(failure)?;
+    let chosen = chosen.transpose().map_err(failure)?;
+    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
             #[cfg(windows)]
@@ -740,8 +753,23 @@ pub fn run(
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
+        if let Some(notice) = next_import {
+            session::set_next_import(notice, cx);
+        }
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
+        if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
+            let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::take_models(&profile);
+                crate::store::installed::next::retire_app(&profile, &root)
+            });
+            cx.spawn(async move |cx| {
+                if let Some(notice) = retired.await {
+                    cx.update(|cx| session::tell_about_next_app(notice, cx));
+                }
+            })
+            .detach();
+        }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {

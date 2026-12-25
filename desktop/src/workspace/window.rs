@@ -29,6 +29,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
+    pilot_edit::combine::LostText,
     shell::{
         self,
         catalog::Command,
@@ -46,6 +47,7 @@ use crate::{
     viewport::{
         ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
         TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+        text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -1753,19 +1755,12 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn push_djvu_source_text_omitted(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let message = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("djvu.sourceTextOmitted");
-        // The remaining sentences describe a standalone conversion.
-        let message = message
-            .split_inclusive(". ")
-            .next()
-            .unwrap_or(message)
-            .trim_end();
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, format!("DjVu · {message}"));
+    fn push_djvu_text_lost(&mut self, id: &'static str, lost: &[LostText], cx: &mut Context<Self>) {
+        if lost.is_empty() {
+            return;
+        }
+        let message = text_lost_in_files(lost, &cx.global::<Settings>().active.strings);
+        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -1866,6 +1861,65 @@ impl WorkspaceWindow {
                 })
                 .primary(),
             );
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
+    /// Tells once that this app took the place of EVB Viewer Next, or that it still has to.
+    pub(super) fn show_next_import_notice(
+        &mut self,
+        notice: crate::store::installed::next::Notice,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::store::installed::next::Notice;
+        let strings = &cx.global::<Settings>().active.strings;
+        let with_path = |title, key, path: &std::path::Path| {
+            let path = format!("\u{2068}{}\u{2069}", path.display());
+            (
+                strings.text(title),
+                strings.text(key).replace("{path}", &path),
+            )
+        };
+        let blocked = |key, path| with_path("nextImport.laterTitle", key, path);
+        // Apart from the others, because it can come after one of them.
+        let id = match notice {
+            Notice::AppKept(_) => "next-app-notice",
+            _ => "next-import-notice",
+        };
+        let (title, description) = match notice {
+            Notice::Moved(left) => {
+                let mut description = strings.text("nextImport.movedDescription").to_owned();
+                if !left.is_empty() {
+                    let folders: Vec<_> = left
+                        .iter()
+                        .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
+                        .collect();
+                    let kept = strings.text("nextImport.leftDescription");
+                    let kept = kept.replace("{path}", &folders.join(", "));
+                    description = format!("{description} {kept}");
+                }
+                (strings.text("nextImport.movedTitle"), description)
+            }
+            Notice::Later => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.laterDescription").to_owned(),
+            ),
+            Notice::Full => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.fullDescription").to_owned(),
+            ),
+            Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
+            Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
+            Notice::AppKept(path) => with_path(
+                "nextImport.appKeptTitle",
+                "nextImport.appKeptDescription",
+                &path,
+            ),
+            Notice::Unfinished(path) => blocked("nextImport.unfinishedDescription", &path),
+        };
+        let item = ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent);
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
     }
@@ -2536,15 +2590,13 @@ impl WorkspaceWindow {
             }
             TabEvent::OpenDocument {
                 document,
-                source_text_not_preserved,
+                text_lost,
             } => {
                 self.open_shared(document.clone(), None, window, cx);
-                if *source_text_not_preserved {
-                    self.push_djvu_source_text_omitted("combine-djvu-text", cx);
-                }
+                self.push_djvu_text_lost("combine-djvu-text", text_lost, cx);
             }
-            TabEvent::DjvuSourceTextOmitted => {
-                self.push_djvu_source_text_omitted("insert-djvu-text", cx);
+            TabEvent::DjvuTextLost(lost) => {
+                self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
             TabEvent::OpenView {
                 document,
@@ -3663,7 +3715,7 @@ impl WorkspaceWindow {
             };
             let Some(destination) = destination else {
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
                 return;
             };
@@ -3676,7 +3728,7 @@ impl WorkspaceWindow {
                     workspace.abandon_incoming(&tab, window, cx)
                 });
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
             }
         })
@@ -3765,9 +3817,10 @@ impl WorkspaceWindow {
                 }) {
                     return;
                 }
+                let heir = me.read(cx).ok().filter(|_| ok).map(|me| me.id.clone());
                 let committed = source
                     .update(cx, |workspace, window, cx| {
-                        workspace.decide(&tab, ok, window, cx)
+                        workspace.decide(&tab, heir, window, cx)
                     })
                     .unwrap_or(false);
                 let _ = me.update(cx, |workspace, window, cx| {
@@ -3791,12 +3844,19 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
-    fn decide(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The source's decision: commit drops the tab here, for the window `heir` has it on disk;
+    /// otherwise it stays, with a notice.
+    fn decide(
+        &mut self,
+        tab: &str,
+        heir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.outgoing.remove(tab).is_none() {
             return false;
         }
-        if !ok {
+        let Some(heir) = heir else {
             self.merge = None;
             self.sync_chrome(window, cx);
             self.sync_context(cx);
@@ -3806,7 +3866,7 @@ impl WorkspaceWindow {
             session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return false;
-        }
+        };
         let last = self.tabs.len() <= 1;
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
@@ -3816,7 +3876,7 @@ impl WorkspaceWindow {
             self.model.remove(tab);
         }
         if last {
-            session::retire_checkpoint_tagged(&self.id, "transfer-source-written", cx);
+            session::retire_checkpoint_tagged(&self.id, heir, "transfer-source-written", cx);
             window.remove_window();
         } else {
             if self.model.tabs().is_empty() {

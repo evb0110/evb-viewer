@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20 000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não foi possível lê-la.',
             unsupportedFilter: 'Este PDF utiliza um filtro de imagem não suportado.',
             invalidRequest: 'O pedido de limpeza da digitalização é inválido. Verifique o documento e as definições e tente novamente.',
             io: 'Não foi possível ler o PDF ou escrever o resultado limpo.',
@@ -1339,8 +1340,11 @@ export default {
         logsCopyFailed: 'Falha ao copiar os registos',
     },
     djvu: {
-        sourceTextOmitted:
-            'O texto de origem não foi incluído. O PDF convertido contém apenas imagens das páginas. Execute OCR para adicionar texto para pesquisa e cópia.',
+        sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
+        textLostPages: plural({
+            one: 'O texto não foi mantido em {count} página: {pages}.',
+            other: 'O texto não foi mantido em {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este ficheiro DjVu é apenas de leitura — converta-o para PDF para editar',
         convertToPdf: 'Converter para PDF...',
         overlayConverting: 'A converter DjVu para PDF...',
@@ -1395,6 +1399,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {
@@ -2372,6 +2377,10 @@ export default {
         downloadingDescription: 'A transferir {version}: {percent}%',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi transferida. Reinicie agora para instalar.',
+        successorDescription:
+            'Transfira o EVB Viewer. Recebe os seus documentos abertos, alterações não guardadas, quadros brancos e definições.',
+        successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
+        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Está atualizado',
         upToDateDescription: 'Já tem a versão mais recente ({version}).',
         noNewerVersionTitle: 'Sem versão mais recente',
@@ -2975,5 +2984,22 @@ export default {
         partScanCleanup: 'limpeza de digitalizações',
         partAssistantProviders: 'contas do assistente',
         partOcrModels: 'modelos OCR',
+    },
+    nextImport: {
+        movedTitle: 'O EVB Viewer Next é agora o EVB Viewer',
+        movedDescription: 'Os seus documentos abertos, alterações não guardadas, quadros brancos e definições estão aqui.',
+        leftDescription: 'Alguns itens ficaram na pasta antiga e são mantidos lá: {path}',
+        laterTitle: 'O EVB Viewer Next ainda não foi transferido',
+        laterDescription: 'Nada se perdeu. O EVB Viewer tenta novamente no próximo arranque.',
+        fullDescription: 'Nada se perdeu, mas não há espaço livre suficiente no disco. Liberte espaço e inicie novamente o EVB Viewer.',
+        sharedDescription:
+            '{path} conduz a uma pasta usada por ambas as aplicações. Nada foi transferido e o seu trabalho continua no EVB Viewer Next. Dê a cada aplicação a sua própria pasta e inicie novamente o EVB Viewer.',
+        linkedDescription:
+            'A pasta de dados do EVB Viewer Next, {path}, é uma ligação. Nada foi transferido. Coloque a pasta real no lugar da ligação e inicie novamente o EVB Viewer.',
+        appKeptTitle: 'O EVB Viewer Next ainda está instalado',
+        appKeptDescription:
+            'A pasta {path} também contém ficheiros que não fazem parte da aplicação, por isso nada foi eliminado nela. Mova os seus ficheiros para outro local e o EVB Viewer remove a aplicação antiga num arranque posterior.',
+        unfinishedDescription:
+            'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, reponha-a a partir de uma cópia de segurança. Depois inicie novamente o EVB Viewer.',
     },
 };

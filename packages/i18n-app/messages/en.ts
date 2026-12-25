@@ -1189,6 +1189,7 @@ export default {
             inkPlacementTooLarge:
                 'Ink placement is unavailable for documents over 20,000 pages. Select a bounded page range or choose another alignment.',
             corruptXref: 'The PDF index is corrupt and could not be read.',
+            damagedImage: 'A picture in this PDF is damaged and could not be read.',
             unsupportedFilter: 'This PDF uses an unsupported image filter.',
             invalidRequest: 'The scan cleanup request is invalid. Review the document and settings, then try again.',
             io: 'The PDF could not be read or the cleaned result could not be written.',
@@ -1323,8 +1324,11 @@ export default {
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },
     djvu: {
-        sourceTextOmitted:
-            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.',
+        sourceTextOmitted: 'Some of the source text could not be kept. Run OCR to add searchable text for search and copy.',
+        textLostPages: plural({
+            one: 'Text was not kept on {count} page: {pages}.',
+            other: 'Text was not kept on {count} pages: {pages}.',
+        }),
         bannerHint: 'This DjVu file is view-only — convert it to PDF to edit',
         convertToPdf: 'Convert to PDF...',
         overlayConverting: 'Converting DjVu to PDF...',
@@ -1378,6 +1382,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
@@ -2331,6 +2336,9 @@ export default {
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
+        successorDescription: 'Download EVB Viewer. It takes over your open documents, unsaved changes, whiteboards and settings.',
+        successorReadyDescription: 'EVB Viewer opens with all your work and replaces EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer is open. Close it and try again.',
         upToDateTitle: 'You are up to date',
         upToDateDescription: 'You already have the latest version ({version}).',
         noNewerVersionTitle: 'No newer version available',
@@ -2916,5 +2924,22 @@ export default {
         partScanCleanup: 'scan cleanup',
         partAssistantProviders: 'assistant accounts',
         partOcrModels: 'OCR models',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next is now EVB Viewer',
+        movedDescription: 'Your open documents, unsaved changes, whiteboards and settings are here.',
+        leftDescription: 'Some items stayed in the old folder and are kept there: {path}',
+        laterTitle: 'EVB Viewer Next has not moved yet',
+        laterDescription: 'Nothing is lost. EVB Viewer tries again the next time it starts.',
+        fullDescription: 'Nothing is lost, but there is not enough free disk space. Free some space, then start EVB Viewer again.',
+        sharedDescription:
+            '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
+        linkedDescription:
+            'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
+        appKeptTitle: 'EVB Viewer Next is still installed',
+        appKeptDescription:
+            'Its folder {path} also holds files that are not part of the app, so nothing in it was deleted. Move your files out of it, and EVB Viewer removes the old app at a later start.',
+        unfinishedDescription:
+            'Part of your work from EVB Viewer Next has not arrived. The folder {path} has all of it. If the folder is missing, put it back from a backup. Then start EVB Viewer again.',
     },
 } as const;

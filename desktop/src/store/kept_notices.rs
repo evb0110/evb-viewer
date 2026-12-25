@@ -124,6 +124,15 @@ fn cause_in(key: &str, original: &str) -> Option<KeptCause> {
         .find(|known| known.name() == cause)
 }
 
+/// The key for a copy that another program's change caused: the plain one unless another copy has it.
+fn plain_key(notices: &BTreeMap<String, String>, original: String, kept: &str) -> String {
+    if notices.get(&original).is_none_or(|first| first == kept) {
+        original
+    } else {
+        format!("{original}\n{}\n{kept}", KeptCause::OtherProgram.name())
+    }
+}
+
 /// Remembers a copy a save kept, beside those remembered before.
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let _held = WRITE_LOCK
@@ -133,14 +142,41 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let mut notices = read_map(&file)?;
     let original = normalize_key(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
-    let is_plain = notice.cause == KeptCause::OtherProgram
-        && notices.get(&original).is_none_or(|first| *first == kept);
-    let key = if is_plain {
-        original
-    } else {
-        format!("{original}\n{}\n{kept}", notice.cause.name())
+    let key = match notice.cause {
+        KeptCause::OtherProgram => plain_key(&notices, original, &kept),
+        cause => format!("{original}\n{}\n{kept}", cause.name()),
     };
     notices.insert(key, kept);
+    write_map(&file, &notices)
+}
+
+/// Adds the notices in `from` to those of `profile`. `rename` gives a path its name here.
+pub(super) fn merge(
+    from: &Path,
+    profile: &Path,
+    rename: impl Fn(&str) -> String,
+) -> io::Result<()> {
+    let _held = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let file = path(profile);
+    let mut notices = read_map(&file)?;
+    let known = notices.len();
+    for (key, kept) in read_map(&path(from))? {
+        let named = key
+            .strip_suffix(kept.as_str())
+            .and_then(|key| key.strip_suffix('\n'))
+            .and_then(|key| key.rsplit_once('\n'));
+        let kept = rename(&kept);
+        let key = match named {
+            Some((original, cause)) => format!("{}\n{cause}\n{kept}", rename(original)),
+            None => plain_key(&notices, rename(&key), &kept),
+        };
+        notices.insert(key, kept);
+    }
+    if notices.len() == known {
+        return Ok(());
+    }
     write_map(&file, &notices)
 }
 
