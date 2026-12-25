@@ -20,7 +20,7 @@ import {
 import type { PDFObject } from 'pdf-lib';
 import { freeTextAppearanceFixture } from '@tests/helpers/freeTextAppearanceFixture';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBlankFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
@@ -305,6 +305,9 @@ describe('Electron E2E - annotation controls', () => {
                 }
             }
         }
+        // Undo changes the text at once, but the page picture is rendered again and
+        // replaced whole when it is ready. Until then the screen shows the former text.
+        const repaintedAsOriginal = (label: string) => vi.waitFor(() => originalPaint(label), { interval: 100, timeout: 15_000 });
         const normalAppearance = async (bytes: Uint8Array, resolveResources = false) => {
             const pdf = await PDFDocument.load(bytes);
             const annotation = (pdf.getPage(0).node.Annots()?.asArray() ?? [])
@@ -429,7 +432,7 @@ describe('Electron E2E - annotation controls', () => {
             selector,
             originalAnnotationId,
         );
-        await originalPaint('text-undo-before-save');
+        await repaintedAsOriginal('text-undo-before-save');
         await clickVisibleAnnotationControl(page, '.toolbar button[aria-label="Redo"]');
         await saveViaVisibleToolbar(page, 12_000, saved);
         const edited = await PDFDocument.load(readFileSync(saved));
@@ -451,7 +454,7 @@ describe('Electron E2E - annotation controls', () => {
             selector,
             originalAnnotationId,
         );
-        await originalPaint('text-undo-after-save');
+        await repaintedAsOriginal('text-undo-after-save');
         await saveViaVisibleToolbar(page, 12_000, saved);
         const undoneBytes = readFileSync(saved);
         expect(
