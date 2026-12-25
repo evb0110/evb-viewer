@@ -119,6 +119,7 @@ struct Request<G, T> {
     target: Option<OpenTarget>,
     grant: Option<G>,
     result: Option<T>,
+    image_stop: Option<crate::jobs::Stop>,
 }
 
 struct Queue<G, T> {
@@ -182,6 +183,7 @@ impl<G, T> Queue<G, T> {
                 target: target.clone(),
                 grant: None,
                 result: None,
+                image_stop: None,
             });
         }
         Ok(self.next)
@@ -222,13 +224,38 @@ impl<G, T> Queue<G, T> {
 
     /// The next result to present: its path, the result, whether it takes a new tab, and its target pane.
     fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>)> {
+        let index = self.ready_index()?;
+        let result = self.items[index].result.take()?;
+        let request = self.items.remove(index)?;
+        Some((request.path, result, request.new_tab, request.target))
+    }
+
+    fn ready_index(&self) -> Option<usize> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
-        let result = self.items[index].result.take()?;
-        let request = self.items.remove(index)?;
-        Some((request.path, result, request.new_tab, request.target))
+        self.items[index].result.as_ref().map(|_| index)
+    }
+
+    fn image_stop(&mut self, id: u64) -> crate::jobs::Stop {
+        let request = self
+            .items
+            .iter_mut()
+            .find(|r| r.id == id)
+            .expect("admitted image");
+        request
+            .image_stop
+            .get_or_insert_with(Default::default)
+            .clone()
+    }
+
+    fn cancel(&mut self) {
+        for request in self.items.drain(..) {
+            if let Some(stop) = request.image_stop {
+                stop.stop();
+            }
+        }
     }
 
     fn expire(&mut self, through: u64) {
@@ -247,8 +274,13 @@ impl<G, T> Queue<G, T> {
     }
 }
 
+pub(crate) enum Incoming {
+    Document(Box<Opened>),
+    Image(Box<session::PendingImage>),
+}
+
 struct Workspace {
-    queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
+    queue: Queue<Result<Grant, Error>, Result<Incoming, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
@@ -289,6 +321,18 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
     });
 }
 
+/// Complete the normally off-thread file probe on the deterministic test scheduler.
+#[cfg(test)]
+pub(crate) fn probe_for_test(cx: &mut App) {
+    let workspace = cx.global_mut::<Workspace>();
+    workspace.presenting = false;
+    workspace.queue.probing = 0;
+    for (id, path) in workspace.queue.start_probes() {
+        workspace.queue.probed(id, probe(path));
+    }
+    pump(cx);
+}
+
 pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }
@@ -299,7 +343,7 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
 
 pub fn cancel(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
-    workspace.queue.items.clear();
+    workspace.queue.cancel();
     workspace.ahead.drop_file();
     cx.refresh_windows();
 }
@@ -405,12 +449,7 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     if !supported(&path) {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
-    let grant = Grant::acquire(path)?;
-    // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-    if crate::pilot_edit::combine::is_image(&grant.path) {
-        return Err(Error::new("image", "An image opens as a new PDF"));
-    }
-    Ok(grant)
+    Grant::acquire(path)
 }
 
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
@@ -497,9 +536,17 @@ fn pump(cx: &mut App) {
     let readers = cx.global::<session::Session>().readers.clone();
     for (id, grant) in tasks {
         let (readers, recent) = (readers.clone(), session::reading_views(cx));
-        let task = cx
-            .background_executor()
-            .spawn(async move { open_granted(grant?, readers, recent) });
+        let task = match grant {
+            Ok(grant) if crate::pilot_edit::combine::is_image(&grant.path) => {
+                let stop = cx.global_mut::<Workspace>().queue.image_stop(id);
+                session::import_image(grant, stop, cx)
+            }
+            other => cx.background_executor().spawn(async move {
+                open_granted(other?, readers, recent)
+                    .map(Box::new)
+                    .map(Incoming::Document)
+            }),
+        };
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -523,31 +570,50 @@ fn pump(cx: &mut App) {
         }
         return;
     }
-    if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
+    if workspace.queue.ready_index().is_some() {
         workspace.presenting = true;
-        workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
-            cx.update(|cx| match result {
-                Ok(opened) => session::present_in(opened, new_tab, target, cx),
-                // M18: a protected or damaged PDF opens through its working copy.
-                Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, new_tab, target, cx)
-                }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => {
-                    crate::app_log::error(&format!(
-                        "cannot open {}: [{}] {}",
-                        path.display(),
-                        error.code,
-                        error.message
-                    ));
-                    session::show_error_with_reason(
-                        open_error_key(&error.code, Some(&path)),
-                        Some(path),
-                        Some(format!("[{}] {}", error.code, error.message)),
-                        target,
-                        cx,
-                    )
+            cx.update(|cx| {
+                let workspace = cx.global_mut::<Workspace>();
+                let Some((path, result, new_tab, target)) = workspace.queue.ready() else {
+                    return;
+                };
+                workspace.ahead.settled(&path);
+                match result {
+                    Ok(Incoming::Document(opened)) => {
+                        session::present_in(*opened, new_tab, target, cx)
+                    }
+                    Ok(Incoming::Image(image)) => image.present(&path, target, cx),
+                    // M18: a protected or damaged PDF opens through its working copy.
+                    Err(error)
+                        if !crate::pilot_edit::combine::is_image(&path)
+                            && crate::pilot_edit::opens_prepared(&error.code) =>
+                    {
+                        session::open_prepared_in(path, new_tab, target, cx)
+                    }
+                    Err(error) => {
+                        crate::app_log::error(&format!(
+                            "cannot open {}: [{}] {}",
+                            path.display(),
+                            error.code,
+                            error.message
+                        ));
+                        let image = crate::pilot_edit::combine::is_image(&path);
+                        let show = move |cx: &mut App| {
+                            session::show_error_with_reason(
+                                open_error_key(&error.code, Some(&path)),
+                                Some(path),
+                                Some(format!("[{}] {}", error.code, error.message)),
+                                target,
+                                cx,
+                            )
+                        };
+                        if image {
+                            session::with_front_window(cx, show);
+                        } else {
+                            show(cx);
+                        }
+                    }
                 }
             });
             cx.update(|cx| {
@@ -679,7 +745,14 @@ pub fn run(
         // before presentation, within the same budget as any stalled batch.
         let (ready, first) = oneshot::channel();
         let no_file_argument = paths.is_empty();
-        let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
+        // An image conversion makes a new unsaved document. Claim the previous
+        // session first so recovery cannot mistake that new copy for an orphan.
+        let wait = !diagnostic
+            && !paths.is_empty()
+            && paths.len() <= MAX_FILES
+            && !paths
+                .iter()
+                .any(|path| crate::pilot_edit::combine::is_image(path));
         cx.set_global(Workspace {
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
@@ -718,7 +791,7 @@ pub fn run(
                         result
                     })
             } else if let Some(task) = initial {
-                Some(task.await)
+                Some(task.await.map(Box::new).map(Incoming::Document))
             } else {
                 None
             };

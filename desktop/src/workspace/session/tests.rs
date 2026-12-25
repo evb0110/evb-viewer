@@ -253,15 +253,87 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn cancelling_a_blocked_image_open_drops_its_late_output(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("book.tiff");
+    let source =
+        include_bytes!("../../../../tests/fixtures/browser/image-combine-w01/tiff-two-frame.tif");
+    std::fs::write(&input, source).unwrap();
+    let pdf = dir.path().join("reply.pdf");
+    std::fs::write(
+        &pdf,
+        include_bytes!("../../../tests/fixtures/ocr-catalog.pdf"),
+    )
+    .unwrap();
+    let root = dir.path().join("profile");
+    let (reply, gate) = oneshot::channel();
+    cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root).unwrap());
+        cx.set_global(ImageReply {
+            gate: Some(gate),
+            running: None,
+        });
+        crate::application::submit(vec![input.clone()], cx);
+        crate::application::probe_for_test(cx);
+    });
+    cx.run_until_parked();
+    let (pending, stopped) = cx.update(|cx| {
+        let stop = cx
+            .global::<ImageReply>()
+            .running
+            .clone()
+            .expect("converter entered");
+        let pending = crate::application::pending_file(cx).map(std::ffi::OsStr::to_owned);
+        crate::application::cancel(cx);
+        (pending, stop.stopped())
+    });
+    // Even an already-produced good receipt must not open or survive as a recovery candidate.
+    reply.send(pdf).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pending.as_deref(), input.file_name());
+    assert!(stopped);
+    assert_eq!(std::fs::read(&input).unwrap().as_slice(), source.as_slice());
+    assert!(!input.with_extension("pdf").exists());
+    cx.read(|cx| {
+        assert!(workspaces(cx).is_empty());
+        assert!(recent_files(cx).is_empty());
+        assert_eq!(crate::application::pending(cx), 0);
+        assert!(
+            cx.global::<Session>()
+                .store
+                .as_ref()
+                .unwrap()
+                .document_ids()
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
 fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_restore(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.tif");
+    std::fs::write(
+        &input,
+        include_bytes!("../../../../tests/fixtures/browser/image-combine-w01/tiff-two-frame.tif"),
+    )
+    .unwrap();
+    let (reply, gate) = oneshot::channel();
     cx.update(|cx| {
         test_session(cx);
         cx.global_mut::<Session>().store = Some(Store::open(dir.path()).unwrap());
-        open_image(dir.path().join("missing.png"), cx);
+        cx.set_global(ImageReply {
+            gate: Some(gate),
+            running: None,
+        });
+        crate::application::submit(vec![input], cx);
+        crate::application::probe_for_test(cx);
     });
+    drop(reply);
     cx.run_until_parked();
     cx.read(|cx| {
         let windows = workspaces(cx);
