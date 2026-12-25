@@ -295,10 +295,14 @@ impl Sampler {
         files: &[PathBuf],
         file_size: fn(&Path) -> u64,
     ) -> Option<u64> {
-        if let Some(asked) = &self.file_sizes
-            && asked.try_recv() == Err(TryRecvError::Empty)
-        {
-            return None;
+        // A slow disk's answer to the last question counts now.
+        match self.file_sizes.as_ref().map(Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => return None,
+            Some(Ok(bytes)) => {
+                self.file_sizes = None;
+                return Some(bytes);
+            }
+            Some(Err(TryRecvError::Disconnected)) | None => {}
         }
         let (answer, asked) = mpsc::channel();
         let files = files.to_vec();
@@ -664,8 +668,21 @@ mod tests {
         }
         assert!(started.elapsed() < Duration::from_secs(4));
 
-        let snapshot = Sampler::default().sample_with(rows, CacheSummary::default(), &files, |_| 7);
+        let snapshot =
+            Sampler::default().sample_with(rows.clone(), CacheSummary::default(), &files, |_| 7);
         assert_eq!(snapshot.open_document_bytes, Some(7));
+
+        // An answer that comes after the wait is shown by the next sample.
+        let slow = |_: &Path| {
+            std::thread::sleep(FILE_SIZE_WAIT * 2);
+            7
+        };
+        let mut sampler = Sampler::default();
+        let mut sample =
+            || sampler.sample_with(rows.clone(), CacheSummary::default(), &files, slow);
+        assert_eq!(sample().open_document_bytes, None);
+        std::thread::sleep(FILE_SIZE_WAIT * 4);
+        assert_eq!(sample().open_document_bytes, Some(7));
     }
 
     #[test]
