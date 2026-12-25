@@ -631,7 +631,7 @@ fn ranked(query: &SystemFontQuery) -> Vec<&'static Family> {
         .unwrap_or(query.serif);
 
     let mut families: Vec<_> = FAMILIES.iter().collect();
-    families.sort_by_key(|family| {
+    families.sort_by_cached_key(|family| {
         let script = scripts.iter().position(|script| *script == family.script);
         let mono = family.script == Alphabetic && family.mono != query.fixed_pitch;
         (!named(family), script, mono, family.serif != serif)
