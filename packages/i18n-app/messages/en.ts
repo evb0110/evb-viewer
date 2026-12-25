@@ -2636,7 +2636,7 @@ export default {
             noteDraftRetained: 'Your note draft is kept. {reason}',
         },
         djvu: {
-            open: 'DjVu conversion failed',
+            open: 'Unable to open DjVu document',
             convert: 'Conversion failed',
         },
         workspace: {

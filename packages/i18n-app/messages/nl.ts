@@ -2686,7 +2686,7 @@ export default {
             noteDraftRetained: 'Je notitieconcept blijft bewaard. {reason}',
         },
         djvu: {
-            open: 'DjVu-conversie mislukt',
+            open: 'Kan het DjVu-document niet openen',
             convert: 'Conversie mislukt',
         },
         workspace: {
