@@ -605,15 +605,24 @@ fn cancel_comparison(handle: WorkspaceHandle, cx: &mut TestAppContext) {
         .unwrap();
 }
 
-/// A restored tab asks an open document about its file, and the reader does not wait. The tab gets no
+/// A restored tab waits for a Save of its file by another tab, and the reader does not. The tab gets no
 /// document and keeps the record of its file.
 #[gpui::test]
 fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppContext) {
     let root = scratch("restored-and-cancelled");
     let book = root.join("book.pdf");
     let (_, documents) = window_with(&root, &["first.pdf"], cx);
-    // Its bytes are noted, and no edit makes the restored tab leave it alone.
     save_over(&documents[0], &book, cx);
+    let ticket = cx.update(|cx| {
+        documents[0].update(cx, |doc, cx| {
+            let revision = crate::engine::file_revision(&book).unwrap();
+            let intent = document::FailedSave::SaveAs {
+                path: book.clone(),
+                fact: witness::choice(&book).unwrap(),
+            };
+            doc.begin_save(intent, &revision, [PAGE].into(), cx)
+        })
+    });
     let (read, compared, restored, _reader) = cx.update(|cx| {
         let readers = cx.global::<Session>().readers.clone();
         let reader = readers.inert_pdf(book.clone(), PAGE);
@@ -645,6 +654,8 @@ fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppCo
         assert_eq!(record.source_ref.as_deref(), book.to_str());
         assert_eq!(documents[0].read(cx).views(), 1);
     });
+    let done = ticket.unwrap().unwrap().run();
+    documents[0].update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }
 

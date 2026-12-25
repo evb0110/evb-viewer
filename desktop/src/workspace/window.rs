@@ -4362,9 +4362,7 @@ impl WorkspaceWindow {
             let front = model.pane(pane.as_ref().unwrap_or(&model.active_pane));
             let front = front.and_then(|pane| pane.active.clone()).filter(|tab| {
                 let viewer = self.tabs.get(tab).map(|viewer| viewer.read(cx));
-                !new_tab
-                    && !opening.contains_key(tab)
-                    && viewer.is_some_and(Viewer::vacant)
+                !new_tab && !opening.contains_key(tab) && viewer.is_some_and(Viewer::vacant)
             });
             let tab = front.unwrap_or_else(|| {
                 let tab = new_id("tab");
