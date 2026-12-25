@@ -20,13 +20,15 @@ use super::install::{Launcher, Outcome, Recheck, Session, Timeouts};
 use super::signature::MacVerifier;
 use super::swap::write_durable;
 use super::{Error, HANDOFF_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason};
-use crate::{Channel, PublisherPolicy, Refusal};
+use crate::{Channel, Identity, PublisherPolicy, Refusal};
 
+/// Starts the helper for the move from EVB Viewer Next to EVB Viewer.
+pub const MOVE_FLAG: &str = "--move";
 const MAX_HANDOFF_BYTES: u64 = 64 * 1024;
 
 /// Named after the app, so EVB Viewer and EVB Viewer Next never share it.
-fn staging_name() -> String {
-    format!("{}.update", crate::Identity::THIS_BUILD.bundle_id())
+pub(super) fn staging_name(identity: Identity) -> String {
+    format!("{}.update", identity.bundle_id())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +96,7 @@ impl HandoffManifest {
 /// the swap is one atomic rename. `~/Library/Caches/<bundle ID>.update`
 /// normally, `<parent>/.<bundle ID>.update` for an app on another volume.
 pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
-    staging_beside(installed, &staging_name())
+    staging_beside(installed, &staging_name(Identity::THIS_BUILD))
 }
 
 pub(super) fn staging_beside(installed: &Path, name: &str) -> io::Result<PathBuf> {
@@ -126,15 +128,26 @@ pub fn prepare_helper(
             "the handoff does not name the verified installation",
         ));
     }
-    let trust = verifier.trust(policy)?;
-    let source = manifest
-        .target
+    place_helper(dir, manifest, verifier, policy)
+}
+
+/// As [`prepare_helper`] for the move: `next` with `policy` is the app that
+/// brings the helper, and the handoff names the one that is replaced.
+pub(super) fn place_helper(
+    dir: &Path,
+    manifest: &HandoffManifest,
+    next: &MacVerifier,
+    policy: &PublisherPolicy,
+) -> Result<PathBuf, Error> {
+    let trust = next.trust(policy)?;
+    let source = next
+        .installed()
         .join("Contents/MacOS")
         .join(HELPER_EXECUTABLE);
     let partial = dir.join(format!("{HELPER_EXECUTABLE}.partial"));
     let _ = fs::remove_file(&partial);
     fs::copy(&source, &partial).map_err(|error| Error::io("copying the update helper", error))?;
-    if let Err(error) = verifier.verify_helper(&partial, trust) {
+    if let Err(error) = next.verify_helper(&partial, trust) {
         let _ = fs::remove_file(&partial);
         return Err(error);
     }
@@ -181,6 +194,9 @@ fn read_decision(input: &mut impl BufRead) -> Decision {
 pub struct HelperConfig<'a> {
     /// The selector's pinned policy, or why this build has none.
     pub policy: Result<PublisherPolicy, Refusal>,
+    /// The policy of the app the helper belongs to. It is another one than
+    /// `policy` only when EVB Viewer Next installs EVB Viewer.
+    pub own: Result<PublisherPolicy, Refusal>,
     pub recheck: &'a dyn Recheck,
     pub make_verifier: fn(PathBuf) -> MacVerifier,
     pub launcher: &'a dyn Launcher,
@@ -197,9 +213,20 @@ pub fn run_handoff(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> u8 {
-    let policy = config.policy.as_ref().map_err(Error::from_refusal);
-    let opened = policy.and_then(|policy| {
-        Session::open(dir, helper, policy, config.recheck, config.make_verifier)
+    let policies = config
+        .policy
+        .as_ref()
+        .and_then(|policy| Ok((policy, config.own.as_ref()?)))
+        .map_err(Error::from_refusal);
+    let opened = policies.and_then(|(policy, own)| {
+        Session::open(
+            dir,
+            helper,
+            policy,
+            own,
+            config.recheck,
+            config.make_verifier,
+        )
     });
     let session = match opened {
         Ok(session) => session,
@@ -237,8 +264,13 @@ pub struct HelperHandle {
 /// Starts `dir/evb-update-helper --handoff` in its own process group, so a
 /// signal to the app's group does not reach it.
 pub fn spawn_helper(dir: &Path) -> Result<HelperHandle, Error> {
+    spawn_with(dir, "--handoff")
+}
+
+/// `flag` is [`MOVE_FLAG`] when the helper of EVB Viewer Next installs EVB Viewer.
+pub(super) fn spawn_with(dir: &Path, flag: &str) -> Result<HelperHandle, Error> {
     let mut child = Command::new(dir.join(HELPER_EXECUTABLE))
-        .arg("--handoff")
+        .arg(flag)
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -319,6 +351,11 @@ impl HelperHandle {
     /// app exits. The helper then waits for every process from the bundle.
     pub fn commit(&mut self) -> Result<(), Error> {
         self.send("commit")
+    }
+
+    /// Whether the helper is gone, without waiting for it.
+    pub(super) fn ended(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
     }
 
     /// The quit was cancelled: the helper stops without changing anything.
