@@ -21,6 +21,12 @@
       Call evbIsRunning
     !endif
     Pop $R0
+    !ifdef BUILD_UNINSTALLER
+      ; It cannot delete a program that starts again and again.
+      ${if} $R0 == "proxy"
+        StrCpy $R0 "true"
+      ${endIf}
+    !endif
     ${if} $R0 == "true"
       ${if} ${isUpdated}
         IntOp $R1 $R1 + 1
@@ -108,7 +114,9 @@
 ; returns at once, or with the next setup if a file is held, and with it what the
 ; list of Windows said of it: DisplayName and the three values like it. Setup forgets a replacement
 ; and clears folders only when a version with one of these fingerprints is in
-; place. In doubt everything stays.
+; place. In doubt everything stays. If the complete old version cannot return, and the
+; next setup fails too, Aside and OldApp still name it: the version in place then moves
+; to a folder of another name.
 ;
 ; A version in another folder stays untouched until the new one has passed its last
 ; check. If it fails, the entries lead to that version again. Other is its folder,
@@ -367,7 +375,9 @@
 !macroend
 
 !macro evbClearFunctions UN
-  ; Returns "true" if the app runs. Another program, for example an assistant, can keep
+  ; Returns "true" if the app runs, and "proxy" if a program starts an MCP proxy again
+  ; as soon as it is ended. The last one has then just been ended: setup moves the
+  ; folder at once, before the next one is there. Another program, for example an assistant, can keep
   ; an MCP proxy running: the program of the app with one argument, and without a window
   ; or a document. The user cannot close it, so it is ended here, but only if nothing
   ; else of this name runs. desktop/src/assistant/proxy.rs knows the same two arguments.
@@ -390,11 +400,6 @@
       StrCpy $7 "false"
       ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
       ${if} $1 != 0
-        ${ExitDo}
-      ${endIf}
-      StrCpy $7 "true"
-      ; The program that wants the proxy can start it again.
-      ${if} $0 >= 10
         ${ExitDo}
       ${endIf}
       IntOp $0 $0 + 1
@@ -487,6 +492,11 @@
         System::Call 'kernel32::CloseHandle(p r5)'
       ${Loop}
       ${if} $7 == "true"
+        ${ExitDo}
+      ${endIf}
+      ; The program that wants the proxy can start it again.
+      ${if} $0 >= 3
+        StrCpy $7 "proxy"
         ${ExitDo}
       ${endIf}
       Sleep 200
@@ -855,6 +865,7 @@
     Var evbProven
     Var evbHidden
     Var evbUnproven
+    Var evbGone
     Var evbStage
     Var evbExit
     Var evbAside
@@ -1041,7 +1052,7 @@
 
     ; Takes the folder of a version that is not complete, and the one set aside for
     ; it. Returns "true" if the complete old version is back in its place. The other
-    ; one takes the name it was unpacked under, to be cleared. A file of the user in
+    ; one takes the name it was unpacked under, or a free one, to be cleared. A file of the user in
     ; it returns to the app.
     Function evbPutBack
       Exch $R1
@@ -1054,13 +1065,18 @@
       StrCpy $R5 "false"
       StrCpy $R2 $R1 "" -8
       StrCpy $R2 "$R0.new-$R2"
+      ${DoWhile} ${FileExists} "$R2"
+        Sleep 50
+        System::Call 'kernel32::GetTickCount() i .R4'
+        IntFmt $R4 "%08X" $R4
+        StrCpy $R2 "$R0.new-$R4"
+      ${Loop}
       Push "$R1"
       Call evbFingerprint
       Pop $R3
       ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
       ${if} $R3 != ""
       ${andIf} $R3 == $R4
-      ${andIfNot} ${FileExists} "$R2"
         StrCpy $evbFlushed "true"
         !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"
         ; Before the move: a cut after it must not leave the name of the new version.
@@ -1069,6 +1085,11 @@
         ${if} $evbFlushed == "true"
           StrCpy $R4 0
           ${Do}
+            ; Ends an MCP proxy of the version in place. Windows itself refuses to move
+            ; the folder of an app that runs. One in another folder is no reason to
+            ; wait, so the answer does not count here.
+            Call evbIsRunning
+            Pop $R3
             ${if} ${FileExists} "$R0"
               Rename "$R0" "$R2"
             ${endIf}
@@ -1561,6 +1582,10 @@
         Push "$R1"
         Call evbPutBack
         Pop $R2
+        ${if} $R2 != "true"
+          ; For the next setup: this one can go on, and its own version is then NewApp.
+          !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R3"
+        ${endIf}
       ${endIf}
     ${endIf}
     ; It was stopped between the two moves: the old version returns.
@@ -1820,38 +1845,57 @@
   System::Call 'kernel32::GetTickCount() i .R0'
   IntFmt $evbSuffix "%08X" $R0
   StrCpy $evbStage "$INSTDIR.new-$evbSuffix"
-  StrCpy $evbAside "$INSTDIR.old-$evbSuffix"
+  StrCpy $evbGone "$INSTDIR.old-$evbSuffix"
   ${if} ${FileExists} "$evbStage"
-  ${orIf} ${FileExists} "$evbAside"
+  ${orIf} ${FileExists} "$evbGone"
     Sleep 50
     Goto evbChooseNames
   ${endIf}
+  StrCpy $evbAside "$evbGone"
 
   StrCpy $evbFlushed "true"
-  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
-  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
-  !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbAside" "$INSTDIR"
-  ; What an earlier setup left unproven proves nothing now.
+  ; What an earlier setup left unproven proves nothing now. If the complete version
+  ; from before it is still set aside, that one stays the way back, and the record
+  ; keeps naming it.
   StrCpy $R1 ""
   ${if} $evbUnproven == "false"
     Push "$INSTDIR"
     Call evbFingerprint
     Pop $R1
+  ${else}
+    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+    ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+    ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+    ${if} $R0 == $INSTDIR
+    ${andIf} $R2 != ""
+    ${andIf} $R3 != ""
+      Push "$R2"
+      Call evbFingerprint
+      Pop $R0
+      ${if} $R0 == $R3
+        StrCpy $evbAside "$R2"
+        StrCpy $R1 "$R3"
+      ${endIf}
+    ${endIf}
   ${endIf}
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
+  !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
-  ; What the list of Windows says of it. Its other entries and its shortcuts name only
-  ; the folder and the program, which stay the same.
-  !insertmacro evbKeepEntry DisplayName
-  !insertmacro evbKeepEntry DisplayVersion
-  !insertmacro evbKeepEntry DisplayIcon
-  !insertmacro evbKeepEntry EstimatedSize
+  ${if} $evbAside == $evbGone
+    ; What the list of Windows says of it. Its other entries and its shortcuts name only
+    ; the folder and the program, which stay the same.
+    !insertmacro evbKeepEntry DisplayName
+    !insertmacro evbKeepEntry DisplayVersion
+    !insertmacro evbKeepEntry DisplayIcon
+    !insertmacro evbKeepEntry EstimatedSize
+  ${endIf}
   ${if} $evbOldFolder != $INSTDIR
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"
   ${else}
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
   ${endIf}
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"
@@ -1941,7 +1985,7 @@
   ${endIf}
   ClearErrors
   ${if} ${FileExists} "$INSTDIR\*.*"
-    Rename "$INSTDIR" "$evbAside"
+    Rename "$INSTDIR" "$evbGone"
   ${endIf}
   ${ifNot} ${errors}
     ; Another spelling of the same folder has vanished with it.
@@ -1953,7 +1997,7 @@
     ClearErrors
     Rename "$evbStage" "$INSTDIR"
     IfErrors 0 evbMoved
-    Rename "$evbAside" "$INSTDIR"
+    Rename "$evbGone" "$INSTDIR"
   ${endIf}
   evbHeld:
   ; A virus scanner can hold a file for a while.
@@ -1997,6 +2041,8 @@
   !insertmacro evbEndSetup
 
   evbMoved:
+  ; It named the version that has just gone.
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
@@ -2041,15 +2087,24 @@
     !insertmacro evbFlushRegistry
     ${if} $evbFlushed == "true"
       ; An app that is open again stays where it is. An MCP proxy is ended.
-      Call evbIsRunning
-      Pop $R1
-      ClearErrors
-      ${if} $R1 == "true"
-        StrCpy $evbHidden "open"
-        SetErrors
-      ${else}
+      StrCpy $R3 0
+      ${Do}
+        Call evbIsRunning
+        Pop $R1
+        ClearErrors
+        ${if} $R1 == "true"
+          StrCpy $evbHidden "open"
+          SetErrors
+          ${ExitDo}
+        ${endIf}
         Rename "${FOLDER}" "$R0"
-      ${endIf}
+        IntOp $R3 $R3 + 1
+        ${if} $R1 != "proxy"
+        ${orIf} $R3 >= 15
+        ${orIf} ${FileExists} "$R0"
+          ${ExitDo}
+        ${endIf}
+      ${Loop}
       ${ifNot} ${errors}
         CreateDirectory "$PLUGINSDIR\none"
         WriteRegStr ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation "$PLUGINSDIR\none"

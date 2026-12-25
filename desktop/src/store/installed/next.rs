@@ -321,7 +321,8 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME)) && inspection::document(&path).is_ok()
+        is_file(&path.join(manifest::MANIFEST_NAME))
+            && matches!(inspection::document(&path), Ok(true))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -765,8 +766,18 @@ fn aside(next: &Path, id: &str) -> PathBuf {
     next.with_file_name(format!("{} moved {id}", crate::version::NEXT_NAME))
 }
 
+/// The lock of Next's profile, held while its work is copied.
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A fork in another thread can keep the file open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Next holds this lock while it runs. A Next that is just handing over gets time to quit.
-fn claim(next: &Path) -> io::Result<Option<File>> {
+fn claim(next: &Path) -> io::Result<Option<ProfileLock>> {
     let path = next.join(LOCK);
     fsio::assert_no_symlink(&path)?;
     let lock = OpenOptions::new()
@@ -781,7 +792,7 @@ fn claim(next: &Path) -> io::Result<Option<File>> {
     let start = Instant::now();
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
+            Ok(()) => return Ok(Some(ProfileLock(lock))),
             Err(fs::TryLockError::WouldBlock)
                 if handing_over && start.elapsed() < HANDOVER_WAIT =>
             {
@@ -859,6 +870,7 @@ fn prepare(
         checked
             .refused
             .iter()
+            .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );
     left.extend(
@@ -933,7 +945,7 @@ fn prepare(
     Ok(receipt)
 }
 
-fn commit(next: &Path, id: &str, lock: File) -> io::Result<()> {
+fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
     // Windows does not rename a folder with an open file in it, so Next's own open files
     // guard this moment there. Elsewhere the lock is held across the rename.
     let held = if cfg!(windows) {

@@ -770,6 +770,13 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     );
 }
 
+/// Whether a stop in the first quarter of a conversion waited for the end of the process and the
+/// clean-up only, not for the work. A loaded machine takes longer for both, so the limit follows
+/// `whole`, the time the same conversion takes here when it is left alone.
+fn stopped_at_once(waited: Duration, whole: Duration) -> bool {
+    waited < whole / 4
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and djvulibre"]
 fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
@@ -829,25 +836,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         ("indirect", vec![docs.join("indirect/index.djvu")]),
         ("mixed", vec![book, docs.join("bundled.djvu")]),
     ] {
-        let stop = jobs::Stop::default();
-        let asked = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
-                std::thread::sleep(Duration::from_secs(4));
-                let asked = Instant::now();
-                stop.stop();
-                asked
-            }
-        });
-        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_| {});
-        let returned = Instant::now();
-        let waited = returned.saturating_duration_since(asked.join().unwrap());
-        println!("{name}: stopped in {waited:?}");
-        assert!(matches!(ran, Err(None)), "{name} ended before the stop");
-        assert!(waited < Duration::from_secs(1), "{name}: {waited:?}");
-        assert_eq!(scratch(), 0, "{name} left scratch");
-
-        // Left alone, the same conversion ends on its own.
+        // Left alone, the conversion ends on its own. This is what the stop is judged by.
         let started = Instant::now();
         let output = combine::combine(
             &supervisor,
@@ -859,11 +848,32 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         )
         .unwrap()
         .output;
-        println!("{name}: completed in {:?}", started.elapsed());
+        let whole = started.elapsed();
         assert_eq!(scratch(), 1, "{name} works in this folder");
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);
         assert_eq!(scratch(), 0, "{name} left scratch after success");
+
+        let stop = jobs::Stop::default();
+        let asked = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(whole / 4);
+                let asked = Instant::now();
+                stop.stop();
+                asked
+            }
+        });
+        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_| {});
+        let returned = Instant::now();
+        let waited = returned.saturating_duration_since(asked.join().unwrap());
+        println!("{name}: stopped in {waited:?}, whole {whole:?}");
+        assert!(matches!(ran, Err(None)), "{name} ended before the stop");
+        assert!(
+            stopped_at_once(waited, whole),
+            "{name}: {waited:?} of {whole:?}"
+        );
+        assert_eq!(scratch(), 0, "{name} left scratch");
     }
 }
 
@@ -920,6 +930,18 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
     let supervisor = jobs::app().unwrap();
     // Both ways in: the Combine page and opening the file as a document.
     for way in ["combine", "open"] {
+        let inputs = std::slice::from_ref(&file);
+        let convert =
+            |stop: &jobs::Stop, seen: &mut dyn FnMut(super::combine_progress::Progress)| {
+                if way == "combine" {
+                    combine::combine(&supervisor, 1, inputs, false, stop, seen).map(|_| ())
+                } else {
+                    combine::one_pdf_reporting(inputs, stop, seen).map(|_| ())
+                }
+            };
+        let started = Instant::now();
+        assert!(convert(&jobs::Stop::default(), &mut |_| {}).is_ok());
+        let whole = started.elapsed();
         let stop = jobs::Stop::default();
         let mut asked = None;
         let mut lines: Vec<String> = Vec::new();
@@ -940,16 +962,14 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
             }
             lines.push(line);
         };
-        let inputs = std::slice::from_ref(&file);
-        let ended = if way == "combine" {
-            combine::combine(&supervisor, 1, inputs, false, &stop, &mut seen).map(|_| ())
-        } else {
-            combine::one_pdf_reporting(inputs, &stop, &mut seen).map(|_| ())
-        };
+        let ended = convert(&stop, &mut seen);
         let waited = asked.expect("page 5 is told").elapsed();
-        println!("{way}: stopped in {waited:?} after {lines:?}");
+        println!("{way}: stopped in {waited:?}, whole {whole:?}, after {lines:?}");
         assert!(matches!(ended, Err(None)), "{way} ended before the stop");
-        assert!(waited < Duration::from_secs(1), "{way}: {waited:?}");
+        assert!(
+            stopped_at_once(waited, whole),
+            "{way}: {waited:?} of {whole:?}"
+        );
         assert_eq!(lines[0], "Reading pages…");
         assert!(last > 0. && last < 1.);
     }
