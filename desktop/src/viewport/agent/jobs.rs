@@ -9,7 +9,7 @@ use crate::{
             PageRange, Policy, Preprocessing, Quality, Segmentation, Settings as OcrSettings,
         },
         registry,
-        session::{self as ocr_session, Outcome, Status},
+        session::{self as ocr_session, Outcome, Run as OcrRun, Status},
     },
     pilot_edit::Margins,
     shell::{catalog::Command as Reader, commands::Action, settings::Settings},
@@ -227,6 +227,73 @@ fn strings(cx: &App) -> &crate::shell::catalog::Strings {
     &cx.global::<Settings>().active.strings
 }
 
+/// `createAgentOcrSnapshot`: OCR in `status`, with the settings the dialog has and those of its run.
+fn ocr_snapshot(
+    status: &Status,
+    settings: &OcrSettings,
+    run: Option<&OcrRun>,
+    (page, total_pages): (usize, usize),
+    cx: &App,
+) -> Value {
+    let strings = strings(cx);
+    let active = matches!(status, Status::Running(_) | Status::Applying);
+    let (label, _) = ocr_session::progress(status, strings);
+    let (phase, done, total) = match status {
+        Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
+            ("processing", *done, *total)
+        }
+        Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
+        Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
+        Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
+        Status::Applying => ("applying", 0, 0),
+        _ => ("idle", 0, 0),
+    };
+    let (outcome, error) = match status {
+        Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
+        Status::Finished(Outcome::NothingToDo { .. }) => {
+            (Value::from("no-pages-to-process"), Value::Null)
+        }
+        Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
+        Status::Finished(Outcome::Changed) => (
+            Value::from("document-changed"),
+            strings.text("errors.ocr.incomplete").into(),
+        ),
+        Status::Finished(Outcome::Failed { code, .. }) => {
+            (Value::from("failed"), code.clone().into())
+        }
+        _ => (Value::Null, Value::Null),
+    };
+    let form = |settings: &OcrSettings| {
+        json!({
+        "pageRange": match settings.page_range { PageRange::All => "all", PageRange::Current => "current", PageRange::Custom => "custom" },
+        "customRange": settings.custom, "selectedLanguages": settings.languages,
+        "qualityProfile": settings.quality.id(), "preprocessingMode": settings.preprocessing.id(),
+        "pageSegmentationMode": settings.segmentation.mode(), "supersessionPolicy": settings.policy.id(),
+        })
+    };
+    let draft = form(settings);
+    // A run keeps the settings it was admitted with, whatever the dialog edits since.
+    let settings_of = |shown: bool| match run {
+        Some(run) if shown => form(&run.settings),
+        _ => Value::Null,
+    };
+    let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
+    let mut out = draft.clone();
+    let extra = json!({
+        "isRunning": active, "phase": phase, "phaseLabel": label,
+        "currentPage": page, "totalPages": total_pages,
+        "processedCount": done, "progressCurrentPage": done, "progressTotalPages": total,
+        "draftSettings": draft, "activeRunSettings": settings_of(active),
+        "lastCompletedRunSettings": settings_of(applied),
+        "hasWorkingCopy": true, "error": error, "modelDownload": null, "outcome": outcome,
+        "lastRun": null, "hasResults": applied,
+    });
+    if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), extra) {
+        out.extend(extra);
+    }
+    out
+}
+
 impl Viewer {
     fn agent_djvu(&self) -> bool {
         matches!(
@@ -334,68 +401,20 @@ impl Viewer {
             "originalPath": path})
     }
 
-    /// `createAgentOcrSnapshot`, from the document's OCR session.
+    /// The document's OCR as it is now.
     fn agent_ocr_snapshot(&self, cx: &App) -> Value {
         let Some(shared) = self.shared() else {
             return Value::Null;
         };
         let session = &shared.read(cx).ocr;
-        let strings = strings(cx);
-        let (label, _) = ocr_session::progress(&session.status, strings);
-        let (phase, done, total) = match &session.status {
-            Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
-                ("processing", *done, *total)
-            }
-            Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
-            Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
-            Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
-            Status::Applying => ("applying", 0, 0),
-            _ => ("idle", 0, 0),
-        };
-        let (outcome, error) = match &session.status {
-            Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
-            Status::Finished(Outcome::NothingToDo { .. }) => {
-                (Value::from("no-pages-to-process"), Value::Null)
-            }
-            Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
-            Status::Finished(Outcome::Changed) => (
-                Value::from("document-changed"),
-                strings.text("errors.ocr.incomplete").into(),
-            ),
-            Status::Finished(Outcome::Failed { code, .. }) => {
-                (Value::from("failed"), code.clone().into())
-            }
-            _ => (Value::Null, Value::Null),
-        };
-        let form = |settings: &OcrSettings| {
-            json!({
-            "pageRange": match settings.page_range { PageRange::All => "all", PageRange::Current => "current", PageRange::Custom => "custom" },
-            "customRange": settings.custom, "selectedLanguages": settings.languages,
-            "qualityProfile": settings.quality.id(), "preprocessingMode": settings.preprocessing.id(),
-            "pageSegmentationMode": settings.segmentation.mode(), "supersessionPolicy": settings.policy.id(),
-            })
-        };
-        let draft = form(&session.settings);
-        // A run keeps the settings it was admitted with, whatever the dialog edits since.
-        let run = |shown: bool| match &session.run {
-            Some(run) if shown => form(&run.settings),
-            _ => Value::Null,
-        };
-        let applied = matches!(session.status, Status::Finished(Outcome::Applied { .. }));
-        let mut out = draft.clone();
-        let extra = json!({
-            "isRunning": session.active(), "phase": phase, "phaseLabel": label,
-            "currentPage": self.page, "totalPages": self.pages().len(),
-            "processedCount": done, "progressCurrentPage": done, "progressTotalPages": total,
-            "draftSettings": draft, "activeRunSettings": run(session.active()),
-            "lastCompletedRunSettings": run(applied),
-            "hasWorkingCopy": true, "error": error, "modelDownload": null, "outcome": outcome,
-            "lastRun": null, "hasResults": applied,
-        });
-        if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), extra) {
-            out.extend(extra);
-        }
-        out
+        let place = (self.page, self.pages().len());
+        ocr_snapshot(
+            &session.status,
+            &session.settings,
+            session.run.as_deref(),
+            place,
+            cx,
+        )
     }
 
     fn agent_ocr_open(&self) -> bool {
@@ -484,15 +503,16 @@ impl Viewer {
             Ok(run) => run,
             Err(key) => return refuse(self, strings(cx).text(key).to_owned(), cx),
         };
-        let viewer = cx.entity();
+        let place = (self.page, self.pages().len());
         let commit = run.commit.clone();
         let wait = Wait {
             poll: Box::new(move |cx| {
                 // Holds the document until its run ends, even after its last view closed.
                 let _ = &shared;
                 let outcome = run.outcome()?;
-                let view = viewer.read(cx);
-                let ocr = view.agent_ocr_snapshot(cx);
+                // Only what this run says: another one may go on by now, or the view may be gone.
+                let status = Status::Finished(outcome.clone());
+                let ocr = ocr_snapshot(&status, &run.settings, Some(&**run), place, cx);
                 let strings = strings(cx);
                 Some(Ok(match outcome {
                     Outcome::Applied { .. } => json!({"ok": true, "ocr": ocr}),
@@ -1075,11 +1095,11 @@ mod tests {
 
     #[gpui::test]
     fn an_ocr_request_is_answered_and_stopped_by_its_own_run(cx: &mut gpui::TestAppContext) {
-        use crate::ocr::{chooser::Pages, run::Handle, session::Run as OcrRun};
+        use crate::ocr::{chooser::Pages, run::Handle};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-run", cx);
         // The real run ends on its own thread.
         cx.executor().allow_parking();
-        let input = json!({"open": false, "replaceAllAcknowledged": true});
+        let input = json!({"open": false, "replaceAllAcknowledged": true, "languages": ["deu"]});
         let input = input.as_object().cloned().unwrap();
         // One step: no event of the real run arrives, so each run ends as written here.
         cx.update(|window, cx| {
@@ -1099,6 +1119,7 @@ mod tests {
                     outline: Default::default(),
                 };
                 document.ocr.end(&run, outcome);
+                document.ocr.settings.languages = vec!["fra"];
                 document.ocr.begin(OcrRun::new(
                     document.ocr.settings.clone(),
                     Pages::All { count: 1 },
@@ -1116,12 +1137,24 @@ mod tests {
             // The first request has not heard its end: its cancel is not for the run after it.
             assert_eq!(cancel(cx)["ok"], false);
             assert!(!second.cancelled());
+            // The second run still goes on, with other settings: the answer says nothing of it.
+            let answer = (first.poll)(cx).unwrap().unwrap();
+            assert_eq!(answer["error"], "first-run", "{answer}");
+            let ocr = &answer["ocr"];
+            assert_eq!(ocr["isRunning"], false, "{answer}");
+            assert_eq!(ocr["outcome"], "failed", "{answer}");
+            assert_eq!(ocr["error"], "first-run", "{answer}");
+            assert_eq!(ocr["activeRunSettings"], Value::Null, "{answer}");
+            assert_eq!(ocr["selectedLanguages"], json!(["deu"]), "{answer}");
+            assert_eq!(
+                ocr["draftSettings"]["selectedLanguages"],
+                json!(["deu"]),
+                "{answer}"
+            );
             shared.update(cx, |document, _| {
                 let run = document.ocr.run.clone().unwrap();
                 document.ocr.end(&run, Outcome::Cancelled);
             });
-            let answer = (first.poll)(cx).unwrap().unwrap();
-            assert_eq!(answer["error"], "first-run", "{answer}");
 
             drop(first);
             shared.update(cx, |document, _| {
