@@ -1036,7 +1036,7 @@ impl Viewer {
                     window,
                     cx,
                 );
-                self.select_first_menu_row(window, cx);
+                self.select_first_menu_row(cx);
                 cx.notify();
             }
             RowTarget::Submenu(submenu_index) => {
@@ -1253,7 +1253,7 @@ impl Viewer {
             .into_any_element()
         };
         let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
-        let modal = ui::Dialog::new(&dialog.focus, title)
+        let modal = ui::Dialog::new(&dialog.focus, title.clone())
             .width(SHEET_WIDTH)
             .fullscreen(compact)
             .flush_body()
@@ -1429,6 +1429,7 @@ impl Viewer {
             .id("more-tools-list")
             .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
+            .aria_label(title)
             .flex()
             .flex_col()
             .flex_1()
