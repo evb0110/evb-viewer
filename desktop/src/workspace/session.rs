@@ -1786,13 +1786,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .filter(|(_, found)| *found == directory)
                         .map(|(id, _)| id)
                         .collect::<Vec<_>>();
-                    if notes.len() == 1 && !owners.iter().any(|id| notes.contains_key(*id)) {
-                        let (_, draft) = notes.pop_first().unwrap();
-                        notes.insert(tab.tab_id.clone(), draft);
-                    }
-                    if notes.keys().any(|id| !owners.contains(&id)) {
-                        return Err("Cannot locate a tab owning an open note".into());
-                    }
+                    edits.seat_notes(&mut notes, &tab.tab_id, &owners);
                     edits.regenerate_previews(page);
                     Ok(Recovered {
                         edits,

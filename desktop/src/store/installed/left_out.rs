@@ -2,7 +2,8 @@
 //! takes it, and the reader is told once.
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
-//! window record that cannot be read is moved into the folder, so it never stops another start. A second
+//! window record that cannot be read is moved into the folder, so it never stops another start. Of
+//! unsaved changes read only in part, a copy goes there before the next edit replaces them. A second
 //! store of the same profile stays in its own place, and only its path is noted.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
@@ -473,11 +474,30 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     refused
 }
 
+/// Stands between the document and the file name of a copy `keep_changes` made.
+const CHANGES: &str = ".drafts-";
+
+/// Keeps a copy of the unsaved changes `drafts` of `document`, once: a new edit stores them anew.
+pub(crate) fn keep_changes(
+    root: &Path,
+    document: &str,
+    name: &str,
+    drafts: &Path,
+) -> io::Result<()> {
+    let target = dir(root).join(format!("{document}.{name}"));
+    fsio::assert_no_symlink(&target)?;
+    if target.try_exists()? {
+        return Ok(());
+    }
+    fsio::write_atomic(&target, &std::fs::read(drafts)?)
+}
+
 /// What the reader has not been told yet.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Untold {
     documents: Vec<String>,
-    windows: Vec<String>,
+    /// The files of the folder: window records and copies of unsaved changes.
+    files: Vec<String>,
     folders: Vec<String>,
     originals: Vec<String>,
 }
@@ -522,7 +542,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
 fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
     Ok(Untold {
-        windows: fsio::list(&dir(root))?
+        files: fsio::list(&dir(root))?
             .into_iter()
             .filter(|name| {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
@@ -542,7 +562,7 @@ fn listed(root: &Path) -> io::Result<Untold> {
 impl Untold {
     pub(crate) fn is_empty(&self) -> bool {
         self.documents.is_empty()
-            && self.windows.is_empty()
+            && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
     }
@@ -559,10 +579,14 @@ impl Untold {
                 root.join(DOCUMENTS_DIR).join(id),
             )
         });
-        let windows = self
-            .windows
-            .iter()
-            .map(|name| text("errors.workspace.windowLeftOut", dir(root).join(name)));
+        let files = self.files.iter().map(|name| {
+            let key = if name.contains(CHANGES) {
+                "errors.workspace.changesLeftOut"
+            } else {
+                "errors.workspace.windowLeftOut"
+            };
+            text(key, dir(root).join(name))
+        });
         let folders = self.folders.iter().map(|name| {
             let key = if Path::new(name).is_absolute() {
                 "errors.workspace.storeLeftOut"
@@ -581,7 +605,7 @@ impl Untold {
         });
         folders
             .chain(documents)
-            .chain(windows)
+            .chain(files)
             .chain(originals)
             .collect()
     }
@@ -592,7 +616,7 @@ impl Untold {
         for id in self.documents {
             left.documents.insert(id, Notice::Settled);
         }
-        left.told_windows.extend(self.windows);
+        left.told_windows.extend(self.files);
         for name in self.folders {
             // Another store that cannot be read is named at every start, and once more when it can.
             if Path::new(&name).is_absolute() && super::last_work(Path::new(&name)).is_err() {

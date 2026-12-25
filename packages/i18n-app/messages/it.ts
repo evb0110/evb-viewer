@@ -2705,6 +2705,8 @@ export default {
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
             documentLeftOut:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            changesLeftOut:
+                'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             storeLeftOut:

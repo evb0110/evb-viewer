@@ -2705,6 +2705,8 @@ export default {
             }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
+            changesLeftOut:
+                'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
             storeLeftOut:
                 'Há trabalho de uma sessão anterior também em um segundo local, que o aplicativo não abriu. Ele foi mantido em {path}.',

@@ -43,6 +43,7 @@ pub mod combine;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
+mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
@@ -652,6 +653,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
+    /// Recovered work that waits for the read of the bytes.
+    late: Vec<late_edits::LateEdit>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
@@ -1157,6 +1160,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             moved: None,
+            late: Vec::new(),
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
@@ -1302,6 +1306,7 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
+        self.apply_late_edits();
         Ok(())
     }
 
@@ -1396,6 +1401,19 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
+            edits.late = recovered.late;
+            // The next edit replaces the stored draft.
+            if recovered.unread
+                && let Some(name) = directory.snapshot().drafts.as_deref()
+            {
+                store::installed::left_out::keep_changes(
+                    store.root(),
+                    directory.id(),
+                    name,
+                    &directory.path(name),
+                )
+                .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+            }
         }
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -2165,7 +2183,7 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.unpublished || self.history.dirty()
+        self.unpublished || !self.late.is_empty() || self.history.dirty()
     }
 
     /// Live annotations the working bytes do not hold yet.

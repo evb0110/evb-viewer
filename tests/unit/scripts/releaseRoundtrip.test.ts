@@ -121,6 +121,9 @@ describe('private legacy recovery', () => {
             workDir: join(root, 'work'),
             scenarios: [
                 'draft-comment-crash',
+                'draft-comments-crash',
+                'draft-text-box-reopened-crash',
+                'draft-raced-save-crash',
                 'draft-saved-crash',
                 'draft-saved-label-crash',
                 'draft-saved-label-style-crash',
@@ -128,7 +131,7 @@ describe('private legacy recovery', () => {
                 'draft-page-change-crash',
             ],
         });
-        expect(runs).toHaveLength(6);
+        expect(runs).toHaveLength(9);
         for (const run of runs) {
             expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
         }

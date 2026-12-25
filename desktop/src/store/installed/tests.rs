@@ -484,6 +484,52 @@ fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
     }
 }
 
+/// The predecessor keeps the path as the user opened it, for example through a Documents folder that was
+/// moved and left a link behind.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
+    for (case, resolves) in [("same", true), ("changed", false), ("gone", false)] {
+        let copy = Copy::new();
+        let real = copy.base.join("moved");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("same.pdf"), b"%PDF-1.4\n").unwrap();
+        let link = copy.base.join("Documents");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let opened = link.join("same.pdf");
+        let dir = copy.document("book");
+        let path = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&path).unwrap()).unwrap();
+        manifest.destination = Some(opened.to_string_lossy().into());
+        manifest.baseline = witness::file_witness(&opened, false).unwrap();
+        assert!(manifest.baseline.is_some());
+        fs::write(&path, manifest::encode_bytes(&manifest)).unwrap();
+        match case {
+            "changed" => fs::write(real.join("same.pdf"), b"%PDF-1.4\nother\n").unwrap(),
+            "gone" => fs::remove_dir_all(&real).unwrap(),
+            _ => {}
+        }
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{case}: {refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        let expected = if resolves {
+            fsio::resolve_destination(&opened).unwrap()
+        } else {
+            opened
+        };
+        assert_eq!(
+            document.state().destination.map(PathBuf::from),
+            Some(expected),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn activation_records_renderer_exclusions_without_importing_or_resetting_electron_data() {
     let copy = Copy::new();
