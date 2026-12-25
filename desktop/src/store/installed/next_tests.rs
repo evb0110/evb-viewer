@@ -419,6 +419,8 @@ fn a_disk_without_links_gets_copies_that_the_drafts_still_match() {
     let kept = pair.asides()[0].join("Whiteboards").join(BOARD);
     assert!(!fsio::same_file(&kept, &pair.board()));
     pair.assert_moved(&before);
+    let proven = witness::file_witness(&kept, true).unwrap().unwrap();
+    assert_eq!(pair.records()[0]["files"][0]["witness"], proven);
 }
 
 #[test]
@@ -1126,30 +1128,68 @@ fn a_renamed_profile_that_a_link_here_leads_into_is_not_deleted() {
     assert!(!aside.exists());
 }
 
+/// As a record that never proved anything.
+fn forget_witnesses(pair: &Pair) {
+    let mut record = pair.records().remove(0);
+    for file in record["files"].as_array_mut().unwrap() {
+        file.as_object_mut().unwrap().remove("witness").unwrap();
+    }
+    let name = format!("next-{}.json", record["id"].as_str().unwrap());
+    let path = pair.profile.join("native-migration").join(name);
+    fs::write(path, record.to_string()).unwrap();
+}
+
 #[test]
 fn the_renamed_profile_goes_only_when_every_whiteboard_is_there_twice() {
-    // What happens to `sub/deep.pdf` here or in the renamed profile, and whether that one goes.
-    type Change = fn(&Path, &Path);
+    // What happens to `sub/deep.pdf` in the renamed profile or here, and whether that one goes.
+    type Change = fn(&Pair, &Path, &Path);
+    fn replace(path: &Path, bytes: &[u8]) {
+        fs::remove_file(path).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
     let changes: &[(&str, bool, Change)] = &[
-        ("hard link", true, |_, _| {}),
-        ("copy", true, |_, ours| {
-            let bytes = fs::read(ours).unwrap();
-            fs::remove_file(ours).unwrap();
-            fs::write(ours, bytes).unwrap();
+        ("hard link", true, |_, _, _| {}),
+        ("copy", true, |_, _, ours| replace(ours, b"deep")),
+        ("edited", true, |_, _, ours| replace(ours, b"drawn on")),
+        ("deleted", true, |_, _, ours| fs::remove_file(ours).unwrap()),
+        ("old file changed", false, |_, theirs, _| {
+            replace(theirs, b"DEEP");
         }),
-        ("edited", false, |_, ours| {
-            fs::remove_file(ours).unwrap();
-            fs::write(ours, b"drawn on").unwrap();
+        (
+            "old file changed, new one deleted",
+            false,
+            |_, theirs, ours| {
+                replace(theirs, b"DEEP");
+                fs::remove_file(ours).unwrap();
+            },
+        ),
+        ("edited without a record", false, |pair, _, ours| {
+            replace(ours, b"drawn on");
+            forget_witnesses(pair);
         }),
-        ("deleted", false, |_, ours| fs::remove_file(ours).unwrap()),
-        ("added later", false, |theirs, _| {
+        ("deleted without a record", false, |pair, _, ours| {
+            fs::remove_file(ours).unwrap();
+            forget_witnesses(pair);
+        }),
+        ("copy without a record", true, |pair, _, ours| {
+            replace(ours, b"deep");
+            forget_witnesses(pair);
+        }),
+        ("added later", false, |_, theirs, _| {
             fs::write(theirs.with_file_name("new.pdf"), b"new").unwrap();
         }),
         #[cfg(unix)]
-        ("one folder under two paths", false, |theirs, ours| {
+        ("one folder under two paths", false, |_, theirs, ours| {
             let (theirs, ours) = (theirs.parent().unwrap(), ours.parent().unwrap());
             fs::remove_dir_all(ours).unwrap();
             std::os::unix::fs::symlink(theirs, ours).unwrap();
+        }),
+        #[cfg(unix)]
+        ("edited, and a deep link", false, |pair, theirs, ours| {
+            replace(ours, b"drawn on");
+            let link = pair.profile.join("notes/old");
+            fs::create_dir(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(theirs.parent().unwrap(), link).unwrap();
         }),
     ];
     for (name, goes, change) in changes {
@@ -1158,7 +1198,7 @@ fn the_renamed_profile_goes_only_when_every_whiteboard_is_there_twice() {
         write(&pair.next.join(deep), b"deep");
         assert!(pair.run().unwrap());
         let aside = pair.asides()[0].clone();
-        change(&aside.join(deep), &pair.profile.join(deep));
+        change(&pair, &aside.join(deep), &pair.profile.join(deep));
         let before = files(&aside);
         let later = SystemTime::now() + Duration::from_secs(400 * DAY);
         tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();

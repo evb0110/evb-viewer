@@ -84,8 +84,7 @@ struct Receipt {
     moved_at: u64,
     documents: usize,
     windows: usize,
-    /// The name of each file in Next's Whiteboards and its name here.
-    files: Vec<(String, String)>,
+    files: Vec<Carried>,
     choices: bool,
     /// What only the renamed profile holds. It is never deleted while this names anything.
     left: Vec<String>,
@@ -95,6 +94,16 @@ struct Receipt {
     /// The Next app is gone, or was not there or not ours to remove. Another
     /// installation later is the user's own wish.
     app_removed: bool,
+}
+
+/// A file of Next's Whiteboards, with its names below that folder and below this profile's.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Carried {
+    from: String,
+    to: String,
+    /// Identity and content of Next's file, once this profile was proven to hold it as well.
+    #[serde(default)]
+    witness: Option<String>,
 }
 
 impl Receipt {
@@ -582,27 +591,27 @@ pub(super) fn tidy_at(
 /// The first thing in the renamed profile that EVB Viewer may not hold a second time.
 ///
 /// Paths do not tell this: a bind mount or a network name shows one folder in two places. So a
-/// whiteboard counts only as another file with the same bytes, or as a file that keeps a name
-/// elsewhere. Settings and documents were rewritten on the way and differ here; they only must
+/// whiteboard counts only as another file with the same bytes, as a file that keeps a name
+/// elsewhere, or as one whose second copy the import proved and that did not change since. Settings and documents were rewritten on the way and differ here; they only must
 /// not be the very files that EVB Viewer uses.
 pub(super) fn only_here(
     aside: &Path,
     profile: &Path,
     root: &Path,
-    files: &[(String, String)],
+    files: &[Carried],
 ) -> io::Result<Option<PathBuf>> {
     let theirs = aside.join(WHITEBOARD_DIRECTORY_NAME);
     let ours = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
     let namespace = root.parent().expect("namespace contains document-store");
-    let used: HashSet<_> = physical(&[profile, namespace, &ours])?
+    let used: HashSet<_> = physical(&[profile, namespace, &ours], true)?
         .iter()
         .map(|found| identity(&found.stat))
         .collect();
     let copies: HashMap<_, _> = files
         .iter()
-        .map(|(from, to)| (theirs.join(from), ours.join(to)))
+        .map(|file| (theirs.join(&file.from), file))
         .collect();
-    let held = physical(&[aside])?;
+    let held = physical(&[aside], false)?;
     let mut names = HashMap::<_, u64>::new();
     for found in &held {
         *names.entry(identity(&found.stat)).or_default() += 1;
@@ -622,16 +631,19 @@ pub(super) fn only_here(
         }
     }
     for (path, stat) in to_compare {
-        let second = if let Some(copy) = copies.get(&path)
-            && let Some(other) = witness::path_stat(copy)?
-        {
-            !names.contains_key(&identity(&other))
-                && are_separate(&stat, &other)
-                && same_content(&path, copy)?
-        } else {
-            false
+        let Some(file) = copies.get(&path) else {
+            return Ok(Some(path));
         };
-        if !second {
+        let copy = ours.join(&file.to);
+        let other = witness::path_stat(&copy)?;
+        let is_shared = other.is_some_and(|other| {
+            names.contains_key(&identity(&other)) || !are_separate(&stat, &other)
+        });
+        // What the user did to a proven copy since the import is no reason to keep the old file.
+        if is_shared
+            || !(other.is_some() && same_content(&path, &copy)?
+                || is_as_proven(&path, stat.size, file)?)
+        {
             return Ok(Some(path));
         }
     }
@@ -644,9 +656,9 @@ struct Physical {
     is_dir: bool,
 }
 
-/// The files and folders at and below `dirs`, without following links. Something that cannot be
-/// read or identified is an error.
-fn physical(dirs: &[&Path]) -> io::Result<Vec<Physical>> {
+/// The files and folders at and below `dirs`, and with `targets` also what links there lead to,
+/// but nothing below that. Something that cannot be read or identified is an error.
+fn physical(dirs: &[&Path], targets: bool) -> io::Result<Vec<Physical>> {
     let mut found = Vec::new();
     let mut rest: Vec<_> = dirs.iter().map(|dir| (dir.to_path_buf(), true)).collect();
     while let Some((path, is_dir)) = rest.pop() {
@@ -666,8 +678,17 @@ fn physical(dirs: &[&Path]) -> io::Result<Vec<Physical>> {
             for entry in listing {
                 let entry = entry?;
                 let kind = entry.file_type()?;
+                let path = entry.path();
                 if kind.is_file() || kind.is_dir() {
-                    rest.push((entry.path(), kind.is_dir()));
+                    rest.push((path, kind.is_dir()));
+                } else if targets && kind.is_symlink() {
+                    match fs::metadata(&path) {
+                        Ok(meta) if meta.is_file() || meta.is_dir() => rest.push((path, false)),
+                        // Opening a socket or a pipe could fail or wait.
+                        Ok(_) => {}
+                        Err(error) if fsio::is_missing(&error) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -699,6 +720,34 @@ fn is_there_twice(from: &Path, to: &Path) -> io::Result<bool> {
     } else {
         are_separate(&one, &two)
     })
+}
+
+/// The witness of `from` once `to` holds the same bytes under another entry on the disk.
+fn proof(from: &Path, to: &Path) -> io::Result<Option<String>> {
+    let (Some(one), Some(two)) = (witness::path_stat(from)?, witness::path_stat(to)?) else {
+        return Ok(None);
+    };
+    let is_proven = if identity(&one) == identity(&two) {
+        // Two names in one folder that is only reached twice would go together.
+        let folders = [from, to].map(|path| path.parent().expect("a file has a folder"));
+        one.ino != 0 && one.nlink >= 2 && !fsio::same_file(folders[0], folders[1])
+    } else {
+        are_separate(&one, &two) && same_content(from, to)?
+    };
+    if is_proven {
+        witness::file_witness(from, true)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether the file still has the content whose second copy the import proved.
+fn is_as_proven(path: &Path, size: u64, file: &Carried) -> io::Result<bool> {
+    let Some(witness) = &file.witness else {
+        return Ok(false);
+    };
+    let content = witness::content_of_path(path, size)?;
+    Ok(witness.split(' ').any(|fact| fact == content))
 }
 
 // ---- Files of the user in Next's profile.
@@ -993,7 +1042,7 @@ pub(super) fn carry_files(
     names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
     left: &mut Vec<String>,
-) -> io::Result<Vec<(String, String)>> {
+) -> io::Result<Vec<Carried>> {
     let from = next.join(WHITEBOARD_DIRECTORY_NAME);
     let mut carried = Vec::new();
     match from.symlink_metadata() {
@@ -1033,10 +1082,15 @@ pub(super) fn carry_files(
         for (subject, members) in groups {
             for (member, name) in carry_group(&inside, &outside, &subject, &members, names, free)? {
                 // One folder under two paths: the file was there already, and it is the only one.
-                if !is_there_twice(&inside.join(&member), &outside.join(&name))? {
+                let (old, new) = (inside.join(&member), outside.join(&name));
+                if !is_there_twice(&old, &new)? {
                     left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{source}{member}"));
                 }
-                carried.push((format!("{source}{member}"), format!("{target}{name}")));
+                carried.push(Carried {
+                    witness: proof(&old, &new)?,
+                    from: format!("{source}{member}"),
+                    to: format!("{target}{name}"),
+                });
             }
         }
         for name in inner {
