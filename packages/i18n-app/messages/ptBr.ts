@@ -2431,6 +2431,28 @@ export default {
             'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
         dependenciesMissing:
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas sua versão atual continua funcionando: atualize o sistema e tente novamente, ou baixe a versão e instale-a manualmente.',
+        installNeedsAdministrator:
+            'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e coloque-a na pasta Aplicativos dentro da sua pasta pessoal, onde ela pode se atualizar sozinha.',
+        installNeedsAdministratorWindows:
+            'Só um administrador pode alterar este aplicativo, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e instale-a somente para você.',
+        installMisplaced:
+            'O aplicativo não consegue se atualizar no local em que está agora, mas sua versão atual continua funcionando: feche-o, mova-o para a pasta Aplicativos e abra-o de lá.',
+        installUpdateFolder:
+            'O EVB Viewer não pode gravar na pasta em que guarda as atualizações, mas sua versão atual continua funcionando: peça a um administrador acesso a essa pasta, ou baixe a nova versão e instale-a manualmente.',
+        installStillRunning:
+            'O aplicativo não tinha fechado por completo, por isso a atualização não foi instalada, mas sua versão atual continua funcionando: tente novamente e reinicie o computador se acontecer de novo.',
+        installUnverified:
+            'Não foi possível verificar a atualização, por isso ela não foi instalada, mas sua versão atual continua funcionando: busque atualizações novamente.',
+        installChanged:
+            'Outra versão foi publicada ou instalada nesse meio-tempo, mas sua versão atual continua funcionando: busque atualizações novamente.',
+        installDidNotStart:
+            'A nova versão não abriu, mas sua versão atual continua funcionando: reinicie o computador e depois busque atualizações novamente.',
+        installInterrupted:
+            'Uma atualização anterior não foi concluída, mas sua versão atual continua funcionando: feche o aplicativo, abra-o novamente e busque atualizações.',
+        installRestartComputer:
+            'A atualização só fica completa depois de reiniciar: reinicie o computador e depois abra o aplicativo novamente.',
+        installSuppressed:
+            'Não foi possível instalar esta versão após várias tentativas, mas sua versão atual continua funcionando: aguarde a próxima versão.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão do aplicativo empacotada e assinada.',
