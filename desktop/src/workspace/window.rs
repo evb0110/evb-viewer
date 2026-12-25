@@ -5314,7 +5314,8 @@ impl WorkspaceWindow {
                     if horizontal {
                         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel]
                     } else {
-                        // The tabs of a lower pane start right at the divider and keep their full height.
+                        // The tabs of a lower pane start right at the divider, which takes a few
+                        // pixels of them: the page above has its horizontal bar there.
                         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Tabs]
                     },
                     f32::from(first_length),
