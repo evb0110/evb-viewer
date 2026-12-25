@@ -1,0 +1,19 @@
+native/evb-engine/tests/ocr.rs
+  s_11d535c4810d16::t_608587305a3125 157-158,160-166,634,751-753,796-798,1013,1051,1205,1280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "9ab714eacbcac5084090e9edaf1c60bf89bf761f",
+  "prompts": {},
+  "sessions": {
+    "s_11d535c4810d16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "da9e28ce-89ee-423b-9aa8-2668d1704d0c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
