@@ -1,6 +1,6 @@
 use crate::{
     policy::num,
-    source::{inspect, raster, CanvasAccumulator, Sheet},
+    source::{inspect, raster, CanvasAccumulator, PageRaster, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
 use evb_native_support::job::Host;
@@ -170,6 +170,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     crate::policy::ANALYSIS,
                 )
             },
+            PageRaster::pixels,
             |done| Ok(host.progress((base + done) as u32, count)?),
         )?;
         for (i, m) in metadata.iter().enumerate() {

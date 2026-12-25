@@ -1201,6 +1201,20 @@ pub fn point(v: &V, w: f64, h: f64, x: f64, y: f64) -> (f64, f64) {
         _ => (x * w, (1. - y) * h),
     }
 }
+/// A page's pixels, or all that a worker needs to draw them without the source.
+pub enum PageRaster {
+    Pixels(Vec<u8>),
+    Slice(SliceRegion),
+}
+impl PageRaster {
+    pub fn pixels(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Pixels(bytes) => Ok(bytes),
+            Self::Slice(region) => region.draw(),
+        }
+    }
+}
+
 pub fn raster(
     source: &mut ScanSource<'_>,
     s: &Sheet,
@@ -1208,7 +1222,7 @@ pub fn raster(
     dpi: u32,
     media: bool,
     max_pixels: u64,
-) -> Result<Vec<u8>> {
+) -> Result<PageRaster> {
     let uncrop = media && s.media.is_some();
     let v = s.view(media);
     let size = physical(v);
@@ -1221,7 +1235,7 @@ pub fn raster(
     // and for aligned bilevel layers.
     if s.binary || dpi as f64 >= s.dpi {
         if let Some(bytes) = source.raster(number, dpi as f64, media, max_pixels)? {
-            return Ok(bytes);
+            return Ok(PageRaster::Pixels(bytes));
         }
     }
     let scale = dpi as f64 / 72.;
@@ -1235,45 +1249,62 @@ pub fn raster(
         (0, 0, width, height),
         uncrop,
     )
+    .map(PageRaster::Slice)
 }
 
-/// Render only the requested source rectangle, preserving the page transform.
+/// One page cut out of the source, and the rectangle of it to draw.
+pub struct SliceRegion {
+    slice: Vec<u8>,
+    width: u32,
+    height: u32,
+    matrix: [f64; 6],
+}
+
+/// Select only the requested source rectangle, preserving the page transform.
 pub fn region(
-    source: &ScanSource<'_>,
+    source: &mut ScanSource<'_>,
     number: u32,
     v: &V,
     (full_width, full_height): (u64, u64),
     (left, top_px, w, h): (u64, u64, u64, u64),
     media: bool,
-) -> Result<Vec<u8>> {
+) -> Result<SliceRegion> {
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > limit("bw") {
         return Err("Invalid scan tile size".into());
     }
-    let mut slice = SinglePageSlice::open_with_image_budget(
-        source.slice_view(number, media, MAX_PDF_BYTES)?,
-        ImageBudget::for_job(),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
-    data.try_reserve_exact((w * h * 3) as usize)?;
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
-    slice
-        .render_rows(
-            w as u32,
-            h as u32,
-            TileBackground::OpaqueWhite,
+    Ok(SliceRegion {
+        slice: source.slice_view(number, media, MAX_PDF_BYTES)?,
+        width: w as u32,
+        height: h as u32,
+        matrix,
+    })
+}
+
+impl SliceRegion {
+    pub fn draw(self) -> Result<Vec<u8>> {
+        let Self {
+            slice,
+            width,
+            height,
             matrix,
-            |rows| {
+        } = self;
+        let mut slice = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())
+            .map_err(|e| e.to_string())?;
+        let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
+        data.try_reserve_exact(width as usize * height as usize * 3)?;
+        slice
+            .render_rows(width, height, TileBackground::OpaqueWhite, matrix, |rows| {
                 for px in rows.chunks_exact(4) {
                     data.extend_from_slice(&px[..3]);
                 }
                 Ok::<_, evb_native_support::NativeError>(())
-            },
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(data)
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(data)
+    }
 }
 
 #[cfg(test)]

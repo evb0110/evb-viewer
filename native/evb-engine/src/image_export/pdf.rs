@@ -1,5 +1,5 @@
 use super::{
-    export_encoded, tiff, ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize,
+    export_encoded_batched, tiff, ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize,
     ExportReport, RasterSize, Result,
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
@@ -189,6 +189,21 @@ impl Page {
             dpi_x: dpi,
             dpi_y: dpi,
         })
+    }
+
+    /// About what `encode_page` holds at its peak: the pictures it decodes, which
+    /// the page resolution follows, one RGBA strip, and all of the RGB for JPEG.
+    fn working_set(&self, options: &ExportOptions, dpi: u32) -> Result<u64> {
+        let size = self.size(dpi)?;
+        let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
+        let strip = pixels.min(u64::from(MAX_TILE_PIXELS));
+        let whole = match options.format {
+            ExportFormat::Jpeg | ExportFormat::Zip => 6,
+            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => 3,
+        };
+        Ok(pixels
+            .saturating_mul(whole)
+            .saturating_add(strip.saturating_mul(4)))
     }
 
     /// Renders the page one horizontal strip at a time (at most `MAX_TILE_PIXELS` per tile)
@@ -476,17 +491,24 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
-    let mut report = export_encoded(host, options, &pages, |page| {
-        let slice = page_slice(&mut session, page, intent)?;
-        session.finish_request();
-        geometry[&page].encode_page(
-            options,
-            resolutions.get(&page).copied().unwrap_or(dpi),
-            max_edge,
-            max_pixels,
-            slice,
-        )
-    })?;
+    let page_dpi = |page: u32| resolutions.get(&page).copied().unwrap_or(dpi);
+    let mut report = export_encoded_batched(
+        host,
+        options,
+        &pages,
+        host.workers(),
+        |page| {
+            let slice = page_slice(&mut session, page, intent)?;
+            session.finish_request();
+            let weight = geometry[&page]
+                .working_set(options, page_dpi(page))?
+                .saturating_add(slice.len() as u64);
+            Ok((slice, weight))
+        },
+        |page, slice| {
+            geometry[&page].encode_page(options, page_dpi(page), max_edge, max_pixels, slice)
+        },
+    )?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;
     Ok(report)
@@ -913,6 +935,124 @@ mod print_tests {
             );
             assert!(mixed[1] == pictures(&[2])[0], "{format}: wide page changed");
         }
+    }
+
+    /// Page pictures larger than a cached range, so that cutting a page reads the file.
+    fn picture_pages(count: usize) -> Vec<u8> {
+        let pages: Vec<String> = (0..count)
+            .map(|page| {
+                format!(
+                    "{} 0 0 1 rg {} 600 3 100 re f",
+                    inline_gray_image(600, 600, "144 0 0 144 0 0"),
+                    page * 10,
+                )
+            })
+            .collect();
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|page| ("/MediaBox [0 0 144 792]", page.as_str()))
+            .collect();
+        build_raw_pdf("", &pages)
+    }
+
+    #[test]
+    fn pages_are_cut_from_the_file_together_so_that_they_can_be_drawn_at_once() {
+        use std::{cell::RefCell, io};
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Event {
+            Read,
+            Page(u32),
+        }
+        struct Watch {
+            pdf: Vec<u8>,
+            workers: usize,
+            events: RefCell<Vec<Event>>,
+        }
+        impl evb_native_support::job::Host for Watch {
+            fn input_len(&self, _: usize) -> io::Result<u64> {
+                Ok(self.pdf.len() as u64)
+            }
+            fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+                self.events.borrow_mut().push(Event::Read);
+                let at = offset as usize;
+                buffer.copy_from_slice(&self.pdf[at..at + buffer.len()]);
+                Ok(())
+            }
+            fn create(&self, _: &str) -> io::Result<Box<dyn io::Write + '_>> {
+                Ok(Box::new(io::sink()))
+            }
+            fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn scratch_len(&self, _: &str) -> io::Result<Option<u64>> {
+                Ok(None)
+            }
+            fn read_scratch_at(&self, _: &str, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(io::ErrorKind::NotFound.into())
+            }
+            fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn remove(&self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn progress(&self, done: u32, _: u32) -> io::Result<()> {
+                self.events.borrow_mut().push(Event::Page(done));
+                Ok(())
+            }
+            fn workers(&self) -> usize {
+                self.workers
+            }
+        }
+        let options = serde_json::from_value(json!({"source": "pdf", "format": "png"})).unwrap();
+        let reads_after_the_first_page = |workers| {
+            let host = Watch {
+                pdf: picture_pages(3),
+                workers,
+                events: RefCell::default(),
+            };
+            super::export(&host, &options).unwrap();
+            let events = host.events.into_inner();
+            let first = events.iter().position(|e| *e == Event::Page(1)).unwrap();
+            events[first..].contains(&Event::Read)
+        };
+        assert!(reads_after_the_first_page(1));
+        assert!(!reads_after_the_first_page(3));
+    }
+
+    #[test]
+    fn pictures_are_the_same_with_one_worker_and_with_many() {
+        let pdf = picture_pages(5);
+        let dir = std::env::temp_dir().join(format!("evb-export-workers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.pdf");
+        fs::write(&input, &pdf).unwrap();
+        for format in ["png", "jpeg", "tiff", "multipage-tiff", "zip"] {
+            let export = |cores: usize| {
+                let scratch = dir.join(format!("{format}-{cores}"));
+                let request = json!({
+                    "inputs": [&input],
+                    "scratch": &scratch,
+                    "cores": cores,
+                    "memoryMb": 4096,
+                    "job": {"kind": "image-export", "options": {"source": "pdf", "format": format, "desktop": true}}
+                });
+                let event = serde_json::to_value(crate::run(
+                    &serde_json::to_vec(&request).unwrap(),
+                    &crate::Control::default(),
+                    &|_, _| {},
+                ))
+                .unwrap();
+                assert_eq!(event["type"], "result", "{event}");
+                let result = &event["result"];
+                let bytes = fs::read(scratch.join(result["output"].as_str().unwrap())).unwrap();
+                (result["report"].clone(), bytes)
+            };
+            assert!(export(1) == export(4), "{format}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -9734,6 +9734,8 @@ pub struct ScanSource<'a> {
     data: ScanInput<'a>,
     len: u64,
     session: ScanCleanupSourceSession<ScanInput<'a>>,
+    /// Kept between slices, so that a page does not read the whole index again.
+    slices: Option<evb_pdf_reader::pdf_source::ViewerSourceSession<ScanInput<'a>>>,
 }
 impl<'a> ScanSource<'a> {
     pub fn open(data: &'a [u8]) -> Result<Self> {
@@ -9747,6 +9749,7 @@ impl<'a> ScanSource<'a> {
             data,
             len,
             session: ScanCleanupSourceSession::open(data, len)?,
+            slices: None,
         })
     }
     pub fn page_count(&self) -> u32 {
@@ -9777,12 +9780,28 @@ impl<'a> ScanSource<'a> {
             })
             .collect()
     }
-    pub fn slice(&self, page: u32, max: usize) -> Result<Vec<u8>> {
-        evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
-            self.data, self.len, page, max,
-        )
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
+        use evb_pdf_reader::pdf_source::{
+            viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
+            ViewerSourceSession,
+        };
+        let session = match &mut self.slices {
+            Some(session) => session,
+            slot => slot.insert(ViewerSourceSession::persistent(self.data, self.len)?),
+        };
+        let slice = read_selected_page_slice(
+            &session.source,
+            session.len,
+            &mut session.indexes,
+            page,
+            max,
+            0,
+            &ReaderSliceOptions::default(),
+        );
+        session.finish_request();
+        slice
     }
-    pub fn slice_view(&self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
+    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
         let mut bytes = self.slice(page, max)?;
         if media {
             let mut revision = Vec::new();
@@ -9902,5 +9921,29 @@ impl<'a> ScanSource<'a> {
         )?;
         crate::edit_page_structure(crate::PageStructureEdit::Merge, &sources)?
             .write(&sources, Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod scan_source_tests {
+    use super::ScanSource;
+
+    #[test]
+    fn slices_of_one_source_equal_slices_of_a_source_opened_for_each_page() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/electron/document-ops-cleanup-two.pdf"
+        ))
+        .unwrap();
+        let mut kept = ScanSource::open(&bytes).unwrap();
+        for page in [2, 1, 2] {
+            let fresh = ScanSource::open(&bytes)
+                .unwrap()
+                .slice(page, 1 << 26)
+                .unwrap();
+            assert!(kept.slice(page, 1 << 26).unwrap() == fresh, "page {page}");
+        }
+        assert!(kept.slice(3, 1 << 26).is_err());
+        assert!(kept.slice(1, 1 << 26).is_ok());
     }
 }

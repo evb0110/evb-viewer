@@ -3154,3 +3154,115 @@ fn margin_reuse_cases(
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// Vector pages before a long tail of unused objects: a small file with a large index.
+fn pages_with_a_large_index(count: usize) -> Vec<u8> {
+    let mut objects: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, Vec::new()),
+        (
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ),
+    ];
+    let mut kids = String::new();
+    for page in 0..count as u32 {
+        let id = 4 + 2 * page;
+        kids.push_str(&format!("{id} 0 R "));
+        let text: String = (0..12)
+            .map(|line| {
+                format!(
+                    "BT /F1 12 Tf 60 {} Td (Page {page}, line {line} of the text) Tj ET\n",
+                    340 - line * 22
+                )
+            })
+            .collect();
+        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", id + 1).into_bytes()));
+        objects.push((
+            id + 1,
+            format!(
+                "<< /Length {} >>\nstream\n{text}\nendstream",
+                text.len() + 1
+            )
+            .into_bytes(),
+        ));
+    }
+    objects[1].1 = format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>").into_bytes();
+    let next = objects.last().unwrap().0 + 1;
+    objects.extend((next..next + 10_000).map(|id| (id, b"null".to_vec())));
+    write_pdf_objects(&objects, 1)
+}
+
+#[test]
+fn a_page_is_drawn_without_reading_the_index_of_the_book_again(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::Cell;
+
+    struct Counted {
+        files: Files,
+        workers: usize,
+        read: Cell<usize>,
+    }
+    impl Host for Counted {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            self.read.set(self.read.get() + b.len());
+            self.files.read_at(i, o, b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.files.create(n)
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.files.scratch(n)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            self.files.remove(n)
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.workers
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("scan-index-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root)?;
+    let src = root.join("book.pdf");
+    let pdf = pages_with_a_large_index(24);
+    fs::write(&src, &pdf)?;
+    let detected = |workers: usize| -> Result<(Vec<u8>, usize), Box<dyn std::error::Error>> {
+        let dir = root.join(workers.to_string());
+        fs::create_dir(&dir)?;
+        let host = Counted {
+            files: Files {
+                dir,
+                src: src.clone(),
+            },
+            workers,
+            read: Cell::new(0),
+        };
+        let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+        detect(&host, &DetectOptions { settings })?;
+        Ok((host.scratch("output")?.unwrap(), host.read.get()))
+    };
+    let (one, read) = detected(1)?;
+    // Half of the file is its index, and every page used to read that again.
+    assert!(
+        read < 5 * pdf.len(),
+        "{read} bytes read of a {} byte file",
+        pdf.len()
+    );
+    assert!(
+        detected(4)?.0 == one,
+        "the number of workers changed the records"
+    );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}

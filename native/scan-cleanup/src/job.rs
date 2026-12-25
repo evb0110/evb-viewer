@@ -55,11 +55,13 @@ impl<'a> Rasters<'a> {
         }
     }
 }
-pub fn analyze(
+/// `raster` reads a page on this thread, `pixels` finishes it on the page's worker.
+pub fn analyze<R: Send>(
     host: &impl Host,
     pages: &[Page],
     canvas: Option<DocumentCanvas>,
-    mut raster: impl FnMut(&Page, bool) -> ResultJob<Vec<u8>>,
+    mut raster: impl FnMut(&Page, bool) -> ResultJob<R>,
+    pixels: impl Fn(R) -> ResultJob<Vec<u8>> + Sync + Send,
     mut progress: impl FnMut(usize) -> ResultJob<()>,
 ) -> ResultJob<Vec<Value>> {
     validate_document_canvas(canvas)?;
@@ -96,14 +98,14 @@ pub fn analyze(
                 while iter.peek().is_some() {
                     let concurrency = host.workers().clamp(1, 8);
                     let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
-                    enum Prepared {
+                    enum Prepared<R> {
                         Ready(Option<Box<PageResultMetadata>>),
                         Classify {
                             key: String,
                             page_index: usize,
                             alternate: bool,
                             document_prior: Option<crate::split::DocumentPrior>,
-                            input: Vec<u8>,
+                            input: R,
                         },
                     }
                     let mut prepared = Vec::with_capacity(batch.len());
@@ -146,7 +148,7 @@ pub fn analyze(
                             }
                         }
                     }
-                    let classify_one = |item: Prepared| -> Result<
+                    let classify_one = |item: Prepared<R>| -> Result<
                         (Option<String>, Option<PageResultMetadata>),
                         String,
                     > {
@@ -159,6 +161,11 @@ pub fn analyze(
                                 document_prior,
                                 input,
                             } => {
+                                let input = match pixels(input) {
+                                    Ok(input) => input,
+                                    Err(_) if alternate => return Ok((None, None)),
+                                    Err(error) => return Err(error.to_string()),
+                                };
                                 let page = &pages[page_index];
                                 let options = if alternate {
                                     &page

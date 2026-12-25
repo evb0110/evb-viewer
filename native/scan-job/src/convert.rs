@@ -72,8 +72,8 @@ fn trusted_mask(
 
 struct PageRasters {
     analysis_dpi: u32,
-    input: Vec<u8>,
-    canonical: Option<Vec<u8>>,
+    input: PageRaster,
+    canonical: Option<PageRaster>,
     layers: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -174,6 +174,11 @@ fn render_and_export_page(
     let n = index + 1;
     let key = format!("page-{n}");
     let settings = &options.settings;
+    let input = input.pixels().map_err(sendable)?;
+    let canonical = canonical
+        .map(PageRaster::pixels)
+        .transpose()
+        .map_err(sendable)?;
     let rasters = Rasters {
         input: &input,
         analysis: Some(canonical.as_deref().unwrap_or(&input)),
@@ -355,7 +360,8 @@ impl<H: Host> Conversion<'_, '_, H> {
             p.options.dpi as u32,
             media,
             p.options.max_pixels,
-        )?;
+        )?
+        .pixels()?;
         if self.options.preview_stage == Some(PreviewStage::Raw) {
             let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
             let bytes = png::encode_rgb(&raw.rgb)?;
@@ -372,7 +378,7 @@ impl<H: Host> Conversion<'_, '_, H> {
             }));
         }
         let canonical = if p.options.dpi != a as f64 {
-            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?)
+            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?.pixels()?)
         } else {
             None
         };
@@ -417,7 +423,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 if let Some(tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
                     let r = &geometry.source_crop;
                     region(
-                        &self.source,
+                        &mut self.source,
                         n as u32,
                         view,
                         (
@@ -431,7 +437,8 @@ impl<H: Host> Conversion<'_, '_, H> {
                             r.height_px as u64,
                         ),
                         media && s.media.is_some(),
-                    )
+                    )?
+                    .draw()
                 })? {
                     *base = tile;
                 }
@@ -905,6 +912,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         ANALYSIS,
                     )
                 },
+                PageRaster::pixels,
                 |c| {
                     Ok(host.progress_detail(analyzed + c as u32, total, Some("analyzing"), None)?)
                 },
