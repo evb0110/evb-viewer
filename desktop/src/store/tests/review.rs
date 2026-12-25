@@ -423,7 +423,7 @@ fn review_full_disk_at_each_step_then_every_way_on() {
                             cases += 1;
                             let mut log = vec![told(&first, &mut named)];
                             if crash { drop(doc); doc = f.reopen(); }
-                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.1));
+                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.kept));
                             log.push(format!("dirty={}", doc.state().dirty));
                             if doc.state().current.is_none() || current_bytes(&doc) != edited {
                                 lost += 1;
@@ -444,7 +444,7 @@ fn review_full_disk_at_each_step_then_every_way_on() {
                                 if !saved { eprintln!("DISK RETRY REFUSED {case}: {log:?}"); }
                                 replaced = saved && (!over || target.is_some());
                             }
-                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.1));
+                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.kept));
                             if way.ends_with("discard") { doc.remove().unwrap(); } else { drop(doc); drop(f.reopen()); }
                             if !replaced && !holds(&f, victim) {
                                 lost += 1;
@@ -546,8 +546,8 @@ fn review_two_documents_one_file_every_way() {
                     let b_saved = matches!(second, Ok(SaveResult::Saved { .. }));
                     if a_way.starts_with("crash") { drop(a); a = f.reopen(); }
                     if a_way.ends_with("save") { log.push(told(&save_over(&mut a, None), &mut named)); }
-                    named.extend(a.take_kept_originals().into_iter().map(|k| k.1));
-                    named.extend(b.take_kept_originals().into_iter().map(|k| k.1));
+                    named.extend(a.take_kept_originals().into_iter().map(|k| k.kept));
+                    named.extend(b.take_kept_originals().into_iter().map(|k| k.kept));
                     if a_way.ends_with("discard") { a.remove().unwrap(); } else { drop(a); }
                     let kept = holds(&f, ORIGINAL);
                     let done = b_saved || (a_way.ends_with("save") && log.last().unwrap().starts_with("saved"));

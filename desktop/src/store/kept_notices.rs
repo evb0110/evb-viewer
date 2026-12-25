@@ -1,8 +1,12 @@
 //! Persisted kept-original notices (`electron/file-access/keptOriginalNotices.ts`, ED-24).
 //!
 //! `<profile>/kept-original-notices.json` maps a normalized original PDF path to the path of the
-//! `(original)` copy that an interrupted or conflicted save kept beside it. Notices reappear each
+//! `(original)` copy that an interrupted, failed or conflicted save kept beside it. Notices reappear each
 //! time that PDF opens until the reader dismisses them or the kept copy is removed.
+//!
+//! One PDF can have several copies. Every one but the first that another program's change caused has a key
+//! of its own: the PDF's path, the cause and the copy's path, one to a line. Earlier builds keep such an
+//! entry when they write the file, and show only the plain one.
 use super::fsio;
 use crate::shell::catalog::Strings;
 use serde_json::{Map, Value};
@@ -14,6 +18,40 @@ use std::{
 };
 
 pub const FILE_NAME: &str = "kept-original-notices.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptCause {
+    OtherProgram,
+    /// A Save replaced the file and then failed, or never finished.
+    FailedSave,
+}
+
+impl KeptCause {
+    fn name(self) -> &'static str {
+        match self {
+            Self::OtherProgram => "other-program",
+            Self::FailedSave => "failed-save",
+        }
+    }
+}
+
+/// The earlier version of `original` that a Save kept beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptOriginal {
+    pub original: PathBuf,
+    pub kept: PathBuf,
+    pub cause: KeptCause,
+}
+
+impl KeptOriginal {
+    pub fn new(original: &Path, kept: PathBuf, cause: KeptCause) -> Self {
+        Self {
+            original: original.to_owned(),
+            kept,
+            cause,
+        }
+    }
+}
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -74,42 +112,79 @@ fn write_map(file: &Path, notices: &BTreeMap<String, String>) -> io::Result<()> 
     fsio::write_atomic(file, &bytes)
 }
 
-/// Remembers that an interrupted or conflicted save kept `kept` beside `original`.
-pub fn remember(profile: &Path, original: &Path, kept: &Path) -> io::Result<()> {
+/// The cause a key of `original`'s notices names, or `None` for another PDF's key.
+fn cause_in(key: &str, original: &str) -> Option<KeptCause> {
+    let rest = key.strip_prefix(original)?;
+    if rest.is_empty() {
+        return Some(KeptCause::OtherProgram);
+    }
+    let (cause, _) = rest.strip_prefix('\n')?.split_once('\n')?;
+    [KeptCause::OtherProgram, KeptCause::FailedSave]
+        .into_iter()
+        .find(|known| known.name() == cause)
+}
+
+/// Remembers a copy a save kept, beside those remembered before.
+pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_map(&file)?;
-    notices.insert(normalize_key(original), kept.to_string_lossy().into_owned());
+    let original = normalize_key(&notice.original);
+    let kept = notice.kept.to_string_lossy().into_owned();
+    let is_plain = notice.cause == KeptCause::OtherProgram
+        && notices.get(&original).is_none_or(|first| *first == kept);
+    let key = if is_plain {
+        original
+    } else {
+        format!("{original}\n{}\n{kept}", notice.cause.name())
+    };
+    notices.insert(key, kept);
     write_map(&file, &notices)
 }
 
-/// Returns the kept copy recorded for `original`, while that file still exists on disk.
-pub fn find(profile: &Path, original: &Path) -> Option<PathBuf> {
-    let notices = read_map(&path(profile)).ok()?;
-    let kept = PathBuf::from(notices.get(&normalize_key(original))?);
-    fs::metadata(&kept).ok().map(|_| kept)
+/// Returns the kept copies recorded for `original` that still exist on disk.
+pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
+    let Ok(notices) = read_map(&path(profile)) else {
+        return Vec::new();
+    };
+    let key = normalize_key(original);
+    notices
+        .into_iter()
+        .filter_map(|(found, kept)| {
+            let cause = cause_in(&found, &key)?;
+            Some(KeptOriginal::new(original, kept.into(), cause))
+        })
+        .filter(|notice| fs::metadata(&notice.kept).is_ok())
+        .collect()
 }
 
-/// Forgets the notice for `original` once the user dismisses it.
-pub fn forget(profile: &Path, original: &Path) -> io::Result<()> {
+/// Forgets one kept copy once the user dismisses its notice.
+pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_map(&file)?;
-    if notices.remove(&normalize_key(original)).is_some() {
+    let before = notices.len();
+    let original = normalize_key(&notice.original);
+    let kept = notice.kept.to_string_lossy();
+    notices.retain(|key, path| cause_in(key, &original).is_none() || *path != kept);
+    if notices.len() != before {
         write_map(&file, &notices)?;
     }
     Ok(())
 }
 
 /// Formats the localized kept-original notice with bidi isolation around the kept file path.
-pub fn format_notice(kept: &Path, strings: &Strings) -> String {
-    let display = format!("\u{2068}{}\u{2069}", kept.display());
+pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
+    let display = format!("\u{2068}{}\u{2069}", notice.kept.display());
     strings
-        .text("errors.file.recoveryKeptOriginal")
+        .text(match notice.cause {
+            KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
+            KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
+        })
         .replace("{path}", &display)
 }
 
@@ -127,19 +202,55 @@ mod tests {
         fs::write(&original, b"%PDF-1.4\n").unwrap();
         fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
 
-        remember(&profile, &original, &kept).unwrap();
-        assert_eq!(find(&profile, &original).as_deref(), Some(kept.as_path()));
+        let notice = KeptOriginal::new(&original, kept.clone(), KeptCause::OtherProgram);
+        remember(&profile, &notice).unwrap();
+        assert_eq!(find(&profile, &original), [notice.clone()]);
 
         // Deleting the kept file hides the notice.
         fs::remove_file(&kept).unwrap();
-        assert_eq!(find(&profile, &original), None);
+        assert!(find(&profile, &original).is_empty());
 
         // Recreating the kept file brings it back until explicitly dismissed.
         fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
-        assert_eq!(find(&profile, &original).as_deref(), Some(kept.as_path()));
+        assert_eq!(find(&profile, &original), [notice.clone()]);
 
-        forget(&profile, &original).unwrap();
-        assert_eq!(find(&profile, &original), None);
+        forget(&profile, &notice).unwrap();
+        assert!(find(&profile, &original).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every kept copy of one PDF stays listed with its cause until that one is dismissed, and another PDF's
+    /// notices are its own.
+    #[test]
+    fn each_kept_copy_is_remembered_until_it_is_dismissed() {
+        let dir = crate::store::testing::scratch("kept-notices-several");
+        let profile = dir.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let notice = |pdf: &str, copy: &str, cause| {
+            for name in [pdf, copy] {
+                fs::write(dir.join(name), b"%PDF-1.4\n").unwrap();
+            }
+            KeptOriginal::new(&dir.join(pdf), dir.join(copy), cause)
+        };
+        let of_book = [
+            notice("book.pdf", "book (original).pdf", KeptCause::FailedSave),
+            notice("book.pdf", "book (original 2).pdf", KeptCause::FailedSave),
+            notice("book.pdf", "book (original 3).pdf", KeptCause::OtherProgram),
+            notice("book.pdf", "book (original 4).pdf", KeptCause::OtherProgram),
+        ];
+        let other = notice("other.pdf", "other (original).pdf", KeptCause::FailedSave);
+        for notice in of_book.iter().chain([&other, &of_book[0]]) {
+            remember(&profile, notice).unwrap();
+        }
+        let found = find(&profile, &dir.join("book.pdf"));
+        assert_eq!(found.len(), of_book.len());
+        assert!(of_book.iter().all(|notice| found.contains(notice)));
+
+        forget(&profile, &of_book[1]).unwrap();
+        let found = find(&profile, &dir.join("book.pdf"));
+        assert_eq!(found.len(), 3);
+        assert!(!found.contains(&of_book[1]));
+        assert_eq!(find(&profile, &dir.join("other.pdf")), [other]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -152,7 +263,8 @@ mod tests {
         fs::write(&file, b"{ not valid json").unwrap();
         let original = dir.join("book.pdf");
         let kept = dir.join("book (original).pdf");
-        assert!(remember(&profile, &original, &kept).is_err());
+        let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
+        assert!(remember(&profile, &notice).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"{ not valid json");
         fs::remove_dir_all(&dir).unwrap();
     }

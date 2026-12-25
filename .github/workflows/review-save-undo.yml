@@ -135,11 +135,21 @@ jobs:
       - name: The new tests fail without the fix
         if: ${{ runner.os == 'Linux' }}
         run: |
-          fix=4210001d7c8b69d1c8d2e3f65ea3c521ad163208
-          git fetch -q --depth=2 origin "$fix"
-          (cd .. && git diff "$fix^" "$fix" -- desktop/src/store/publication.rs desktop/src/store/directory.rs desktop/src/store/access/tests.rs | git apply -R)
+          python3 - <<'PY'
+          def undo(path, *pairs):
+              text = open(path).read()
+              for new, old in pairs:
+                  assert text.count(new) == 1, new
+                  text = text.replace(new, old)
+              open(path, "w").write(text)
+          undo("src/store/publication.rs",
+               ("settle_displaced(destination, None, false, None, None)?", "settle_displaced(destination, expected.version(), true, original, None)?"),
+               ("    if result.is_err() {", "    if result.is_err() && crate::store::replace::inspect(destination) == crate::store::replace::PathState::Missing {"),
+               (" && !record.is_reported_failed()", ""))
+          undo("src/store/directory.rs", ("discard || !is_pending", "discard"))
+          PY
           cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run
-          for test in a_save_reported_as_failed_keeps_the_version_it_replaced a_save_after_a_failed_save_as_keeps_the_other_files_version a_save_never_removes_what_another_documents_failed_save_left; do
+          for test in a_save_reported_as_failed_keeps_the_version_it_replaced a_save_after_a_failed_save_as_keeps_the_other_files_version a_save_never_removes_what_another_documents_failed_save_left a_version_a_failed_save_left_hidden_is_never_removed; do
             if cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins -- "store::tests::$test" --exact 2>&1 | tee "$RUNNER_TEMP/one.txt" | tail -12; then :; fi
             grep -q "1 failed" "$RUNNER_TEMP/one.txt" && echo "WITHOUT THE FIX $test fails"
           done

@@ -8,7 +8,8 @@ use super::directory::{
     MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
 };
 use super::drill::{self, testing as hooks};
-use super::publication::Expected;
+use super::kept_notices::KeptCause;
+use super::publication::{self, Expected};
 use super::{Store, StoreError, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
 use std::fs;
@@ -1000,7 +1001,7 @@ fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
             ["Book (original).pdf", "Book.pdf"],
             "exchange: {exchange}"
         );
-        assert_eq!(fs::read(&told[0].1).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
         assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
     }
 }
@@ -1009,12 +1010,24 @@ fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
 /// must not take the other file's old version with it.
 #[test]
 fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
+    for (hidden, marked) in [(false, true), (true, true), (true, false)] {
+        save_after_a_failed_save_as(hidden, marked);
+    }
+}
+
+/// `hidden`: the old version could not get a name of its own. `marked`: the record could say that the Save failed.
+fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
+    let case = format!("hidden: {hidden}, marked: {marked}");
     let fixture = Fixture::new("failed-save-as");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let other = fixture.file("Other.pdf", EXTERNAL);
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
-    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    if hidden {
+        fail_and_leave_hidden(marked);
+    } else {
+        hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    }
     let state = doc.state();
     let failed = doc.save(SaveOptions {
         expected: state.current.map(|current| current.id),
@@ -1026,12 +1039,77 @@ fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
     hooks::clear();
     assert!(
         matches!(failed, Err(StoreError::Publication(_))),
-        "{failed:?}"
+        "{case}: {failed:?}"
     );
-    let told = doc.take_kept_originals();
+    let mut told = doc.take_kept_originals();
+    assert_eq!(told.is_empty(), hidden, "{case}");
     assert_saved(&save(&mut doc));
-    assert_eq!(fs::read(&told[0].1).unwrap(), EXTERNAL);
+    told.extend(doc.take_kept_originals());
+    drop(doc);
+    told.extend(fixture.reopen().take_kept_originals());
+    assert_eq!(told.len(), 1, "{case}");
+    assert_eq!(told[0].original, PathBuf::from(resolved(&other)), "{case}");
+    assert_eq!(told[0].cause, KeptCause::FailedSave, "{case}");
+    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL, "{case}");
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// A Save fails and the replaced version cannot get a name of its own either: it stays at its hidden name, or at
+/// the staging name an exchange left it under. Neither the next Save nor a start may take it for settled.
+#[test]
+fn a_version_a_failed_save_left_hidden_is_never_removed() {
+    for (staged, crash) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("staged: {staged}, crash: {crash}");
+        let fixture = Fixture::new("left-hidden");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        fail_and_leave_hidden(true);
+        assert!(save_fails(&mut doc), "{case}");
+        hooks::clear();
+        assert!(doc.take_kept_originals().is_empty(), "{case}");
+        if staged {
+            let record = doc.snapshot().pending_publish.clone().unwrap();
+            fs::rename(publication::displaced_path(&book), record.temp.unwrap()).unwrap();
+        }
+        let mut told = Vec::new();
+        if !crash {
+            append(&mut doc, EDIT_B);
+            save(&mut doc);
+            told.extend(doc.take_kept_originals());
+        }
+        drop(doc);
+        let mut doc = fixture.reopen();
+        told.extend(doc.take_kept_originals());
+        assert!(!doc.state().dirty, "{case}");
+        doc.remove().unwrap();
+        assert_eq!(
+            fixture.beside(),
+            ["Book (original).pdf", "Book.pdf"],
+            "{case}"
+        );
+        assert_eq!(told.len(), 1, "{case}");
+        assert_eq!(told[0].cause, KeptCause::FailedSave, "{case}");
+        assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL, "{case}");
+    }
+}
+
+/// The next Save fails after it replaced the file, and nothing can be moved from then on. Without `marked` the
+/// record of that Save cannot be written either.
+fn fail_and_leave_hidden(marked: bool) {
+    hooks::on("s4-replaced", move || {
+        if !marked {
+            hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+        }
+        for step in [
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ] {
+            hooks::on(step, || Err(io::Error::other(drill::Forced)));
+        }
+        Err(io::Error::other(drill::Forced))
+    });
 }
 
 /// The file system refused to give the replaced version a name of its own, so it still has its hidden one.
@@ -1050,20 +1128,13 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     .unwrap();
     append(&mut first, EDIT_A);
     append(&mut second, EDIT_B);
-    hooks::on("s4-replaced", || {
-        hooks::on("move-hard-link", || Err(io::Error::other(drill::Forced)));
-        hooks::on("move-exclusive-rename", || {
-            Err(io::Error::other(drill::Forced))
-        });
-        hooks::on("move-plain-rename", || Err(io::Error::other(drill::Forced)));
-        Err(io::Error::other(drill::Forced))
-    });
+    fail_and_leave_hidden(true);
     assert!(save_fails(&mut first));
     hooks::clear();
     assert!(first.take_kept_originals().is_empty());
     assert!(matches!(save(&mut second), SaveResult::Conflict { .. }));
     let told = second.take_kept_originals();
-    assert_eq!(fs::read(&told[0].1).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
@@ -1763,7 +1834,7 @@ fn reads_copies_the_old_reader_saved() {
 }
 
 /// ED-24: settling an interrupted publish whose displaced original was modified by another program
-/// exposes the `(destination, kept_path)` pair on `DocumentDirectory::take_kept_originals()`.
+/// exposes the destination and the kept path on `DocumentDirectory::take_kept_originals()`.
 #[test]
 fn interrupted_publish_recovery_returns_kept_original_path() {
     let fixture = Fixture::new("ed24-interrupted-publish");
@@ -1790,14 +1861,14 @@ fn interrupted_publish_recovery_returns_kept_original_path() {
     let mut reopened = fixture.reopen();
     let kept = reopened.take_kept_originals();
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].0, PathBuf::from(resolved(&pdf)));
+    assert_eq!(kept[0].original, PathBuf::from(resolved(&pdf)));
     assert!(
-        kept[0].1.exists(),
+        kept[0].kept.exists(),
         "kept original file must exist at {:?}",
-        kept[0].1
+        kept[0].kept
     );
     assert_eq!(
-        fs::read(&kept[0].1).unwrap(),
+        fs::read(&kept[0].kept).unwrap(),
         b"%PDF-1.4 externally modified before crash\n"
     );
 }
@@ -1833,7 +1904,7 @@ fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
         let mut doc = fixture.reopen();
         let kept = doc.take_kept_originals();
         assert_eq!(kept.len(), 1);
-        assert_eq!(fs::read(&kept[0].1).unwrap(), EXTERNAL);
+        assert_eq!(fs::read(&kept[0].kept).unwrap(), EXTERNAL);
         assert!(!displaced.exists());
 
         let target = fixture

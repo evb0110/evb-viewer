@@ -277,12 +277,12 @@ pub struct Settled {
 /// `original` is what the document knows of the bytes there before, unless the record names them itself.
 /// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
 /// destination cannot be read, so the record stays for later.
-/// `discard`: the reader gave up a Save reported as failed, so the version it replaced is never removed.
+/// The version a Save reported as failed replaced is never removed, nor any with `keep_replaced`.
 pub fn settle(
     record: &PendingPublish,
     baseline: Option<&str>,
     original: Option<&Original>,
-    discard: bool,
+    keep_replaced: bool,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
     let recorded = Original::of_version(record.baseline.as_deref());
@@ -338,9 +338,8 @@ pub fn settle(
         }
     }
     let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    if let Some(kept) =
-        settle_displaced(destination, baseline, installed && !discard, original, None)?
-    {
+    let may_remove = installed && !keep_replaced && !record.is_reported_failed();
+    if let Some(kept) = settle_displaced(destination, baseline, may_remove, original, None)? {
         kept_originals.push(kept);
     }
     let last = witness::path_fact(destination)?;
@@ -497,7 +496,7 @@ pub fn publish(
         })
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now: a
-    // later start takes the new bytes for saved and would remove it. What cannot be moved stays for `settle`.
+    // later start takes the new bytes for saved. What cannot be moved stays for `settle`.
     if result.is_err() {
         match settle_displaced(destination, None, false, None, None) {
             Ok(kept) => kept_originals.extend(kept),
