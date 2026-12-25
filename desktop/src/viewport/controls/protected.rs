@@ -565,8 +565,8 @@ impl Viewer {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close has already said that OCR stops.
-        if writes && self.ocr_reading(cx) && self.controls.closing.is_none() {
+        // The question before a close can have said already that this run stops.
+        if writes && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }
