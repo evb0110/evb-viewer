@@ -19,7 +19,10 @@ use super::{
 };
 use crate::{
     history::pages::{PageMap, Slot},
-    jobs::{Stop, eta::Estimate},
+    jobs::{
+        Stop,
+        eta::{Estimate, Turns},
+    },
 };
 use futures::channel::oneshot;
 use std::{
@@ -36,30 +39,35 @@ const OPERATIONS_KEPT: usize = 32;
 
 /// A page takes about this much longer to clean than to check.
 const CLEANING: f32 = 3.0;
-/// The part of a run's rest that measuring takes before the pages are converted.
+/// The part of a run that measures the pages before they are converted.
 const MEASURING: f32 = 0.3;
 
 /// How full the one bar of an asked-for cleanup is, from the request to its end. Checking the rest
-/// of the pages, measuring and cleaning each fill a part of it, so it never goes back.
+/// of the pages, measuring and cleaning each have a share, given once per run, and the highest part
+/// of it seen. Measuring and cleaning may take turns, with counts for the whole run.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Filled {
-    now: f32,
-    from: f32,
-    to: f32,
+    /// The share of checking.
+    checking: f32,
+    /// The share of measuring in what checking leaves.
+    measuring: f32,
+    checked: f32,
+    measured: f32,
+    converted: f32,
 }
 
 impl Filled {
-    /// The next phase fills `share` of what is left.
-    fn phase(&mut self, share: f32) {
-        self.from = self.now;
-        self.to = self.now + (1.0 - self.now) * share;
+    fn reach(part: &mut f32, done: u32, total: u32) {
+        if total > 0 {
+            *part = part.max((done as f32 / total as f32).min(1.0));
+        }
     }
 
-    fn at(&mut self, done: u32, total: u32) {
-        if total > 0 {
-            let part = (done as f32 / total as f32).clamp(0.0, 1.0);
-            self.now = self.now.max(self.from + (self.to - self.from) * part);
-        }
+    /// Exactly 1 only when nothing is left.
+    fn now(&self) -> f32 {
+        let run = self.measuring * (1.0 - self.measured)
+            + (1.0 - self.measuring) * (1.0 - self.converted);
+        1.0 - self.checking * (1.0 - self.checked) - (1.0 - self.checking) * run
     }
 }
 
@@ -88,7 +96,7 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
-    pub estimate: Estimate,
+    pub estimate: Turns,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
     /// Analysis has its own counts and does not convert a page.
@@ -555,7 +563,7 @@ pub struct Review {
     /// Pages the detection had checked when the queued cleanup was asked for.
     checked_before: u32,
     /// The last workspace showing the review closed, so only a queued cleanup needs detection.
-    left: bool,
+    unwatched: bool,
     /// Source pages already completed in the current or most recent cleanup run (PR-S14).
     pub processed_pages: BTreeSet<u32>,
     #[cfg(test)]
@@ -901,7 +909,7 @@ impl Review {
     /// Whether detection should start for `generation`: no records fit, none runs for it, and it did
     /// not end for it already. A detection for anything else is stopped by `begin`.
     pub fn wants_detection(&self, generation: u64) -> bool {
-        if self.left && self.queued_run.is_none() {
+        if self.unwatched && self.queued_run.is_none() {
             return false;
         }
         let signature = self.detection_options(generation).detection_signature();
@@ -946,7 +954,11 @@ impl Review {
                 d.estimate.observe(done, total);
                 if self.queued_run.is_some() {
                     let before = self.checked_before.min(total);
-                    self.filled.at(done.saturating_sub(before), total - before);
+                    Filled::reach(
+                        &mut self.filled.checked,
+                        done.saturating_sub(before),
+                        total - before,
+                    );
                 }
                 true
             }
@@ -956,18 +968,18 @@ impl Review {
 
     /// How full the bar of the queued or running cleanup is.
     pub fn run_filled(&self) -> f32 {
-        self.filled.now
+        self.filled.now()
     }
 
     /// A workspace shows the review.
     pub fn enter(&mut self) {
-        self.left = false;
+        self.unwatched = false;
     }
 
     /// The last workspace showing the review closed. A detection nobody asked a cleanup of stops and
     /// is forgotten, so the next workspace starts one again. Returns whether it stopped one.
     pub fn leave(&mut self) -> bool {
-        self.left = true;
+        self.unwatched = true;
         if self.queued_run.is_some() {
             return false;
         }
@@ -1080,11 +1092,13 @@ impl Review {
     /// Gives the pages left to check their part of the queued cleanup's bar.
     fn plan_checking(&mut self, done: u32, total: u32) {
         self.checked_before = done;
-        if let Some(queued) = &self.queued_run {
+        if self.filled.checking == 0.0
+            && let Some(queued) = &self.queued_run
+        {
             let pages = queued.pages.as_ref().map_or(total, |p| p.len() as u32);
             let checking = total.saturating_sub(done) as f32;
             let cleaning = CLEANING * pages.max(1) as f32;
-            self.filled.phase(checking / (checking + cleaning));
+            self.filled.checking = checking / (checking + cleaning);
         }
     }
 
@@ -1169,11 +1183,10 @@ impl Review {
         options: Options,
     ) -> &Running {
         self.queued_run = None;
-        self.filled.phase(if options.preserve_original_quality {
-            MEASURING
-        } else {
-            1.0
-        });
+        self.filled.checked = 1.0;
+        if options.preserve_original_quality {
+            self.filled.measuring = MEASURING;
+        }
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
@@ -1200,14 +1213,15 @@ impl Review {
         };
         (run.done, run.total) = (progress.completed, progress.total);
         let converting = progress.phase.as_deref() == Some("converting");
-        if run.converting != converting {
-            // Measuring and converting a page do not take the same time.
-            run.estimate = Default::default();
-            self.filled.phase(if converting { 1.0 } else { MEASURING });
-        }
-        self.filled.at(run.done, run.total);
         run.converting = converting;
-        run.estimate.observe(run.done, run.total);
+        let part = if converting {
+            &mut self.filled.converted
+        } else {
+            &mut self.filled.measured
+        };
+        Filled::reach(part, run.done, run.total);
+        run.estimate
+            .observe(usize::from(converting), run.done, run.total);
         if run.converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()
@@ -1402,23 +1416,47 @@ mod tests {
         }
     }
 
+    /// The bar after each event of a cleanup of `pages` pages, reported as the engine does: each
+    /// window is measured, then converted, with counts for the whole run.
+    fn filled_through(pages: u32, lossless: bool) -> Vec<f32> {
+        const WINDOW: u32 = 1024;
+        let mut review = Review::default();
+        review.options.preserve_original_quality = lossless;
+        let serial = review
+            .begin_run((1..=pages).collect(), review.options.clone())
+            .serial;
+        let mut seen = vec![review.run_filled()];
+        for from in (0..pages).step_by(WINDOW as usize) {
+            let window = from + 1..=(from + WINDOW).min(pages);
+            for phase in ["analyzing", "converting"] {
+                if phase == "analyzing" && !lossless {
+                    continue;
+                }
+                for done in window.clone() {
+                    assert!(review.run_progress(serial, &progress_of(phase, done, pages)));
+                    seen.push(review.run_filled());
+                }
+            }
+        }
+        seen
+    }
+
     #[test]
-    fn a_later_phase_of_the_bar_starts_where_the_last_one_stood() {
-        let mut filled = Filled::default();
-        filled.phase(0.25);
-        filled.at(10, 10);
-        assert_eq!(filled.now, 0.25);
-        // Fewer pages were left than planned: the next phase takes the rest.
-        filled.phase(MEASURING);
-        filled.at(1, 2);
-        let half = filled.now;
-        filled.at(0, 2);
-        assert_eq!(filled.now, half, "a smaller count does not take it back");
-        filled.phase(1.0);
-        filled.at(0, 0);
-        assert_eq!(filled.now, half);
-        filled.at(3, 3);
-        assert!((filled.now - 1.0).abs() < 0.001);
+    fn the_bar_is_full_only_at_the_end_also_when_measuring_and_cleaning_take_turns() {
+        for (pages, lossless) in [(10_000, true), (300, true), (10_000, false)] {
+            let seen = filled_through(pages, lossless);
+            assert!(seen.is_sorted(), "{pages} {lossless}: it goes back");
+            let (last, before) = seen.split_last().unwrap();
+            assert_eq!(*last, 1.0, "{pages} {lossless}");
+            assert!(before.iter().all(|filled| *filled < 1.0));
+            // It keeps pace with the pages, so the last window is no long wait at a full bar.
+            let half = seen[seen.len() / 2];
+            assert!((0.25..0.6).contains(&half), "{pages} {lossless}: {half}");
+            if pages > 1024 {
+                let late = seen[seen.len() - 1000];
+                assert!((0.85..0.95).contains(&late), "{lossless}: {late}");
+            }
+        }
     }
 
     #[test]

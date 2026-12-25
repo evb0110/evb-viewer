@@ -111,7 +111,9 @@ impl Viewer {
                 filled: scan.run_filled(),
                 step,
                 counts,
-                left: counts.and_then(|_| run.estimate.left()),
+                left: Some(run)
+                    .filter(|run| !run.stop.stopped())
+                    .and_then(|run| run.estimate.left()),
                 stopping: run.stop.stopped(),
             };
         }
@@ -440,6 +442,7 @@ impl Viewer {
                     );
                     eta::with_time(counts, left, &strings)
                 });
+                let counts = counts.or_else(|| left.map(|left| eta::phrase(left, &strings)));
                 let cancel = strings.text("scanCleanup.cancel").to_owned();
                 lines.child(
                     div()

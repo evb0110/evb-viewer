@@ -222,6 +222,17 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     });
     let halfway = review(&view, cx, Review::run_filled);
     assert!(halfway > 0.0 && halfway < 0.5);
+    // Checking that starts again for the asked-for cleanup does not take the bar back.
+    let mut again = 0;
+    scan(&view, cx, |review, _| {
+        let basis = review.detecting.as_ref().unwrap().basis.clone();
+        again = review.begin(basis, PAGES as u32).serial;
+        for done in 0..=4 {
+            assert!(review.progress(again, done, PAGES as u32));
+            assert!(review.run_filled() >= halfway);
+        }
+    });
+    let serial = again;
     click(cx, "scan-stoprun");
     assert!(shown(cx, "scan-cleanup") && shown(cx, "scan-checking"));
     assert!(!shown(cx, "scan-progress") && !shown(cx, "scan-run-failed"));

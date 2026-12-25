@@ -94,7 +94,11 @@ impl RenderOnce for ProgressBar {
                 ),
             };
 
-        let percent = self.value.map(|v| f64::from((v * 100.0).round()));
+        // 100 is said only of a full bar.
+        let percent = self.value.map(|v| {
+            let percent = f64::from((v * 100.0).round());
+            if v < 1.0 { percent.min(99.0) } else { percent }
+        });
 
         let indicator = match self.value {
             Some(fraction) => super::motion::glide(
