@@ -109,8 +109,13 @@ impl Installer for ByHand {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked> {
-        self.0
-            .install(stage, request.cohort, policy, &|| attempt.proceed())
+        self.0.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )
     }
 }
 
