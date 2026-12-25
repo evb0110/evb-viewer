@@ -1407,9 +1407,7 @@ fn without_a_known_choice_the_user_is_asked(cx: &mut gpui::TestAppContext) {
     // With one provider switched on there is nothing to ask.
     let dir = tempfile::tempdir().unwrap();
     let owner = start(dir.path(), cx);
-    for id in ["codex", "pi"] {
-        switch(id, false, cx);
-    }
+    switch("codex", false, cx);
     assert_eq!(receiver(&owner, cx).unwrap(), "claude");
 }
 
@@ -1470,9 +1468,7 @@ fn an_unreadable_choice_is_asked_for_and_not_guessed(cx: &mut gpui::TestAppConte
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{ broken").unwrap();
     let owner = start(dir.path(), cx);
-    for id in ["codex", "pi"] {
-        switch(id, false, cx);
-    }
+    switch("codex", false, cx);
     assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
     cx.update(|cx| runtime::select_instance(&owner, "claude".into(), cx));
     assert_eq!(receiver(&owner, cx).unwrap(), "claude");

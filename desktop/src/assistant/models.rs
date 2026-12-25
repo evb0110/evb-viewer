@@ -57,6 +57,8 @@ pub struct Choice {
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub version: u32,
+    /// The provider instance the user chose last.
+    pub selected: Option<String>,
     pub choices: HashMap<String, Choice>,
     pub favorites: HashMap<String, Vec<String>>,
     /// False when an existing file could not be read, parsed, or recognized, so later choices
@@ -69,6 +71,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            selected: None,
             choices: HashMap::new(),
             favorites: HashMap::new(),
             writable: true,
@@ -131,7 +134,7 @@ impl Preferences {
         crate::store::fsio::write_atomic(&Self::path(profile), &bytes)
     }
 
-    /// Adds the choices and favourites in `from` that `profile` lacks. `None` when either file
+    /// Adds the chosen provider, choices and favourites in `from` that `profile` lacks. `None` when either file
     /// cannot be read.
     pub(crate) fn merge(from: &Path, profile: &Path) -> std::io::Result<Option<bool>> {
         let (source, mut merged) = (Self::load(from), Self::load(profile));
@@ -139,6 +142,7 @@ impl Preferences {
             return Ok(None);
         }
         let before = merged.clone();
+        merged.selected = merged.selected.or(source.selected);
         for (instance, choice) in source.choices {
             merged.choices.entry(instance).or_insert(choice);
         }
@@ -603,6 +607,22 @@ pub fn merge(
 
 /// `resolveSelection` for one instance's catalog, then each driver's compile
 /// step: what the turn passes to the provider.
+/// `choice` as it was made, while the provider has not said which models it has. It was made from such a
+/// list, and the custom models alone would put another model in its place.
+pub fn unresolved(driver: super::providers::Driver, choice: &Choice) -> Settings {
+    use super::providers::Driver;
+    let tier = match driver {
+        Driver::Codex => Some("priority"),
+        Driver::Claude => Some("fast"),
+        Driver::Pi => None,
+    };
+    Settings {
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        tier: tier.filter(|_| choice.fast).map(str::to_owned),
+    }
+}
+
 pub fn resolve(models: &[Model], choice: &Choice) -> Settings {
     if models.is_empty() {
         // Unknown catalog: the provider's own default, as before a probe.

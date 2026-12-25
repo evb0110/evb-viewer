@@ -83,7 +83,8 @@ pub struct Assistant {
     events: mpsc::UnboundedSender<Tagged>,
     pub instances: Option<Vec<Instance>>,
     pub instances_error: Option<String>,
-    /// The instance the user chose last, which a new tab starts with.
+    /// The instance the user chose last, which a new tab starts with. Kept while that instance is off
+    /// or gone: only the user puts another provider in its place.
     pub selected: Option<String>,
     /// Whether each secret field of an instance has a usable value, read
     /// when the panel opens or a selection changes, never per frame.
@@ -120,6 +121,33 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    /// The instance a tab without its own choice shows: the user's last choice. Before the first one it
+    /// is the only instance that is on. With several, or if the choice could not be read, it is none,
+    /// and the user is asked, because the document's text goes to whoever is chosen.
+    fn default_instance(&self) -> Option<String> {
+        if self.selected.is_some() || !self.preferences_writable {
+            return self.selected.clone();
+        }
+        let mut on = self.instances.iter().flatten().filter(|i| i.enabled);
+        let only = on.next()?;
+        on.next().is_none().then(|| only.id.clone())
+    }
+
+    /// How to sign in, if the last check of `instance` found no login. A question would only fail.
+    pub fn sign_in_needed(
+        &self,
+        instance: &Instance,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Option<String> {
+        if let None | Some(Catalog::Checking) = self.catalogs.get(&instance.id) {
+            return None;
+        }
+        self.statuses
+            .get(&instance.id)
+            .filter(|status| status.auth == Auth::SignedOut)
+            .map(|status| status.sign_in_message(instance, strings))
+    }
+
     fn var(&self, name: &str) -> Option<String> {
         self.shell.inherited(name)?.to_str().map(str::to_owned)
     }
@@ -306,7 +334,7 @@ pub fn install_with(
         events,
         instances: None,
         instances_error: None,
-        selected: None,
+        selected: stored_prefs.selected,
         secrets: HashMap::new(),
         launch_args: HashMap::new(),
         panels: HashMap::new(),
@@ -747,13 +775,15 @@ pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
         .panels
         .get(owner)
         .and_then(|p| p.instance.clone())
-        .or_else(|| assistant.selected.clone())
+        .or_else(|| assistant.default_instance())
 }
 
 /// Chooses one tab's instance; other open tabs keep the one they showed.
 pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let prior = assistant.selected.replace(id.clone());
+    let prior = assistant.default_instance();
+    assistant.selected = Some(id.clone());
+    persist_preferences(assistant);
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
             panel.instance = Some(id.clone());
@@ -906,29 +936,14 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load(&profile) {
         providers::Load::Ok(instances) => {
-            if assistant
-                .selected
-                .as_ref()
-                .is_none_or(|s| !instances.iter().any(|i| &i.id == s))
-            {
-                assistant.selected = instances.iter().find(|i| i.enabled).map(|i| i.id.clone());
-            }
-            // A tab whose instance is gone follows the default again.
-            for panel in assistant.panels.values_mut() {
-                if let Some(id) = &panel.instance
-                    && !instances.iter().any(|i| &i.id == id)
-                {
-                    panel.instance = None;
-                }
-            }
+            assistant.instances = Some(instances);
+            assistant.instances_error = None;
             let used: HashSet<String> = assistant
                 .panels
                 .values()
                 .filter_map(|p| p.instance.clone())
-                .chain(assistant.selected.clone())
+                .chain(assistant.default_instance())
                 .collect();
-            assistant.instances = Some(instances);
-            assistant.instances_error = None;
             for id in used {
                 refresh_secrets(&id, cx);
             }
@@ -963,7 +978,10 @@ pub fn choice_for(owner: &DocumentTab, instance_id: &str, cx: &App) -> Choice {
 /// What the tab's next turn passes to its provider.
 pub fn settings_for(owner: &DocumentTab, instance: &Instance, cx: &App) -> models::Settings {
     let choice = choice_for(owner, &instance.id, cx);
-    models::resolve(&catalog(instance, cx), &choice)
+    match cx.global::<Assistant>().catalogs.get(&instance.id) {
+        Some(Catalog::Ready(_)) => models::resolve(&catalog(instance, cx), &choice),
+        _ => models::unresolved(instance.driver, &choice),
+    }
 }
 
 /// Updates one tab's model/effort/speed choice without altering other open tabs (§7 C9),
@@ -1025,6 +1043,7 @@ fn persist_preferences(assistant: &Assistant) {
         return;
     };
     let mut prefs = models::Preferences::default();
+    prefs.selected = assistant.selected.clone();
     prefs.choices = assistant.choices.clone();
     prefs.favorites = assistant.favorites.clone();
     if let Err(error) = prefs.save(profile) {

@@ -206,6 +206,11 @@ pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
     key_of_state(&target.owner, &state, cx)
 }
 
+fn sign_in_needed(instance: &super::providers::Instance, cx: &App) -> Option<String> {
+    let strings = &cx.global::<Settings>().active.strings;
+    cx.global::<Assistant>().sign_in_needed(instance, strings)
+}
+
 pub(super) fn selected_instance(
     owner: &DocumentTab,
     cx: &App,
