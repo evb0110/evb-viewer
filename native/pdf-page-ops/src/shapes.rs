@@ -171,12 +171,14 @@ pub(crate) fn shape_rect_from_bounds(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
+    // The save input admits an edge that misses the page by rounding.
+    let (left, top) = (left.max(0.0), top.max(0.0));
     marker_rect_to_pdf_rect(
         MarkerRect {
             left,
             top,
-            width,
-            height,
+            width: width.min(1.0 - left),
+            height: height.min(1.0 - top),
         },
         page_view,
         page_rotation,

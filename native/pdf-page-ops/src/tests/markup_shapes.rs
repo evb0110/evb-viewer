@@ -2791,6 +2791,99 @@ fn rewrites_the_rect_of_an_edited_off_page_square() {
 }
 
 #[test]
+fn recolours_a_line_of_the_file_that_ends_past_the_page_edge() {
+    let (mut document, page_id) = embedded_shape_pdf(&[(
+        "evb-shape:past-edge",
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Line",
+            "Rect" => vec![20.into(), 20.into(), 210.into(), 60.into()],
+            // Ends 10 points to the right of the 200x100 test page.
+            "L" => vec![20.into(), 20.into(), 210.into(), 60.into()],
+            "C" => vec![0.into(), 0.into(), 0.into()],
+        },
+    )]);
+    let line_id = get_page_annots(&document, page_id).unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let pdf_path = seed_shape_pdf(&mut document, "shape-line-past-edge");
+
+    let mut line = rectangle_shape("evb-shape:past-edge", "#ff0000");
+    line.shape_type = "line".to_string();
+    line.pdf_subtype = Some("Line".to_string());
+    line.annotation_id = Some(format!("{} {} R", line_id.0, line_id.1));
+    line.fill_color = None;
+    line.x = 0.1;
+    line.y = 0.8;
+    line.x2 = Some(1.05);
+    line.y2 = Some(0.4);
+
+    let mutation = shapes_mutation(vec![line.clone()]);
+    validate_shapes_mutation(mutation.shapes.as_ref().unwrap()).unwrap();
+    append_native_mutations(&pdf_path, &pdf_path, &mutation, "D:20260609123456+03'00'").unwrap();
+
+    let loaded = Document::load(&pdf_path).unwrap();
+    let numbers = |key: &[u8]| {
+        shape_dict(&loaded, "evb-shape:past-edge")
+            .get(key)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| f64::from(value.as_float().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    for (actual, expected) in numbers(b"L").into_iter().zip([20.0, 20.0, 210.0, 60.0]) {
+        assert_approximately(actual, expected);
+    }
+    assert_eq!(numbers(b"C"), vec![1.0, 0.0, 0.0]);
+
+    // A line the app draws itself still has to stay on the page.
+    line.annotation_id = None;
+    let drawn = shapes_mutation(vec![line]);
+    assert!(validate_shapes_mutation(drawn.shapes.as_ref().unwrap()).is_err());
+
+    let _ = remove_file(pdf_path);
+}
+
+#[test]
+fn saves_shapes_dragged_to_the_page_edge_within_rounding() {
+    let (mut document, _) = create_test_document();
+    let pdf_path = seed_shape_pdf(&mut document, "shape-edge-rounding");
+
+    let mut rectangle = rectangle_shape("evb-shape:edge-rectangle", "#ff0000");
+    rectangle.x = 0.4;
+    rectangle.width = 0.6 + 8e-10;
+    let mut arrow = rectangle_shape("evb-shape:edge-arrow", "#ff0000");
+    arrow.shape_type = "arrow".to_string();
+    arrow.fill_color = None;
+    arrow.x2 = Some(1.0 + 8e-10);
+    arrow.y2 = Some(0.4);
+
+    let mutation = shapes_mutation(vec![rectangle.clone(), arrow]);
+    validate_shapes_mutation(mutation.shapes.as_ref().unwrap()).unwrap();
+    append_native_mutations(&pdf_path, &pdf_path, &mutation, "D:20260609123456+03'00'").unwrap();
+
+    let loaded = Document::load(&pdf_path).unwrap();
+    let last_x = |name: &str, key: &[u8]| {
+        let values = shape_dict(&loaded, name)
+            .get(key)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        f64::from(values[2].as_float().unwrap())
+    };
+    assert_approximately(last_x("evb-shape:edge-rectangle", b"Rect"), 200.0);
+    assert_approximately(last_x("evb-shape:edge-arrow", b"L"), 200.0);
+
+    rectangle.width = 0.61;
+    let outside = shapes_mutation(vec![rectangle]);
+    assert!(validate_shapes_mutation(outside.shapes.as_ref().unwrap()).is_err());
+
+    let _ = remove_file(pdf_path);
+}
+
+#[test]
 fn drops_a_stale_line_interior_color_and_keeps_a_polygon_fill() {
     let line_dict = dictionary! {
         "Type" => "Annot",
