@@ -102,6 +102,15 @@ impl Transport {
         Self::new(RootCerts::WebPki, ureq::Proxy::try_from_env())
     }
 
+    #[cfg(not(feature = "rehearsal-feed"))]
+    pub fn through(proxy: Option<&str>) -> Result<Self, TransportError> {
+        let proxy = proxy
+            .map(ureq::Proxy::new)
+            .transpose()
+            .map_err(|_| TransportError::Unavailable("the proxy address is unusable".into()))?;
+        Ok(Self::new(RootCerts::WebPki, proxy))
+    }
+
     #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
     pub fn loopback(ca_der: &[u8]) -> Self {
         let certificate = ureq::tls::Certificate::from_der(ca_der).to_owned();

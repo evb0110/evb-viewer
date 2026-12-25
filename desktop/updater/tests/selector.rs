@@ -5,6 +5,9 @@
 #[path = "selector/server.rs"]
 mod server;
 
+#[path = "selector/linux.rs"]
+mod linux;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evb_updater::{
     Arch, Candidate, Channel, CheckRequest, Disposition, Distribution, Os, PublisherEvidence,
@@ -35,6 +38,10 @@ const ARM: Target = Target {
 const MAC: Target = Target {
     os: Os::MacOs,
     arch: Arch::Arm64,
+};
+const LINUX: Target = Target {
+    os: Os::Linux,
+    arch: Arch::X64,
 };
 const UNSIGNED: PublisherPolicy = PublisherPolicy::WindowsUnenrolled;
 const SIGNED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
@@ -124,6 +131,7 @@ impl Release {
             WIN => ("next-win-x64.yml", "x64-setup.exe"),
             ARM => ("next-win-arm64.yml", "arm64-setup.exe"),
             MAC => ("next-mac.yml", "arm64.zip"),
+            LINUX => ("", "amd64.deb"),
             _ => unreachable!(),
         };
         let artifact = format!("EVB-Viewer-Next-{version}-{suffix}");
@@ -135,7 +143,9 @@ impl Release {
         let nightly = tag(version_tag).channel() == Channel::Nightly;
         landing(&server, LATEST, "v9.0.0");
         landing(&server, NEXT, &format!("next-{version_tag}"));
-        let assets = [(metadata, feed.as_bytes()), (&artifact, BYTES)].map(|(name, bytes)| {
+        let files = [(metadata, feed.as_bytes()), (&artifact, BYTES)];
+        let assets = files.into_iter().filter(|(name, _)| !name.is_empty());
+        let assets: Vec<_> = assets.map(|(name, bytes)| {
             let download = format!("{DOWNLOAD}/next-{version_tag}/{name}");
             let asset = format!("/assets/{version_tag}/{name}?signed=1");
             server.redirect(&download, 302, &asset);
@@ -146,7 +156,7 @@ impl Release {
             server.redirect(&format!("/mirror/{key}"), 307, &object);
             server.set(&object, Response::ok(bytes));
             json!({"name":name, "size":bytes.len(), "state":"uploaded", "digest":format!("sha256:{}",digest_hex(bytes)), "browser_download_url":format!("{}{download}",server.origin)})
-        });
+        }).collect();
         let record = json!({"tag_name":format!("next-{version_tag}"),"draft":false,"prerelease":nightly,"assets":assets});
         let release = Self {
             server,
@@ -242,6 +252,7 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
         (WIN, UNSIGNED, ""),
         (ARM, SIGNED, "Example"),
         (MAC, APPLE, "TEST000001"),
+        (LINUX, PublisherPolicy::LinuxPackage, ""),
     ] {
         let release = Release::new(target, TAG);
         let updater = release.updater(target, policy);

@@ -1,0 +1,248 @@
+//! The app's half of the Linux handoff. `evb_updater::linux` describes the
+//! other two processes and what passes between them.
+use super::*;
+use evb_updater::Identity;
+use evb_updater::linux::{
+    self, COMMIT, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request, read_line,
+};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+const PKEXEC: &str = "/usr/bin/pkexec";
+const POLL: Duration = Duration::from_millis(100);
+
+pub(super) struct Linux {
+    pub(super) dir: PathBuf,
+    /// `None` when this copy did not come from our package, or the system has
+    /// no polkit. New versions are then installed by hand.
+    pub(super) handoff: Option<Handoff>,
+}
+
+/// The two command lines of one install.
+pub(super) struct Handoff {
+    pub(super) install: Vec<OsString>,
+    pub(super) relaunch: Vec<OsString>,
+}
+
+pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = dirs::cache_dir()
+        .ok_or("missing user cache directory")?
+        .join(staging_name());
+    let handoff = packaged(Identity::THIS_BUILD, &exe, Path::new("/")).then(|| {
+        let helper = exe.with_file_name(HELPER_EXECUTABLE).into_os_string();
+        Handoff {
+            install: vec![
+                PKEXEC.into(),
+                // Without a desktop agent it would ask in a terminal nobody sees.
+                "--disable-internal-agent".into(),
+                helper.clone(),
+                "--install".into(),
+            ],
+            relaunch: vec![helper, "--relaunch".into(), dir.clone().into()],
+        }
+    });
+    Ok(Arc::new(Linux { dir, handoff }))
+}
+
+/// Whether `exe` is the file our package installed, with all it needs to ask
+/// for the password. An unpacked or copied app is not: root would replace
+/// another installation than the one that runs.
+pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
+    let package = identity.package_name();
+    let path = format!("/opt/{}/{package}", identity.product_name());
+    let at = |path: &str| root.join(path.trim_start_matches('/'));
+    exe == at(&path)
+        && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
+            .is_ok_and(|files| files.lines().any(|file| file == path))
+        && exe.with_file_name(HELPER_EXECUTABLE).is_file()
+        && at(&format!(
+            "/usr/share/polkit-1/actions/{}.update.policy",
+            identity.bundle_id()
+        ))
+        .is_file()
+        && at(PKEXEC).is_file()
+}
+
+/// polkit starts the helper without the session's environment.
+fn proxy() -> Option<String> {
+    [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ]
+    .iter()
+    .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+}
+
+/// In its own process group, so that nothing sent to the app's reaches it.
+fn command(line: &[OsString]) -> Command {
+    let mut command = Command::new(&line[0]);
+    command.args(&line[1..]).process_group(0);
+    command
+}
+
+/// pkexec, and after the password the helper in its place. Dropping it takes
+/// the password dialog away. The helper of root cannot be killed: it ends when
+/// its input does.
+struct Installing(Option<Child>);
+
+impl Drop for Installing {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            thread::spawn(move || child.wait());
+        }
+    }
+}
+
+impl Installing {
+    /// Why pkexec ended without starting the helper.
+    fn refusal(mut self) -> Unprepared {
+        let Some(mut child) = self.0.take() else {
+            return "the installer is gone".into();
+        };
+        let mut said = String::new();
+        if let Some(stderr) = child.stderr.take() {
+            let _ = stderr.take(4096).read_to_string(&mut said);
+        }
+        let code = child.wait().ok().and_then(|status| status.code());
+        let reason = format!("pkexec ended with {code:?}: {}", said.trim());
+        match code {
+            Some(126) => Unprepared::Blocked(Problem::NotAuthorized, reason),
+            Some(127) if said.contains("No authentication agent") => {
+                Unprepared::Blocked(Problem::NoPasswordDialog, reason)
+            }
+            Some(127) if said.contains("Not authorized") => {
+                Unprepared::Blocked(Problem::NotAuthorized, reason)
+            }
+            _ => Unprepared::Failed(reason),
+        }
+    }
+}
+
+impl Installer for Linux {
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &NoPublisher
+    }
+
+    fn by_hand(&self) -> bool {
+        self.handoff.is_none()
+    }
+
+    fn running(&self) -> bool {
+        super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        linux::take_result(&self.dir)
+            .map(|reply| reply.map(PreviousHandoff::Linux))
+            .map_err(|e| e.to_string())
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        request: CheckRequest<'_>,
+        _: &PublisherPolicy,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
+        let failed = |e: io::Error| Unprepared::Failed(e.to_string());
+        let handoff = self
+            .handoff
+            .as_ref()
+            .ok_or("this copy is updated by hand")?;
+        let deb = File::open(stage.artifact_path()).map_err(failed)?;
+        let size = deb.metadata().map_err(failed)?.len();
+        let mut line = serde_json::to_vec(&Request {
+            schema: HANDOFF_SCHEMA,
+            tag: stage.tag().to_string(),
+            cohort: request.cohort.map(str::to_owned),
+            proxy: proxy(),
+            size,
+        })
+        .map_err(|e| e.to_string())?;
+        line.push(b'\n');
+
+        let mut child = command(&handoff.install)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("the installer has no pipes".into());
+        };
+        let installing = Installing(Some(child));
+        // Nobody reads the bytes before the password is right. A refusal ends
+        // the pipe, and the answer below says why.
+        let sent = thread::spawn(move || -> io::Result<ChildStdin> {
+            stdin.write_all(&line)?;
+            io::copy(&mut deb.take(size), &mut stdin)?;
+            Ok(stdin)
+        });
+        let (answered, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let line = read_line(&mut stdout);
+            let _ = answered.send((line, stdout));
+        });
+        let (line, stdout) = loop {
+            match answer.recv_timeout(POLL) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout) if !cancelled() => {}
+                Err(_) => return Err("the install was cancelled".into()),
+            }
+        };
+        let Ok(line) = line else {
+            return Err(installing.refusal());
+        };
+        match serde_json::from_slice::<Reply>(&line).map_err(|e| e.to_string())? {
+            Reply::Ready => {}
+            Reply::Refused {
+                problem: Problem::Other,
+                detail,
+            } => return Err(detail.into()),
+            Reply::Refused { problem, detail } => return Err(Unprepared::Blocked(problem, detail)),
+            Reply::Installed => return Err("the installer did not wait".into()),
+        }
+        let mut stdin = sent
+            .join()
+            .map_err(|_| "sending the update failed")?
+            .map_err(failed)?;
+
+        let relaunch = handoff.relaunch.clone();
+        Ok(Box::new(move || {
+            let _stage = stage;
+            let mut installing = installing;
+            // It reads the installer's last answer in this app's place.
+            let mut waiter = command(&relaunch)
+                .stdin(Stdio::from(stdout))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            if let Err(error) = stdin.write_all(COMMIT) {
+                let _ = waiter.kill();
+                let _ = waiter.wait();
+                return Err(error.to_string());
+            }
+            // The installer starts when this process, and with it the pipe, ends.
+            std::mem::forget(stdin);
+            installing.0.take();
+            Ok(())
+        }))
+    }
+}

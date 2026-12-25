@@ -1084,7 +1084,10 @@ impl Viewer {
             update::DialogAction::Command(command) => {
                 if matches!(
                     command,
-                    update::Command::Defer | update::Command::Download | update::Command::Install
+                    update::Command::Defer
+                        | update::Command::Download
+                        | update::Command::DownloadPage
+                        | update::Command::Install
                 ) {
                     // Dismiss on `self` before calling `update::perform`, because
                     // `session::close_updates_dialog` cannot re-entrantly borrow

@@ -2314,6 +2314,8 @@ export default {
         availableTitle: 'Atualização disponível',
         availableDescription: 'A versão {version} está disponível. Baixar em segundo plano?',
         offerDescription: 'A versão {version} está disponível.',
+        byHandDescription:
+            'A versão {version} está disponível. Esta cópia do EVB Viewer não consegue se atualizar sozinha: baixe a nova versão e instale-a.',
         toolbarAvailableTooltip: 'A atualização {version} está disponível. Clique para baixar.',
         toolbarDownloadFailedTooltip: 'Falha ao baixar {version}. Clique para tentar novamente.',
         toolbarReadyTooltip: 'A versão {version} está pronta. Clique para instalar e reiniciar.',
@@ -2342,6 +2344,15 @@ export default {
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
             'Você não tem permissão para atualizar este aplicativo. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicativos.',
+        installPasswordReason: 'É necessária a senha de administrador para atualizar o {name}.',
+        installNotAuthorized:
+            'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
+        noPasswordDialog:
+            'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        packagesBusy:
+            'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
+        dependenciesMissing:
+            'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas sua versão atual continua funcionando: atualize o sistema e tente novamente, ou baixe a versão e instale-a manualmente.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão do aplicativo empacotada e assinada.',
@@ -2358,6 +2369,7 @@ export default {
         systemInstalling: 'Instalando atualização…',
         installAction: 'Instalar e reiniciar',
         downloadAction: 'Baixar',
+        downloadPageAction: 'Abrir página de download',
         deferAction: 'Mais tarde',
         skipAction: 'Ignorar esta versão',
         checkingAction: 'Verificando...',

@@ -1,0 +1,295 @@
+//! The root half of a Linux install against the same private release server.
+//! dpkg and apt are a recording; nothing here runs as root.
+use super::*;
+use evb_updater::linux::{COMMIT, Fields, Packages, Problem, Reply, Request, Site, serve};
+use std::cell::{Cell, RefCell};
+
+const PACKAGE: &str = "evb-viewer-next";
+const OLD: &str = "0.1.631~nightly.20261219.1";
+const NEW: &str = "0.1.631~nightly.20261220.2";
+
+struct Dpkg {
+    installed: RefCell<Option<String>>,
+    fields: Fields,
+    free: u64,
+    /// apt's output when it refuses to prepare or to install.
+    unprepared: Option<&'static str>,
+    uninstalled: Option<&'static str>,
+    prepared: Cell<u32>,
+    installs: Cell<u32>,
+}
+
+impl Dpkg {
+    fn new() -> Self {
+        Self {
+            installed: RefCell::new(Some(OLD.into())),
+            fields: Fields {
+                package: PACKAGE.into(),
+                version: NEW.into(),
+                architecture: "amd64".into(),
+                installed_bytes: 100 << 20,
+            },
+            free: 1 << 30,
+            unprepared: None,
+            uninstalled: None,
+            prepared: Cell::new(0),
+            installs: Cell::new(0),
+        }
+    }
+}
+
+impl Packages for Dpkg {
+    fn installed(&self) -> Result<Option<String>, String> {
+        Ok(self.installed.borrow().clone())
+    }
+
+    fn fields(&self, deb: &Path) -> Result<Fields, String> {
+        assert_eq!(fs::read(deb).unwrap(), BYTES, "only verified bytes");
+        Ok(self.fields.clone())
+    }
+
+    fn free_bytes(&self) -> Option<u64> {
+        Some(self.free)
+    }
+
+    fn prepare(&self, deb: &Path) -> Result<(), String> {
+        assert_eq!(fs::read(deb).unwrap(), BYTES);
+        self.prepared.set(self.prepared.get() + 1);
+        self.unprepared
+            .map_or(Ok(()), |output| Err(output.to_owned()))
+    }
+
+    fn install(&self, deb: &Path) -> Result<(), String> {
+        assert_eq!(fs::read(deb).unwrap(), BYTES);
+        self.installs.set(self.installs.get() + 1);
+        if let Some(output) = self.uninstalled {
+            return Err(output.to_owned());
+        }
+        *self.installed.borrow_mut() = Some(self.fields.version.clone());
+        Ok(())
+    }
+}
+
+fn request(tag: &str, size: usize) -> Vec<u8> {
+    let mut line = serde_json::to_vec(&Request {
+        schema: 1,
+        tag: tag.into(),
+        cohort: None,
+        proxy: None,
+        size: size as u64,
+    })
+    .unwrap();
+    line.push(b'\n');
+    line
+}
+
+fn sent(tag: &str, bytes: &[u8], end: &[u8]) -> Vec<u8> {
+    [&request(tag, bytes.len()), bytes, end].concat()
+}
+
+/// Everything the helper answers to `input`.
+fn serve_with(release: &Release, dpkg: &Dpkg, input: &[u8]) -> Vec<Reply> {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("private");
+    fs::create_dir(&dir).unwrap();
+    let mut output = Vec::new();
+    serve(
+        &Site {
+            package: PACKAGE,
+            dir: &dir,
+            packages: dpkg,
+            updater: &|_| Ok(release.updater(LINUX, PublisherPolicy::LinuxPackage)),
+        },
+        &mut &*input,
+        &mut output,
+    );
+    let left: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != ".lock")
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<std::ffi::OsString>::new(),
+        "nothing stays behind"
+    );
+    output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
+}
+
+fn refusal(replies: &[Reply]) -> (Problem, &str) {
+    match replies {
+        [Reply::Refused { problem, detail }] => (*problem, detail),
+        replies => panic!("expected one refusal, got {replies:?}"),
+    }
+}
+
+#[test]
+fn a_committed_package_is_installed_once() {
+    let release = Release::new(LINUX, TAG);
+    let dpkg = Dpkg::new();
+    assert_eq!(
+        serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
+        [Reply::Ready, Reply::Installed]
+    );
+    assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (1, 1));
+    // The helper took the bytes from the app and only their digest from GitHub.
+    assert!(
+        !release
+            .server
+            .requests()
+            .iter()
+            .any(|(path, _)| path.starts_with(DOWNLOAD))
+    );
+}
+
+#[test]
+fn an_app_that_goes_away_without_a_commit_changes_nothing() {
+    let release = Release::new(LINUX, TAG);
+    for end in [&b""[..], b"commit", b"cancel\n", b"commit\ncommit\n"] {
+        let dpkg = Dpkg::new();
+        assert_eq!(
+            serve_with(&release, &dpkg, &sent(TAG, BYTES, end)),
+            [Reply::Ready]
+        );
+        assert_eq!(dpkg.installs.get(), 0);
+    }
+    let dpkg = Dpkg::new();
+    let mut cut = request(TAG, BYTES.len());
+    cut.extend_from_slice(&BYTES[..5]);
+    refusal(&serve_with(&release, &dpkg, &cut));
+    assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+}
+
+#[test]
+fn bytes_other_than_the_published_ones_never_reach_dpkg() {
+    let release = Release::new(LINUX, TAG);
+    let mut changed = BYTES.to_vec();
+    changed[0] ^= 1;
+    let longer = [BYTES, b"!"].concat();
+    for bytes in [&changed[..], &longer] {
+        let dpkg = Dpkg::new();
+        let replies = serve_with(&release, &dpkg, &sent(TAG, bytes, COMMIT));
+        assert_eq!(refusal(&replies).0, Problem::Other);
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+    }
+}
+
+#[test]
+fn only_the_selected_release_is_accepted() {
+    let release = Release::new(LINUX, TAG);
+    for wanted in [
+        "v0.1.631-nightly.20261220.1",
+        "v0.1.631-nightly.20261221.1",
+        "v0.1.632",
+        "../../etc/passwd",
+        "next-v0.1.631-nightly.20261220.2",
+    ] {
+        let dpkg = Dpkg::new();
+        let replies = serve_with(&release, &dpkg, &sent(wanted, BYTES, COMMIT));
+        assert_eq!(refusal(&replies).0, Problem::Other, "{wanted}");
+        assert_eq!(dpkg.installs.get(), 0);
+    }
+    landing(&release.server, NEXT, "next-v0.1.631-nightly.20261219.1");
+    let dpkg = Dpkg::new();
+    let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+    assert!(refusal(&replies).1.contains("withdrawn"));
+}
+
+#[test]
+fn a_package_of_another_kind_is_refused_even_with_the_right_digest() {
+    let release = Release::new(LINUX, TAG);
+    let change: [fn(&mut Fields); 3] = [
+        |fields| fields.package = "evb-viewer".into(),
+        |fields| fields.architecture = "arm64".into(),
+        |fields| fields.version = "0.1.632".into(),
+    ];
+    for change in change {
+        let mut dpkg = Dpkg::new();
+        change(&mut dpkg.fields);
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+        assert!(refusal(&replies).1.contains("the deb holds"));
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+    }
+}
+
+#[test]
+fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
+    let release = Release::new(LINUX, TAG);
+    for installed in [NEW, "0.1.631~nightly.20261221.1", "0.1.631"] {
+        let dpkg = Dpkg::new();
+        *dpkg.installed.borrow_mut() = Some(installed.into());
+        // Installed by hand while the app ran: a restart is all that is left.
+        assert_eq!(
+            serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
+            [Reply::Ready, Reply::Installed]
+        );
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+    }
+    for installed in [None, Some("1:0.1.630")] {
+        let dpkg = Dpkg::new();
+        *dpkg.installed.borrow_mut() = installed.map(str::to_owned);
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+        assert_eq!(refusal(&replies).0, Problem::Other);
+    }
+    assert!(release.server.requests().is_empty());
+}
+
+#[test]
+fn what_stands_in_the_way_is_said_before_the_app_closes() {
+    let release = Release::new(LINUX, TAG);
+    let mut full = Dpkg::new();
+    full.free = 50 << 20;
+    let mut locked = Dpkg::new();
+    locked.unprepared = Some("E: Could not get lock /var/lib/dpkg/lock-frontend.");
+    let mut lacking = Dpkg::new();
+    lacking.unprepared = Some("The following packages have unmet dependencies:");
+    for (dpkg, problem) in [
+        (full, Problem::NoSpace),
+        (locked, Problem::Busy),
+        (lacking, Problem::Dependencies),
+    ] {
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+        assert_eq!(refusal(&replies).0, problem);
+        assert_eq!(dpkg.installs.get(), 0);
+    }
+    release
+        .server
+        .set(&format!("{REST}/next-{TAG}"), Response::status(429));
+    let replies = serve_with(&release, &Dpkg::new(), &sent(TAG, BYTES, COMMIT));
+    assert_eq!(refusal(&replies).0, Problem::Network);
+}
+
+#[test]
+fn a_failed_install_is_judged_by_what_dpkg_holds() {
+    let release = Release::new(LINUX, TAG);
+    let mut dpkg = Dpkg::new();
+    dpkg.uninstalled = Some("dpkg: error: No space left on device");
+    assert_eq!(
+        serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
+        [
+            Reply::Ready,
+            Reply::Refused {
+                problem: Problem::NoSpace,
+                detail: "dpkg: error: No space left on device".into(),
+            }
+        ]
+    );
+    assert_eq!(dpkg.installed.borrow().as_deref(), Some(OLD));
+}
+
+#[test]
+fn a_release_without_a_deb_offers_nothing() {
+    let mut release = Release::new(LINUX, TAG);
+    release.record["assets"] = json!([]);
+    release.publish();
+    let updater = release.updater(LINUX, PublisherPolicy::LinuxPackage);
+    let running = tag(STABLE);
+    assert!(matches!(
+        updater.check(&check(&running)),
+        Ok(Selection::NoFeed { .. })
+    ));
+}

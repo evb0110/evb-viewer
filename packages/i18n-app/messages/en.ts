@@ -2277,6 +2277,8 @@ export default {
         availableTitle: 'Update available',
         availableDescription: 'Version {version} is available. Download it in the background?',
         offerDescription: 'Version {version} is available.',
+        byHandDescription:
+            'Version {version} is available. This copy of EVB Viewer cannot update itself: download the new version and install it.',
         toolbarAvailableTooltip: 'Update {version} is available. Click to download.',
         toolbarDownloadFailedTooltip: 'Download failed for {version}. Click to retry.',
         toolbarReadyTooltip: 'Version {version} is ready. Click to install and restart.',
@@ -2304,6 +2306,15 @@ export default {
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
             'You do not have permission to update this app. Ask your administrator to install the update, or use a copy in your Applications folder.',
+        installPasswordReason: 'The administrator password is needed to update {name}.',
+        installNotAuthorized:
+            'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
+        noPasswordDialog:
+            'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        packagesBusy:
+            'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
+        dependenciesMissing:
+            'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2320,6 +2331,7 @@ export default {
         systemInstalling: 'Installing update…',
         installAction: 'Install and Restart',
         downloadAction: 'Download',
+        downloadPageAction: 'Open Download Page',
         deferAction: 'Later',
         skipAction: 'Skip This Version',
         checkingAction: 'Checking...',

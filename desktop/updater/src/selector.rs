@@ -3,7 +3,8 @@
 //! Trust flows one way. Landing decides eligibility and withdrawal. GitHub's REST
 //! release record, over pinned TLS, authenticates sizes and SHA-256 digests that
 //! GitHub computed itself. The electron-builder feed adds the SHA-512 the
-//! legacy updater checks. A download source never vouches for its own bytes.
+//! legacy updater checks. A deb has no such feed and stands on GitHub's digest.
+//! A download source never vouches for its own bytes.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -17,9 +18,7 @@ use sha2::{Digest, Sha256, Sha512};
 
 use crate::transport::{Endpoints, Route, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
-use crate::{
-    Distribution, Feed, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target,
-};
+use crate::{Distribution, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target};
 
 const MAX_LANDING_BYTES: u64 = 64 * 1024;
 const MAX_RELEASE_RECORD_BYTES: u64 = 2 * 1024 * 1024;
@@ -31,7 +30,8 @@ const RECEIPT_SCHEMA: u32 = 1;
 /// The staging directory's lock file.
 pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
-const ARTIFACT_PREFIX: &str = "EVB-Viewer-Next-";
+/// Both product lines. A staging directory belongs to one of them.
+const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -88,8 +88,18 @@ struct Asset {
     name: String,
     size: u64,
     sha256: [u8; 32],
-    sha512: [u8; 64],
+    /// From the electron-builder feed. Debs have none.
+    sha512: Option<[u8; 64]>,
     github_url: String,
+}
+
+impl Asset {
+    /// `measured` as [`measure`] returns it.
+    fn is(&self, (size, sha256, sha512): (u64, [u8; 32], [u8; 64])) -> bool {
+        size == self.size
+            && sha256 == self.sha256
+            && self.sha512.is_none_or(|expected| expected == sha512)
+    }
 }
 
 pub struct Updater {
@@ -137,6 +147,30 @@ impl VerifiedStage {
 impl Updater {
     /// The production updater: pinned endpoints, Mozilla roots, build-time publisher.
     pub fn for_this_build(distribution: Distribution) -> Result<Self, Refusal> {
+        #[cfg(not(feature = "rehearsal-feed"))]
+        let transport = Transport::production();
+        #[cfg(feature = "rehearsal-feed")]
+        let transport = Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")));
+        Self::with_transport(distribution, transport)
+    }
+
+    /// The same updater for a process that does not share the environment of
+    /// the user's session. A proxy only carries TLS to the pinned endpoints.
+    pub fn for_this_build_through(
+        distribution: Distribution,
+        proxy: Option<&str>,
+    ) -> Result<Self, Refusal> {
+        #[cfg(not(feature = "rehearsal-feed"))]
+        let transport = Transport::through(proxy).map_err(unavailable)?;
+        #[cfg(feature = "rehearsal-feed")]
+        let transport = {
+            let _ = proxy;
+            Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")))
+        };
+        Self::with_transport(distribution, transport)
+    }
+
+    fn with_transport(distribution: Distribution, transport: Transport) -> Result<Self, Refusal> {
         if distribution == Distribution::Store {
             return Err(Refusal::UnsupportedTarget(
                 "Store installs are serviced by the Store",
@@ -147,12 +181,9 @@ impl Updater {
         target.supported()?;
         let policy = PublisherPolicy::for_this_build(target)?;
         #[cfg(not(feature = "rehearsal-feed"))]
-        let (transport, endpoints) = (Transport::production(), Endpoints::production());
+        let endpoints = Endpoints::production();
         #[cfg(feature = "rehearsal-feed")]
-        let (transport, endpoints) = (
-            Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER"))),
-            Endpoints::loopback(env!("EVB_REHEARSAL_ORIGIN")),
-        );
+        let endpoints = Endpoints::loopback(env!("EVB_REHEARSAL_ORIGIN"));
         Ok(Self {
             transport,
             endpoints,
@@ -245,29 +276,36 @@ impl Updater {
         }
         let feed = self.target.feed(tag)?;
         let record = self.release_record(tag)?;
-        let Some(metadata) = record.asset(&feed.metadata, &self.endpoints, MAX_FEED_BYTES)? else {
+        let Some(metadata) = &feed.metadata else {
+            let artifact = record.asset(&feed.artifact, &self.endpoints, MAX_ARTIFACT_BYTES)?;
+            return Ok(artifact.map(|artifact| Asset {
+                name: feed.artifact,
+                size: artifact.size,
+                sha256: artifact.sha256,
+                sha512: None,
+                github_url: artifact.url,
+            }));
+        };
+        let Some(listed) = record.asset(metadata, &self.endpoints, MAX_FEED_BYTES)? else {
             return Ok(None);
         };
         let artifact = record
             .asset(&feed.artifact, &self.endpoints, MAX_ARTIFACT_BYTES)?
             .ok_or_else(|| {
-                Refusal::Metadata(format!(
-                    "{tag} has {} but not {}",
-                    feed.metadata, feed.artifact
-                ))
+                Refusal::Metadata(format!("{tag} has {metadata} but not {}", feed.artifact))
             })?;
-        let entry = parse_feed(&self.fetch_feed(&metadata)?, tag, &feed)?;
+        let entry = parse_feed(&self.fetch_feed(&listed)?, tag, metadata, &feed.artifact)?;
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
-                "{} lists {} bytes for {}, GitHub {}",
-                feed.metadata, entry.size, feed.artifact, artifact.size
+                "{metadata} lists {} bytes for {}, GitHub {}",
+                entry.size, feed.artifact, artifact.size
             )));
         }
         Ok(Some(Asset {
             name: feed.artifact,
             size: artifact.size,
             sha256: artifact.sha256,
-            sha512: entry.sha512,
+            sha512: Some(entry.sha512),
             github_url: artifact.url,
         }))
     }
@@ -363,6 +401,63 @@ impl Updater {
             self.seal(dir, &fresh, verifier)
         })?;
         Ok(sealed.holding(lock))
+    }
+
+    /// The root half of a Linux install. `bytes` and `tag` come from the user's
+    /// side, so nothing about them is believed: eligibility and digests are
+    /// fetched again and only a matching copy inside `dir` is returned.
+    pub fn receive(
+        &self,
+        request: &CheckRequest<'_>,
+        tag: &ReleaseTag,
+        bytes: &mut dyn Read,
+        dir: &Path,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<VerifiedStage, Refusal> {
+        let lock = StageLock::acquire(dir)?;
+        clear_stage(dir)?;
+        let result = self.receive_locked(request, tag, bytes, dir, verifier);
+        if result.is_err() {
+            clear_stage(dir)?;
+        }
+        Ok(result?.holding(lock))
+    }
+
+    fn receive_locked(
+        &self,
+        request: &CheckRequest<'_>,
+        tag: &ReleaseTag,
+        bytes: &mut dyn Read,
+        dir: &Path,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Sealed, Refusal> {
+        if tag <= request.running {
+            return Err(Refusal::NotNewer {
+                candidate: tag.clone(),
+                running: request.running.clone(),
+            });
+        }
+        let fresh = self.reselect(request, tag)?;
+        let mut file = File::create_new(dir.join(&fresh.artifact.name)).map_err(storage)?;
+        let mut left = fresh.artifact.size;
+        let mut buffer = vec![0_u8; 256 * 1024];
+        while left > 0 {
+            let wanted = buffer
+                .len()
+                .min(usize::try_from(left).unwrap_or(usize::MAX));
+            // A sender that goes away has cancelled the install.
+            let read = bytes
+                .read(&mut buffer[..wanted])
+                .map_err(|_| Refusal::Cancelled)?;
+            if read == 0 {
+                return Err(Refusal::Cancelled);
+            }
+            file.write_all(&buffer[..read]).map_err(storage)?;
+            left -= read as u64;
+        }
+        file.sync_all().map_err(storage)?;
+        drop(file);
+        self.seal(dir, &fresh, verifier)
     }
 
     /// Removes the staged update, for example when health suppresses it.
@@ -568,12 +663,7 @@ impl Updater {
         let Ok(file) = open_regular(&dir.join(&candidate.artifact.name)) else {
             return Ok(false);
         };
-        Ok(measure(&file).map_err(storage)?
-            == (
-                candidate.artifact.size,
-                candidate.artifact.sha256,
-                candidate.artifact.sha512,
-            ))
+        Ok(candidate.artifact.is(measure(&file).map_err(storage)?))
     }
 
     fn download(
@@ -595,7 +685,7 @@ impl Updater {
         );
         let (file, sha256, sha512) = sink.finish();
         let failure = match result {
-            Ok(()) if sha256 == asset.sha256 && sha512 == asset.sha512 => {
+            Ok(()) if asset.is((asset.size, sha256, sha512)) => {
                 file.sync_all().map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
@@ -633,15 +723,16 @@ impl Updater {
             Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
             Err(TryLockError::Error(error)) => return Err(storage(error)),
         }
-        let (size, sha256, sha512) = measure(&file).map_err(storage)?;
-        if (size, sha256, sha512) != (asset.size, asset.sha256, asset.sha512) {
+        if !asset.is(measure(&file).map_err(storage)?) {
             return Err(Refusal::Integrity(format!(
                 "staged {} no longer matches {}",
                 asset.name, candidate.tag
             )));
         }
         let publisher = match self.policy {
-            PublisherPolicy::WindowsUnenrolled => PublisherEvidence::UnenrolledIndependentDigest,
+            PublisherPolicy::WindowsUnenrolled | PublisherPolicy::LinuxPackage => {
+                PublisherEvidence::UnenrolledIndependentDigest
+            }
             policy => {
                 let scratch = dir.join(SCRATCH);
                 fs::create_dir_all(&scratch).map_err(storage)?;
@@ -656,7 +747,9 @@ impl Updater {
                 let expected = match policy {
                     PublisherPolicy::MacDeveloperId { team_id, .. } => team_id,
                     PublisherPolicy::WindowsAuthenticode { publisher } => publisher,
-                    PublisherPolicy::WindowsUnenrolled => unreachable!(),
+                    PublisherPolicy::WindowsUnenrolled | PublisherPolicy::LinuxPackage => {
+                        unreachable!()
+                    }
                 };
                 if subject != expected {
                     return Err(Refusal::Publisher(
@@ -669,7 +762,7 @@ impl Updater {
         Ok(Sealed {
             tag: candidate.tag.clone(),
             artifact_path,
-            sha256,
+            sha256: asset.sha256,
             publisher,
             file,
         })
@@ -791,8 +884,13 @@ struct FeedFile {
 
 /// Parses electron-builder's `latest*.yml` strictly: the fixed shape it writes,
 /// no other keys, no duplicates. Anything else is refused, not guessed.
-fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, Refusal> {
-    let refuse = |reason: String| Refusal::Metadata(format!("{}: {reason}", feed.metadata));
+fn parse_feed(
+    bytes: &[u8],
+    tag: &ReleaseTag,
+    metadata: &str,
+    artifact: &str,
+) -> Result<FeedEntry, Refusal> {
+    let refuse = |reason: String| Refusal::Metadata(format!("{metadata}: {reason}"));
     let text = std::str::from_utf8(bytes).map_err(|_| refuse("not UTF-8".to_owned()))?;
     let (mut version, mut path, mut sha512, mut release_date) = (None, None, None, None);
     let mut files: Vec<FeedFile> = Vec::new();
@@ -840,12 +938,11 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
     if version.as_deref() != Some(tag.version()) {
         return Err(refuse(format!("version is not {}", tag.version())));
     }
-    if path.as_deref() != Some(feed.artifact.as_str()) {
-        return Err(refuse(format!("path is not {}", feed.artifact)));
+    if path.as_deref() != Some(artifact) {
+        return Err(refuse(format!("path is not {artifact}")));
     }
     let mut matching = None;
-    let companion = feed
-        .artifact
+    let companion = artifact
         .strip_suffix(".zip")
         .map(|base| format!("{base}.dmg"));
     let mut names = HashSet::new();
@@ -854,7 +951,7 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
         else {
             return Err(refuse("incomplete file entry".to_owned()));
         };
-        if !names.insert(url) || (*url != feed.artifact && companion.as_ref() != Some(url)) {
+        if !names.insert(url) || (url != artifact && companion.as_ref() != Some(url)) {
             return Err(refuse(format!("unexpected or repeated file {url}")));
         }
         let size = parse_decimal(size)
@@ -876,12 +973,12 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
         {
             return Err(refuse(format!("invalid optional field for {url}")));
         }
-        if *url == feed.artifact {
+        if url == artifact {
             matching = Some((file_sha512, size, digest));
         }
     }
     let (file_sha512, size, digest) =
-        matching.ok_or_else(|| refuse(format!("files does not list {}", feed.artifact)))?;
+        matching.ok_or_else(|| refuse(format!("files does not list {artifact}")))?;
     if sha512.as_ref() != Some(file_sha512) {
         return Err(refuse(
             "top-level sha512 differs from the file entry".to_owned(),
@@ -1044,7 +1141,8 @@ struct Receipt {
     artifact: String,
     size: u64,
     sha256: String,
-    sha512: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha512: Option<String>,
 }
 
 impl Receipt {
@@ -1053,9 +1151,14 @@ impl Receipt {
             && self.artifact == candidate.artifact.name
             && self.size == candidate.artifact.size
             && self.sha256 == hex(&candidate.artifact.sha256)
-            && self.sha512
-                == base64::engine::general_purpose::STANDARD.encode(candidate.artifact.sha512)
+            && self.sha512 == sha512_text(&candidate.artifact)
     }
+}
+
+fn sha512_text(asset: &Asset) -> Option<String> {
+    asset
+        .sha512
+        .map(|digest| base64::engine::general_purpose::STANDARD.encode(digest))
 }
 
 fn write_receipt(dir: &Path, candidate: &Candidate) -> Result<(), Refusal> {
@@ -1065,7 +1168,7 @@ fn write_receipt(dir: &Path, candidate: &Candidate) -> Result<(), Refusal> {
         artifact: candidate.artifact.name.clone(),
         size: candidate.artifact.size,
         sha256: hex(&candidate.artifact.sha256),
-        sha512: base64::engine::general_purpose::STANDARD.encode(candidate.artifact.sha512),
+        sha512: sha512_text(&candidate.artifact),
     };
     let temporary = dir.join(format!("{RECEIPT}.partial"));
     let mut file = File::create_new(&temporary).map_err(storage)?;
@@ -1226,11 +1329,9 @@ impl Write for HashingWriter {
 mod tests {
     use super::*;
 
-    fn feed() -> Feed {
-        Feed {
-            metadata: "latest-mac.yml".to_owned(),
-            artifact: "EVB-Viewer-Next-0.1.630-arm64.zip".to_owned(),
-        }
+    fn parse(text: &str, tag: &ReleaseTag) -> Result<FeedEntry, Refusal> {
+        let artifact = "EVB-Viewer-Next-0.1.630-arm64.zip";
+        parse_feed(text.as_bytes(), tag, "latest-mac.yml", artifact)
     }
 
     const MAC_FEED: &str = "version: 0.1.630
@@ -1249,7 +1350,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     #[test]
     fn parses_the_published_mac_feed() {
         let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
-        let entry = parse_feed(MAC_FEED.as_bytes(), &tag, &feed()).unwrap();
+        let entry = parse(MAC_FEED, &tag).unwrap();
         assert_eq!(entry.size, 145_615_846);
         assert_eq!(&entry.sha512[..4], &[0xa1, 0xd5, 0x4f, 0x82]);
     }
@@ -1258,7 +1359,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     fn refuses_feeds_that_do_not_bind_exactly() {
         let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
         let other = ReleaseTag::parse_tag("v0.1.631").unwrap();
-        assert!(parse_feed(MAC_FEED.as_bytes(), &other, &feed()).is_err());
+        assert!(parse(MAC_FEED, &other).is_err());
         for (from, to) in [
             (
                 "path: EVB-Viewer-Next-0.1.630-arm64.zip",
@@ -1279,10 +1380,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         ] {
             let edited = MAC_FEED.replacen(from, to, 1);
             assert_ne!(edited, MAC_FEED, "{from}");
-            assert!(
-                parse_feed(edited.as_bytes(), &tag, &feed()).is_err(),
-                "accepted {to}"
-            );
+            assert!(parse(&edited, &tag).is_err(), "accepted {to}");
         }
     }
 

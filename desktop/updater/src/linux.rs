@@ -1,0 +1,430 @@
+//! Linux update handoff: the deb is installed as root by `evb-update-helper`,
+//! which polkit starts after the system's own password dialog
+//! (docs/gpui-migration.md D18, section 13.1).
+//!
+//! The helper trusts nothing from the user's side. The app sends a release tag
+//! and the bytes of the deb on standard input, never a path. The helper then
+//!
+//! - reads the installed version from dpkg and refuses to go back;
+//! - selects the release and fetches GitHub's digest again itself and copies
+//!   the bytes into a directory only root can enter ([`Updater::receive`]);
+//! - checks package name, architecture and version inside the deb;
+//! - lets apt resolve dependencies and take its lock while the app is open,
+//!   so whatever is likely to fail does so before anything closes;
+//! - says `ready` and installs only after the app sent [`COMMIT`] and exited.
+//!
+//! No service stays behind. The user's half of the restart is
+//! `evb-update-helper --relaunch`, which waits for the result, keeps it for the
+//! next start and opens the app again.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    CheckRequest, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Updater, VerifiedStage,
+};
+
+#[cfg(target_os = "linux")]
+mod system;
+#[cfg(target_os = "linux")]
+pub use system::{install, relaunch};
+
+pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
+pub const HANDOFF_SCHEMA: u32 = 1;
+/// Sent after the bytes. Anything else, or nothing, cancels the install.
+pub const COMMIT: &[u8] = b"commit\n";
+/// Held while the installer works and the app is closed.
+pub const HANDOFF_LOCK_FILE: &str = "handoff.lock";
+const RESULT_FILE: &str = "handoff-result.json";
+const MAX_LINE_BYTES: usize = 16 * 1024;
+/// Room beside the unpacked files for dpkg's own records.
+const SPARE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The line before the bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub schema: u32,
+    pub tag: String,
+    pub cohort: Option<String>,
+    /// The proxy of the user's session. polkit starts the helper without it.
+    pub proxy: Option<String>,
+    /// How many bytes follow.
+    pub size: u64,
+}
+
+/// What the helper answers: first `Ready` or `Refused`, and after a commit
+/// `Installed` or `Refused`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Reply {
+    Ready,
+    Installed,
+    Refused { problem: Problem, detail: String },
+}
+
+/// Why the installed version stays, as far as the user can act on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Problem {
+    /// The password was wrong or the dialog was closed.
+    NotAuthorized,
+    /// The desktop has nothing that could ask for a password.
+    NoPasswordDialog,
+    /// Another program is installing software.
+    Busy,
+    Dependencies,
+    NoSpace,
+    Network,
+    Other,
+}
+
+struct Refused(Problem, String);
+
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        let problem = match &refusal {
+            Refusal::Unavailable(_) => Problem::Network,
+            Refusal::Storage(_) => Problem::NoSpace,
+            Refusal::Busy => Problem::Busy,
+            _ => Problem::Other,
+        };
+        Self(problem, refusal.to_string())
+    }
+}
+
+fn other(detail: impl Into<String>) -> Refused {
+    Refused(Problem::Other, detail.into())
+}
+
+/// Debs have no publisher signature, so nothing may ask for one.
+pub struct NoPublisher;
+
+impl PublisherVerifier for NoPublisher {
+    fn verify(&self, _: &Path, _: &Path, _: &PublisherPolicy) -> Result<String, String> {
+        Err("a deb has no publisher signature".into())
+    }
+}
+
+/// The control fields of a deb that decide whether it is ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fields {
+    pub package: String,
+    pub version: String,
+    pub architecture: String,
+    pub installed_bytes: u64,
+}
+
+/// dpkg and apt, as far as the helper uses them. Errors carry their output.
+pub trait Packages {
+    /// The fully installed version of our package, in dpkg's spelling.
+    fn installed(&self) -> Result<Option<String>, String>;
+    fn fields(&self, deb: &Path) -> Result<Fields, String>;
+    /// Free space where the package unpacks, if it can be told.
+    fn free_bytes(&self) -> Option<u64>;
+    /// Resolves and downloads dependencies without installing anything.
+    fn prepare(&self, deb: &Path) -> Result<(), String>;
+    fn install(&self, deb: &Path) -> Result<(), String>;
+}
+
+/// What one helper run works on.
+pub struct Site<'a> {
+    pub package: &'a str,
+    /// Private to root.
+    pub dir: &'a Path,
+    pub packages: &'a dyn Packages,
+    /// Builds the updater with the request's proxy.
+    pub updater: &'a dyn Fn(Option<&str>) -> Result<Updater, Refusal>,
+}
+
+/// One install, from the request line to the last answer. Returns early,
+/// with nothing changed, when the app goes away without a commit.
+pub fn serve(site: &Site<'_>, input: &mut dyn Read, output: &mut dyn Write) {
+    let (tag, stage) = match prepare(site, input) {
+        Ok(prepared) => prepared,
+        Err(Refused(problem, detail)) => {
+            return answer(output, &Reply::Refused { problem, detail });
+        }
+    };
+    answer(output, &Reply::Ready);
+    // The app leaves its end open, so the end of the stream is its exit.
+    let mut rest = Vec::new();
+    let committed = input
+        .take(COMMIT.len() as u64 + 1)
+        .read_to_end(&mut rest)
+        .is_ok()
+        && rest == COMMIT;
+    if committed {
+        let reply = match stage.as_ref().map(|stage| finish(site, &tag, stage)) {
+            None | Some(Ok(())) => Reply::Installed,
+            Some(Err(Refused(problem, detail))) => Reply::Refused { problem, detail },
+        };
+        answer(output, &reply);
+    }
+    if stage.is_some() {
+        drop(stage);
+        // A copy left behind is private and the next run removes it.
+        let _ = Updater::discard(site.dir);
+    }
+}
+
+/// Everything short of installing. No stage means that this release, or a
+/// newer one, was already installed by hand and only a restart is missing.
+fn prepare(
+    site: &Site<'_>,
+    input: &mut dyn Read,
+) -> Result<(ReleaseTag, Option<VerifiedStage>), Refused> {
+    let line = read_line(input).map_err(|error| other(format!("request: {error}")))?;
+    let request: Request =
+        serde_json::from_slice(&line).map_err(|error| other(format!("request: {error}")))?;
+    if request.schema != HANDOFF_SCHEMA {
+        return Err(other("the app and its helper do not match"));
+    }
+    let tag = ReleaseTag::parse_tag(&request.tag)
+        .ok_or_else(|| other("the request names no valid release"))?;
+    let installed = installed(site)?.ok_or_else(|| {
+        other(format!(
+            "{} is not installed from its package",
+            site.package
+        ))
+    })?;
+    let mut bytes = input.take(request.size);
+    if installed >= tag {
+        io::copy(&mut bytes, &mut io::sink()).map_err(|error| other(error.to_string()))?;
+        return Ok((tag, None));
+    }
+    let updater = (site.updater)(request.proxy.as_deref())?;
+    let check = CheckRequest {
+        running: &installed,
+        channel: tag.channel(),
+        cohort: request.cohort.as_deref(),
+    };
+    let stage = updater.receive(&check, &tag, &mut bytes, site.dir, &NoPublisher)?;
+    let deb = stage.artifact_path();
+    let checked = if bytes.limit() == 0 {
+        admit(site, deb, &tag, updater.target().arch.debian())
+    } else {
+        Err(other("the app sent more than the release holds"))
+    };
+    if let Err(refused) = checked {
+        drop(stage);
+        let _ = Updater::discard(site.dir);
+        return Err(refused);
+    }
+    Ok((tag, Some(stage)))
+}
+
+fn admit(site: &Site<'_>, deb: &Path, tag: &ReleaseTag, architecture: &str) -> Result<(), Refused> {
+    let fields = site.packages.fields(deb).map_err(other)?;
+    if fields.package != site.package
+        || fields.architecture != architecture
+        || fields.version != debian_version(tag)
+    {
+        return Err(other(format!(
+            "the deb holds {} {} for {}",
+            fields.package, fields.version, fields.architecture
+        )));
+    }
+    if site
+        .packages
+        .free_bytes()
+        .is_some_and(|free| free < fields.installed_bytes.saturating_add(SPARE_BYTES))
+    {
+        return Err(Refused(
+            Problem::NoSpace,
+            format!("{} bytes are needed to unpack", fields.installed_bytes),
+        ));
+    }
+    site.packages
+        .prepare(deb)
+        .map_err(|output| Refused(apt_problem(&output), output))
+}
+
+/// dpkg's record decides, not apt's exit status.
+fn finish(site: &Site<'_>, tag: &ReleaseTag, stage: &VerifiedStage) -> Result<(), Refused> {
+    let output = site.packages.install(stage.artifact_path()).err();
+    if installed(site)?.as_ref() == Some(tag) {
+        return Ok(());
+    }
+    let output = output.unwrap_or_else(|| "apt reported success without installing".into());
+    Err(Refused(apt_problem(&output), output))
+}
+
+fn installed(site: &Site<'_>) -> Result<Option<ReleaseTag>, Refused> {
+    let Some(version) = site.packages.installed().map_err(other)? else {
+        return Ok(None);
+    };
+    ReleaseTag::parse_version(&version.replacen('~', "-", 1))
+        .map(Some)
+        .ok_or_else(|| other(format!("dpkg reports the unknown version {version}")))
+}
+
+/// Debian sorts `~` before the end, so a Nightly stays below its release.
+fn debian_version(tag: &ReleaseTag) -> String {
+    tag.version().replacen('-', "~", 1)
+}
+
+/// What apt's own words, always in the C locale, mean for the user.
+fn apt_problem(output: &str) -> Problem {
+    let says = |phrases: &[&str]| phrases.iter().any(|phrase| output.contains(phrase));
+    if says(&[
+        "Could not get lock",
+        "Unable to lock",
+        "Unable to acquire",
+        "is another process using it",
+        "is locked by another process",
+    ]) {
+        Problem::Busy
+    } else if says(&["No space left on device", "enough free space"]) {
+        Problem::NoSpace
+    } else if says(&[
+        "unmet dependencies",
+        "held broken packages",
+        "Unable to correct problems",
+        "remove is disabled",
+        "dependency problems",
+    ]) {
+        Problem::Dependencies
+    } else if says(&["Failed to fetch", "Unable to fetch", "Could not resolve"]) {
+        Problem::Network
+    } else {
+        Problem::Other
+    }
+}
+
+/// Reads one line without a byte of what follows it.
+pub fn read_line(input: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while line.len() <= MAX_LINE_BYTES && input.read(&mut byte)? == 1 {
+        if byte[0] == b'\n' {
+            return Ok(line);
+        }
+        line.push(byte[0]);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "the line has no end",
+    ))
+}
+
+/// A closed pipe means that nobody waits for the answer.
+fn answer(output: &mut dyn Write, reply: &Reply) {
+    let mut line = serde_json::to_vec(reply).expect("a reply is plain data");
+    line.push(b'\n');
+    let _ = output.write_all(&line).and_then(|()| output.flush());
+}
+
+/// What the last handoff left in the app's staging directory. Reported once.
+pub fn take_result(staging: &Path) -> io::Result<Option<Reply>> {
+    let path = staging.join(RESULT_FILE);
+    let bytes = match fs::read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        bytes => bytes?,
+    };
+    fs::remove_file(&path)?;
+    Ok(Some(last_reply(&bytes)))
+}
+
+fn last_reply(bytes: &[u8]) -> Reply {
+    bytes
+        .split(|byte| *byte == b'\n')
+        .rfind(|line| !line.is_empty())
+        .and_then(|line| serde_json::from_slice(line).ok())
+        .unwrap_or_else(|| Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apt_output_names_what_the_user_can_do() {
+        for (output, problem) in [
+            (
+                "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812 (unattended-upgr)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?",
+                Problem::Busy,
+            ),
+            (
+                "dpkg: error: dpkg frontend lock was locked by another process with pid 7\nE: Unable to lock the administration directory (/var/lib/dpkg/), is another process using it?",
+                Problem::Busy,
+            ),
+            (
+                "The following packages have unmet dependencies:\n evb-viewer-next : Depends: libc6 (>= 2.39) but 2.35 is to be installed\nE: Unable to correct problems, you have held broken packages.",
+                Problem::Dependencies,
+            ),
+            (
+                "E: Packages need to be removed but remove is disabled.",
+                Problem::Dependencies,
+            ),
+            (
+                "E: You don't have enough free space in /var/cache/apt/archives/.",
+                Problem::NoSpace,
+            ),
+            (
+                "dpkg: error processing archive x.deb (--unpack):\n cannot copy extracted data for './opt/x' to '/opt/x.dpkg-new': failed to write (No space left on device)",
+                Problem::NoSpace,
+            ),
+            (
+                "E: Failed to fetch http://archive.ubuntu.com/x.deb  Temporary failure resolving 'archive.ubuntu.com'\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+                Problem::Network,
+            ),
+            ("E: dpkg was interrupted", Problem::Other),
+        ] {
+            assert_eq!(apt_problem(output), problem, "{output}");
+        }
+    }
+
+    #[test]
+    fn a_nightly_keeps_its_place_below_the_release_in_dpkg() {
+        let tag = |text| ReleaseTag::parse_tag(text).unwrap();
+        assert_eq!(
+            debian_version(&tag("v0.1.638-nightly.20261225.2")),
+            "0.1.638~nightly.20261225.2"
+        );
+        assert_eq!(debian_version(&tag("v0.1.638")), "0.1.638");
+    }
+
+    #[test]
+    fn a_line_ends_where_the_bytes_begin() {
+        let mut input: &[u8] = b"{}\n\x00\nrest";
+        assert_eq!(read_line(&mut input).unwrap(), b"{}");
+        assert_eq!(input, b"\x00\nrest");
+        assert!(read_line(&mut &b"no end"[..]).is_err());
+        let long = vec![b'x'; MAX_LINE_BYTES + 2];
+        assert!(read_line(&mut long.as_slice()).is_err());
+    }
+
+    #[test]
+    fn the_last_answer_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(take_result(dir.path()).unwrap(), None);
+        for (written, expected) in [
+            ("{\"state\":\"installed\"}\n", Reply::Installed),
+            (
+                "{\"state\":\"refused\",\"problem\":\"no-space\",\"detail\":\"full\"}\n",
+                Reply::Refused {
+                    problem: Problem::NoSpace,
+                    detail: "full".into(),
+                },
+            ),
+            (
+                "",
+                Reply::Refused {
+                    problem: Problem::Other,
+                    detail: "the installer ended without an answer".into(),
+                },
+            ),
+        ] {
+            fs::write(dir.path().join(RESULT_FILE), written).unwrap();
+            assert_eq!(take_result(dir.path()).unwrap(), Some(expected));
+            assert_eq!(take_result(dir.path()).unwrap(), None);
+        }
+    }
+}

@@ -427,7 +427,7 @@ impl Viewer {
                                 window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
                             }
                             update::StatusAction::Download => {
-                                update::perform(update::Command::Download, cx);
+                                update::perform(update::offer(cx).0, cx);
                             }
                             update::StatusAction::OpenReady => {
                                 viewer.open_updates_dialog(window, cx);

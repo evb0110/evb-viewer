@@ -4,13 +4,14 @@
 // publishes, promotes a release, or modifies the input binaries.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { linuxFloor, linuxMimeTypes, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
@@ -153,6 +154,8 @@ try {
         const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
         checkBinaries();
 
+        const policy = process.platform === 'linux' && plan.helper ? polkitPolicy(plan) : undefined;
+
         function debOptions() {
             // The release engine is linked with +crt-static. On ARM64 it has no
             // dynamic symbol table. readelf reports that as an empty set of version
@@ -163,13 +166,21 @@ try {
                 )
                 .join('\n');
             const floor = linuxFloor(versions, preview);
+            const fpm = ['--exclude', '*/resources/apparmor-profile'];
+            if (policy) {
+                const file = path.join(stage, 'update.policy');
+                writeFileSync(file, policy.text);
+                chmodSync(file, 0o644);
+                chmodSync(path.join(payload, plan.helper), 0o755);
+                fpm.push(file + '=' + policy.path);
+            }
             return {
                 packageName,
                 // electron-builder's defaults chmod chrome-sandbox and install a
                 // Chromium user-namespace policy. GPUI ships neither component.
                 afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
                 afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
-                fpm: ['--exclude', '*/resources/apparmor-profile'],
+                fpm,
                 depends: [
                     'libc6 (>= ' + floor + ')',
                     'libxcb1',
@@ -180,7 +191,13 @@ try {
                     'libfontconfig1',
                     'libfreetype6',
                 ],
-                recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
+                recommends: [
+                    'mesa-vulkan-drivers',
+                    'xdg-desktop-portal',
+                    'xdg-desktop-portal-backend',
+                    // Without it the app sends the user to the download page.
+                    ...(policy ? ['pkexec'] : []),
+                ],
             };
         }
 
@@ -283,6 +300,19 @@ try {
             const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
             if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
                 throw new Error('Unexpected Chromium sandbox integration in native Debian package');
+            }
+            // Root starts the helper, so nobody else may change it or its policy.
+            const own = policy
+                ? [
+                      ['-rwxr-xr-x', policy.helper],
+                      ['-rw-r--r--', policy.path],
+                  ]
+                : [];
+            for (const [mode, name] of own) {
+                const entry = listing.split('\n').find((line) => line.endsWith(' .' + name)) ?? '';
+                if (!/^(?:0\/0|root\/root) /u.test(entry.replace(mode + ' ', ''))) {
+                    throw new Error('Unexpected updater file in the Debian package: ' + (entry || name));
+                }
             }
         }
         // The Electron DMG notarizer can rewrite its own manifests. Generate

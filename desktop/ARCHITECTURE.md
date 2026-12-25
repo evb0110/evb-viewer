@@ -85,7 +85,7 @@ A save can change the bytes both panes read while the user continues editing.
 | Animation | `ui::motion` owns menu and overlay entrances, expansion, the loading circle (`icon`), bars that glide (`glide`) or run without an end (`sweep`) and turning carets. Use GPUI animation time and reduced-motion handling. `ToastHost` owns countdown time. Reader deadlines and `ui::motion::DelayedLoading` belong to `ui::Kept` and the view. |
 | Default app for PDF and DjVu | `default_app` reads the system's choice off the UI thread, decides when to offer and changes it only on the user's click. Settings and the toast read its status. |
 | Assistant | `assistant::runtime::Assistant` owns separate panel and external MCP opt-ins and teardown. `assistant::scope::Scopes` binds access. `assistant::bridge::Bridge` posts to the UI thread. Check `assistant::workspace::Guard` against the live tab when applying the command. |
-| Update | `updates::Updates` owns release state and verification work. `application::update::Owner` presents it and coordinates install with session preservation and shutdown. Route restart through the existing close checks. |
+| Update | `updates::Updates` owns release state and verification work. `application::update::Owner` presents it and coordinates install with session preservation and shutdown. Route restart through the existing close checks. On Linux `updates/linux.rs` starts `evb-update-helper` through polkit; `evb_updater::linux` owns what root checks and what it answers. A copy that is not installed from its deb offers the download page (`Updates::by_hand`). |
 
 **Gaps**
 - A running Optimize job travels between visible and hidden dialogs. Keep its run in the viewer and let the panel observe it.
