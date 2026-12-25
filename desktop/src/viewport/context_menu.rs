@@ -5,7 +5,7 @@
 //! annotation ID, link target, or bookmark path) when opened so scrolling
 //! while the menu is open never redirects an action, and closes cleanly when
 //! the document's page set changes.
-use super::{Source, Viewer, controls::Choice};
+use super::{Source, Viewer, controls::Choice, editor::color_name};
 use crate::{
     application::update,
     history::annotations::{Entity, Kind},
@@ -361,7 +361,9 @@ impl Viewer {
                                 color: hex,
                                 generation,
                             }),
-                            hex,
+                            color_name(hex)
+                                .map_or(hex, |key| strings.text(key))
+                                .to_owned(),
                             Some(hex),
                         )
                         .selected(current.as_deref() == Some(hex))
@@ -843,9 +845,8 @@ impl Viewer {
             .selected(color.is_none() && !state.color_mixed),
         )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
-            let label = strings
-                .text("bookmarks.setColor")
-                .replace("{color}", preset);
+            let name = color_name(preset).map_or(preset, |key| strings.text(key));
+            let label = strings.text("bookmarks.setColor").replace("{color}", name);
             ui::MenuColorSwatch::new(
                 item_choice(BookmarkChoice::SetColor(Some(preset))),
                 label,
@@ -997,6 +998,43 @@ mod tests {
             strings.count("contextMenu.deleteAnnotations", 5),
             "Delete 5 annotations"
         );
+    }
+
+    #[test]
+    fn every_offered_colour_has_its_own_name_in_every_language() {
+        use crate::{shell::catalog::LANGUAGES, viewport::editor::SWATCHES};
+        assert_eq!(SWATCHES, ANNOTATION_COLOR_SWATCHES);
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for offered in [&SWATCHES[..], &BOOKMARK_COLOR_PRESETS[..]] {
+                let mut names = Vec::new();
+                for &hex in offered {
+                    let key = color_name(hex).expect("a name for every offered colour");
+                    let name = strings.text(key);
+                    assert_ne!(name, key, "{code} has no name for {hex}");
+                    assert!(!names.contains(&name), "{code} calls two colours {name}");
+                    names.push(name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_has_one_name_in_menu_list_and_tools_in_every_language() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let text = |key| strings.text(key);
+            assert_eq!(
+                text("annotations.popUpNoteLabel"),
+                text("annotations.stickyNoteLabel"),
+                "{code}"
+            );
+            assert_eq!(
+                text("annotations.inlineNoteLabel"),
+                text("annotations.text"),
+                "{code}"
+            );
+        }
     }
 
     #[test]
@@ -1377,6 +1415,7 @@ mod tests {
     #[gpui::test]
     fn annotation_colours_leave_the_menu_open(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("style-menu-annotation", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().expect("document").pages[0];
@@ -1401,12 +1440,22 @@ mod tests {
                 edits.expect("edits").live().find_map(annotation_color)
             })
         };
-        for (selector, hex) in [("menu-swatch-1", "#ef4444"), ("menu-swatch-4", "#22c55e")] {
+        for (selector, hex, name) in [
+            ("menu-swatch-1", "#ef4444", "Red"),
+            ("menu-swatch-4", "#22c55e", "Green"),
+        ] {
             let bounds = cx.debug_bounds(selector).expect("annotation swatches");
             cx.simulate_click(bounds.center(), Modifiers::default());
             cx.run_until_parked();
             assert_eq!(colour(cx).as_deref(), Some(hex));
             assert!(cx.update(|_, cx| view.read(cx).menu_open(cx)));
+            let named = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .any(|node| node["aria"]["label"] == name && node["aria"]["toggled"] == "True")
+            });
+            assert!(named, "the chosen colour must be called {name}");
         }
         let _ = fs::remove_dir_all(dir);
     }
