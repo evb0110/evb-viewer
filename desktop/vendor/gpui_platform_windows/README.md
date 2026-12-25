@@ -84,6 +84,9 @@ window that came back at another size, as with Maximize in the taskbar menu.
 then showed no dialog at all. It now keeps the plain spelling, and a folder that cannot be found only loses
 the start folder. `the_save_dialog_can_start_in_a_network_folder` covers it. Not fixed upstream.
 
+**Ending in the Save dialog.** `src/platform.rs` sets the ending of the suggested name as the default one, so
+a name typed without an ending gets it. The viewer refused such a name.
+
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with

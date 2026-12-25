@@ -20,6 +20,16 @@ pub fn current() -> Option<FileTypes> {
     CURRENT.with_borrow(Clone::clone)
 }
 
+/// The ending a Save dialog adds to a name typed without one: that of the suggested name.
+pub fn default_extension(suggested_name: &str) -> Option<&str> {
+    let extension = std::path::Path::new(suggested_name).extension()?.to_str()?;
+    // The rest of a title, as in "Vol. 3", is no ending.
+    extension
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric())
+        .then_some(extension)
+}
+
 impl FileTypes {
     pub fn offer<T>(self, open: impl FnOnce() -> T) -> T {
         CURRENT.set(Some(self));
@@ -43,5 +53,19 @@ impl FileTypes {
     pub fn spec(&self) -> String {
         let all: Vec<_> = self.extensions.iter().map(|e| format!("*.{e}")).collect();
         all.join(";")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_extension;
+
+    #[test]
+    fn a_save_dialog_adds_the_ending_of_the_suggested_name() {
+        assert_eq!(default_extension("Book v1.2.pdf"), Some("pdf"));
+        assert_eq!(default_extension("Книга.DjVu"), Some("DjVu"));
+        for name in ["Book", ".pdf", "Vol. 3", "Book."] {
+            assert_eq!(default_extension(name), None, "{name}");
+        }
     }
 }
