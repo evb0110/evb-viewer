@@ -1048,6 +1048,67 @@ fn deletes_a_note_popup_and_transitive_reply_chain() {
     assert!(revision.dictionary(info).unwrap().has(b"Title"), "metadata is no annotation");
 }
 
+/// Reviewers' programs hide the replies that hold a review status, so a reply's
+/// flags must not hold its note in the document.
+#[test]
+fn deletes_a_note_whose_reply_is_hidden_but_not_a_locked_note() {
+    fn fixture(note_flags: i64) -> (Document, ObjectId, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => note_flags,
+            "Contents" => Object::string_literal("note"),
+            "P" => Object::Reference(page_id),
+        });
+        let status_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 30,
+            "IRT" => Object::Reference(note_id),
+            "State" => Object::string_literal("Accepted"),
+            "StateModel" => Object::string_literal("Review"),
+            "P" => Object::Reference(page_id),
+        });
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![Object::Reference(note_id), Object::Reference(status_id)],
+        );
+        (document, page_id, note_id, status_id)
+    }
+    fn delete(document: &mut impl PdfObjectStore, note_id: ObjectId) -> Result<()> {
+        delete_annotations(
+            document,
+            &[AnnotationDelete {
+                page_index: 0,
+                object_number: Some(note_id.0),
+                generation_number: Some(note_id.1),
+                stable_key: None,
+                created_at: None,
+            }],
+        )
+    }
+
+    let (mut document, page_id, note_id, status_id) = fixture(28);
+    delete(&mut document, note_id).unwrap();
+    assert_eq!(get_page_annots(&document, page_id).unwrap(), Vec::<Object>::new());
+    assert!(!document.objects.contains_key(&note_id));
+    assert!(!document.objects.contains_key(&status_id));
+
+    let (document, page_id, note_id, status_id) = fixture(28);
+    let mut incremental = IncrementalDocument::from_document(document, 0, None);
+    delete(&mut incremental, note_id).unwrap();
+    assert_eq!(get_page_annots(&incremental, page_id).unwrap(), Vec::<Object>::new());
+    for object_id in [note_id, status_id] {
+        assert!(matches!(incremental.object(object_id), Ok(Object::Null)));
+    }
+
+    let (mut document, page_id, note_id, _) = fixture(128);
+    let error = delete(&mut document, note_id).unwrap_err().to_string();
+    assert!(error.contains("visibility or edit restrictions"), "{error}");
+    assert_eq!(get_page_annots(&document, page_id).unwrap().len(), 2);
+}
+
 #[test]
 fn deletes_explicit_annotation_ref_from_its_p_page_when_page_hint_is_stale() {
     let (mut document, _first_page_id, last_page_id) = create_sparse_million_page_document();
