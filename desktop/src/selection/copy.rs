@@ -322,13 +322,11 @@ enum PageReadError {
     Transport(String),
 }
 
-fn read_one_page_text(
+fn read_page_data(
     session: &mut Session,
     generation: u64,
     page: usize,
-    start_offset: usize,
-    end_offset: Option<usize>,
-) -> Result<String, PageReadError> {
+) -> Result<Value, PageReadError> {
     session
         .read_viewer_data(generation, text_query(page as u32))
         .map_err(|e| PageReadError::Transport(e.to_string()))?;
@@ -358,20 +356,65 @@ fn read_one_page_text(
             }
         }
     };
-    let Some(data) = data else {
-        return Err(PageReadError::Page(format!(
-            "Page {page} text is unavailable"
-        )));
-    };
+    data.ok_or_else(|| PageReadError::Page(format!("Page {page} text is unavailable")))
+}
+
+fn page_text(
+    data: Value,
+    start_offset: usize,
+    end_offset: Option<usize>,
+) -> Result<String, String> {
     if start_offset == 0 && end_offset.is_none() {
-        extract_plain_text(data).map_err(PageReadError::Page)
-    } else {
-        let inv = Inventory::from_data(data).map_err(PageReadError::Page)?;
-        let start = start_offset.min(inv.end_offset());
-        let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
-        inv.select(start, end)
-            .map(|sel| sel.text.to_owned())
-            .map_err(PageReadError::Page)
+        return extract_plain_text(data);
+    }
+    let inv = Inventory::from_data(data)?;
+    let start = start_offset.min(inv.end_offset());
+    let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
+    inv.select(start, end).map(|sel| sel.text.to_owned())
+}
+
+/// One engine session that reads the text of pages off the screen, opened again after a page breaks
+/// its stream. It reads only the file the grant and revision name.
+struct PageReader {
+    grant: Grant,
+    revision: String,
+    session: Session,
+    generation: u64,
+}
+
+impl PageReader {
+    fn open(grant: Grant, revision: String) -> Result<Self, String> {
+        grant.recheck().map_err(|error| error.message)?;
+        let session = open_copy_session(&grant.path, &revision)?;
+        Ok(Self {
+            grant,
+            revision,
+            session,
+            generation: 0,
+        })
+    }
+
+    /// The outer error ends the reading: the file is no longer the one that was opened. The inner
+    /// error concerns this page alone.
+    fn read(&mut self, page: usize) -> Result<Result<Value, String>, String> {
+        self.generation += 1;
+        match read_page_data(&mut self.session, self.generation, page) {
+            Ok(data) => Ok(Ok(data)),
+            Err(PageReadError::Changed(error)) => Err(error),
+            Err(PageReadError::Page(error)) => Ok(Err(error)),
+            Err(PageReadError::Transport(error)) => {
+                self.grant.recheck().map_err(|error| error.message)?;
+                if let Ok(reopened) = open_copy_session(&self.grant.path, &self.revision) {
+                    let _ = std::mem::replace(&mut self.session, reopened).close();
+                }
+                Ok(Err(error))
+            }
+        }
+    }
+
+    fn close(self) -> Result<(), String> {
+        let _ = self.session.close();
+        self.grant.recheck().map_err(|error| error.message)
     }
 }
 
@@ -383,9 +426,7 @@ pub(crate) fn copy_pdf_file(
     request: &CopyRequest,
     collapse: bool,
 ) -> Result<CopyOutcome, String> {
-    grant.recheck().map_err(|error| error.message)?;
-    let mut session = Some(open_copy_session(&grant.path, &revision)?);
-    let mut generation = 1u64;
+    let mut reader = PageReader::open(grant, revision)?;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
         for page in chunk {
             let start_offset = if page == request.first_page {
@@ -398,34 +439,43 @@ pub(crate) fn copy_pdf_file(
             } else {
                 None
             };
-            let req_gen = generation;
-            generation = generation.saturating_add(1);
-            let Some(active) = session.as_mut() else {
-                emit(page, Err("Copy session closed".to_owned()));
-                continue;
-            };
-            match read_one_page_text(active, req_gen, page, start_offset, end_offset) {
-                Ok(text) => emit(page, Ok(text)),
-                Err(PageReadError::Changed(error)) => return Err(error),
-                Err(PageReadError::Page(error)) => emit(page, Err(error)),
-                Err(PageReadError::Transport(error)) => {
-                    grant.recheck().map_err(|error| error.message)?;
-                    if let Ok(reopened) = open_copy_session(&grant.path, &revision)
-                        && let Some(old) = session.replace(reopened)
-                    {
-                        let _ = old.close();
-                    }
-                    emit(page, Err(error));
-                }
-            }
+            let data = reader.read(page)?;
+            emit(
+                page,
+                data.and_then(|data| page_text(data, start_offset, end_offset)),
+            );
         }
         Ok(())
     });
-    if let Some(active) = session.take() {
-        let _ = active.close();
-    }
-    grant.recheck().map_err(|error| error.message)?;
+    reader.close()?;
     outcome
+}
+
+/// Reads the text of `pages` one after another and hands each to `found`. `stopped` is asked before
+/// each page.
+pub(crate) fn read_pages(
+    grant: Grant,
+    revision: String,
+    pages: impl IntoIterator<Item = usize>,
+    stopped: &dyn Fn() -> bool,
+    mut found: impl FnMut(usize, Result<Inventory, String>),
+) -> Result<(), String> {
+    let mut reader = PageReader::open(grant, revision)?;
+    let mut result = Ok(());
+    for page in pages {
+        if stopped() {
+            break;
+        }
+        match reader.read(page) {
+            Ok(data) => found(page, data.and_then(Inventory::from_data)),
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    reader.close()?;
+    result
 }
 
 #[cfg(all(test, unix))]
