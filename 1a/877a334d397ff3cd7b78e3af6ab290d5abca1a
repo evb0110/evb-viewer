@@ -1,0 +1,11 @@
+desktop/src/print/raster.rs
+  ai_agent 31-61,122-186
+desktop/src/print.rs
+  ai_agent 660-672
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1a877a334d397ff3cd7b78e3af6ab290d5abca1a",
+  "prompts": {}
+}
