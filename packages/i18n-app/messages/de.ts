@@ -2446,6 +2446,8 @@ export default {
             'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
         stillInstalling:
             'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
+        installIncomplete:
+            'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:

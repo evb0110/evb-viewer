@@ -42,7 +42,7 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]
-pub use system::{PATIENCE, install, installing, relaunch};
+pub use system::{PATIENCE, install, installing, relaunch, tell};
 
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 pub const HANDOFF_SCHEMA: u32 = 1;
@@ -346,9 +346,9 @@ struct Attempted {
     tag: String,
 }
 
-/// Whether a waiter has left a result.
-pub fn has_result(staging: &Path) -> bool {
-    staging.join(RESULT_FILE).exists()
+/// Whether a waiter has left a result, or the file for one because it was ended.
+pub fn has_traces(staging: &Path) -> bool {
+    staging.join(RESULT_FILE).exists() || system::partial(staging).exists()
 }
 
 /// What the last handoff left in the app's staging directory, and the release it

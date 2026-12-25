@@ -85,7 +85,7 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
         #[cfg(target_os = "linux")]
         (Some(flag), Some(staging)) if flag == "--relaunch" => {
-            let (tag, notice) = (args.next(), args.next());
+            let (tag, notice, incomplete) = (args.next(), args.next(), args.next());
             let patience = evb_updater::linux::PATIENCE;
             #[cfg(feature = "fixture")]
             let patience = std::env::var("EVB_UPDATE_HELPER_PATIENCE_MS")
@@ -96,6 +96,7 @@ fn main() -> ExitCode {
                 staging.as_ref(),
                 tag.as_ref().and_then(|tag| tag.to_str()),
                 notice.as_ref().and_then(|notice| notice.to_str()),
+                incomplete.as_ref().and_then(|notice| notice.to_str()),
                 patience,
             )
         }

@@ -9,7 +9,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::install::bundle_idle;
+use super::install::{bundle_idle, is_left};
+use super::journal::{Journal, SWAP_APP};
 use super::signature::MacVerifier;
 use super::successor::{exists, move_new};
 use super::{Error, Reason, SCRATCH_DIR, bundle};
@@ -69,9 +70,11 @@ fn newer_than(
 }
 
 /// A first copy that an update is about to replace. It goes again if the update
-/// does not go on.
+/// does not go on, but only once nothing in `staging` needs it any more: the
+/// recovery of an exchange that is not settled looks for the app it names.
 pub struct Placed {
     app: PathBuf,
+    staging: PathBuf,
     kept: bool,
 }
 
@@ -83,10 +86,18 @@ impl Placed {
 
 impl Drop for Placed {
     fn drop(&mut self) {
-        if !self.kept && bundle_idle(&self.app) {
+        if !self.kept && settled(&self.staging).unwrap_or(false) && bundle_idle(&self.app) {
             let _ = fs::remove_dir_all(&self.app);
         }
     }
+}
+
+/// Whether `staging` holds no exchange, or one that has ended and is cleaned up.
+fn settled(staging: &Path) -> Result<bool, Error> {
+    Ok(match Journal::load(staging)? {
+        Some(journal) => journal.phase.is_terminal() && !is_left(&staging.join(SWAP_APP))?,
+        None => true,
+    })
 }
 
 /// Copies the running app `bundle` to `target`, on whose volume `staging` is.
@@ -112,6 +123,7 @@ pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option
     move_new(&copy, target)?;
     Ok(Some(Placed {
         app: target.to_owned(),
+        staging: staging.to_owned(),
         kept: false,
     }))
 }
@@ -136,6 +148,7 @@ pub fn open_after_exit(app: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::journal::Phase;
     use super::*;
 
     #[test]
@@ -188,6 +201,42 @@ mod tests {
         let placed = place_copy(&shared, &target, &staging).unwrap();
         placed.unwrap().keep();
         assert_eq!(mark().as_deref(), Some("running"));
+    }
+
+    /// The disk is full, so the helper can neither write down that it was
+    /// cancelled nor clean up.
+    #[test]
+    fn a_new_copy_stays_while_an_exchange_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (shared, staging) = (root.join("Shared/Viewer.app"), root.join("staging"));
+        let target = root.join("home/Applications/Viewer.app");
+        app(&shared, "test.viewer", "running");
+        let swap = staging.join(SWAP_APP);
+        for (phase, left, stays) in [
+            (Phase::Verified, true, true),
+            (Phase::Verified, false, true),
+            (Phase::NotApplied, true, true),
+            (Phase::NotApplied, false, false),
+        ] {
+            let placed = place_copy(&shared, &target, &staging).unwrap();
+            assert!(placed.is_some());
+            let mut journal = Journal::new(
+                target.clone(),
+                swap.clone(),
+                "0.1.700".into(),
+                "0.1.701".into(),
+            );
+            journal.phase = phase;
+            journal.store(&staging).unwrap();
+            if left {
+                fs::create_dir_all(&swap).unwrap();
+            }
+            drop(placed);
+            assert_eq!(target.exists(), stays, "{phase:?} {left}");
+            let _ = fs::remove_dir_all(&swap);
+            let _ = fs::remove_dir_all(&target);
+        }
     }
 
     #[test]

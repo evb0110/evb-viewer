@@ -471,6 +471,8 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
             .arg("--relaunch")
             .arg(staging.path())
             .args(tag)
+            // There is no app to open, and nobody to tell.
+            .env("PATH", alone.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -499,7 +501,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
-    use evb_updater::linux::{has_result, read_line, take_result};
+    use evb_updater::linux::{has_traces, read_line, take_result};
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Command, Stdio};
@@ -527,7 +529,11 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
         let mut waiter = Command::new(&helper)
             .arg("--relaunch")
             .arg(staging.path())
-            .args(["v0.2.0", "It is still being installed."])
+            .args([
+                "v0.2.0",
+                "It is still being installed.",
+                "It is incomplete.",
+            ])
             .env("PATH", format!("{}:/usr/bin:/bin", place.path().display()))
             .env("EVB_UPDATE_HELPER_PATIENCE_MS", patience)
             .stdin(Stdio::piped())
@@ -556,7 +562,7 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(input);
-        assert!(has_result(staging.path()));
+        assert!(has_traces(staging.path()));
         take_result(staging.path()).unwrap().unwrap()
     };
 
@@ -571,4 +577,18 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
     assert_eq!(run("15000", true).0, Reply::Installed);
     assert!(opened.exists());
     assert!(!told.exists());
+
+    // An app that the package left broken, then none at all.
+    let app = place
+        .path()
+        .join(evb_updater::Identity::THIS_BUILD.package_name());
+    fs::write(&app, "").unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o644)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run("15000", true).0, Reply::Installed);
+        let said = fs::read_to_string(&told).unwrap();
+        assert!(said.ends_with("\nIt is incomplete.\n"), "{said}");
+        fs::remove_file(&told).unwrap();
+        let _ = fs::remove_file(&app);
+    }
 }
