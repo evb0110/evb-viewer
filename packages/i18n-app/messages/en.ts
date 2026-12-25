@@ -2260,8 +2260,7 @@ export default {
         performance: 'Performance',
         performanceDescription: 'Control how EVB Viewer balances responsiveness and background work.',
         performanceMode: 'Performance mode',
-        performanceModeDescription:
-            'Auto adapts to this device. Manual changes apply after restarting the desktop app or reloading the web app.',
+        performanceModeDescription: 'Auto adapts to this device. Manual changes apply the next time EVB Viewer starts.',
         performanceModeAuto: 'Auto (recommended)',
         performanceModeLow: 'Low — minimize background work',
         performanceModeMedium: 'Medium — balanced',
@@ -2781,7 +2780,10 @@ export default {
         restartTooltip: 'Restart this page reader at the same page and zoom',
         restartBusyTooltip: 'Cannot restart while saving or modifying this document',
         total: 'Total',
-        processCount: '{count} processes',
+        processCount: plural({
+            one: '{count} process',
+            other: '{count} processes',
+        }),
         sectionTasks: 'Active tasks',
         sectionCaches: 'Memory caches & graphics',
         sectionComputer: 'Computer & mode',

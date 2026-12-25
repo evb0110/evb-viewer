@@ -8542,6 +8542,54 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         visited.len()
     );
 
+    // F8 goes to the toasts, as in Stable. Closing one keeps the keyboard there
+    // until the last is gone, and then the focus returns to the document.
+    view.update(|window, _| window.activate_window());
+    let toasts = view.read(|cx| handle.read(cx).unwrap().toasts());
+    view.update(|_, cx| {
+        toasts.update(cx, |host, cx| {
+            for id in ["one", "two"] {
+                host.push(
+                    crate::ui::ToastItem::new(id, crate::ui::ToastTone::Info, id),
+                    cx,
+                );
+            }
+        });
+    });
+    let draw = |view: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    draw(&mut view);
+    // A focused button is pressed when the key goes up.
+    let enter = |view: &mut gpui::VisualTestContext| {
+        view.simulate_keystrokes("enter");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    };
+    let before = view.update(|window, cx| window.focused(cx));
+    view.simulate_keystrokes("f8");
+    draw(&mut view);
+    let stack = view.update(|window, cx| window.focused(cx));
+    assert!(stack.is_some() && stack != before);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    assert_ne!(view.update(|window, cx| window.focused(cx)), stack);
+    enter(&mut view);
+    draw(&mut view);
+    assert_eq!(view.read(|cx| toasts.read(cx).visible_ids().len()), 1);
+    assert_eq!(view.update(|window, cx| window.focused(cx)), stack);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    enter(&mut view);
+    draw(&mut view);
+    assert!(view.read(|cx| toasts.read(cx).is_empty()));
+    let after = view.update(|window, cx| window.focused(cx));
+    assert!(after.is_some() && after != stack);
+
     std::fs::remove_dir_all(root).unwrap();
 }
 

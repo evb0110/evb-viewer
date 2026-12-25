@@ -10,6 +10,7 @@
 //! and fixed-height stage; Save Copy… writes it to a new file that this tab then
 //! opens, leaving the source unchanged.
 use super::{Dialog, Panel, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -3633,11 +3634,10 @@ fn render_alert(
         AlertTone::Warning => rgba(palette.warning).into(),
         AlertTone::Success => theme.success,
     };
-    let role = match tone {
-        AlertTone::Warning => Role::Alert,
-        AlertTone::Info | AlertTone::Success => Role::Status,
+    let voice = match tone {
+        AlertTone::Warning => Voice::Alert,
+        AlertTone::Info | AlertTone::Success => Voice::Status,
     };
-    let aria_label = format!("{title}: {description}");
 
     let mut content = div()
         .flex()
@@ -3647,6 +3647,8 @@ fn render_alert(
         .gap(s(tokens::SPACE_SM))
         .child(
             div()
+                .id("alert-message")
+                .message(voice, format!("{title}: {description}"))
                 .text_size(s(tokens::FONT_SIZE_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .line_height(relative(tokens::LINE_HEIGHT_SM))
@@ -3707,8 +3709,6 @@ fn render_alert(
     div()
         .id(id)
         .debug_selector(move || id.into())
-        .role(role)
-        .aria_label(aria_label)
         .flex()
         .items_start()
         .w_full()
