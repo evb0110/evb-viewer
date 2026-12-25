@@ -861,7 +861,7 @@ mod tests {
             let source = viewer.output_source(cx).expect("a source");
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, cx| {
-                let generation = shared.edits.as_ref().map_or(0, |edits| edits.generation());
+                let generation = shared.generation;
                 shared
                     .extract(vec![0], generation, dir.join("pages.pdf"), source, cx)
                     .expect("the extraction starts")
