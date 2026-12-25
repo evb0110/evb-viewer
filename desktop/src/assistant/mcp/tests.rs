@@ -210,6 +210,24 @@ fn malformed_requests_get_the_typescript_errors() {
             .unwrap()
             .contains("use evb_run_action")
     );
+    // Only the page layouts this app runs are offered, Automatic among them.
+    let layout = |mode: u8| {
+        let answer = tool(
+            &cx,
+            "evb_run_action",
+            json!({"id": "ocr.start", "input": {"pageSegmentationMode": mode}}),
+        );
+        answer["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for mode in [3, 6, 11] {
+        assert_eq!(layout(mode), "No active tab is available.");
+    }
+    assert!(layout(7).contains("did not match its advertised schema"));
+    let offered = &super::capability("ocr.start").unwrap()["inputSchema"]["properties"];
+    assert_eq!(offered["pageSegmentationMode"]["enum"], json!([3, 6, 11]));
     // A view capability needs a tab to run in.
     let later = tool(&cx, "evb_run_action", json!({"id": "ocr.start"}));
     assert_eq!(

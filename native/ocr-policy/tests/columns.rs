@@ -1,0 +1,233 @@
+//! Reading order beside a column gutter, and reading its two columns again.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use evb_ml::page_layout::{ColumnGutter, PageLayoutAnalysis};
+use evb_ocr_policy::{
+    layer::{Layer, LayerBlock, LayerLine, LayerWord},
+    layout::{self, Layout},
+    Block, Direction, Line, Page, Paragraph, Rect, Word,
+};
+
+const SIZE: f64 = 1000.;
+
+fn gutter(y_top: f32, y_bottom: f32) -> ColumnGutter {
+    ColumnGutter {
+        x: 0.5,
+        y_top,
+        y_bottom,
+        confidence: 0.85,
+    }
+}
+
+/// Lays out blocks given as text, box and number of lines, on a page of body text.
+fn ordered(g: ColumnGutter, blocks: &[(&str, Rect, usize)]) -> Vec<String> {
+    // The first of nine channels is body text.
+    let mut grid = vec![0; 2 * 2 * 9];
+    grid[..4].fill(255);
+    let analysis = PageLayoutAnalysis {
+        grid_width: 2,
+        grid_height: 2,
+        role_grid_base64: STANDARD.encode(grid),
+        column_gutters: vec![g],
+        table_boxes: vec![],
+        figure_boxes: vec![],
+    };
+    let mut layer = Layer {
+        raster_width_px: SIZE,
+        raster_height_px: SIZE,
+        blocks: blocks
+            .iter()
+            .map(|&(text, [l, t, r, b], lines)| LayerBlock {
+                lines: (0..lines)
+                    .map(|i| {
+                        let step = (b - t) / lines as f64;
+                        let bbox = [l, t + step * i as f64, r, t + step * (i + 1) as f64];
+                        LayerLine {
+                            bbox,
+                            words: vec![LayerWord {
+                                text: text.into(),
+                                bbox,
+                                direction: Direction::Ltr,
+                                space_after: true,
+                            }],
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    Layout::new(&analysis, SIZE, SIZE)
+        .unwrap()
+        .apply(&mut layer);
+    layer
+        .blocks
+        .iter()
+        .map(|b| b.lines[0].words[0].text.clone())
+        .collect()
+}
+
+#[test]
+fn a_gutter_orders_only_the_text_beside_it() {
+    // Two rows of form fields, then two columns.
+    let order = ordered(
+        gutter(0.4, 0.9),
+        &[
+            ("Name", [100., 100., 400., 120.], 1),
+            ("Date", [600., 98., 900., 118.], 1),
+            ("City", [100., 140., 400., 160.], 1),
+            ("Code", [600., 138., 900., 158.], 1),
+            ("right", [550., 400., 900., 500.], 5),
+            ("left", [100., 405., 450., 505.], 5),
+            ("left again", [100., 600., 450., 700.], 5),
+        ],
+    );
+    assert_eq!(
+        order,
+        [
+            "Name",
+            "Date",
+            "City",
+            "Code",
+            "left",
+            "left again",
+            "right"
+        ]
+    );
+}
+
+#[test]
+fn paragraphs_past_a_faint_gutter_end_stay_in_their_column() {
+    let order = ordered(
+        gutter(0.2, 0.5),
+        &[
+            ("L1", [100., 200., 450., 400.], 5),
+            ("R1", [550., 200., 900., 400.], 5),
+            ("L2", [100., 600., 450., 800.], 5),
+            ("R2", [550., 600., 900., 800.], 5),
+        ],
+    );
+    assert_eq!(order, ["L1", "L2", "R1", "R2"]);
+}
+
+fn line(words: &[(&str, Rect, f64)]) -> Line {
+    let words: Vec<_> = words
+        .iter()
+        .map(|&(text, bbox, confidence)| Word {
+            text: text.into(),
+            bbox,
+            confidence,
+            ..Default::default()
+        })
+        .collect();
+    let bbox = words
+        .iter()
+        .map(|w| w.bbox)
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .unwrap();
+    Line {
+        bbox,
+        words,
+        ..Default::default()
+    }
+}
+
+fn page(lines: Vec<Line>) -> Vec<Page> {
+    vec![Page {
+        width: SIZE,
+        height: SIZE,
+        blocks: vec![Block {
+            paragraphs: vec![Paragraph {
+                lines,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }]
+}
+
+fn replaced(full: Vec<Line>, left: Vec<Line>, right: Vec<Line>) -> Vec<String> {
+    let mut pages = page(full);
+    let g = gutter(0.2, 0.8);
+    layout::replace_columns(&mut pages, page(left), page(right), &g, SIZE, SIZE);
+    pages
+        .iter()
+        .flat_map(Page::lines)
+        .map(|l| {
+            let words: Vec<_> = l.words.iter().map(|w| w.text.as_str()).collect();
+            words.join(" ")
+        })
+        .collect()
+}
+
+fn row(l: f64, r: f64, y: f64) -> Rect {
+    [l, y, r, y + 30.]
+}
+
+#[test]
+fn a_row_of_numbers_the_columns_missed_stays() {
+    let full = vec![
+        line(&[
+            ("Alpha", row(100., 260., 300.), 90.),
+            ("Beta", row(600., 760., 300.), 90.),
+        ]),
+        line(&[
+            ("12.50", row(100., 200., 400.), 92.),
+            ("48.00", row(600., 700., 400.), 92.),
+            // Specks, and a guess the second reading did not confirm.
+            ("|", row(498., 502., 400.), 95.),
+            ("7", row(300., 310., 400.), 20.),
+        ]),
+        line(&[
+            ("Gamma", row(100., 260., 500.), 90.),
+            ("Delta", row(600., 760., 500.), 90.),
+        ]),
+    ];
+    let left = vec![
+        line(&[("Alpha", row(101., 261., 301.), 95.)]),
+        line(&[("Gamma", row(101., 261., 501.), 95.)]),
+    ];
+    let right = vec![
+        line(&[("Beta", row(601., 761., 301.), 95.)]),
+        line(&[("48.00", row(601., 701., 401.), 95.)]),
+        line(&[("Delta", row(601., 761., 501.), 95.)]),
+    ];
+    assert_eq!(
+        replaced(full, left, right),
+        ["Alpha", "12.50", "Gamma", "Beta", "48.00", "Delta"]
+    );
+}
+
+#[test]
+fn a_label_beside_the_gutter_end_is_not_doubled() {
+    let full = vec![
+        line(&[("Label", row(100., 260., 180.), 90.)]),
+        line(&[
+            ("Alpha", row(100., 260., 300.), 90.),
+            ("Beta", row(600., 760., 300.), 90.),
+        ]),
+    ];
+    let right = || vec![line(&[("Beta", row(600., 760., 300.), 95.)])];
+    // The middle of the label is at 195, just above the gutter. The crop sees it
+    // there, or a little lower and so beside the gutter.
+    for y in [181., 188.] {
+        let left = vec![
+            line(&[("Label", row(100., 260., y), 95.)]),
+            line(&[("Alpha", row(100., 260., 300.), 95.)]),
+        ];
+        assert_eq!(
+            replaced(full.clone(), left, right()),
+            ["Label", "Alpha", "Beta"],
+            "label read at {y}"
+        );
+    }
+}

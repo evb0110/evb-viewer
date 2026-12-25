@@ -155,15 +155,11 @@ fn ocr_options(input: &Map<String, Value>) -> Result<OcrOptions, String> {
     let segmentation = match input.get("pageSegmentationMode") {
         None => None,
         Some(mode) => Some(match mode.as_u64() {
+            Some(3) => Segmentation::Auto,
             Some(6) => Segmentation::SingleBlock,
             Some(11) => Segmentation::SparseText,
-            Some(3 | 4 | 5 | 7 | 8 | 9 | 10 | 13) => {
-                return Err(format!(
-                    "pageSegmentationMode {mode} is not available in this EVB Viewer build; use 6 or 11, or omit it for automatic layout."
-                ));
-            }
             _ => {
-                return Err("pageSegmentationMode must be one of the output-capable Tesseract modes: 3, 4, 5, 6, 7, 8, 9, 10, 11, 13".into());
+                return Err("pageSegmentationMode must be 3 (automatic), 6 (one block of text) or 11 (scattered text)".into());
             }
         }),
     };
@@ -478,8 +474,12 @@ impl Viewer {
             let _ = self.agent_dispatch(Action::Reader(Reader::Ocr), window, cx);
         }
         let refusal = shared.update(cx, |document, cx| {
-            document.ocr.settings = settings;
-            document.start_ocr(pages, cx).err()
+            let before = std::mem::replace(&mut document.ocr.settings, settings);
+            let refusal = document.start_ocr(pages, cx).err();
+            if refusal.is_some() {
+                document.ocr.settings = before;
+            }
+            refusal
         });
         if let Some(key) = refusal {
             return refuse(self, strings(cx).text(key).to_owned(), cx);
@@ -800,8 +800,12 @@ mod tests {
         assert!(
             ocr_options(&object(json!({"pageSegmentationMode": 7})))
                 .unwrap_err()
-                .contains("use 6 or 11")
+                .contains("3 (automatic), 6 (one block of text) or 11")
         );
+        for mode in Segmentation::ALL {
+            let input = object(json!({"pageSegmentationMode": mode.mode().unwrap_or(3)}));
+            assert!(ocr_options(&input).unwrap().segmentation == Some(mode));
+        }
         assert!(ocr_options(&object(json!({"languages": ["xx"]}))).is_err());
         let options = ocr_options(&object(
             json!({"languages": ["eng", "deu"], "pageRange": "current", "open": false}),
@@ -809,6 +813,35 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn a_refused_ocr_request_leaves_the_users_settings(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("agent-ocr-refused-settings", cx);
+        let input = object(json!({"pageSegmentationMode": 11, "qualityProfile": "accurate",
+            "preprocessingMode": "clean", "supersessionPolicy": "missing-only", "open": false}));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |document, cx| document.ocr.offer_languages(cx));
+                let before = shared.read(cx).ocr.settings.clone();
+                assert!(before.segmentation == Segmentation::Auto);
+                let Ok(Run::Done(answer)) =
+                    viewer.agent_action("ocr.start", &input, false, window, cx)
+                else {
+                    panic!("the document cannot be edited, so OCR must be refused");
+                };
+                // The refusal comes from the start itself, after the request was read.
+                assert_eq!(
+                    answer["error"],
+                    strings(cx).text("errors.ocr.noDocument"),
+                    "{answer}"
+                );
+                assert!(shared.read(cx).ocr.settings == before);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

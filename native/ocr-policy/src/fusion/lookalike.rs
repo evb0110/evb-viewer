@@ -37,6 +37,27 @@ fn alike(a: char, b: char) -> bool {
     a == b || GROUPS.iter().any(|g| g.contains(a) && g.contains(b))
 }
 
+/// Shapes too different to confuse inside a word, though not on their own.
+const SINGLE: &[&str] = &["aα", "iι", "nη", "tτ", "uμυ", "wω", "yγ"];
+
+/// The only letter of a reading, without its accents.
+fn single(s: &[char]) -> Option<char> {
+    let mut letters = s.iter().copied().filter(|&c| letter(c));
+    let first = letters.next()?;
+    letters.next().is_none().then(|| first.nfd().next())?
+}
+
+/// A single Greek letter that a Latin model read as its own. The reverse is not
+/// a mistake: Latin text is full of Greek symbols.
+fn latinized(latin: &[char], greek: &[char]) -> bool {
+    let (Some(a), Some(b)) = (single(latin), single(greek)) else {
+        return false;
+    };
+    Script::of(a) == Some(Script::Latin)
+        && Script::of(b) == Some(Script::Greek)
+        && (alike(a, b) || SINGLE.iter().any(|g| g.contains(a) && g.contains(b)))
+}
+
 fn pair(c: char, s: &[char]) -> bool {
     let [a, b, ..] = *s else { return false };
     match c {
@@ -99,8 +120,10 @@ pub(super) fn candidates(s: &Span) -> Vec<usize> {
         return vec![];
     };
     let mut ids = vec![id];
-    for &j in s.scores.keys() {
-        if j != id && reading(s, j).is_some_and(|b| similar(&a, &b)) {
+    for (&j, &score) in &s.scores {
+        if j != id
+            && reading(s, j).is_some_and(|b| similar(&a, &b) || score >= 75. && latinized(&a, &b))
+        {
             ids.push(j)
         }
     }
@@ -108,6 +131,19 @@ pub(super) fn candidates(s: &Span) -> Vec<usize> {
         ids.clear()
     }
     ids
+}
+
+/// Whether the readings are alike only as single letters.
+fn weak(s: &Span) -> bool {
+    let [id, others @ ..] = s.alike.as_slice() else {
+        return false;
+    };
+    let Some(a) = reading(s, *id) else {
+        return false;
+    };
+    others
+        .iter()
+        .all(|&j| reading(s, j).is_some_and(|b| !similar(&a, &b)))
 }
 
 fn roman(s: &str) -> bool {
@@ -190,7 +226,12 @@ pub(super) fn resolve(spans: &mut [Span], dominant: Option<usize>, passes: &[Rea
         if before.is_some() && next[i].is_some() && before != next[i] {
             continue;
         }
-        if let Some(id) = [before.or(next[i]), dominant]
+        // An English line may open with "a" before a Greek word.
+        let near = before.or(next[i]);
+        if near.is_some() && dominant.is_some() && near != dominant && weak(s) {
+            continue;
+        }
+        if let Some(id) = [near, dominant]
             .into_iter()
             .flatten()
             .find(|id| s.alike.contains(id))

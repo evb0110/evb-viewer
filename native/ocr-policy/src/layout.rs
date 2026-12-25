@@ -269,16 +269,32 @@ impl<'a> Layout<'a> {
         {
             let x = g.x as f64 * self.width;
             let slack = 0.04 * self.width;
-            main.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
-            // Spanning blocks interrupt the two columns. Stable partition each band.
             let side = |b: Rect| match (b[2] <= x + slack, b[0] >= x - slack) {
                 (true, false) => Some(false),
                 (false, true) => Some(true),
                 _ => None,
             };
-            for band in main.split_mut(|(b, _)| side(*b).is_none()) {
+            // The gutter orders only the text beside it. Its faint ends can go
+            // undetected, so whole paragraphs beside its line still belong to it.
+            let mut top = g.y_top as f64 * self.height;
+            let mut bottom = g.y_bottom as f64 * self.height;
+            for (b, block) in &main {
+                if side(*b).is_some() && block.lines.len() > 2 {
+                    top = top.min(b[1]);
+                    bottom = bottom.max(b[3])
+                }
+            }
+            let (above, rest): (Vec<_>, Vec<_>) = main.into_iter().partition(|(b, _)| b[3] <= top);
+            let (below, mut columns): (Vec<_>, Vec<_>) =
+                rest.into_iter().partition(|(b, _)| b[1] >= bottom);
+            columns.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+            // Spanning blocks interrupt the two columns. Stable partition each band.
+            for band in columns.split_mut(|(b, _)| side(*b).is_none()) {
                 band.sort_by_key(|(b, _)| side(*b) != Some(balance > 0))
             }
+            main = above;
+            main.append(&mut columns);
+            main.extend(below)
         }
         layer.blocks = headers
             .into_iter()
@@ -353,6 +369,55 @@ pub fn offset(pages: &mut [Page], dx: f64, dy: f64) {
     }
 }
 
+/// Whether one of the boxes holds the same print as `b`.
+fn covered(b: Rect, boxes: &[Rect]) -> bool {
+    boxes.iter().any(|&o| {
+        let shared = intersection(b, o);
+        shared > 0. && shared * 3. >= area(b).min(area(o))
+    })
+}
+
+fn middle(l: &Line) -> f64 {
+    (l.bbox[1] + l.bbox[3]) * 0.5
+}
+
+/// Puts a line between the lines of the paragraph around it, or on its own.
+fn insert(pages: &mut Vec<Page>, line: Line) {
+    let y = middle(&line);
+    let around = pages
+        .iter_mut()
+        .flat_map(|p| &mut p.blocks)
+        .flat_map(|b| &mut b.paragraphs)
+        .find(|p| match p.lines.as_slice() {
+            [first, .., last] => first.bbox[1] < y && y < last.bbox[3],
+            _ => false,
+        });
+    if let Some(p) = around {
+        let i = p.lines.iter().position(|l| l.bbox[1] > y);
+        p.lines.insert(i.unwrap_or(p.lines.len()), line);
+        return;
+    }
+    let block = Block {
+        bbox: line.bbox,
+        paragraphs: vec![Paragraph {
+            bbox: line.bbox,
+            direction: line.direction,
+            lang: line.lang.clone(),
+            lines: vec![line],
+        }],
+    };
+    match pages.last_mut() {
+        Some(p) => p.blocks.push(block),
+        None => pages.push(Page {
+            blocks: vec![block],
+            ..Default::default()
+        }),
+    }
+}
+
+/// Replaces the lines beside the gutter with a separate reading of each column.
+/// Every print keeps exactly one reading: sure words the columns missed stay,
+/// and print the page keeps outside the gutter is not added again.
 pub fn replace_columns(
     full: &mut Vec<Page>,
     mut left: Vec<Page>,
@@ -361,29 +426,66 @@ pub fn replace_columns(
     width: f64,
     height: f64,
 ) {
-    let inside = |l: &Line| {
-        (g.y_top as f64 * height..=g.y_bottom as f64 * height)
-            .contains(&((l.bbox[1] + l.bbox[3]) * 0.5))
-    };
-    let replaced: usize = full
-        .iter()
-        .flat_map(Page::lines)
-        .filter(|l| inside(l))
-        .map(letters)
-        .sum();
+    let inside =
+        |l: &Line| (g.y_top as f64 * height..=g.y_bottom as f64 * height).contains(&middle(l));
+    let on_left = |w: &Word| (w.bbox[0] + w.bbox[2]) * 0.5 <= g.x as f64 * width;
+    let lines = || full.iter().flat_map(Page::lines);
+    let replaced: usize = lines().filter(|l| inside(l)).map(letters).sum();
+    let kept: Vec<Rect> = lines()
+        .filter(|l| !inside(l))
+        .flat_map(|l| &l.words)
+        .map(|w| w.bbox)
+        .collect();
     let mut recovered = 0;
+    let mut found = vec![];
     for (pages, is_left) in [(&mut left, true), (&mut right, false)] {
         retain_lines(pages, |l| {
+            // The crops reach a little beyond the gutter.
+            if !inside(l) {
+                return false;
+            }
             l.words
-                .retain(|w| ((w.bbox[0] + w.bbox[2]) * 0.5 <= g.x as f64 * width) == is_left);
+                .retain(|w| on_left(w) == is_left && !covered(w.bbox, &kept));
             recovered += letters(l);
+            found.extend(l.words.iter().map(|w| w.bbox));
             !l.words.is_empty()
         });
     }
     if recovered * 4 < replaced * 3 {
         return;
     }
-    retain_lines(full, |l| !inside(l));
+    let mut missed = vec![];
+    retain_lines(full, |l| {
+        if !inside(l) {
+            return true;
+        }
+        for is_left in [true, false] {
+            let words: Vec<_> = l
+                .words
+                .iter()
+                .filter(|w| {
+                    on_left(w) == is_left
+                        && w.confidence >= 60.
+                        && w.text.chars().any(|c| letter(c) || number(c))
+                        && !covered(w.bbox, &found)
+                })
+                .cloned()
+                .collect();
+            if let Some(bbox) = words.iter().map(|w| w.bbox).reduce(union) {
+                let line = Line {
+                    bbox,
+                    baseline: l.baseline.map(|b| b.moved(l.bbox, bbox)),
+                    words,
+                    ..l.clone()
+                };
+                missed.push((is_left, line))
+            }
+        }
+        false
+    });
+    for (is_left, line) in missed {
+        insert(if is_left { &mut left } else { &mut right }, line)
+    }
     let mut page = full
         .first()
         .map(|p| Page {
