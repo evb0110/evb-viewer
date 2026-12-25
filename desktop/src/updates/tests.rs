@@ -1827,7 +1827,8 @@ fn next_updates_itself_before_it_moves() {
 fn next_asks_its_own_feed_once_more_before_it_moves() {
     let mut moving = Moving::new(true);
     moving.ready();
-    moving.server.set(LATEST, Response::status(503));
+    // How the website reports an outage. A 503 says that there is no Next.
+    moving.server.set(LATEST, Response::status(502));
     assert!(matches!(moving.install(), Event::Refused(_)));
     // Nothing is lost, it only has to be tried again.
     assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
