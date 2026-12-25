@@ -2573,11 +2573,13 @@ export default {
             publicationNotWritten: 'No se escribió nada. Tus cambios siguen disponibles en el editor.',
             readingAnnotations: 'Espera a que termine la lectura de las anotaciones antes de guardar.',
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
-            signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
+            signedOriginal:
+                'Ese archivo está firmado y, si lo sobrescribes, la firma dejará de ser válida. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             incompleteOriginal:
                 'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
-            signatureUnknown: 'No se puede saber si este archivo está firmado. Elige otro nombre y el original quedará como está.',
+            signatureUnknown:
+                'No se puede saber si este archivo está firmado. Si lo sobrescribes, una firma podría dejar de ser válida. Elige otro nombre y el original quedará como está.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',

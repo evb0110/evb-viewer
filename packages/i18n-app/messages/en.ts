@@ -2544,11 +2544,13 @@ export default {
             publicationNotWritten: 'Nothing was written. Your edits are still open.',
             readingAnnotations: 'Finish reading the annotations before saving.',
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
-            signedOriginal: 'That file is a signed original. Choose another name. Your edits are still open.',
+            signedOriginal:
+                'That file is signed, and saving over it would break its signature. Choose another name. Your edits are still open.',
             incompleteOriginal:
                 'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
-            signatureUnknown: 'It cannot be told whether this file is signed. Choose another name, and the original stays as it is.',
+            signatureUnknown:
+                'It cannot be told whether this file is signed. Saving over it could break a signature. Choose another name, and the original stays as it is.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',

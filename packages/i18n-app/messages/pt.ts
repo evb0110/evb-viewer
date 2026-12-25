@@ -2591,12 +2591,14 @@ export default {
             publicationNotWritten: 'Não foi escrito nada. As suas alterações continuam disponíveis no editor.',
             readingAnnotations: 'Aguarde que termine a leitura das anotações antes de guardar.',
             applyingOperation: 'Uma operação ainda está a aplicar alterações. Tente guardar novamente dentro de instantes.',
-            signedOriginal: 'Esse ficheiro é um original assinado. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
+            signedOriginal:
+                'Esse ficheiro está assinado e, se o substituir, a assinatura deixará de ser válida. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
             incompleteOriginal:
                 'Esse ficheiro está danificado e pode ainda conter páginas que faltam aqui. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
             reservedTarget:
                 'Não é possível guardar o ficheiro nesse local. Escolha outra pasta. As suas alterações continuam disponíveis no editor.',
-            signatureUnknown: 'Não é possível saber se este ficheiro está assinado. Escolha outro nome e o original ficará como está.',
+            signatureUnknown:
+                'Não é possível saber se este ficheiro está assinado. Se o substituir, uma assinatura poderá deixar de ser válida. Escolha outro nome e o original ficará como está.',
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',

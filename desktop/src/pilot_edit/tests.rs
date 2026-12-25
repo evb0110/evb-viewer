@@ -584,8 +584,20 @@ fn a_save_keeps_an_original_it_could_not_ask_for_a_signature() {
             },
         );
         let source = root.join("source.pdf");
-        // Neither a Save nor a Save As to its own name replaces it.
-        for (target, code) in [(None, "save-as"), (Some(&*source), "signed-original")] {
+        // The same file under another name. A link changes what the system tells of the file.
+        let linked = root.join("linked.pdf");
+        if original == SIGNED {
+            fs::hard_link(&source, &linked).unwrap();
+        }
+        // Neither a Save nor a Save As to its own file replaces it.
+        for (target, code) in [
+            (None, "save-as"),
+            (Some(&*source), "signed-original"),
+            (Some(&*linked), "signed-original"),
+        ] {
+            if target.is_some_and(|target| !target.exists()) {
+                continue;
+            }
             hold_the_original();
             let refused = recovered.save(target, "", &[]).unwrap_err();
             hooks::clear();

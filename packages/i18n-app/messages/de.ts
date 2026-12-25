@@ -2607,13 +2607,13 @@ export default {
             readingAnnotations: 'Warten Sie, bis die Anmerkungen eingelesen wurden, bevor Sie speichern.',
             applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
             signedOriginal:
-                'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+                'Diese Datei ist signiert. Beim Überschreiben würde die Signatur ungültig. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
             incompleteOriginal:
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
             reservedTarget:
                 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
             signatureUnknown:
-                'Es lässt sich nicht feststellen, ob diese Datei signiert ist. Wählen Sie einen anderen Namen, dann bleibt das Original unverändert.',
+                'Es lässt sich nicht feststellen, ob diese Datei signiert ist. Beim Überschreiben könnte eine Signatur ungültig werden. Wählen Sie einen anderen Namen, dann bleibt das Original unverändert.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',

@@ -2584,12 +2584,13 @@ export default {
             publicationNotWritten: 'Er is niets weggeschreven. Uw wijzigingen staan nog open.',
             readingAnnotations: 'Wacht tot alle annotaties zijn ingelezen voordat u het bestand opslaat.',
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
-            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam. Je wijzigingen staan nog open.',
+            signedOriginal:
+                'Dit bestand is ondertekend. Als je het overschrijft, is de handtekening niet meer geldig. Kies een andere naam. Je wijzigingen staan nog open.',
             incompleteOriginal:
                 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam. Je wijzigingen staan nog open.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
             signatureUnknown:
-                'Het is niet vast te stellen of dit bestand is ondertekend. Kies een andere naam, dan blijft het origineel zoals het is.',
+                'Het is niet vast te stellen of dit bestand is ondertekend. Als je het overschrijft, kan een handtekening ongeldig worden. Kies een andere naam, dan blijft het origineel zoals het is.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Uw wijzigingen staan nog open.',

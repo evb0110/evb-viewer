@@ -2595,12 +2595,13 @@ export default {
             readingAnnotations: 'Attendez la fin de la lecture des annotations avant d’enregistrer.',
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal:
-                'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
+                'Ce fichier est signé et l’écraser rendrait sa signature invalide. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             incompleteOriginal:
                 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             reservedTarget:
                 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
-            signatureUnknown: 'Impossible de savoir si ce fichier est signé. Choisissez un autre nom et l’original restera tel quel.',
+            signatureUnknown:
+                'Impossible de savoir si ce fichier est signé. L’écraser pourrait rendre une signature invalide. Choisissez un autre nom et l’original restera tel quel.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',

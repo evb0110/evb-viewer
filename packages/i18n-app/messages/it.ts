@@ -2579,12 +2579,14 @@ export default {
             publicationNotWritten: 'Non è stato scritto nulla. Le tue modifiche sono ancora aperte.',
             readingAnnotations: 'Attendi il completamento della lettura delle annotazioni prima di salvare.',
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
-            signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
+            signedOriginal:
+                'Questo file è firmato e, se lo sovrascrivi, la firma non sarà più valida. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
             incompleteOriginal:
                 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
             reservedTarget:
                 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
-            signatureUnknown: 'Non è possibile stabilire se questo file è firmato. Scegli un altro nome e l’originale resterà com’è.',
+            signatureUnknown:
+                'Non è possibile stabilire se questo file è firmato. Se lo sovrascrivi, una firma potrebbe non essere più valida. Scegli un altro nome e l’originale resterà com’è.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',

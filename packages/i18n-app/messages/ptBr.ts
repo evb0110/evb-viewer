@@ -2586,11 +2586,13 @@ export default {
             publicationNotWritten: 'Nada foi gravado. Suas alterações continuam abertas aqui.',
             readingAnnotations: 'Aguarde o término da leitura das anotações antes de salvar.',
             applyingOperation: 'Uma operação ainda está aplicando alterações. Tente salvar novamente em instantes.',
-            signedOriginal: 'Esse arquivo é um original assinado. Escolha outro nome. Suas alterações continuam abertas aqui.',
+            signedOriginal:
+                'Esse arquivo está assinado e, se você o substituir, a assinatura deixará de ser válida. Escolha outro nome. Suas alterações continuam abertas aqui.',
             incompleteOriginal:
                 'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
             reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
-            signatureUnknown: 'Não é possível saber se este arquivo está assinado. Escolha outro nome e o original ficará como está.',
+            signatureUnknown:
+                'Não é possível saber se este arquivo está assinado. Se você o substituir, uma assinatura poderá deixar de ser válida. Escolha outro nome e o original ficará como está.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
