@@ -876,6 +876,16 @@ impl Viewer {
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())
     }
 
+    /// Whether the tab and the status bar mark the document as unsaved: also after a change the disk did not
+    /// confirm, which Close and Save do not ask about.
+    pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self.shared().is_some_and(|shared| {
+                let edits = shared.read(cx).edits.as_ref();
+                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
         self.editor.restore_note(note, cx);
@@ -1625,10 +1635,7 @@ impl Viewer {
                 Err(error) => {
                     let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
-                        viewer.editor.feedback_key_with_detail(
-                            "errors.save.reopenFailed",
-                            error.to_string(),
-                        );
+                        viewer.reopen_failed(error.to_string(), cx);
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");

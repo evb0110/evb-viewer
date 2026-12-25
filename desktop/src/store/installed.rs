@@ -1,7 +1,7 @@
 //! The installed document store is separate from the roaming settings
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
-mod inspection;
+pub(super) mod inspection;
 pub(crate) mod left_out;
 pub(super) mod lock;
 pub(crate) mod next;
@@ -133,21 +133,16 @@ fn work_inside(root: &Path) -> io::Result<Option<SystemTime>> {
     let windows = root.join(WORKSPACES_DIR);
     fsio::assert_no_symlink(&documents)?;
     fsio::assert_no_symlink(&windows)?;
-    let away = left_out::away(root);
-    fsio::assert_no_symlink(&away)?;
     // The names inside can be known while the folder itself cannot be listed.
     let names = fsio::list(root)?;
     let mut last = None;
-    // Work without a manifest is put away in the second folder.
-    for folder in [documents, away] {
-        for id in fsio::list(&folder)? {
-            let dir = folder.join(&id);
-            let meta = dir.symlink_metadata()?;
-            if manifest::is_store_id(&id) && meta.is_dir() {
+    for id in fsio::list(&documents)? {
+        let dir = documents.join(&id);
+        let meta = dir.symlink_metadata()?;
+        if manifest::is_store_id(&id) && meta.is_dir() {
+            last = last.max(Some(meta.modified()?));
+            if let Ok(meta) = dir.join(MANIFEST_NAME).symlink_metadata() {
                 last = last.max(Some(meta.modified()?));
-                if let Ok(meta) = dir.join(MANIFEST_NAME).symlink_metadata() {
-                    last = last.max(Some(meta.modified()?));
-                }
             }
         }
     }

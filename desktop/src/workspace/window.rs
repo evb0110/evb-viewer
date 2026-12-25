@@ -361,6 +361,9 @@ pub(super) struct WindowNotice {
     pub kept_original: Option<KeptOriginal>,
     /// A copy of unsaved changes. Its notice counts as told once dismissed.
     pub copy: Option<PathBuf>,
+    /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
+    /// wants to hear no more of it.
+    pub unproved: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1736,6 +1739,17 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_shortcuts(window, cx));
+        }
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -1766,6 +1780,7 @@ impl WorkspaceWindow {
                 persistent: false,
                 kept_original: None,
                 copy: None,
+                unproved: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1789,6 +1804,7 @@ impl WorkspaceWindow {
                     persistent,
                     kept_original: None,
                     copy: None,
+                    unproved: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1830,6 +1846,7 @@ impl WorkspaceWindow {
                 persistent: true,
                 kept_original: Some(kept),
                 copy: None,
+                unproved: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1857,6 +1874,7 @@ impl WorkspaceWindow {
             persistent: true,
             kept_original: None,
             copy: Some(copy),
+            unproved: None,
         };
         self.push_window_notice_toast(&notice, cx);
         match shown {
@@ -1870,18 +1888,40 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    /// Names the `folder` of a document that cannot open yet.
+    pub(super) fn add_unproved_notice(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let notice = WindowNotice {
+            id: self.next_notice_id,
+            text: left_out::unproved_notice(strings, &folder),
+            detail: None,
+            persistent: true,
+            kept_original: None,
+            copy: None,
+            unproved: Some(folder),
+        };
+        self.next_notice_id += 1;
+        self.push_window_notice_toast(&notice, cx);
+        self.notices.push(notice);
+        cx.notify();
+    }
+
     fn push_window_notice_toast(&self, notice: &WindowNotice, cx: &mut Context<Self>) {
         let toast_id = format!("window-notice-{}", notice.id);
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
         let is_warning = notice.kept_original.is_some() || notice.persistent;
-        let item = if is_warning {
-            ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
-                .lifetime(ui::ToastLifetime::Persistent)
+        let mut item = if is_warning {
+            ui::ToastItem::new(
+                toast_id.clone(),
+                ui::ToastTone::Warning,
+                notice.text.clone(),
+            )
+            .lifetime(ui::ToastLifetime::Persistent)
         } else {
             ui::ToastItem::error(
-                toast_id,
+                toast_id.clone(),
                 notice.text.clone(),
                 Option::<String>::None,
                 notice.detail.clone(),
@@ -1899,6 +1939,28 @@ impl WorkspaceWindow {
                 cx.notify();
             });
         });
+        if let Some(folder) = &notice.unproved {
+            let strings = &cx.global::<Settings>().active.strings;
+            let show = strings.text("status.showInFolder").to_owned();
+            let settle = strings.text("errors.workspace.hearNoMore").to_owned();
+            let shown = folder.clone();
+            let folder = folder.clone();
+            let toasts = self.toasts.downgrade();
+            item = item
+                .action(ui::ToastAction::new("show-unproved", show, move |_, cx| {
+                    let _ = crate::shell::reveal::reveal_in_folder(&shown, cx);
+                }))
+                .action(ui::ToastAction::new(
+                    "settle-unproved",
+                    settle,
+                    move |window, cx| {
+                        if let Err(error) = left_out::settle(&folder) {
+                            stderr_line!("evb-viewer-next: a document is named again: {error}");
+                        }
+                        let _ = toasts.update(cx, |host, cx| host.dismiss(&toast_id, window, cx));
+                    },
+                ));
+        }
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -4408,7 +4470,7 @@ impl WorkspaceWindow {
                 title = strings.text("emptyState.start").to_owned();
             }
             let moving = self.moving(tab);
-            let unsaved = reader.unsaved(cx);
+            let unsaved = reader.shows_unsaved(cx);
             // Stable's busy mark: another tab's document is being written or read as a whole (after 300 ms).
             let busy = !shown && reader.tab_busy_shown(cx);
             let working = crate::assistant::runtime::working(tab, reader, cx);
@@ -5745,6 +5807,9 @@ impl Render for WorkspaceWindow {
         }))
         .on_action(cx.listener(|_, _: &commands::Minimize, window, _| {
             window.minimize_window();
+        }))
+        .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, _| {
+            window.zoom_window();
         }))
         .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
             w.move_active_tab_to_window(action.window, window, cx);

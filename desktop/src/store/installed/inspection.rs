@@ -64,7 +64,7 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
-    /// Documents without a manifest that no cleanup may take.
+    /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
     pub unread_windows: Vec<PathBuf>,
@@ -119,21 +119,18 @@ fn is_json_record(name: &str) -> bool {
         .is_some_and(manifest::is_store_id)
 }
 
+/// Whether a document directory has work whose manifest is not there. A network or synced folder can show
+/// the files before their manifest, and until it is back nothing says whether the reader's file has them.
+pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
+    !manifest::is_in(dir).unwrap_or(true) && !matches!(is_without_work(dir), Ok(true))
+}
+
 /// Whether a directory without a manifest holds a revision or a draft.
 pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
         let base = interrupted_write(name).unwrap_or(name);
         manifest::is_revision_file(base) || manifest::is_drafts_file(base)
     }))
-}
-
-/// The notice of a directory without a manifest that stays out of the session.
-pub(super) fn notice_for(dir: &Path) -> Notice {
-    if holds_work(dir).unwrap_or(true) {
-        Notice::Due
-    } else {
-        Notice::Settled
-    }
 }
 
 /// Whether this version writes files of that name into a document directory.
@@ -440,10 +437,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
         if manifest::is_in(&dir).unwrap_or(true) {
             ids.insert(id);
         } else {
-            // An earlier start marked the directory, and maybe its list could not be written.
-            let marked = dir.join(MANIFEST_NAME).symlink_metadata().is_ok();
-            if marked || checked.refused.contains(&id) {
-                checked.left_out.insert(id.clone(), notice_for(&dir));
+            // Its window can be closed already, so it is named whether or not a window names it.
+            if is_unproved(&dir) {
+                stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+                checked.left_out.insert(id.clone(), Notice::Due);
             }
             checked.unclaimed.insert(id);
         }
@@ -503,10 +500,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and does not open");
             checked
                 .left_out
-                .insert(id.clone(), notice_for(&documents.join(id)));
+                .entry(id.clone())
+                .or_insert(Notice::Settled);
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

@@ -474,8 +474,10 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
     let created = copy.root.join("documents/created");
     fs::create_dir(&created).unwrap();
     fs::write(created.join("r1.pdf"), b"new bytes").unwrap();
-    copy.open().unwrap();
-    assert!(created.join("r1.pdf").exists());
+    // Nothing tells it from work whose manifest is not there yet, so it stays.
+    copy.refuses_only("created");
+    let copy = Copy::new();
+    copy.document("book");
     // Drafts on a PDF another program has rewritten since.
     let source = copy.base.join("source.pdf");
     fs::write(&source, b"%PDF-1.4\n").unwrap();
@@ -811,7 +813,7 @@ fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
 }
 
 #[test]
-fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
+fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     let copy = Copy::new();
     copy.document("book");
     for id in ["work", "bare"] {
@@ -819,16 +821,15 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     }
     fs::write(copy.root.join("documents/work/r2.pdf"), b"private bytes").unwrap();
     copy.window("one", &["work", "bare", "book"]);
+    let before = copy.files();
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
     assert_eq!(copy.start().unwrap().0, kept);
-    let strings = crate::shell::catalog::Strings::new(0);
-    let untold = left_out::untold(&copy.root);
-    let notices = untold.notices(&copy.root, &strings);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    let place = copy.root.join("left-out/documents/work");
-    assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
-    untold.told(&copy.root).unwrap();
-    assert!(left_out::untold(&copy.root).is_empty());
+    let place = copy.root.join("documents").join("work");
+    // Only the empty manifest that keeps Electron from it is new.
+    let mut marked = before;
+    marked.insert(place.join("manifest.json"), Vec::new());
+    assert_eq!(copy.files(), marked);
+    assert_eq!(start_notices(&copy), [&*place]);
     // The next checkpoint no longer names them, and a later start still leaves them alone.
     copy.window("one", &["book"]);
     let (refused, _) = copy.start().unwrap();
@@ -836,13 +837,81 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     checkpoints(&copy, refused).remove_leftovers();
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
-    assert!(left_out::untold(&copy.root).is_empty());
-    // A damaged list goes aside with all of its folder, and what it could have named stays protected.
+    assert_eq!(start_notices(&copy), [&*place]);
+    // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
-    assert_eq!(copy.start().unwrap().0, BTreeSet::from(["bare".to_owned()]));
-    let places = way_back::told(&copy);
-    assert_eq!(places.len(), 1, "{places:?}");
-    assert!(places[0].join("documents/work/r2.pdf").exists());
+    assert_eq!(copy.start().unwrap().0, kept);
+    let mut untold = left_out::untold(&copy.root);
+    assert_eq!(untold.take_unproved(&copy.root), [&*place]);
+    // The damaged list itself is named once.
+    assert!(!untold.is_empty());
+    untold.told(&copy.root).unwrap();
+    // One that was moved away is not named, and one that came back is.
+    let elsewhere = copy.base.join("elsewhere");
+    fs::rename(&place, &elsewhere).unwrap();
+    copy.start().unwrap();
+    assert!(
+        left_out::untold(&copy.root)
+            .take_unproved(&copy.root)
+            .is_empty()
+    );
+    fs::rename(&elsewhere, &place).unwrap();
+    assert_eq!(copy.start().unwrap().0, kept);
+    assert_eq!(start_notices(&copy), [&*place]);
+    // The reader can end the notice. The folder stays all the same.
+    left_out::settle(&place).unwrap();
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, kept);
+        assert!(left_out::untold(&copy.root).is_empty());
+        checkpoints(&copy, refused).remove_leftovers();
+        assert!(place.join("r2.pdf").exists());
+    }
+}
+
+/// The documents whose notice asks the reader, of a start that then showed all of its notices.
+fn start_notices(copy: &Copy) -> Vec<PathBuf> {
+    let mut untold = left_out::untold(&copy.root);
+    let unproved = untold.take_unproved(&copy.root);
+    assert!(untold.is_empty(), "{untold:?}");
+    untold.told(&copy.root).unwrap();
+    unproved
+}
+
+/// A network or synced folder can show the files of a document before their manifest, after the reader
+/// closed its window. No start takes the work for clean or removes it, and the first one that finds the
+/// manifest again offers it.
+#[test]
+fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let before = copy.files();
+    let manifest = dir.join("manifest.json");
+    let away = copy.base.join("not-there-yet.json");
+    fs::rename(&manifest, &away).unwrap();
+    let none = BTreeSet::new();
+    let only = BTreeSet::from(["book".to_owned()]);
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, only);
+        let checkpoints = checkpoints(&copy, refused);
+        checkpoints.remove_leftovers();
+        assert_eq!(checkpoints.unshown(&none), []);
+        assert_eq!(fsio::list(&dir).unwrap(), ["manifest.json", "r2.pdf"]);
+        assert_eq!(start_notices(&copy), [&*dir]);
+    }
+    // Also after the reader wanted to hear no more of it.
+    left_out::settle(&dir).unwrap();
+    fs::rename(&away, &manifest).unwrap();
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, none);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let checkpoints = checkpoints(&copy, refused);
+    checkpoints.remove_leftovers();
+    let offered = checkpoints.unshown(&none);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].directory, "book");
+    assert_eq!(copy.files(), before);
 }
 
 #[test]
@@ -1717,13 +1786,7 @@ fn a_store_with_an_unknown_document_folder_or_file_is_not_replaced() {
         }
         fs::write(folder.join("work.later"), b"unsaved").unwrap();
         copy.start().unwrap();
-        // Electron would delete the one with a name of its own and no record, so that one is moved.
-        let kept = if id == "later" {
-            copy.root.join("left-out/documents/later")
-        } else {
-            folder
-        };
-        assert!(kept.join("work.later").exists(), "{id}");
+        assert!(folder.join("work.later").exists(), "{id}");
         assert!(replaced(&copy).is_empty(), "{id}");
         assert_eq!(stores_beside(&copy).len(), 1, "{id}");
     }
