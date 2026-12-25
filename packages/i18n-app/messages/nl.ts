@@ -2188,6 +2188,7 @@ export default {
         justNow: 'Zojuist',
     },
     pageOps: {
+        attachmentsDamaged: 'De lijst met bijgevoegde bestanden is beschadigd. Onleesbare bestanden zijn niet behouden.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
         rotateCw: 'Rechtsom draaien',

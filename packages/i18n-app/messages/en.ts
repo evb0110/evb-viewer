@@ -2160,6 +2160,7 @@ export default {
         justNow: 'Just now',
     },
     pageOps: {
+        attachmentsDamaged: 'The list of attached files is damaged. Files that could not be read were not kept.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',
         rotateCw: 'Rotate Clockwise',

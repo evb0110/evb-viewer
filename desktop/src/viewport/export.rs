@@ -11,7 +11,7 @@ use crate::{
         self,
         docx::{Outcome, Request},
     },
-    pilot_edit::combine::LostText,
+    pilot_edit::combine::{FileLoss, Lost},
     shell::{
         catalog::{Command, Strings},
         commands::Action,
@@ -674,15 +674,21 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
     )
 }
 
-/// The same for documents made of several files: one line for each file that lost text.
-pub(crate) fn text_lost_in_files(lost: &[LostText], strings: &Strings) -> String {
+/// The same for documents made of several files: one line for each file that lost something.
+pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     const NAMED: usize = 5;
-    let mut lines: Vec<String> = lost
+    let mut lines: Vec<String> = losses
         .iter()
         .take(NAMED)
-        .map(|lost| format!("{}: {}", lost.file, text_lost_message(&lost.pages, strings)))
+        .map(|loss| {
+            let message = match &loss.lost {
+                Lost::Text(pages) => text_lost_message(pages, strings),
+                Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
+            };
+            format!("{}: {message}", loss.file)
+        })
         .collect();
-    if lost.len() > NAMED {
+    if losses.len() > NAMED {
         lines.push("…".into());
     }
     lines.join("\n")
@@ -2190,16 +2196,16 @@ fn lost_text_is_named_by_page_in_every_language() {
         text_lost_message(&[7], &english),
         "Text was not kept on 1 page: 7."
     );
-    let file = |name: &str, pages: &[u32]| LostText {
+    let file = |name: &str, pages: &[u32]| FileLoss {
         file: name.into(),
-        pages: pages.to_vec(),
+        lost: Lost::Text(pages.to_vec()),
     };
     assert_eq!(
-        text_lost_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
+        losses_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
         "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
     );
     let files = vec![file("a.djvu", &[7]); 9];
-    assert_eq!(text_lost_in_files(&files, &english).lines().count(), 6);
+    assert_eq!(losses_in_files(&files, &english).lines().count(), 6);
     let many: Vec<u32> = (1..=25).collect();
     assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
     for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
@@ -2207,5 +2213,15 @@ fn lost_text_is_named_by_page_in_every_language() {
         assert!(message.contains("12, 40, 41"), "{locale}: {message}");
         assert!(!message.contains(['{', '}']), "{locale}: {message}");
         assert!(!message.starts_with("Text was"), "{locale}: {message}");
+        let damaged = FileLoss {
+            file: "a.pdf".into(),
+            lost: Lost::Attachments,
+        };
+        let message = losses_in_files(&[damaged], &Strings::new(language(locale)));
+        assert!(message.starts_with("a.pdf: "), "{locale}: {message}");
+        assert!(
+            !message.contains("could not be kept"),
+            "{locale}: {message}"
+        );
     }
 }

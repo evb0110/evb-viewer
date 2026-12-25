@@ -2194,6 +2194,7 @@ export default {
         justNow: 'À l’instant',
     },
     pageOps: {
+        attachmentsDamaged: 'La liste des fichiers joints est endommagée. Les fichiers illisibles n’ont pas été conservés.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',
         rotateCw: 'Pivoter dans le sens horaire',

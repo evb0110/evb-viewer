@@ -2186,6 +2186,7 @@ export default {
         justNow: 'Proprio ora',
     },
     pageOps: {
+        attachmentsDamaged: 'L’elenco dei file allegati è danneggiato. I file illeggibili non sono stati conservati.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',
         rotateCw: 'Ruota in senso orario',

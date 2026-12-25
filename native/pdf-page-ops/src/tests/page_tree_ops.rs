@@ -1629,7 +1629,8 @@ fn form_fields(document: &Document) -> Vec<(String, String, String)> {
     let form = document.dereference(form).unwrap().1.as_dict().unwrap();
     let fields = form.get(b"Fields").unwrap();
     let text = |field: &Dictionary, key: &[u8]| {
-        lopdf::decode_text_string(field.get(key).or_else(|_| form.get(key)).unwrap()).unwrap()
+        let value = field.get(key).or_else(|_| form.get(key)).unwrap();
+        lopdf::decode_text_string(document.dereference(value).unwrap().1).unwrap()
     };
     fields
         .as_array()
@@ -1662,7 +1663,7 @@ fn catalog_names(document: &Document, tree: &[u8]) -> Vec<String> {
 }
 
 #[test]
-fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind() {
+fn insertion_brings_pages_with_their_fields_and_files_and_leaves_scripts_behind() {
     let target = form_document("target");
     let source = form_document("source");
     let once = insert_browser_pdf_pages(&target, &source, 1).unwrap().data;
@@ -1675,7 +1676,7 @@ fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind(
         [field("Answer", "target"), field("Answer+1", "source"), field("Answer+2", "source")]
     );
     assert_eq!(catalog_names(&output, b"JavaScript"), ["target"]);
-    assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["target"]);
+    assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["source", "source (2)", "target"]);
 
     // A target without a form takes the fields of the pages it gains.
     let (mut plain, _) = create_test_document();
@@ -1711,7 +1712,9 @@ fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind(
         assert_eq!(form_fields(&output)[0].1, "target", "{operation}");
         if operation != "delete" {
             assert_eq!(catalog_names(&output, b"JavaScript"), ["target"], "{operation}");
-            assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["target"], "{operation}");
+            let files = catalog_names(&output, b"EmbeddedFiles");
+            let inserted = (operation == "reorder").then_some("source");
+            assert!(files.iter().eq(inserted.iter().chain(["target"].iter())), "{operation}: {files:?}");
         }
     }
 }

@@ -16,7 +16,9 @@
 //! (`deletePagesAndPruneBookmarks`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
-    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
+    Error, PilotEdit, Removal, Slot,
+    combine::{FileLoss, Lost},
+    ensure_directory, kinds, modified_at, store_error, write,
 };
 use crate::{
     engine::{self, Scratch},
@@ -162,7 +164,7 @@ pub struct Committed {
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
-    text_lost: Vec<super::combine::LostText>,
+    losses: Vec<FileLoss>,
 }
 
 pub struct PagesDone {
@@ -175,7 +177,7 @@ pub struct PagesDone {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     Done {
-        text_lost: Vec<super::combine::LostText>,
+        losses: Vec<FileLoss>,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -297,7 +299,7 @@ impl PilotEdit {
             pages,
             metadata,
             equalized,
-            text_lost,
+            losses,
         } = committed;
         let map = Arc::new(map);
         let history = Arc::make_mut(&mut self.history);
@@ -321,7 +323,7 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done { text_lost },
+            None => Paged::Done { losses },
         })
     }
 
@@ -650,7 +652,7 @@ impl PageTicket {
             }
             _ => None,
         };
-        let text_lost = insertion
+        let mut losses = insertion
             .as_ref()
             .map(|(_, _, lost)| lost.clone())
             .unwrap_or_default();
@@ -712,6 +714,25 @@ impl PageTicket {
         let Some(_keep_scratch) = step_scratch else {
             return Ok((None, equalized));
         };
+        // The document, and the one PDF inserted as it is, which a made one never is.
+        for input in last_report["data"]["damagedAttachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let file = match (&op, input.as_u64()) {
+                (_, Some(0)) => Some(&source),
+                (PageOp::Insert { sources, .. }, Some(1)) => sources.first(),
+                _ => None,
+            };
+            losses.extend(
+                file.and_then(|file| super::combine::file_name(file))
+                    .map(|file| FileLoss {
+                        file,
+                        lost: Lost::Attachments,
+                    }),
+            );
+        }
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
@@ -754,7 +775,7 @@ impl PageTicket {
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
-                        text_lost,
+                        losses,
                     }),
                     equalized,
                 ))

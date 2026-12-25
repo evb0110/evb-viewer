@@ -2248,6 +2248,7 @@ export default {
         justNow: 'Только что',
     },
     pageOps: {
+        attachmentsDamaged: 'Список вложенных файлов повреждён. Файлы, которые не удалось прочитать, не сохранены.',
         deletePages: 'Удалить страницы',
         extractPages: 'Извлечь в новый PDF',
         rotateCw: 'Повернуть по часовой стрелке',
