@@ -40,6 +40,16 @@ const SCALES: &[(&str, &str, f32)] = &[
     ("comfortable", "settings.uiScaleComfortable", 1.1),
     ("large", "settings.uiScaleLarge", 1.25),
 ];
+
+/// Stable's `resolveAutoScale`: display scaling enlarges everything, and the automatic size takes
+/// part of that back.
+fn auto_scale(display: f32) -> f32 {
+    if !display.is_finite() || display <= 1.0 {
+        return 1.0;
+    }
+    (1.0 + (1.0 / display - 1.0) * 0.4).clamp(0.85, 1.0)
+}
+
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
 /// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
@@ -258,6 +268,22 @@ impl Default for AnnotationStyles {
 }
 
 impl AnnotationStyles {
+    /// Lets every tool that can inherit the default colour do so. Says whether one had its own.
+    fn forget_inherited_colors(&mut self) -> bool {
+        let mut had = false;
+        for color in [
+            &mut self.highlight_color,
+            &mut self.underline_color,
+            &mut self.strikethrough_color,
+            &mut self.squiggly_color,
+            &mut self.ink_color,
+            &mut self.shape_color,
+        ] {
+            had |= color.take().is_some();
+        }
+        had
+    }
+
     pub fn normalized(self) -> Self {
         let defaults = Self::default();
         let opt = |c: Option<String>| c.and_then(|s| normalize_hex_color_opt(&s));
@@ -553,9 +579,18 @@ pub struct Preferences {
     pub pen_pressure: PenPressure,
     /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
     pub sidebar_width: f64,
+    /// `lastOcrLanguages`: the languages of the last OCR started in any file, primary first. Empty
+    /// before the first one.
+    pub ocr_languages: Vec<&'static str>,
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
+    /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
+    /// Tests lay out the same on every platform.
+    follows_display: bool,
+    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
+    /// Windows draw one at a time, so each gets the size for its own display.
+    display_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -655,6 +690,13 @@ impl Preferences {
                 SIDEBAR_WIDTH_MAX,
                 SIDEBAR_WIDTH_DEFAULT,
             ),
+            ocr_languages: crate::ocr::registry::known(
+                data["lastOcrLanguages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            ),
             assistant_width: clamp_panel_width(
                 data["assistantWidth"].as_f64(),
                 ASSISTANT_WIDTH_MIN,
@@ -665,6 +707,8 @@ impl Preferences {
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
+            follows_display: cfg!(all(windows, not(test))),
+            display_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
@@ -675,7 +719,16 @@ impl Preferences {
         if let Some(scale) = self.scale_override {
             return scale;
         }
-        SCALES[self.scale].2
+        match SCALES[self.scale] {
+            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
+            (_, _, scale) => scale,
+        }
+    }
+
+    /// Lets a test take part in what only Windows does.
+    #[cfg(test)]
+    pub fn follow_display_for_test(&mut self) {
+        self.follows_display = true;
     }
 
     #[cfg(test)]
@@ -1008,6 +1061,9 @@ impl Settings {
             )
         };
         let mut reloaded = Self::load(profile.as_deref());
+        let shown = &cx.global::<Self>().active;
+        reloaded.active.follows_display = shown.follows_display;
+        reloaded.active.display_scale = shown.display_scale.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
@@ -1027,6 +1083,13 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
+    /// own display scale changes is redrawn by GPUI.
+    pub fn follow_display(window: &gpui::Window, cx: &App) {
+        let active = &cx.global::<Self>().active;
+        active.display_scale.set(window.scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1156,6 +1219,22 @@ impl Settings {
         Self::flush(cx);
     }
 
+    /// The languages of an OCR that started: the next file starts with them.
+    pub fn remember_ocr_languages(languages: &[&'static str], cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if store.active.ocr_languages == languages {
+            return;
+        }
+        store.active.ocr_languages = languages.to_vec();
+        if !store.writable {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["lastOcrLanguages"] = languages.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
     /// Updates a single preference key in `settings.json` and refreshes `active` (C8 storage PR,
     /// handoff 4 for Tracks A, B, C and C8 Settings page). Leaves foreign keys untouched.
     #[allow(
@@ -1215,6 +1294,11 @@ impl Settings {
                 let normalized = normalize_annotation_color(&color);
                 store.active.default_annotation_color = normalized.clone();
                 store.data["defaultAnnotationColor"] = normalized.into();
+                // The tools that start from the default take the new one.
+                let styles = &mut store.active.annotation_styles;
+                if styles.forget_inherited_colors() {
+                    store.data["annotationStyles"] = styles.to_json();
+                }
             }
             PreferenceEdit::AnnotationStyles(styles) => {
                 let normalized = styles.normalized();
@@ -1934,6 +2018,28 @@ mod tests {
         assert_eq!(on_disk["inkThickness"], STROKE_WIDTH_MAX);
         assert_eq!(on_disk["textSize"], TEXT_SIZE_MIN);
         assert_eq!(on_disk["shapeStrokeWidth"], STROKE_WIDTH_MAX);
+    }
+
+    #[gpui::test]
+    fn the_languages_of_the_last_ocr_survive_a_restart(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            assert!(cx.global::<Settings>().active.ocr_languages.is_empty());
+            Settings::remember_ocr_languages(&["rus", "eng"], cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.ocr_languages, ["rus", "eng"]);
+
+        // A list written by hand or by another version keeps what this one can read.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"lastOcrLanguages": ["deu", "xxx", 7, "deu", "fra", "ita", "spa", "eng"]}"#,
+        )
+        .unwrap();
+        let odd = Settings::load(Some(dir.path()));
+        assert_eq!(odd.active.ocr_languages, ["deu", "fra", "ita", "spa"]);
     }
 
     #[gpui::test]

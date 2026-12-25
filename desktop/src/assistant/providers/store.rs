@@ -400,6 +400,57 @@ fn secret_fields(instance: &Instance) -> Vec<String> {
         .collect()
 }
 
+/// Accounts with secret values of the old app, which this app cannot read. The reader is told once.
+pub struct UnreadSecrets {
+    store: Store,
+    ids: Vec<String>,
+    names: Vec<String>,
+}
+
+impl UnreadSecrets {
+    pub fn find(profile: &Path) -> Option<Self> {
+        let super::Load::Ok(instances) = super::load(profile) else {
+            return None;
+        };
+        // Only the references are read, never the credential service.
+        let store = Store::open(profile, Box::new(secrets::Absent));
+        let (mut ids, mut names) = (Vec::new(), Vec::new());
+        for instance in instances.iter().filter(|i| i.enabled) {
+            let variables = instance.environment.iter().filter(|e| e.legacy_blob);
+            let mut fields: Vec<_> = variables.map(|e| env_field(&e.name)).collect();
+            if instance.launch_args_secret && instance.launch_args_blob {
+                fields.push(LAUNCH_ARGS.to_owned());
+            }
+            match store.awaits_values(&instance.id, &fields) {
+                Ok(true) => {
+                    ids.push(instance.id.clone());
+                    names.push(instance.label());
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    stderr_line!("evb-viewer-next: assistant secrets: {error}");
+                    return None;
+                }
+            }
+        }
+        (!ids.is_empty()).then_some(Self { store, ids, names })
+    }
+
+    pub fn notice(&self, strings: &Strings) -> String {
+        strings.text("errors.workspace.secretsNotCarried").replace(
+            "{accounts}",
+            &format!("\u{2068}{}\u{2069}", self.names.join(", ")),
+        )
+    }
+
+    /// Called once the notice is on screen.
+    pub fn told(self) {
+        if let Err(error) = self.store.told(self.ids) {
+            stderr_line!("evb-viewer-next: assistant secrets are told again: {error}");
+        }
+    }
+}
+
 /// New values of secret fields, by credential field.
 pub type Values = Vec<(String, String)>;
 

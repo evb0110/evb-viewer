@@ -17,6 +17,12 @@ options = request["job"]["options"]
 if "pidFile" in options:
     with open(options["pidFile"], "w") as f:
         f.write(str(os.getpid()))
+if "holdUntilReleased" in options:
+    import fcntl
+    with open(options["holdUntilReleased"], "rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_SH)
+    if options.get("failAfterGate"):
+        sys.exit(3)
 if request["job"]["kind"] == "ocr":
     if options.get("selectOnly"):
         print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected"}}}))
@@ -627,4 +633,97 @@ fn q75_app_scratch_root_is_scoped_to_the_current_user() {
     assert_eq!(super::scratch::sweep(&root), 0);
     drop(scratch);
     std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[gpui::test]
+fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
+    cx: &mut gpui::TestAppContext,
+) {
+    // A worker's end wakes the app's task from its own thread.
+    cx.executor().allow_parking();
+    let fixture = Fixture::new("idle-sleep");
+    let supervisor = fixture.supervisor(3);
+    cx.update(|cx| {
+        crate::application::stay_awake_for_jobs(std::future::ready(Some(supervisor.clone())), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+
+    let submit = |kind: &str, owner, mut options: Value| {
+        let path = fixture.pid_file(kind);
+        let gate = fs::File::create(&path).unwrap();
+        gate.lock().unwrap();
+        options["holdUntilReleased"] = json!(path);
+        let (send, recv) = mpsc::channel();
+        let mut job = spec(owner, options, false);
+        job.job["kind"] = json!(kind);
+        let id = supervisor.submit(job, send).unwrap();
+        assert!(matches!(next(&recv).report, Report::Started { .. }));
+        (gate, recv, id)
+    };
+    let (preview, p, pid) = submit("scan-convert", 5, json!({"preview": 1}));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.active_idle_sleep_preventions(),
+        0,
+        "a thumbnail-sized preview is not a durable cleanup"
+    );
+    drop(preview);
+    assert!(matches!(ending(&p).report, Report::Completed { .. }));
+    assert!(supervisor.forget(pid));
+
+    let (done, a, aid) = submit("images-to-pdf", 1, json!({}));
+    let (_closing, b, bid) = submit("optimize", 2, json!({}));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.active_idle_sleep_preventions(),
+        1,
+        "overlapping windows share one blocker"
+    );
+    drop(done);
+    assert!(matches!(ending(&a).report, Report::Completed { .. }));
+    assert!(supervisor.forget(aid));
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 1);
+    supervisor.cancel_owner(2);
+    assert!(matches!(ending(&b).report, Report::Cancelled));
+    assert!(supervisor.forget(bid));
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+
+    let (failed, c, cid) = submit("scan-detect", 3, json!({"failAfterGate": true}));
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 1);
+    drop(failed);
+    assert!(matches!(ending(&c).report, Report::Failed { .. }));
+    assert!(supervisor.forget(cid));
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+
+    cx.set_idle_sleep_prevention_delay(Duration::from_secs(60));
+    let (_stop, d, did) = submit("ocr", 4, json!({"pages":{"pageCount": 2}}));
+    cx.run_until_parked();
+    assert!(supervisor.cancel(did));
+    assert!(matches!(ending(&d).report, Report::Cancelled));
+    assert!(supervisor.forget(did));
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(Duration::from_secs(60));
+    assert_eq!(
+        cx.active_idle_sleep_preventions(),
+        0,
+        "late acquisition cannot outlive a cancelled job"
+    );
+
+    cx.set_idle_sleep_prevention_delay(Duration::ZERO);
+    cx.set_idle_sleep_prevention_fails(true);
+    let (unavailable, e, eid) = submit("scan-convert", 5, json!({}));
+    cx.run_until_parked();
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+    drop(unavailable);
+    assert!(
+        matches!(ending(&e).report, Report::Completed { .. }),
+        "power management is best-effort"
+    );
+    assert!(supervisor.forget(eid));
 }

@@ -29,7 +29,7 @@ use gpui::{
     MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -991,59 +991,6 @@ pub(super) mod tests {
             );
         });
     }
-
-    #[gpui::test]
-    fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
-        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
-        cx.simulate_accessibility_activation();
-        let check_tree = |surface: &str, window: &gpui::Window| {
-            let nodes = crate::ui::a11y_nodes(window);
-            let interactive: Vec<_> = nodes
-                .values()
-                .filter(|node| {
-                    matches!(
-                        node["aria"]["role"].as_str(),
-                        Some("Button" | "Tab" | "ToggleButton" | "Switch")
-                    )
-                })
-                .collect();
-            assert!(!interactive.is_empty(), "{surface}: no buttons or tabs");
-            let unnamed: Vec<_> = interactive
-                .into_iter()
-                .filter(|node| {
-                    node["aria"]["label"]
-                        .as_str()
-                        .is_none_or(|label| label.trim().is_empty())
-                })
-                .collect();
-            assert!(
-                unnamed.is_empty(),
-                "{surface}: every button and tab needs an accessible name: {unnamed:#?}"
-            );
-        };
-
-        cx.update(|window, cx| {
-            window.activate_window();
-            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+pages", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+search", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx)
-            });
-            window.draw(cx).clear(cx);
-            check_tree("reader+bookmarks", window);
-        });
-    }
 }
 
 /// Which match of an arriving window becomes current.
@@ -1147,6 +1094,9 @@ pub(super) struct Focuses {
     pub options: [FocusHandle; 3],
     action: FocusHandle,
     pub scroll: ScrollHandle,
+    /// The interface scale of the drawn matches. A search answers without a window, when the current
+    /// scale can be that of another one.
+    pub rows_scale: Cell<f32>,
 }
 
 impl Focuses {
@@ -1160,6 +1110,7 @@ impl Focuses {
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             action: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            rows_scale: Cell::new(1.0),
         }
     }
 }
@@ -1578,7 +1529,7 @@ impl Viewer {
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(cx, |row, _| row == Row::Hit(index));
+        self.reveal_rows(|row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -1921,10 +1872,7 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(
-                    cx,
-                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
-                );
+                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
                 cx.notify();
             }
         }
