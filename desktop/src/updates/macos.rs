@@ -50,7 +50,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
 
 // An abandoned ready message (cancel, marker failure, closed UI) must also
 // release the helper's staging lock and reap the waiting child. The copy that
-// was made for the update goes after that.
+// was made for the update is dropped after that.
 struct Waiting {
     helper: Option<HelperHandle>,
     placed: Option<Placed>,
@@ -59,12 +59,7 @@ struct Waiting {
 impl Drop for Waiting {
     fn drop(&mut self) {
         if let Some(helper) = self.helper.take() {
-            // Recovery needs the copy if the helper could not finish.
-            if helper.cancel().is_err()
-                && let Some(placed) = self.placed.take()
-            {
-                placed.keep();
-            }
+            let _ = helper.cancel();
         }
     }
 }
@@ -186,12 +181,12 @@ impl Installer for Mac {
         macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
-        let mut helper = macos::spawn_helper(&self.dir)?;
-        let ready = helper.wait_ready()?;
         let mut waiting = Waiting {
-            helper: Some(helper),
+            helper: None,
             placed,
         };
+        let helper = waiting.helper.insert(macos::spawn_helper(&self.dir)?);
+        let ready = helper.wait_ready()?;
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }

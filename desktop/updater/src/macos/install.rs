@@ -291,7 +291,7 @@ fn cleanup(
 }
 
 /// Whether anything is at `path`. Only a missing entry means no.
-fn is_left(path: &Path) -> Result<bool, Error> {
+pub(super) fn is_left(path: &Path) -> Result<bool, Error> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
