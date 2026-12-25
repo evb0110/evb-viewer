@@ -2696,7 +2696,7 @@ export default {
         pageOps: {
             unchanged: 'Il documento è rimasto invariato.',
             uncertain:
-                'EVB Viewer non può stabilire se l’ultima modifica alle pagine è stata salvata. Per conservare ciò che vedi, seleziona tutte le pagine e scegli «Estrai in nuovo PDF». Poi chiudi questo documento, riaprilo e controlla le pagine.',
+                'EVB Viewer non può stabilire se l’ultima modifica alle pagine è stata salvata. Per conservare ciò che vedi, seleziona tutte le pagine e scegli «Estrai in nuovo PDF». Poi esci da EVB Viewer, riavvialo e controlla le pagine: se la modifica è stata conservata, ricompare come lavoro non salvato.',
             prepare:
                 'Non è stato possibile preparare il documento in modo sicuro per questa operazione. Le modifiche rimangono aperte qui.',
             deleteAll: 'Impossibile eliminare tutte le pagine dal documento',

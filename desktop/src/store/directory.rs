@@ -217,6 +217,12 @@ pub enum Init<'a> {
     },
 }
 
+/// A commit whose end the disk did not show: it holds `next`, or the manifest from before.
+struct Lost {
+    reason: String,
+    next: Manifest,
+}
+
 struct Created {
     length: u64,
     witness: Option<String>,
@@ -228,8 +234,9 @@ pub struct DocumentDirectory {
     dir: PathBuf,
     manifest: Manifest,
     damaged: bool,
-    /// Why every call is refused until the directory is opened again; see `commit`.
-    refusal: Option<String>,
+    /// The commit nobody can tell the end of; see `commit_with`. Every call is refused until the directory
+    /// is opened again.
+    lost: Option<Lost>,
     byte_revision: u64,
     retained: BTreeSet<u64>,
     leases: Leases,
@@ -267,7 +274,7 @@ impl DocumentDirectory {
             dir,
             manifest,
             damaged: false,
-            refusal: None,
+            lost: None,
             byte_revision: 0,
             retained: BTreeSet::new(),
             leases: Leases::default(),
@@ -561,8 +568,8 @@ impl DocumentDirectory {
                 self.id
             )));
         }
-        match &self.refusal {
-            Some(reason) => Err(StoreError::Uncertain(reason.clone())),
+        match &self.lost {
+            Some(lost) => Err(StoreError::Uncertain(lost.reason.clone())),
             None => Ok(()),
         }
     }
@@ -1152,6 +1159,34 @@ impl DocumentDirectory {
         let mut next = self.manifest.clone();
         next.mark_pages_missing();
         self.commit(next)
+    }
+
+    /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
+    /// it holds nothing unsettled. After a lost commit the disk decides, read again: while it shows neither
+    /// version the directory stays, and so does one that got the change. The next start then offers it. The
+    /// question about unsaved work did not speak of that change, so its answer discards only a commit that
+    /// left the bytes alone.
+    pub fn may_go(&mut self, discarded: bool) -> bool {
+        let mut discarded = discarded;
+        let mut holds = &self.manifest;
+        if let Some(lost) = &self.lost {
+            let shown = fs::read(self.dir.join(MANIFEST_NAME))
+                .ok()
+                .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+            if shown.as_ref() == Some(&lost.next) {
+                discarded &= lost.next.current == self.manifest.current;
+                holds = &lost.next;
+            } else if shown.as_ref() != Some(&self.manifest) {
+                return false;
+            }
+        }
+        // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
+        let goes = discarded || !holds.needs_publication() || holds.is_unedited_prepared_open();
+        if goes {
+            self.manifest = holds.clone();
+            self.lost = None;
+        }
+        goes
     }
 
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
@@ -1851,7 +1886,8 @@ impl DocumentDirectory {
             ..self.manifest.clone()
         };
         let result = self.commit(next);
-        if self.manifest.current.is_none() {
+        // After a lost commit the manifest on the disk may name the file.
+        if self.manifest.current.is_none() && self.lost.is_none() {
             self.discard_copy(&current.file);
         }
         result?;
@@ -2225,7 +2261,10 @@ impl DocumentDirectory {
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id
                     );
-                    self.refusal = Some(reason.clone());
+                    self.lost = Some(Lost {
+                        reason: reason.clone(),
+                        next,
+                    });
                     return Err(StoreError::Uncertain(reason));
                 }
                 return Err(error.into());

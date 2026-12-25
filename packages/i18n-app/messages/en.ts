@@ -2653,7 +2653,7 @@ export default {
         pageOps: {
             unchanged: 'The document is unchanged.',
             uncertain:
-                'EVB Viewer cannot tell whether the last change to the pages was stored. To keep what you see, select all pages and choose “Extract to New PDF”. Then close this document, open it again and check its pages.',
+                'EVB Viewer cannot tell whether the last change to the pages was stored. To keep what you see, select all pages and choose “Extract to New PDF”. Then quit EVB Viewer, start it again and check the pages: if the change is there, it comes back as unsaved work.',
             prepare: 'The document could not be prepared safely for this operation. Your edits remain open here.',
             deleteAll: 'Cannot delete all pages from the document',
             changed: 'The pages changed since they were chosen. Nothing was done; choose the pages again.',

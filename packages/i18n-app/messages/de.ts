@@ -2740,7 +2740,7 @@ export default {
         pageOps: {
             unchanged: 'Das Dokument ist unverändert.',
             uncertain:
-                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neue PDF extrahieren“. Schließen Sie danach dieses Dokument, öffnen Sie es erneut und prüfen Sie die Seiten.',
+                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neue PDF extrahieren“. Beenden Sie danach EVB Viewer, starten Sie es erneut und prüfen Sie die Seiten: Ist die Änderung erhalten, erscheint sie wieder als nicht gespeicherte Arbeit.',
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Es können nicht alle Seiten aus dem Dokument gelöscht werden',
             changed:

@@ -12279,3 +12279,178 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     let _ = handle.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+const OPENED: &[u8] = b"%PDF-1.7\n% opened\n%%EOF\n";
+const CHANGE: &[u8] = b"\n% the change the disk did not confirm\n%%EOF\n";
+
+/// A PDF `name` with nothing unsaved in view, after a change whose commit the disk did not confirm. The
+/// answer gives the disk back, with the change if it `landed`.
+fn unconfirmed(
+    store: &Store,
+    path: &std::path::Path,
+    landed: bool,
+) -> (PilotEdit, String, impl FnOnce() + use<>) {
+    std::fs::write(path, OPENED).unwrap();
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_owned(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let access = edits.lose_change_for_test(CHANGE, &revision, landed);
+    assert!(!edits.dirty());
+    (edits, revision, access)
+}
+
+/// What the next start gives back as unsaved work: each file with its bytes.
+fn given_back(restored: &Restore) -> Vec<(String, Vec<u8>)> {
+    restored
+        .recovered
+        .values()
+        .map(|recovered| {
+            let recovered = recovered.as_ref().expect("the document reopens");
+            let name = recovered.source.file_name().unwrap().to_string_lossy();
+            let working = recovered.edits.working().expect("its own bytes");
+            (name.into_owned(), std::fs::read(&working.path).unwrap())
+        })
+        .collect()
+}
+
+/// The disk took the change or not, and nobody could tell. Whether the disk is back before the document
+/// closes or after, and whatever the reader answered about other work, the next start offers the change
+/// when it is there, whole, and nothing when it is not.
+#[test]
+fn a_change_the_disk_did_not_confirm_outlives_the_close_of_its_document() {
+    for case in 0..8 {
+        let (landed, discarded, back_first) = (case & 1 == 0, case & 2 == 0, case & 4 == 0);
+        let told = format!("landed: {landed}, discarded: {discarded}, back first: {back_first}");
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let path = root.path().join("Book.pdf");
+        let (edits, _, access) = unconfirmed(&store, &path, landed);
+        let folder = store
+            .root()
+            .join("documents")
+            .join(edits.directory_id().unwrap());
+        if back_first {
+            access();
+            edits.retire(discarded).unwrap();
+            assert_eq!(folder.exists(), landed, "{told}");
+        } else {
+            edits.retire(discarded).unwrap();
+            access();
+        }
+        drop(edits);
+
+        let restored = claim(&Checkpoints::new(store)).unwrap();
+        let expected = landed.then(|| ("Book.pdf".to_owned(), [OPENED, CHANGE].concat()));
+        assert_eq!(given_back(&restored), Vec::from_iter(expected), "{told}");
+        assert_eq!(restored.claim.documents(), usize::from(landed), "{told}");
+        assert_eq!(folder.exists(), landed, "{told}");
+        assert_eq!(std::fs::read(&path).unwrap(), OPENED, "{told}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    CloseTabs,
+    Quit,
+    Crash,
+}
+
+/// Two windows, each with a document after such a change: it landed in one and not in the other.
+fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("unconfirmed-changes");
+    let store = Store::open(&root.join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        for (name, landed) in [("Landed.pdf", true), ("Refused.pdf", false)] {
+            let path = root.join(name);
+            let (edits, revision, access) = unconfirmed(&store, &path, landed);
+            access();
+            let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+            let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+            assert!(shared.read(cx).directory().is_some());
+            let mut seed = Seed::opened(Ok(opened));
+            seed.tab.shared = Some(shared);
+            window::open(options.clone(), vec![seed], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    let handles = cx.read(workspaces);
+    assert_eq!(handles.len(), 2);
+    match end {
+        End::CloseTabs => {
+            for handle in &handles {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        let tab = workspace.agent_tabs().1[0].0.clone();
+                        workspace.close_tab(&tab, window, cx);
+                    })
+                    .unwrap();
+            }
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update(write_checkpoints);
+                write_queued(&writes, &checkpoints);
+            }
+        }
+        End::Quit => {
+            cx.update(quit);
+            for _ in 0..10 {
+                cx.run_until_parked();
+                write_queued(&writes, &checkpoints);
+            }
+            assert!(
+                cx.read(workspaces).is_empty(),
+                "a quit asks nothing the reader could answer wrongly"
+            );
+        }
+        End::Crash => {}
+    }
+
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(
+        given_back(&restored),
+        [("Landed.pdf".to_owned(), [OPENED, CHANGE].concat())]
+    );
+    // After a crash the other document is open again too, from its file.
+    let documents = if end == End::Crash { 2 } else { 1 };
+    assert_eq!(restored.claim.documents(), documents);
+    assert_eq!(std::fs::read(root.join("Refused.pdf")).unwrap(), OPENED);
+    let folders = crate::store::fsio::list(&store.root().join("documents")).unwrap();
+    assert_eq!(folders.len(), 1);
+    drop(restored);
+    for handle in cx.read(workspaces) {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    cx.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn closing_tabs_keeps_a_change_the_disk_did_not_confirm(cx: &mut gpui::TestAppContext) {
+    end_with_unconfirmed_changes(End::CloseTabs, cx);
+}
+
+#[gpui::test]
+fn quitting_two_windows_keeps_a_change_the_disk_did_not_confirm(cx: &mut gpui::TestAppContext) {
+    end_with_unconfirmed_changes(End::Quit, cx);
+}
+
+#[gpui::test]
+fn a_crash_keeps_a_change_the_disk_did_not_confirm(cx: &mut gpui::TestAppContext) {
+    end_with_unconfirmed_changes(End::Crash, cx);
+}

@@ -2689,7 +2689,7 @@ export default {
         pageOps: {
             unchanged: 'El documento no ha cambiado.',
             uncertain:
-                'EVB Viewer no puede saber si se guardó el último cambio en las páginas. Para conservar lo que ves, selecciona todas las páginas y elige «Extraer a nuevo PDF». Después cierra este documento, ábrelo de nuevo y comprueba sus páginas.',
+                'EVB Viewer no puede saber si se guardó el último cambio en las páginas. Para conservar lo que ves, selecciona todas las páginas y elige «Extraer a nuevo PDF». Después sal de EVB Viewer, inícialo de nuevo y comprueba las páginas: si el cambio se guardó, vuelve como trabajo sin guardar.',
             prepare: 'No se pudo preparar el documento de forma segura para esta operación. Sus cambios siguen abiertos aquí.',
             deleteAll: 'No se pueden eliminar todas las páginas del documento',
             changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelva a elegir las páginas.',

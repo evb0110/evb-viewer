@@ -2722,7 +2722,7 @@ export default {
         pageOps: {
             unchanged: 'Le document n’a pas été modifié.',
             uncertain:
-                'EVB Viewer ne peut pas savoir si la dernière modification des pages a été enregistrée. Pour conserver ce que vous voyez, sélectionnez toutes les pages et choisissez « Extraire vers un nouveau PDF ». Fermez ensuite ce document, rouvrez-le et vérifiez ses pages.',
+                'EVB Viewer ne peut pas savoir si la dernière modification des pages a été enregistrée. Pour conserver ce que vous voyez, sélectionnez toutes les pages et choisissez « Extraire vers un nouveau PDF ». Quittez ensuite EVB Viewer, relancez-le et vérifiez les pages : si la modification a été conservée, elle réapparaît comme travail non enregistré.',
             prepare: 'Le document n’a pas pu être préparé en toute sécurité pour cette opération. Vos modifications restent ouvertes ici.',
             deleteAll: 'Impossible de supprimer toutes les pages du document',
             changed: 'Les pages ont changé depuis leur sélection. Rien n’a été fait ; sélectionnez de nouveau les pages.',
