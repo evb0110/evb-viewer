@@ -2,7 +2,7 @@
 //! It takes the annotation kinds of M17 (text boxes, notes, the four text markups, placed images and
 //! shapes): new ones, changes and deletions of saved ones, and open FreeText editors. Entities are held
 //! in the predecessor's canonical form, so a draft is the history's own record. A plan that names page,
-//! page state or scan cleanup (M21) is refused as a whole, before anything changes. The record's own
+//! page state or scan cleanup (M21) is refused as a whole, before anything changes. The payload's
 //! `metadata` (M18: bookmarks, page labels and the opening page, `IWorkspaceMetadataRecovery`) is taken
 //! part by part, each validated, and goes over the next read of the bytes. A changed saved annotation binds by identity to the read of the same working bytes, which the
 //! envelope's byte revision pins; the digests of `heldFields` are checked for form only (D28).
@@ -26,6 +26,10 @@ const DRAFT_STYLE: &str = "draftStyle";
 const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
 const DRAFT_GROWS: &str = "draftGrows";
+/// An editor the predecessor has no draft for: a comment on a markup, whose text then also stands in the
+/// entity, and an editor of a deleted annotation. One draft that names no active entity of its kind stops
+/// the predecessor's draft writer, and an unknown draft kind refuses its whole record.
+const DRAFT_EDITOR: &str = "draftEditor";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
 /// A single engine read per document on a worker, only for a valid plan
@@ -52,12 +56,13 @@ pub(crate) fn pages(path: &Path) -> impl Fn(u32) -> Option<PageBox> + '_ {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
     annotation_recovery: Envelope,
+    /// Where versions up to 25 December 2026 wrote it; the predecessor reads the payload's only.
     #[serde(default)]
     metadata: Option<MetadataRecovery>,
 }
 
 /// `workspaceMetadataRecoverySchema`: each part as the predecessor's state holds it, `dirty: true`.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MetadataRecovery {
     bookmarks: Option<BookmarksPart>,
@@ -335,7 +340,44 @@ struct Payload {
     entities: Vec<Entity>,
     drafts: Vec<Draft>,
     #[serde(default)]
-    metadata: Map<String, Value>,
+    metadata: MetadataRecovery,
+}
+
+impl Payload {
+    /// Takes the editors `DRAFT_EDITOR` holds back out of their entities.
+    fn unfold_editors(&mut self, value: &Value) -> Option<()> {
+        for entity in &mut self.entities {
+            let id = &entity.identity.id;
+            let Some(folded) = marker(value, id, DRAFT_EDITOR) else {
+                continue;
+            };
+            let draft = Draft::deserialize(folded.get("draft")?).ok()?;
+            if draft.annotation_id != *id {
+                return None;
+            }
+            if let Some(committed) = folded.get("contents") {
+                if folded.get("changes") == Some(&Value::Bool(true)) {
+                    let fields = self.changed_fields.get_mut(id)?;
+                    fields.retain(|name| name != "contents");
+                    if fields.is_empty() {
+                        self.changed_fields.remove(id);
+                    }
+                }
+                entity.fields.insert("contents".into(), committed.clone());
+            }
+            self.drafts.push(draft);
+        }
+        Some(())
+    }
+}
+
+/// What this app keeps under `key` on the recorded identity of `id`.
+fn marker<'a>(value: &'a Value, id: &str, key: &str) -> Option<&'a Value> {
+    value["annotationRecovery"]["payload"]["entities"]
+        .as_array()?
+        .iter()
+        .find(|saved| saved["identity"]["id"] == id)?["identity"]
+        .get(key)
 }
 
 // Match identities before decoding the editor. A malformed field in a Next
@@ -519,7 +561,31 @@ pub(super) fn encode(
         {
             entity["identity"][DRAFT_GROWS] = json!(placed);
         }
-        drafts.push(draft);
+        if entity.kind != Kind::TextMarkup && !pending_deletion {
+            drafts.push(draft);
+            continue;
+        }
+        let recorded = entities
+            .iter_mut()
+            .find(|entity| entity["identity"]["id"] == note.id())
+            .expect("the editor has an entity");
+        let mut folded = json!({"draft": draft});
+        if !pending_deletion {
+            folded["contents"] = recorded["contents"].take();
+            recorded["contents"] = json!(note.text);
+            if !detached && folded["contents"] != recorded["contents"] {
+                let fields = changes
+                    .entry(note.id())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .expect("changed fields are a list");
+                if !fields.iter().any(|name| name == "contents") {
+                    fields.push(json!("contents"));
+                    folded["changes"] = json!(true);
+                }
+            }
+        }
+        recorded["identity"][DRAFT_EDITOR] = folded;
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
@@ -547,19 +613,15 @@ pub(super) fn encode(
     if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
         return Ok(None);
     }
-    let mut record = json!({"annotationRecovery": {
+    Ok(Some(json!({"annotationRecovery": {
         "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
         "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
         "payload": {
             "version": 3, "annotationReadRevision": token,
             "annotationMutationGeneration": edits.generation, "changedFields": changes,
-            "heldFields": {}, "metadata": {}, "entities": entities, "drafts": drafts
+            "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
         }
-    }});
-    if !metadata.is_empty() {
-        record["metadata"] = Value::Object(metadata);
-    }
-    Ok(Some(record))
+    }})))
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
@@ -787,7 +849,10 @@ impl Editor {
             Kind::Note | Kind::TextMarkup => draft.geometry.is_none(),
             _ => false,
         };
-        (draft.kind == entity.kind
+        // The predecessor writes the open comment of a markup as a note's.
+        let same_kind = draft.kind == entity.kind
+            || (draft.kind == Kind::Note && entity.kind == Kind::TextMarkup);
+        (same_kind
             && (draft.canonical_revision == entity.revision
                 || (legacy_deleted && (0..=entity.revision).contains(&draft.canonical_revision)))
             && draft.generation <= MAX_SAFE
@@ -808,12 +873,13 @@ pub(crate) fn decode(
     page: impl Fn(u32) -> Option<PageBox>,
 ) -> Result<Recovered, String> {
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
-    let metadata = match record.metadata {
-        Some(metadata) => metadata.parts().ok_or(UNSUPPORTED)?,
-        None => Default::default(),
-    };
     let envelope = record.annotation_recovery;
     let mut payload = envelope.payload;
+    let metadata = record
+        .metadata
+        .unwrap_or_else(|| std::mem::take(&mut payload.metadata))
+        .parts()
+        .ok_or(UNSUPPORTED)?;
     let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
     let instance = &envelope.document_instance_id;
     let native = envelope.working_copy_ref.is_none();
@@ -840,9 +906,11 @@ pub(crate) fn decode(
         || payload.annotation_mutation_generation != envelope.annotation_mutation_generation
         || payload.annotation_mutation_generation > MAX_SAFE
         || !held_fields_valid(&payload.held_fields, &payload.changed_fields)
-        || !payload.metadata.is_empty()
     {
         return Err(UNSUPPORTED.into());
+    }
+    if native {
+        payload.unfold_editors(value).ok_or(UNSUPPORTED)?;
     }
     let mut recovered = Recovered {
         generation: payload.annotation_mutation_generation,
@@ -865,17 +933,12 @@ pub(crate) fn decode(
         // saved annotation an open editor names, unchanged.
         let changed = payload.changed_fields.remove(id);
         let entity_id = entity.identity.id.clone();
-        let editing = |key| {
-            value["annotationRecovery"]["payload"]["entities"]
-                .as_array()?
-                .iter()
-                .find(|saved| saved["identity"]["id"] == entity_id)?["identity"]
-                .get(key)
-        };
-        let marker = editing(DRAFT_DETACHED);
-        let marked = marker == Some(&Value::Bool(true));
-        if marker.is_some()
-            && (!native || !marked || editor.is_none() || entity.deleted != changed.is_some())
+        // The predecessor may carry this app's keys along on an identity; they say nothing there.
+        let editing = |key| native.then(|| marker(value, &entity_id, key)).flatten();
+        let detachment = editing(DRAFT_DETACHED);
+        let marked = detachment == Some(&Value::Bool(true));
+        if detachment.is_some()
+            && (!marked || editor.is_none() || entity.deleted != changed.is_some())
         {
             return Err(UNSUPPORTED.into());
         }

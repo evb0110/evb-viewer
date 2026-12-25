@@ -960,6 +960,10 @@ impl SharedDocument {
                 self.unprotected_ok = true;
                 session::opened_file(&self.destination, cx);
             }
+            if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
+                // The file it wrote has no protection to lose.
+                self.protected = false;
+            }
         }
         if changed_bytes {
             self.advance_generation();
