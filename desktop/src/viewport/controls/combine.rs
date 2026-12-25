@@ -1880,7 +1880,7 @@ mod tests {
     /// Without a store a run ends at once with a notice, so the notice tells that it started.
     #[gpui::test]
     fn combine_waits_while_an_update_restarts_the_app(cx: &mut gpui::TestAppContext) {
-        use crate::updates::StateSummary;
+        use crate::application::update::StateSummary;
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
