@@ -421,7 +421,6 @@ impl Viewer {
             }
             _ => CursorStyle::ClosedHand,
         };
-        self.editor.carry_scroll = None;
         self.editor.carry = Some(Carry {
             id: entity.identity.id.clone(),
             page_index,
@@ -435,6 +434,7 @@ impl Viewer {
             open_on_click: false,
             movable: true,
         });
+        self.editor.carry_scroll = None;
         true
     }
 
@@ -454,7 +454,6 @@ impl Viewer {
             return;
         };
         let at = marker_point(doc.pages[note.page() - 1], pdf);
-        self.editor.carry_scroll = None;
         self.editor.carry = Some(Carry {
             id: note.id().to_owned(),
             page_index: note.annotation().page_index,
@@ -468,6 +467,7 @@ impl Viewer {
             open_on_click: false,
             movable: true,
         });
+        self.editor.carry_scroll = None;
     }
 
     /// Modified presses on empty paper still extend text or zoom to an area.

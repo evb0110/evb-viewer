@@ -98,14 +98,16 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
         "Send {send:?} overlaps status {status:?}"
     );
     assert!(input.size.height > gpui::px(0.) && send.size.height > gpui::px(0.));
-    let check_button = |window: &gpui::Window, cx: &App, key: &str, disabled: bool| {
+    let check_button = |window: &gpui::Window, cx: &App, key: &'static str, disabled: bool| {
         let label = cx.global::<Settings>().active.strings.text(key);
         let nodes = crate::ui::a11y_nodes(window);
         let node = nodes
             .values()
             .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
             .expect("Send accessibility node");
-        assert_eq!(node["disabled"] == true, disabled, "{node:?}");
+        // The debug tree leaves out the disabled mark, but a disabled button has no Click action.
+        let clickable = node["aria"]["on_action"].to_string().contains("Click");
+        assert_eq!(!clickable, disabled, "{node:?}");
     };
     visual.update(|window, cx| check_button(window, cx, "assistant.instanceMissing", true));
 
