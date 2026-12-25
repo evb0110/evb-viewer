@@ -1,0 +1,51 @@
+desktop/src/viewport/controls/combine.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 1901
+desktop/src/viewport/controls/status_bar.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 743
+desktop/src/viewport/controls/view.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 2731,2736,5410,5417
+packages/i18n-app/messages/it.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2854-2857
+desktop/src/workspace/session/tests.rs
+  ai_agent 6001,11055,12894-13065
+desktop/src/shell/settings.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 1138-1155,1528-1529,1531
+packages/i18n-app/messages/ru.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2908-2911
+packages/i18n-app/messages/de.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2898-2901
+packages/i18n-app/messages/es.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2841-2844
+desktop/src/workspace/window.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 3872-3876
+desktop/src/application/update.rs
+  s_a449612c06b1e8::t_fb62023e7a160b 40,46-57,77,79,293,1188,1287-1288,1510,1512,1642,2091-2094,2328-2336,2358,3064,3483,3990,3997,4220
+desktop/src/workspace/session.rs
+  ai_agent 311-313,739-742,805-806,1797,1867-1869,1873-1878,2002-2006,2049-2050,2054-2065,2067-2069,2347-2353,2355
+packages/i18n-app/messages/ptBr.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2856-2859
+packages/i18n-app/messages/en.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2801-2804
+packages/i18n-app/messages/fr.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2871-2874
+packages/i18n-app/messages/nl.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2858-2861
+packages/i18n-app/messages/pt.ts
+  s_a449612c06b1e8::t_fb62023e7a160b 2860-2863
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6e7cd68ea2a1a7297bb41cf67d831e83e021bf6c",
+  "prompts": {},
+  "sessions": {
+    "s_a449612c06b1e8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bcf1a54e-805d-4a99-b33b-eb1e651fe90b",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
