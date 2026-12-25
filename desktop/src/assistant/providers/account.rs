@@ -2,8 +2,9 @@
 //! CLI and who it is signed in as, as `assistantService.ts` reports them.
 use super::{
     super::process::{Line, Provider, Spec, receive_before},
-    Driver, Launch, value,
+    Driver, Instance, Launch, value,
 };
+use crate::shell::catalog::Strings;
 use regex::Regex;
 use serde_json::Value;
 use std::{
@@ -33,6 +34,32 @@ pub struct Status {
     pub checked: Instant,
 }
 
+impl Status {
+    /// How to sign in: with the CLI and the account directory this instance uses.
+    pub fn sign_in_message(&self, instance: &Instance, strings: &Strings) -> String {
+        let home = self.home.as_deref();
+        let key = match (instance.driver, home.is_some()) {
+            (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
+            (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
+            (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
+            (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
+            (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
+            (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
+        };
+        let command = match &instance.binary_path {
+            None => instance.driver.id().to_owned(),
+            Some(path) if cfg!(windows) => {
+                format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
+            }
+            Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
+        };
+        strings
+            .text(key)
+            .replace("{command}", &command)
+            .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
+    }
+}
+
 /// `identifyAssistantExecutable`: what `--version` prints for this driver.
 pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
     let (lines, received) = mpsc::channel();
@@ -42,6 +69,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
             args: vec!["--version".into()],
             env: launch.env.clone(),
             cwd,
+            within: None,
         },
         lines,
     )

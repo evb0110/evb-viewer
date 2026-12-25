@@ -5001,6 +5001,67 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
     assert!(edits.needs_import_for_save());
 }
 
+/// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
+/// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
+/// version of the file open, as a second window or another program does.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn saves_of_one_session_follow_each_other_on_this_volume() {
+    let mut check = check("one-session", 6);
+    let folder = check.source.parent().unwrap().to_owned();
+    let copy = check.source.with_file_name("one-session copy.pdf");
+    let (mut failed, mut held, mut wanted) = (Vec::new(), Vec::new(), Vec::new());
+    for step in [
+        "first",
+        "second",
+        "third",
+        "undo",
+        "save as",
+        "after save as",
+    ] {
+        let on_copy = step.ends_with("save as");
+        let target = if on_copy { &copy } else { &check.source }.clone();
+        if step == "undo" {
+            assert!(check.edits.undo());
+            wanted.pop();
+        } else {
+            highlight(&mut check, wanted.len() as u32);
+            wanted.push(wanted.len() as u32);
+        }
+        held.extend(fs::File::open(&target));
+        let pages = boxes(&check);
+        let to = (step == "save as").then_some(copy.as_path());
+        let saved = check.edits.save(to, &check.revision, &pages);
+        let answer = match &saved {
+            Ok(saved) => format!("{saved:?}"),
+            Err(error) => format!("REFUSED [{}] {}", error.code, error.message),
+        };
+        let found = target.exists().then(|| highlighted(&target));
+        let mut beside: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !["one-session.pdf", "one-session copy.pdf"].contains(&name.as_str()))
+            .collect();
+        beside.sort();
+        println!("VOLUME SAVE {step}: {answer}, marks {found:?}, beside {beside:?}");
+        if saved.is_err() || found.as_ref() != Some(&wanted) {
+            failed.push(step);
+        }
+        if saved.is_ok() {
+            reread(&mut check);
+        }
+    }
+    drop((check, held));
+    let mut left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    println!("VOLUME SAVE after the session: {left:?}, refused {failed:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(left, ["one-session copy.pdf", "one-session.pdf"]);
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]

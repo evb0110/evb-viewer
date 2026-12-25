@@ -594,3 +594,113 @@ fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
     wait("without a copy, other time");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The drive went away in the middle of a Save, and the reader closed the document and discarded the
+/// changes. Its record waits for the drive, to put the original back, but the work stays discarded, also
+/// for a tab of a window that a quit keeps.
+#[test]
+fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
+    use crate::store::{
+        directory::{Change, DraftGuard, Init, Mutation, Name, SaveOptions},
+        drill::{Forced, testing as hooks},
+        fsio,
+        manifest::DOCUMENTS_DIR,
+    };
+
+    let original = crate::whiteboard::build_blank_pdf(1);
+    for case in 0..16 {
+        let [in_window, drafted, works_on, typed] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+        let label = format!(
+            "window {in_window}, drafts {drafted}, later work {works_on}, typed during the Save {typed}"
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(scratch.path()).unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let drive = root.join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let book = drive.join("Book.pdf");
+        std::fs::write(&book, &original).unwrap();
+        let named = fsio::resolve_destination(&book).unwrap();
+        let init = Init::Destination(&book);
+        let mut doc =
+            DocumentDirectory::create(&store, Name::File("Book.pdf"), None, init).unwrap();
+        let id = doc.id().to_owned();
+        let record = store.root().join(DOCUMENTS_DIR).join(&id);
+        doc.mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+            .unwrap();
+        if in_window {
+            let planned = checkpoints.plan_claim().unwrap();
+            assert_eq!(planned.windows[0].directories.len(), 1);
+            checkpoints
+                .write("window-one", &planned.windows[0])
+                .unwrap();
+        }
+        for point in [
+            "s4-exchange",
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ] {
+            hooks::on(point, || Err(std::io::Error::other(Forced)));
+        }
+        let state = doc.state();
+        let (during, _) = doc.begin_meanwhile();
+        if typed {
+            let revision = state.current.as_ref().unwrap().id;
+            during.write(revision, &json!({"version": 1})).unwrap();
+        }
+        let saved = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(saved.is_err());
+        doc.leave_meanwhile(during);
+        assert!(!book.exists());
+        let note = |doc: &mut DocumentDirectory| {
+            let expected = doc.state().current.map(|current| current.id);
+            doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
+                .unwrap();
+        };
+        if drafted {
+            note(&mut doc);
+        }
+        let away = root.join("away");
+        std::fs::rename(&drive, &away).unwrap();
+        assert!(doc.remove().is_err());
+
+        let no_work = |restored: &Restore| {
+            assert_eq!(
+                restored.claim.documents(),
+                usize::from(in_window),
+                "{label}"
+            );
+            assert!(restored.recovered.is_empty(), "{label}");
+            for window in &restored.claim.windows {
+                assert!(window.directories.is_empty(), "{label}");
+                let source = window.workspace.tabs[0].source_ref.as_deref();
+                assert_eq!(source, named.to_str(), "{label}");
+            }
+        };
+        // Each start while the drive is away.
+        for _ in 0..2 {
+            no_work(&claim(&checkpoints).unwrap());
+            assert!(record.exists(), "{label}");
+        }
+        if works_on {
+            // Work made after all, by a version that does not know the mark.
+            note(&mut DocumentDirectory::open(&store, &id).unwrap());
+            let restored = claim(&checkpoints).unwrap();
+            assert_eq!(restored.claim.documents(), 1, "{label}");
+            assert!(restored.recovered.contains_key(&id), "{label}");
+        } else {
+            std::fs::rename(&away, &drive).unwrap();
+            no_work(&claim(&checkpoints).unwrap());
+            assert_eq!(std::fs::read(&book).unwrap(), original, "{label}");
+            assert_eq!(fsio::list(&drive).unwrap(), ["Book.pdf"], "{label}");
+            assert!(!record.exists(), "{label}");
+        }
+    }
+}

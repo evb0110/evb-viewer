@@ -752,7 +752,7 @@ export default {
         resetProviderTitle: 'Redefinir provedor',
         resetProviderConfirm: 'Redefinir {name} para as configurações padrão?',
         deleteProviderTitle: 'Excluir provedor',
-        deleteProviderConfirm: 'Remover a instância de provedor {name}?',
+        deleteProviderConfirm: 'Remover a instância de provedor {name}? As conversas dela neste aplicativo também serão removidas.',
         accentColor: 'Cor de destaque',
         clearAccentColor: 'Limpar cor',
         runtime: 'Execução',
@@ -2447,6 +2447,8 @@ export default {
             'Outra versão foi publicada ou instalada nesse meio-tempo, mas sua versão atual continua funcionando: busque atualizações novamente.',
         installDidNotStart:
             'A nova versão não abriu, mas sua versão atual continua funcionando: reinicie o computador e depois busque atualizações novamente.',
+        copyKept:
+            'Uma mudança anterior para o EVB Viewer deixou uma cópia do aplicativo em {path}. Sua versão atual continua funcionando: mova essa cópia para outra pasta ou exclua-a e busque atualizações novamente.',
         installInterrupted:
             'Uma atualização anterior não foi concluída, mas sua versão atual continua funcionando: feche o aplicativo, abra-o novamente e busque atualizações.',
         installRestartComputer:
