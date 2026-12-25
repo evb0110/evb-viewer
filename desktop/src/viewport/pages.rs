@@ -1454,19 +1454,16 @@ mod tests {
     ) {
         use std::{cell::RefCell, rc::Rc};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-late-end", cx);
-        let insert = |viewer: &mut Viewer, name: &str, cx: &mut Context<Viewer>| {
+        let insert = |viewer: &mut Viewer, path: std::path::PathBuf, cx: &mut Context<Viewer>| {
             let op = PageOp::Insert {
                 after: 0,
-                sources: vec![dir.join(name)],
+                sources: vec![path],
             };
             viewer.run_page_op(op, viewer.shown_generation(), cx);
             viewer.inserting.as_ref().expect("it runs").stop.clone()
         };
-        let first = view.update(cx, |viewer, cx| {
-            let stop = insert(viewer, "first.pdf", cx);
-            stop.stop();
-            stop
-        });
+        let first = view.update(cx, |viewer, cx| insert(viewer, dir.join("first.pdf"), cx));
+        first.stop();
         let shared = view.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
         let second: Rc<RefCell<Option<Stop>>> = Rc::default();
         let kept: Rc<RefCell<Vec<bool>>> = Rc::default();
@@ -1476,14 +1473,7 @@ mod tests {
                 if shared.read(cx).paging || started.borrow().is_some() {
                     return;
                 }
-                let stop = target.update(cx, |viewer, cx| {
-                    let op = PageOp::Insert {
-                        after: 0,
-                        sources: vec![path.clone()],
-                    };
-                    viewer.run_page_op(op, viewer.shown_generation(), cx);
-                    viewer.inserting.as_ref().expect("it runs").stop.clone()
-                });
+                let stop = target.update(cx, |viewer, cx| insert(viewer, path.clone(), cx));
                 started.replace(Some(stop));
             });
             let (started, seen) = (second.clone(), kept.clone());

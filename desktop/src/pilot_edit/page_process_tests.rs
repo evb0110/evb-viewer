@@ -909,8 +909,8 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop)?;
-        Ok(written.path)
+        let written = source.extract(pages, copy, &strings, &stop);
+        written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
