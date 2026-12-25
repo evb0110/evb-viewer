@@ -33,6 +33,8 @@
 !macroend
 
 ; Next shares the graceful shutdown check but never owns the Electron shell command.
+; desktop/scripts/windows/stable.nsh brings the native app's own hooks.
+!ifndef EVB_NATIVE
 !if "${APP_ID}" == "com.evb.viewer"
 !macro customInstall
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "" "Combine into PDF with EVB Viewer"
@@ -81,4 +83,5 @@
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}"
   !insertmacro evbNextTypes remove
 !macroend
+!endif
 !endif

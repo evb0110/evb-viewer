@@ -201,3 +201,30 @@ fn a_file_changed_after_the_rest_is_read_again(cx: &mut TestAppContext) {
     });
     assert_eq!(start.shown(), None, "the old pages must not appear");
 }
+
+/// The history writer reads file dates, and a share that stopped answering holds it up.
+#[gpui::test]
+fn a_recent_file_opens_while_the_history_writer_is_held_up(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    start
+        .view
+        .update(|_, cx| crate::workspace::session::history::stop_writer_for_test(cx));
+    start.view.run_until_parked();
+    let file = start.files[1].clone();
+    start.view.update(|_, cx| open_recent(file.clone(), cx));
+    start.until("the page appears", |start| {
+        start.shown() == Some(file.clone())
+    });
+    drop(readers);
+}
+
+#[gpui::test]
+fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let (first, second) = (start.files[0].clone(), start.files[1].clone());
+    std::fs::remove_file(&second).unwrap();
+    start.view.update(|_, cx| open_recent(second.clone(), cx));
+    start.until("the row goes", |start| start.recent() == [first.clone()]);
+    assert_eq!(start.shown(), None);
+    drop(readers);
+}
