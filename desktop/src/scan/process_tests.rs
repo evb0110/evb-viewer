@@ -15,6 +15,7 @@ fn fixture(name: &str) -> Basis {
         input,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     }
 }
 
@@ -64,6 +65,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         input: dir.path().join("blank.pdf"),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let options = Options {
@@ -433,6 +435,7 @@ fn hex_fixture(name: &str, out: &str) -> Basis {
         input: path,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     }
 }
 
@@ -707,6 +710,7 @@ fn auto_keeps_the_midtones_of_a_tonal_plate() {
         input,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let options = Options::default();
     let records = detect(&basis, &options);
@@ -1182,6 +1186,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
         input: source,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let options = Options {
         output_mode: OutputMode::Bw,
@@ -1198,6 +1203,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
         input: cleaned.output.path.clone(),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let supervisor = jobs::app().unwrap();
     let raw_opts = Options::default();
@@ -1256,6 +1262,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
         input: dir.path().join("scan.pdf"),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let page = PageBox {
