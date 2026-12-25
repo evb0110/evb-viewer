@@ -373,7 +373,7 @@ mod secret_tests {
             let opened =
                 PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted);
             hooks::clear();
-            let mut edits = opened.unwrap();
+            let edits = opened.unwrap();
             let id = edits.directory_id().unwrap();
             {
                 // As a page operation does.
