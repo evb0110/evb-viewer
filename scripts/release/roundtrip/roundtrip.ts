@@ -7,7 +7,7 @@ import * as v from 'valibot';
 import { checkStored, readProfile } from './claim';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
-import { readFixture, writeFixture, type TAdapter } from './runChild';
+import { isTestBinary, readFixture, writeFixture, type TAdapter } from './runChild';
 import { createSandbox, createWorkDir, REPO_ROOT, type TSandbox } from './sandbox';
 import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
@@ -24,13 +24,16 @@ interface IDirection {
  * The reader's app stores the work it took over, after Cancel in every open editor if `mode` says so. The writer's app
  * then takes it back and must show the same work without changing a file.
  */
-async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'cancel', { reader, writer }: IDirection) {
+async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'cancel', { reader, writer }: IDirection, isLate: boolean) {
     const cancelled = mode === 'cancel';
     const before = await readProfile(clone);
     const claim = await readFixture(clone, mode, reader);
     const claimed = await readProfile(clone);
     checkStored(before, claimed, cancelled);
     checkObservation(name, claim, claimed.files, { work: { readers: [claim.reader], cancelled } });
+    if (isLate) {
+        await writeFile(join(clone.root, 'late'), '');
+    }
     const returned = await readFixture(clone, 'recover', writer);
     const after = await snapshot(clone);
     const older = typeof writer === 'object' && 'release' in writer;
@@ -39,7 +42,14 @@ async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'c
     return { claim, returned };
 }
 
-export async function runScenario(root: string, name: TScenario, direction: IDirection) {
+/**
+ * The native app notes a file it finds unchanged for two seconds, so both sides of that limit are tested. It compares
+ * the file with its private copy. Recognized text always has one, saved notes only where the disk can share bytes.
+ */
+const LATE: ReadonlySet<TScenario> = new Set(['draft-saved-crash', 'draft-recognized-crash']);
+
+/** `isLate`: the native app takes the work back a minute after its file was last changed. */
+export async function runScenario(root: string, name: TScenario, direction: IDirection, isLate = false) {
     await mkdir(root);
     const fixture = await createSandbox(join(root, 'fixture'));
     const clone = await createSandbox(join(root, 'clone'));
@@ -95,14 +105,14 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
         if (!isWorkScenario(name)) {
             return { ...evidence, reread, status: 'pass' };
         }
-        const { claim, returned } = await handBack(clone, name, 'claim', direction);
+        const { claim, returned } = await handBack(clone, name, 'claim', direction, isLate);
         if (!canCancel(name)) {
             return { ...evidence, reread, claim, returned, status: 'pass' };
         }
         await mkdir(join(root, 'cancel'));
         const second = await createSandbox(join(root, 'cancel', 'clone'));
         await cloneProfile(fixture, second);
-        const cancelled = await handBack(second, name, 'cancel', direction);
+        const cancelled = await handBack(second, name, 'cancel', direction, isLate);
         return { ...evidence, reread, claim, returned, cancelled, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
@@ -149,12 +159,16 @@ export async function runRoundtrip(options: {
             if (expectation(scenario).exchangeOnly && label === 'legacy-control') {
                 continue;
             }
-            const root = join(work, `${label}-${scenario}`);
-            try {
-                const run = await runScenario(root, scenario, direction);
-                runs.push({ scenario, label, root, ...run });
-            } catch (error) {
-                runs.push({ scenario, label, root, status: 'fail', error: error instanceof Error ? error.message : String(error) });
+            const hasLateRun = LATE.has(scenario) && isTestBinary(direction.writer);
+            for (const late of hasLateRun ? [false, true] : [false]) {
+                const root = join(work, `${label}-${scenario}${late ? '-late' : ''}`);
+                try {
+                    const run = await runScenario(root, scenario, direction, late);
+                    runs.push({ scenario, label, root, late, ...run });
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    runs.push({ scenario, label, root, late, status: 'fail', error: message });
+                }
             }
         }
     }
@@ -189,7 +203,9 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
         nativeStoreTests: values['native-store-tests'],
     });
     for (const run of report.runs) {
-        process.stdout.write(`${run.status} ${run.label} ${run.scenario}${'error' in run ? ' ' + run.error : ''}\n`);
+        process.stdout.write(
+            `${run.status} ${run.label} ${run.scenario}${run.late ? ' late' : ''}${'error' in run ? ' ' + run.error : ''}\n`,
+        );
     }
     process.stdout.write(`U2 ${report.u2}\n${join(workDir, 'report.json')}\n`);
     process.exitCode = report.runs.some((run) => run.status === 'fail') ? 1 : 0;
