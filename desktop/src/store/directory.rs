@@ -939,14 +939,18 @@ impl DocumentDirectory {
     }
 
     /// Completes the version a Save As may replace with its content, unless `target` is the document's own
-    /// file, whose bytes it knows. Reads the whole file.
+    /// file, whose bytes it knows whenever they changed. Reads the whole file.
     pub fn approve(
         &self,
         target: &Path,
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
         if self.is_destination(target) && self.original().is_some() {
-            return Ok(expected);
+            let fact = expected.version().and_then(witness::approved_fact);
+            return Ok(match fact {
+                Some(fact) => publication::Expected::Version(fact.into()),
+                None => expected,
+            });
         }
         publication::with_content(target, expected)
     }

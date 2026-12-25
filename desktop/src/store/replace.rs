@@ -7,7 +7,7 @@
 //! naming the backup and witnesses of both files; recovery reads it before anything treats a missing
 //! destination as new (section 10.2, power loss row).
 
-use super::{drill, fsio, witness};
+use super::{access, drill, fsio, witness};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -373,41 +373,11 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
 
 // ---- Replacement.
 
-/// Keeping the destination's mode is best effort (ED-22): a filesystem that refuses chmod must not
-/// fail the Save.
-#[cfg(unix)]
-fn keep_destination_mode(
-    temp: &Path,
-    destination: &Path,
-    set_permissions: impl FnOnce(&Path, fs::Permissions) -> io::Result<()>,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(replaced) = fs::metadata(destination)
-        && let Ok(staged) = fs::metadata(temp)
-    {
-        let mode = replaced.permissions().mode() & 0o7777;
-        let staged_mode = staged.permissions().mode() & 0o7777;
-        if mode != staged_mode
-            && let Err(error) = set_permissions(temp, fs::Permissions::from_mode(mode))
-        {
-            stderr_line!(
-                "evb-viewer-next: could not keep destination mode for {}: {error}",
-                destination.display()
-            );
-        }
-    }
-}
-
 /// Gives the staged copy the replaced file's permissions and makes its bytes durable.
 fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<()> {
-    #[cfg(unix)]
     if !matches!(target, Target::Cache) {
-        keep_destination_mode(temp, destination, |path, perms| {
-            fs::set_permissions(path, perms)
-        });
+        access::keep(destination, temp)?;
     }
-    #[cfg(not(unix))]
-    let _ = (destination, target);
     let file = if cfg!(windows) {
         fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(temp))?
     } else {
@@ -615,30 +585,6 @@ fn journaled_replace(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refused_chmod_does_not_fail_keep_destination_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::store::testing::scratch("chmod-best-effort");
-        let dest = dir.join("dest.pdf");
-        let temp = dir.join("staged.tmp");
-        fs::write(&dest, b"dest").unwrap();
-        fs::write(&temp, b"staged").unwrap();
-        fs::set_permissions(&dest, fs::Permissions::from_mode(0o640)).unwrap();
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let mut called = false;
-        keep_destination_mode(&temp, &dest, |_, _| {
-            called = true;
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "chmod refused by filesystem",
-            ))
-        });
-        assert!(called);
-        assert_eq!(fs::read(&temp).unwrap(), b"staged");
-        fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn atomic_replace_accepts_232_to_241_byte_basenames_on_unix() {

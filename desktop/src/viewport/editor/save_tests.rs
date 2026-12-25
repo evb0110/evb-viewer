@@ -277,6 +277,43 @@ fn retry_after_failed_save_as_prompts_before_replacing_a_new_file(cx: &mut gpui:
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The answer in the dialog was for the file as it was then. A retry must notice a write that left its size
+/// and time as they were.
+#[gpui::test]
+fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("failed-save-as-unseen-change", cx);
+    let path = dir.join("copy.pdf");
+    fs::write(&path, b"approved").unwrap();
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
+
+    // Unchanged, the answer still stands.
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+
+    // Systems stamp a change with a clock that ticks every few milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"replaced").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"replaced");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn sticky(text: &str) -> NoteDraft {
     let mut draft = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     draft.text = text.into();

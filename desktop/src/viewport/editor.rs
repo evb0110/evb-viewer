@@ -15,7 +15,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::path_fact,
+    store::witness::approval,
     workspace::document::FailedSave,
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1591,7 +1591,7 @@ impl Viewer {
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
-                    && path_fact(path).is_ok_and(|current| current == *fact)
+                    && approval(path).is_ok_and(|current| current == *fact)
                 {
                     self.publish(intent, cx);
                 } else {
@@ -1700,7 +1700,7 @@ impl Viewer {
                     return;
                 }
                 match choice {
-                    Ok(Some(path)) => match path_fact(&path) {
+                    Ok(Some(path)) => match approval(&path) {
                         Ok(fact) => viewer.publish_with_receipt(
                             FailedSave::SaveAs { path, fact },
                             receipt.take(),
@@ -1864,7 +1864,7 @@ impl Viewer {
                     Err(error)
                         if error.code == "conflict"
                             && let FailedSave::SaveAs { path, fact } = &intent
-                            && path_fact(path).is_ok_and(|current| current != *fact) =>
+                            && approval(path).is_ok_and(|current| current != *fact) =>
                     {
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
                         viewer.save_as_with_receipt(receipt.take(), cx);

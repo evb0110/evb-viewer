@@ -1,11 +1,12 @@
 //! The attributes a reader gives a file, such as tags and comments, which a Save must keep although it
 //! puts a new file in place. Only names the reader owns are kept. Security marks (`security.*`,
 //! `system.*`, `trusted.*`, `com.apple.quarantine`, `Zone.Identifier`) say where bytes came from or who may
-//! use them: a new file never gets them from the one it replaces.
+//! use them: a new file never gets them from the one it replaces. Who may open the file is kept apart from
+//! these, by `access`.
 //!
 //! Windows keeps nothing. Explorer stores no tags or comments for a PDF outside its bytes, and the one
-//! common alternate stream is `Zone.Identifier`. `ReplaceFileW` would carry that along with the old access
-//! list, and cannot keep a displaced file another program changed meanwhile the way the store does.
+//! common alternate stream is `Zone.Identifier`. `ReplaceFileW` would carry that along, and cannot keep a
+//! displaced file another program changed meanwhile the way the store does.
 
 use std::path::Path;
 
@@ -29,40 +30,81 @@ fn is_owned_by_reader(name: &[u8]) -> bool {
     }
 }
 
-/// Gives the staged file at `temp` the reader's attributes of the file at `destination`, and no other
-/// ones: a copy of an earlier revision can carry tags the reader has removed since. Best effort, as a
-/// volume without attributes must not fail the Save.
+/// The reader's attributes of a file, by name.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn keep(destination: &Path, temp: &Path) {
-    let kept = (|| {
-        let (from, to) = (
-            std::fs::File::open(destination)?,
-            std::fs::File::open(temp)?,
-        );
-        let wanted = sys::list(&from)?;
-        for name in sys::list(&to)? {
-            if is_owned_by_reader(name.to_bytes()) && !wanted.contains(&name) {
-                sys::remove(&to, &name)?;
-            }
-        }
+#[derive(Default)]
+pub struct Attributes(std::collections::BTreeMap<std::ffi::CString, Vec<u8>>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Attributes {
+    fn read(file: &std::fs::File) -> std::io::Result<Self> {
+        Ok(Self(
+            sys::list(file)?
+                .into_iter()
+                .filter(|name| is_owned_by_reader(name.to_bytes()))
+                // One that is gone by now is not there.
+                .filter_map(|name| sys::get(file, &name).ok().map(|value| (name, value)))
+                .collect(),
+        ))
+    }
+
+    /// Makes on `file` the changes that lead from these attributes to `wanted`. One the volume refuses does
+    /// not cost the others.
+    fn change(&self, wanted: &Self, file: &std::fs::File) -> std::io::Result<()> {
         let mut result = Ok(());
-        for name in wanted {
-            if is_owned_by_reader(name.to_bytes()) {
-                // One the volume refuses does not cost the others.
-                result = sys::get(&from, &name)
-                    .and_then(|value| sys::set(&to, &name, &value))
-                    .and(result);
+        for name in self.0.keys().filter(|name| !wanted.0.contains_key(*name)) {
+            result = sys::remove(file, name).and(result);
+        }
+        for (name, value) in &wanted.0 {
+            if self.0.get(name) != Some(value) {
+                result = sys::set(file, name, value).and(result);
             }
         }
         result
+    }
+}
+
+/// Gives the staged file at `temp` the reader's attributes of the file at `destination`, and no other
+/// ones: a copy of an earlier revision can carry tags the reader has removed since. Best effort, as a
+/// volume without attributes must not fail the Save. Answers what it read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn keep(destination: &Path, temp: &Path) -> Option<Attributes> {
+    let read = (|| {
+        let temp = std::fs::File::open(temp)?;
+        let wanted = Attributes::read(&std::fs::File::open(destination)?)?;
+        report(Attributes::read(&temp)?.change(&wanted, &temp));
+        Ok(wanted)
     })();
-    if let Err(error) = kept {
+    read.map_err(|error| report(Err(error))).ok()
+}
+
+/// Repeats on the saved file at `destination` what the reader changed on the `displaced` one after `keep`
+/// had read its attributes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn follow(kept: &Attributes, displaced: &Path, destination: &Path) {
+    report((|| {
+        let now = Attributes::read(&std::fs::File::open(displaced)?)?;
+        kept.change(&now, &std::fs::File::open(destination)?)
+    })());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn report(result: std::io::Result<()>) {
+    if let Err(error) = result {
         log::warn!("Cannot keep every attribute of the saved file: {error}");
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn keep(_destination: &Path, _temp: &Path) {}
+pub struct Attributes;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn keep(_destination: &Path, _temp: &Path) -> Option<Attributes> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn follow(_kept: &Attributes, _displaced: &Path, _destination: &Path) {}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod sys {

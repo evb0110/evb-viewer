@@ -211,6 +211,68 @@ fn save_as_keeps_a_change_no_metadata_shows() {
     }
 }
 
+/// The reader approves the file as the dialog found it. A change before the Save reads its bytes moves the
+/// time of the last change, which no program can put back: the Save asks again and replaces nothing.
+#[test]
+fn save_as_refuses_a_file_changed_right_after_the_dialog() {
+    for foreign in [true, false] {
+        let fixture = Fixture::new("unseen-approval");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let approved = witness::approval(&target).unwrap();
+        // Systems stamp the change with a clock that ticks every few milliseconds.
+        std::thread::sleep(Duration::from_millis(50));
+        if foreign {
+            change_in_place(&target).unwrap();
+        }
+        let result = doc.save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(approved.clone().unwrap()),
+            ..SaveOptions::default()
+        });
+        assert_ne!(witness::approval(&target).unwrap(), approved);
+        if foreign {
+            assert!(matches!(
+                result,
+                Ok(SaveResult::Conflict {
+                    kept_original: None,
+                    ..
+                })
+            ));
+            assert_eq!(fs::read(&target).unwrap(), changed(EXTERNAL));
+        } else {
+            assert_saved(&result.unwrap());
+            assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        }
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    }
+}
+
+/// A change to the new file before the Save checks it cannot be told from a later one. It stays where it is,
+/// and the next Save keeps it beside the file.
+#[test]
+fn a_change_right_after_the_replacement_survives_the_next_save() {
+    let fixture = Fixture::new("unseen-after");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    change_at("s4-replaced", &book);
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    let theirs = changed(&concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&book).unwrap(), theirs);
+    append(&mut doc, EDIT_B);
+    assert_kept(&save(&mut doc), "Book (original).pdf", &theirs);
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+}
+
 /// A document's own file as the Save As target: the opened bytes decide, not the ones found there.
 #[test]
 fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
@@ -219,7 +281,7 @@ fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
     change_in_place(&book).unwrap();
-    let expected = Expected::Version(witness::path_fact(&book).unwrap().unwrap());
+    let expected = Expected::Version(witness::approval(&book).unwrap().unwrap());
     let result = doc.save(SaveOptions {
         expected: doc.state().current.map(|current| current.id),
         save_as: Some(&book),
@@ -361,6 +423,40 @@ mod attributes {
         assert_saved(&save(&mut doc));
         assert_eq!(get(&book, OWNED[0]), None);
         assert_eq!(get(&book, OWNED[1]).as_deref(), Some(&b"new"[..]));
+    }
+
+    /// After the Save has read the attributes: on either way of replacing the file.
+    #[test]
+    fn a_tag_changed_during_a_save_is_kept() {
+        for (exchange, point) in [
+            (true, "s3-staged"),
+            (true, "s4-checked"),
+            (false, "s4-checked"),
+        ] {
+            let fixture = Fixture::new("racing-tag");
+            let Some(book) = tagged(&fixture) else {
+                return;
+            };
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            let racing = book.clone();
+            hooks::on(point, move || {
+                let name = CString::new(OWNED[0]).unwrap();
+                sys::remove(&fs::File::open(&racing)?, &name)?;
+                set(&racing, OWNED[1], b"new")
+            });
+            if !exchange {
+                no_exchange();
+            }
+            assert_saved(&save(&mut doc));
+            hooks::clear();
+            assert_eq!(get(&book, OWNED[0]), None);
+            assert_eq!(get(&book, OWNED[1]).as_deref(), Some(&b"new"[..]));
+            // Nothing else changed: the next Save finds its own file.
+            append(&mut doc, EDIT_B);
+            assert_saved(&save(&mut doc));
+            assert_eq!(fixture.beside(), ["Book.pdf"]);
+        }
     }
 
     #[test]

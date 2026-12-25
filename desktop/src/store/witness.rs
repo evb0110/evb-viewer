@@ -227,6 +227,50 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
     }
 }
 
+/// Leads the fact of a file's last change of any kind, which only `approval` adds.
+const CHANGED: &str = " changed-v1:";
+
+/// The version of `path` a reader approves replacing: its metadata fact, and when the system last saw the
+/// file change. A program can put the modification time back after a write, but not this one.
+pub fn approval(path: &Path) -> io::Result<Option<String>> {
+    let file = match open_for_metadata(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let stat = stat(&file)?;
+    #[cfg(not(windows))]
+    let changed = stat.ctime_ns;
+    #[cfg(windows)]
+    let changed = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+        };
+        // SAFETY: an all-zero FILE_BASIC_INFO is a valid value of this plain C struct.
+        let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle stays open for the call, and `info` is writable and of the size given.
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.ChangeTime
+    };
+    Ok(Some(format!("{}{CHANGED}{changed}", stat.fact())))
+}
+
+/// The metadata fact of an `approval`; `None` for a version that names no last change.
+pub fn approved_fact(version: &str) -> Option<&str> {
+    version.split_once(CHANGED).map(|(fact, _)| fact)
+}
+
 /// The metadata fact of the file at `path`; `None` when nothing is there.
 pub fn path_fact(path: &Path) -> io::Result<Option<String>> {
     Ok(path_stat(path)?.map(|stat| stat.fact()))
