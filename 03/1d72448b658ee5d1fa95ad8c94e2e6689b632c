@@ -1,0 +1,353 @@
+tests/unit/electron/preloadSplitAndDecoders.test.ts
+  ai_agent 49-58
+desktop/updater/src/bin/evb-update-helper.rs
+  ai_agent 13,24-25,27,32-35,41-46,51-59
+app/composables/useAppUpdates.ts
+  ai_agent 343-345
+desktop/src/shell/settings.rs
+  ai_agent 187,533-534,635,771,796,1231-1234,1666-1667,1725-1731
+scripts/release/rehearsal/hostedRunner.ts
+  ai_agent 2,4,13,22-45
+desktop/scripts/export-shell.mjs
+  ai_agent 146-149,151
+desktop/src/viewport/tab.rs
+  ai_agent 928-932
+desktop/src/workspace/session/history.rs
+  ai_agent 4,11-12,104-107,120,239,243-287
+electron/preload/preloadDecoders.ts
+  ai_agent 33
+packages/i18n-app/messages/es.ts
+  s_290d71aaa1c788::t_24acd1a36dd091 1967-1974
+  ai_agent 2324-2325,2328,2330-2333,2335-2336,2646-2647
+desktop/src/store/directory.rs
+  ai_agent 1026,1028-1030
+desktop/src/viewport/controls/protected.rs
+  ai_agent 938
+packages/i18n-app/messages/nl.ts
+  ai_agent 2335,2337-2338,2340-2343,2345-2346,2662-2663
+  s_290d71aaa1c788::t_24acd1a36dd091 1977-1984
+desktop/src/scan/preferences.rs
+  ai_agent 3-5,11-16,23-27,30-41,44-54,172-186,203,461-469,475,564,638,640,673-714
+desktop/src/shell/catalog.rs
+  ai_agent 119-123,125-135,454-474
+desktop/updater/src/macos/signature.rs
+  ai_agent 405-407
+native/pdf-page-ops/tests/core_suite/annotation_parse.rs
+  ai_agent 529-601
+desktop/src/viewport.rs
+  ai_agent 2491-2517,2912-2914,5283
+desktop/src/search/mod.rs
+  ai_agent 1006-1008,1098-1126
+desktop/src/viewport/controls/view.rs
+  ai_agent 34-57,836-964,1038-1039,2638-2644,2717,2728,2730,2732,2739,3549,3551,3581,4619,4621,4637-4752,5121-5138,5260,5268,5287,5317,6463-6466,6468
+desktop/updater/tests/selector/server.rs
+  ai_agent 4,21,32,44-51,149-153
+desktop/src/app_log.rs
+  ai_agent 6,22-25,185
+desktop/src/workspace/window.rs
+  ai_agent 529-530,5245-5257
+scripts/release/rehearsal/nativeDrill.ts
+  ai_agent 171-172,178
+desktop/src/updates/windows.rs
+  ai_agent 15,25-29
+tests/unit/app/utils/browserScanCleanupPreferences.test.ts
+  ai_agent 1-30
+packages/i18n-app/messages/en.ts
+  s_290d71aaa1c788::t_24acd1a36dd091 1949-1956
+  ai_agent 2302,2304-2305,2307-2309,2311-2312,2610-2611
+scripts/release/cut-release.mjs
+  ai_agent 243,253,272,295
+desktop/src/workspace/session/tests.rs
+  ai_agent 38-160,661-693,3999-4001,7590-7591
+desktop/src/ocr/catalog.rs
+  ai_agent 75,148-157
+desktop/src/engine.rs
+  ai_agent 250,312,371-377,380-383,387,389-403,405,440,652,667-672,1216-1223,1580-1585
+electron/updates.ts
+  ai_agent 400-402,1407-1418,1425-1429,1436
+native/pdf-page-ops/src/optimization/mod.rs
+  ai_agent 229,527
+desktop/src/store/installed/left_out.rs
+  ai_agent 1-157
+desktop/src/viewport/scan/rail.rs
+  ai_agent 123,125
+app/utils/platformUpdates.ts
+  ai_agent 53
+desktop/src/ui/disclosure.rs
+  ai_agent 45,66,90-95,132-133
+desktop/src/assistant/usage.rs
+  ai_agent 49-54,66
+desktop/src/output/docx.rs
+  ai_agent 140-142
+packages/i18n-app/messages/pt.ts
+  ai_agent 2342-2343,2345-2346,2348-2351,2353-2354,2665-2666
+  s_290d71aaa1c788::t_24acd1a36dd091 1978-1985
+desktop/src/viewport/editor.rs
+  ai_agent 124,134-138,277,338,824,857-871,878,1091,1323,1403
+  s_290d71aaa1c788::t_24acd1a36dd091 1226-1227,1229-1233
+build/installer.nsh
+  ai_agent 36-37
+app/utils/browserScanCleanupPreferences.ts
+  ai_agent 234,242,250,265,272,282,285-287,292-293,295,298-299
+desktop/src/assistant/codex_registration.rs
+  ai_agent 118-124,135-145,147,150-165,167,169-170,329-353
+desktop/src/viewport/health.rs
+  ai_agent 55,587
+desktop/src/viewport/input.rs
+  ai_agent 416-418
+desktop/updater/src/selector.rs
+  ai_agent 31-32,60-66,189-204,306-309,311-312,530-546,549,609,1019
+desktop/src/viewport/thumbnails.rs
+  ai_agent 319,321-323,327,342,346,2264-2280
+docs/gpui-next-parity/audit-viewer.md
+  ai_agent 197
+electron/updates/versionCompare.ts
+  ai_agent 89,93,110-112
+docs/release-channels.md
+  ai_agent 114-132
+packages/contracts/engine.generated.ts
+  ai_agent 120-125
+scripts/release/nativeFeed.ts
+  ai_agent 8-9,18,22,28
+desktop/scripts/package.test.mjs
+  ai_agent 13,178-277
+desktop/src/default_app/mod.rs
+  ai_agent 454-459
+desktop/src/pilot_edit.rs
+  ai_agent 30,91-96,2062-2063,2161-2172,2174-2177,2183,2186,2262-2263,2268-2270,2273-2275,2278-2279,3324-3326,3355-3364,3380,3395-3400
+desktop/updater/src/macos.rs
+  ai_agent 52,60
+native/evb-engine/tests/view.rs
+  ai_agent 835-855
+desktop/src/ui/menu.rs
+  ai_agent 805-806,2785-2791
+scripts/release/release.mjs
+  ai_agent 21,67,77,92-95,145,397
+desktop/src/pilot_edit/optimize.rs
+  ai_agent 661-668
+desktop/src/viewport/controls/equalize.rs
+  ai_agent 87-88,91-96,101,114,118-119,130,133,137-140,609,613-614,620,653,671,748-749,1276,1292,1408,1431,1564,1893,1897,1901,1906-1920
+tests/unit/scripts/releasePolicy.test.ts
+  ai_agent 546,585,592,608,612,631-632,692-694,696,699,702,805-848,850,860-861,871,1347
+tests/unit/contracts/updatesPlatformFeature.test.ts
+  ai_agent 2-3,17-21
+desktop/updater/Cargo.toml
+  ai_agent 27
+desktop/src/updates/tests.rs
+  ai_agent 13,26-28,31-41,44,48-54,64-65,68,71-82,84-97,117-119,131-132,184,193-196,297-472,491,602,1007,1020,1031-1149
+desktop/src/version.rs
+  ai_agent 3,5,10,14
+desktop/updater/src/macos/handoff.rs
+  ai_agent 27-30,94-95,107,109
+native/pdf-page-ops/src/optimization/policy.rs
+  ai_agent 64-66
+desktop/src/ledger/linux_memory.rs
+  ai_agent 1-132
+tests/unit/scripts/cutRelease.test.ts
+  ai_agent 737-747
+tests/unit/scripts/checkLocales.test.ts
+  ai_agent 2,15-26
+.github/workflows/cut-release.yml
+  ai_agent 20-24,85,91-92
+desktop/src/assistant/panel/mod.rs
+  ai_agent 565-575
+desktop/updater/src/health.rs
+  ai_agent 27,72-80,432-456,491-493,499,510
+desktop/scripts/windows/stable.nsh
+  ai_agent 1-46
+packages/contracts/updatesPlatformFeature.ts
+  ai_agent 12-30,36,77-81
+desktop/src/application.rs
+  ai_agent 437,618,652-659
+desktop/scripts/package-macos.mjs
+  ai_agent 55-56,62,93-102,122-125,132,135-138,152,155-156
+desktop/src/viewport/context_menu.rs
+  s_290d71aaa1c788::t_24acd1a36dd091 212-220,309-317,319-323,325-326,329,342,354,389-393,535-549,551,569,574,684,982-983
+desktop/scripts/package-plan.mjs
+  ai_agent 11,42,46,54,58,64-66,76-82,96-100,103-104,118-120,123-124,135,137-140,142-143,186-188,209
+desktop/src/viewport/find.rs
+  ai_agent 55-61,66,87-99,157,165-173,177,193
+desktop/src/ocr/process_tests.rs
+  ai_agent 530-550
+desktop/src/application/update.rs
+  ai_agent 134-135,141-142,280,287,336-339,350,357-361,377-379,383,428,440,446-449,452,458-462,485,487,521,534,548,577,581-582,590-591,617-618,620,671,714,776,802,808-820,889,1017-1028,1036,1040,1100-1101,1131,1145,1161,1165,1174-1179,1187,1211-1212,1341,1380,1400-1402,1404,1410-1411,1486-1488,1527-1533,1541,1562,1576,1582-1596,1600-1601,1603,1605,1608,1708-1712,1749,1759,1773,1781,1794,1819,1852,1856,1875,1885,1895-1899,1905,1920-1922,1941,1956,2048-2051,2061,2072,2096-2097,2102,2221-2222,2327,2336,2344,2358,2365,2381,2391-2475,2570-2571,2627,2638,2645-2671,2742,2753,3056,3070,3075,3082,3096,3101,3127,3153,3178,3204,3229,3254,3460-3463,3473,3483-3487,3497
+desktop/src/ocr/models.rs
+  ai_agent 218
+desktop/src/viewport/editor/label.rs
+  s_290d71aaa1c788::t_80b4818b8085c8 569
+electron/updateHealthMarker.ts
+  ai_agent 8-11,20,52-54,92-94,98-100,112-125,128,132-133,137,140,154,165
+desktop/src/workspace/recent.rs
+  ai_agent 358-363,496,501-503,534-535
+desktop/src/ui/toast.rs
+  ai_agent 324,344-347,351-356,360,386-387,397,566-568,572-576,1808-1858,2167-2208
+tests/unit/electron/updates.test.ts
+  ai_agent 18,375,378,391-392,398,406-444,1877,2012,2023
+native/evb-engine/src/view.rs
+  ai_agent 28,292-306,767
+app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore.ts
+  ai_agent 28,707-716
+desktop/src/default_app/macos.rs
+  ai_agent 2,5,9,20-21,85,88,113,116,128,136,146-150,158,241-243,247,257,265-266
+desktop/updater/src/windows/sys.rs
+  ai_agent 245-249
+desktop/src/assistant/process.rs
+  ai_agent 220,224-248
+desktop/src/jobs/mod.rs
+  ai_agent 19,243-244,250-251,784
+desktop/updater/src/transport.rs
+  ai_agent 71-72,80-83,130-142,246
+desktop/build.rs
+  ai_agent 14
+desktop/src/viewport/review.rs
+  ai_agent 492,495-501,2372,2975-2993,2995-2996,3014-3015,3161
+desktop/src/workspace/session/tests/ahead.rs
+  ai_agent 204-230
+tests/unit/scripts/privateUpdateFeed.test.ts
+  ai_agent 52
+desktop/src/ui/color_picker.rs
+  ai_agent 57
+native/pdf-page-ops/src/pdf_source.rs
+  ai_agent 182-187
+desktop/src/windows_job.rs
+  ai_agent 1-62
+packages/i18n-app/messages/fr.ts
+  s_290d71aaa1c788::t_24acd1a36dd091 1984-1991
+  ai_agent 2351-2352,2354-2355,2357-2360,2362-2363,2679-2680
+desktop/scripts/build-payload.mjs
+  ai_agent 22,121,140-141,147
+desktop/src/viewport/controls/combine.rs
+  ai_agent 45-46,89,148,474,534,557,866,879,902-904,906-908,1310,1335,1512-1537
+desktop/updater/src/windows.rs
+  ai_agent 44,244-246,281,424,581-583,668-673
+native/pdf-page-ops/src/optimization/tests.rs
+  ai_agent 124-160,297
+desktop/src/ledger.rs
+  ai_agent 20-23,107,149
+native/evb-engine/tests/structure_large.rs
+  ai_agent 350
+desktop/src/default_app/linux.rs
+  ai_agent 4,14-18,106,152,165,193,196
+scripts/release/publish-next.mjs
+  ai_agent 16-20,25,30-32
+desktop/src/viewport/scan/controls.rs
+  ai_agent 756-765,3029-3035,3037-3049,4066-4072,4074-4086
+desktop/src/ui/switch.rs
+  ai_agent 115,171
+desktop/src/viewport/figures.rs
+  ai_agent 1108-1146
+scripts/scan-cleanup-regress.mjs
+  ai_agent 6,550-559,561
+tests/unit/electron/updateHealthMarker.test.ts
+  ai_agent 59-60,67,71-137
+scripts/release/nativeArtifacts.ts
+  ai_agent 8,23-27,29-33,38,43,47,54-58,102-108,113
+desktop/src/pilot_edit/tests.rs
+  ai_agent 398-436,1289-1312
+desktop/src/assistant/chat/tests.rs
+  ai_agent 535-575
+scripts/release/verify-native-stable.mjs
+  ai_agent 1-14
+desktop/updater/tests/windows_handoff.rs
+  ai_agent 692,717
+.github/workflows/release.yml
+  ai_agent 30-34,80-81,106,133-148,185,249,255,257-260,341,379,395,1238,1242-1243,1245-1250,1252,1409-1411,1414,1418,1420,1422,1536-1597,1600-1601,1608,1614-1615,1619-1623,1638,1745,1897,1912-1914
+desktop/src/main.rs
+  ai_agent 87-88,211,224-225
+desktop/src/viewport/controls/settings_page.rs
+  ai_agent 255-256,377-378,1073,1809-1841,1938,2075-2077,2086,2787-2818,3007-3009,3103-3106
+desktop/src/viewport/export.rs
+  ai_agent 1204-1205,1209-1211
+desktop/src/ocr/review.rs
+  ai_agent 17-18,929
+.github/workflows/offload.yml
+  ai_agent 24,55,434-539
+desktop/src/viewport/bookmarks.rs
+  ai_agent 31,677-682,685-688,711-740,742-780,784,819,821-822,3416-3430
+desktop/src/store/installed.rs
+  ai_agent 5,221-228
+desktop/src/viewport/annotations.rs
+  ai_agent 36-56,437,470,584,605-627,651,675-782,785
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2339,2341-2342,2344-2347,2349-2350,2660-2661
+  s_290d71aaa1c788::t_24acd1a36dd091 1975-1982
+desktop/src/viewport/input/gesture_tests.rs
+  ai_agent 872-989,2028-2073
+  s_290d71aaa1c788::t_80b4818b8085c8 1212-1215,1272,1317,1421,1513-1522,1524-1528,1533-1669,1745,1776,1804
+packages/i18n-app/messages/ru.ts
+  ai_agent 2392,2394-2395,2397-2399,2401-2402,2712-2713
+  s_290d71aaa1c788::t_24acd1a36dd091 2017-2028
+app/platform/android/bridge.ts
+  ai_agent 3,58
+desktop/src/search/tests.rs
+  ai_agent 937-967
+desktop/src/selection/tests.rs
+  ai_agent 364-378
+desktop/src/updates.rs
+  ai_agent 16-17,64-65,151-154,174-175,186,193-195,202-203,205-206,208-212,231-233,260,280-300,333,344,368-388,392,402-403,406-407,435,445-451,453,460,462-490,492-503,506-507,510-514,522,525,588-594,598,632,652,674,677,680,684-696,705-716,759-772,776
+desktop/src/viewport/scan/overlays.rs
+  ai_agent 573,589,606
+desktop/src/history/metadata.rs
+  ai_agent 205-207,549-555
+desktop/updater/src/lib.rs
+  ai_agent 16,27-30,174,285-294,384
+desktop/src/viewport/controls/crop.rs
+  s_290d71aaa1c788::t_24acd1a36dd091 424-425
+  s_290d71aaa1c788::t_80b4818b8085c8 1420-1451
+desktop/src/store/installed/inspection.rs
+  ai_agent 4,15,26-66,216,218,220-224,231-232,236-237,252-253,255-278,281-287
+desktop/src/print.rs
+  ai_agent 192-198,200,255,271-285,288-291,299,308-382,397-398
+packages/i18n-app/messages/it.ts
+  ai_agent 2330-2331,2333-2334,2336-2339,2341-2342,2659-2662
+  s_290d71aaa1c788::t_24acd1a36dd091 1975-1982
+tests/e2e/electron/smoke/appUpdaterUx.e2e.test.ts
+  ai_agent 599-601
+desktop/src/workspace/session.rs
+  ai_agent 28,1908-1937,1967,1980-1991,1993-2001
+desktop/examples/fake-provider.rs
+  ai_agent 263-266
+desktop/src/selection/layer.rs
+  ai_agent 210-216,717,727,986-988,998-1025,1133-1134,1153
+desktop/src/viewport/controls.rs
+  ai_agent 177-178,1078,1578-1579,1620,1898-1902
+desktop/src/default_app/windows.rs
+  ai_agent 4,25,27-35,117,134-136,178,208-211,223-226
+desktop/src/viewport/controls/optimize.rs
+  ai_agent 204-206,336-338,1128-1135,1300-1301,1400,1413,2147-2175,2189,2193-2223,4452-4493
+packages/i18n-app/messages/de.ts
+  ai_agent 2352-2353,2355-2356,2358-2361,2363-2364,2529,2531,2533,2535,2696-2698
+  s_290d71aaa1c788::t_24acd1a36dd091 1991-1998
+desktop/src/selection.rs
+  ai_agent 113-118,380-381
+desktop/scripts/package.mjs
+  ai_agent 28,36,60,102,136,196,220-222,231-234,263,289
+desktop/updater/src/identity.rs
+  ai_agent 1-123
+desktop/src/store/installed/tests.rs
+  ai_agent 9,100-131,275-424
+desktop/src/viewport/unit.rs
+  ai_agent 15-16,18-19,22-23
+packages/contracts/androidBridge.ts
+  ai_agent 1,134
+desktop/src/ledger/resources.rs
+  ai_agent 1-73
+tests/unit/scripts/scanCleanupStreamInventory.test.ts
+  ai_agent 1-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "031d72448b658ee5d1fa95ad8c94e2e6689b632c",
+  "prompts": {},
+  "sessions": {
+    "s_290d71aaa1c788": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cddd0b0f-8dd7-4b4b-9cd0-7f6e0b357a18",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
