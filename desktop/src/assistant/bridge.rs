@@ -52,7 +52,7 @@ enum Follow {
     Ask(Vec<(u64, u32)>, AgentSaveAnswer),
 }
 
-const NOT_CONFIRMED: &str = "The user did not confirm this Save, which would remove pages from the file. Nothing was saved, and the edits are still open. Do not retry unless the user asks for it.";
+const NOT_CONFIRMED: &str = "The user did not confirm this Save, which would take pages or the password protection from the file. Nothing was saved, and the edits are still open. Do not retry unless the user asks for it.";
 
 /// An action that goes on after its UI step, and what the document says of it.
 struct Started {
@@ -264,10 +264,11 @@ fn run(
             return Err("The turn has ended. Nothing was saved.".into());
         }
         let removals = viewer.read(cx).agent_removals(cx);
-        if !removals.is_empty() && removals != confirmed {
+        let unprotected = viewer.read(cx).saves_unprotected(&command, cx);
+        if unprotected || (!removals.is_empty() && removals != confirmed) {
             if turn.scoped() && !(active && shown) {
                 return Err(format!(
-                    "This Save would remove pages from the file, so the user is asked first. That requires tab {id} to be the active tab. Nothing was saved. Switch to this tab and retry."
+                    "This Save would take pages or the password protection from the file, so the user is asked first. That requires tab {id} to be the active tab. Nothing was saved. Switch to this tab and retry."
                 )
                 .into());
             }
@@ -277,7 +278,7 @@ fn run(
                     if !active {
                         w.activate_tab(&id, window, cx);
                     }
-                    viewer.update(cx, |v, cx| v.ask_agent_save(pages, window, cx))
+                    viewer.update(cx, |v, cx| v.ask_agent_save(pages, unprotected, window, cx))
                 })
                 .map_err(|_| "The window has closed.".to_owned())??;
             let nothing = Outcome {

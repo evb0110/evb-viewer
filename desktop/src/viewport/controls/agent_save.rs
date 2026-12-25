@@ -1,6 +1,6 @@
-//! The question before a Save of the Assistant that would take pages out of the file: the Assistant
-//! removed them since the last Save. It only asks. The bridge runs the command after a Yes, with its
-//! guards, and anything else that ends the dialog is a No.
+//! The question before a Save of the Assistant that would take pages out of the file, because the
+//! Assistant removed them since the last Save, or the file's password protection. It only asks. The
+//! bridge runs the command after a Yes, with its guards, and anything else that ends the dialog is a No.
 use super::{Panel, Viewer};
 use crate::shell::settings::Settings;
 use futures::channel::oneshot;
@@ -10,7 +10,9 @@ use serde_json::json;
 const SAVE: usize = 1;
 
 pub(super) struct AgentSaveDialog {
+    /// How many pages the Assistant removed. None: the Save only drops the protection.
     pages: usize,
+    unprotected: bool,
     yes: oneshot::Sender<()>,
 }
 
@@ -19,9 +21,24 @@ impl AgentSaveDialog {
     pub(super) fn copy(&self, cx: &App) -> (String, String, Vec<String>) {
         let strings = &cx.global::<Settings>().active.strings;
         let text = |key| strings.text(key).to_owned();
+        let unprotected = || text("errors.save.unencryptedDescription");
+        if self.pages == 0 {
+            return (
+                text("errors.save.unencryptedTitle"),
+                unprotected(),
+                vec![
+                    text("common.cancel"),
+                    text("errors.save.unencryptedContinue"),
+                ],
+            );
+        }
+        let mut description = strings.count("errors.save.assistantRemovedDescription", self.pages);
+        if self.unprotected {
+            description = format!("{description}\n\n{}", unprotected());
+        }
         (
             text("errors.save.assistantRemovedTitle"),
-            strings.count("errors.save.assistantRemovedDescription", self.pages),
+            description,
             vec![text("common.cancel"), text("status.saveChanges")],
         )
     }
@@ -46,10 +63,12 @@ impl AgentSaveAnswer {
 }
 
 impl Viewer {
-    /// Asks whether the Assistant may save over the file without the `pages` pages it removed.
+    /// Asks whether the Assistant may save over the file without the `pages` pages it removed, and,
+    /// if `unprotected`, without its protection.
     pub(crate) fn ask_agent_save(
         &mut self,
         pages: usize,
+        unprotected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<AgentSaveAnswer, String> {
@@ -61,8 +80,13 @@ impl Viewer {
         }
         let (yes, answered) = oneshot::channel();
         let (asking, abandoned) = oneshot::channel::<()>();
-        self.record(json!({"event": "assistant-save-question", "pages": pages}));
-        let dialog = AgentSaveDialog { pages, yes };
+        self.record(json!({
+            "event": "assistant-save-question", "pages": pages, "unprotected": unprotected}));
+        let dialog = AgentSaveDialog {
+            pages,
+            unprotected,
+            yes,
+        };
         self.show_panel(Panel::AgentSave(dialog), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let _ = abandoned.await;
@@ -94,6 +118,12 @@ impl Viewer {
             window.focus(&dialog.previous, cx);
             if let Panel::AgentSave(question) = dialog.panel {
                 self.record(json!({"event": "assistant-save-accepted"}));
+                if question.unprotected
+                    && let Some(shared) = self.shared().cloned()
+                {
+                    // The same consent as the user's own Save: this open of the document no longer asks.
+                    shared.update(cx, |shared, _| shared.allow_unprotected_save());
+                }
                 let _ = question.yes.send(());
             }
         }

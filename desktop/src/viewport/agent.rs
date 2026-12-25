@@ -225,6 +225,21 @@ impl Viewer {
             .unwrap_or_default()
     }
 
+    /// Whether `command` would write the file without its protection and the user has not agreed to that.
+    pub fn saves_unprotected(
+        &self,
+        command: &crate::assistant::workspace::Command,
+        cx: &App,
+    ) -> bool {
+        use crate::assistant::workspace::Command;
+        // A clean Save writes nothing. A repair always writes.
+        let writes = !matches!(command, Command::Save { .. }) || self.unsaved(cx);
+        writes
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).asks_before_save(cx))
+    }
+
     /// The Save command, as the toolbar runs it. Its outcome shows in
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

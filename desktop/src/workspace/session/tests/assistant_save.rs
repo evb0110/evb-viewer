@@ -1,4 +1,5 @@
-//! A Save of the Assistant asks first when the Assistant took pages out since the last one.
+//! A Save of the Assistant asks first when the Assistant took pages out since the last one, or when
+//! it would write a protected file without its protection.
 use super::*;
 use crate::{
     assistant::{
@@ -294,4 +295,32 @@ fn a_question_ends_with_its_tab(cx: &mut TestAppContext) {
     assert_eq!(case.dialog(), Some("confirm-close"));
     let answer = case.answer(&mut save);
     case.unsaved(answer);
+}
+
+/// The password protection goes only after a Yes, which holds for this open of the document.
+#[gpui::test]
+fn a_save_that_drops_the_protection_asks_until_the_user_agrees(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-protected", cx);
+    case.cx.update(|_, cx| {
+        case.shared
+            .update(cx, |document, _| document.protected = true)
+    });
+    let mut clean = case.save();
+    let clean = case.answer(&mut clean).unwrap();
+    assert_eq!(clean.result["saved"], false, "nothing to write");
+
+    case.delete_pages(false);
+    let mut save = case.save();
+    case.asked(&mut save);
+    case.cx.simulate_keystrokes("enter");
+    let refused = case.answer(&mut save).unwrap_err();
+    assert!(refused.message.contains("Nothing was saved"));
+    assert!(case.dirty());
+
+    let mut save = case.save();
+    case.asked(&mut save);
+    case.cx.simulate_keystrokes("down enter");
+    assert_eq!(case.answer(&mut save).unwrap().result["saved"], true);
+    assert!(!case.dirty());
+    assert!(!case.cx.read(|cx| case.shared.read(cx).asks_before_save(cx)));
 }
