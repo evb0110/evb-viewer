@@ -19,6 +19,7 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// `IScanCleanupDetectionResult['classification']`.
@@ -342,12 +343,11 @@ pub struct Records {
     pub detection: String,
     /// The calibration signature of `summary`.
     pub calibration: String,
-    /// The matched-size signature of `matched_size_review`.
-    pub matched_size_signature: String,
     /// `placementAnchorSummary`, the document's ink placement calibration.
     pub summary: Value,
-    /// `matchedSizeReview`, the settled matched-size review from detection.
-    pub matched_size_review: Option<MatchedSizeReview>,
+    /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
+    /// detection's, then that of a preview which measured other settings.
+    matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -373,6 +373,15 @@ impl Records {
         if self.calibration == options.calibration_signature() {
             review["placementAnchorSummary"] = self.summary.clone();
         }
+        // A preview then reads its own page's record only. A run measures every page anyway.
+        if let Some(MatchedSizeReview {
+            target_width_points: Some(width),
+            target_height_points: Some(height),
+            ..
+        }) = self.matched_size_for(&matched_size_signature(options))
+        {
+            review["matchedPageSize"] = json!({"widthPoints": width, "heightPoints": height});
+        }
         review
     }
 
@@ -383,21 +392,33 @@ impl Records {
             basis,
             detection,
             calibration: String::new(),
-            matched_size_signature: String::new(),
             summary: Value::Null,
-            matched_size_review: None,
+            matched_size: Mutex::default(),
             pages,
         }
     }
 
+    /// The settled matched-size review of these records and its signature.
+    pub fn matched_size(&self) -> Option<(String, MatchedSizeReview)> {
+        self.matched_size.lock().unwrap().clone()
+    }
+
+    /// The matched-size review measured on these records under the settings `signature` names.
+    fn matched_size_for(&self, signature: &str) -> Option<MatchedSizeReview> {
+        self.matched_size()
+            .filter(|(measured, _)| measured == signature)
+            .map(|(_, review)| review)
+    }
+
+    fn keep_matched_size(&self, signature: String, review: &MatchedSizeReview) {
+        if review.settled {
+            *self.matched_size.lock().unwrap() = Some((signature, review.clone()));
+        }
+    }
+
     #[cfg(test)]
-    pub fn with_matched_size_review(
-        mut self,
-        options: &Options,
-        review: MatchedSizeReview,
-    ) -> Self {
-        self.matched_size_signature = matched_size_signature(options);
-        self.matched_size_review = Some(review);
+    pub fn with_matched_size_review(self, options: &Options, review: MatchedSizeReview) -> Self {
+        self.keep_matched_size(matched_size_signature(options), &review);
         self
     }
 }
@@ -477,9 +498,12 @@ pub fn detect(
         basis,
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
-        matched_size_signature: matched_size_signature(options),
         summary: report["placementAnchorSummary"].clone(),
-        matched_size_review: MatchedSizeReview::from_value(&report["matchedSizeReview"]),
+        matched_size: Mutex::new(
+            MatchedSizeReview::from_value(&report["matchedSizeReview"])
+                .filter(|review| review.settled)
+                .map(|review| (matched_size_signature(options), review)),
+        ),
         pages,
     })
 }
@@ -815,7 +839,17 @@ pub fn preview_cleaned(
         return Err(None);
     }
     let matched_size_review = if request.detail.is_none() {
-        MatchedSizeReview::from_value(&report["matchedSizeReview"])
+        let signature = matched_size_signature(request.options);
+        match MatchedSizeReview::from_value(&report["matchedSizeReview"]) {
+            Some(review) => {
+                if let Some(records) = records {
+                    records.keep_matched_size(signature, &review);
+                }
+                Some(review)
+            }
+            // The engine was told the size and measured nothing.
+            None => records.and_then(|records| records.matched_size_for(&signature)),
+        }
     } else {
         None
     };
@@ -1373,5 +1407,56 @@ mod tests {
             matched_size_signature(&margins),
             matched_size_signature(&start)
         );
+    }
+
+    #[test]
+    fn a_preview_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = Basis {
+            input: "book.pdf".into(),
+            generation: 0,
+            file_revision: None,
+        };
+        let options = Options {
+            match_page_size: true,
+            ..Default::default()
+        };
+        let measured = |width| MatchedSizeReview {
+            settled: true,
+            target_width_points: Some(width),
+            target_height_points: Some(600.1),
+            ..Default::default()
+        };
+        let records =
+            Records::for_test(dir.path(), basis, options.detection_signature(), Vec::new())
+                .with_matched_size_review(&options, measured(400.3));
+        let sent = |options: &Options| {
+            preview_job(options, Some(&records), 2, "cleaned")["options"]["review"]
+                ["matchedPageSize"]
+                .clone()
+        };
+        assert_eq!(
+            sent(&options),
+            json!({"widthPoints": 400.3, "heightPoints": 600.1})
+        );
+        // Another output mode keeps the records and asks the engine to measure again.
+        let gray = Options {
+            output_mode: OutputMode::Grayscale,
+            ..options.clone()
+        };
+        assert_eq!(gray.detection_signature(), options.detection_signature());
+        assert_eq!(sent(&gray), Value::Null);
+        // What that preview measured serves the next one. A provisional size never does.
+        records.keep_matched_size(
+            matched_size_signature(&gray),
+            &MatchedSizeReview {
+                settled: false,
+                ..measured(1.)
+            },
+        );
+        assert_eq!(sent(&gray), Value::Null);
+        records.keep_matched_size(matched_size_signature(&gray), &measured(410.));
+        assert_eq!(sent(&gray)["widthPoints"], 410.);
+        assert_eq!(sent(&options), Value::Null);
     }
 }

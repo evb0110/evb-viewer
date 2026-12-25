@@ -637,6 +637,25 @@ fn supplied_summary(review: &V) -> Result<Option<crate::anchors::PlacementAnchor
     Ok(Some(serde_json::from_value(raw.clone())?))
 }
 
+/// The matched page size of a finished detection. The caller vouches that it was
+/// measured on these records under these settings. A preview sets its own pixels.
+fn supplied_canvas(review: &V) -> Option<DocumentCanvas> {
+    let points = |key: &str| {
+        review["matchedPageSize"][key]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.)
+    };
+    if review["layoutDetectionComplete"] != true {
+        return None;
+    }
+    Some(DocumentCanvas {
+        width_points: points("widthPoints")?,
+        height_points: points("heightPoints")?,
+        width_px: 0,
+        height_px: 0,
+    })
+}
+
 fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     if options.detection != Some(true) {
         return Err("Scan calibration requires detection records".into());
@@ -753,6 +772,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     };
     let selected: BTreeSet<u32> = numbers.iter().copied().collect();
     let match_page_size = !own_page_only && options.settings["matchPageSize"] == true;
+    // A preview need not measure the document again for a size its caller knows.
+    let supplied_canvas = (match_page_size && options.preview.is_some())
+        .then(|| supplied_canvas(review))
+        .flatten();
+    let measure_document = match_page_size && supplied_canvas.is_none();
     let mut records = vec![V::Null; count as usize];
     let mut pages = Vec::with_capacity(numbers.len());
     // Only a preview says detection is still running. A run always has
@@ -761,7 +785,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let mut canvas_acc = CanvasAccumulator::new(detection_open);
     for n in 1..=count {
         let keep = selected.contains(&n);
-        if !keep && !match_page_size {
+        if !keep && !measure_document {
             continue;
         }
         let index = n as usize - 1;
@@ -790,7 +814,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         {
             return Err(format!("Page {n} has incomplete source raster inventory").into());
         }
-        if !own_page_only {
+        if !own_page_only && supplied_canvas.is_none() {
             canvas_acc.add(&page, &record);
         }
         if keep {
@@ -802,21 +826,8 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let review_settled = review["layoutDetectionComplete"]
         .as_bool()
         .unwrap_or(options.detection == Some(true));
-    if canvas_acc.begin_review() {
-        let mut keep_idx = 0usize;
-        for n in 1..=count {
-            let index = n as usize - 1;
-            if keep_idx < pages.len() && pages[keep_idx].index == index {
-                canvas_acc.add_review(&pages[keep_idx], &records[index]);
-                keep_idx += 1;
-            } else {
-                let record = load_record(host, options, review, count, n)?;
-                let page = sheets[index].page(index, &options.settings, &record, false)?;
-                canvas_acc.add_review(&page, &record);
-            }
-        }
-    }
     let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
+    canvas = canvas.or(supplied_canvas);
     if canvas.is_none() && detection_open {
         // Open detection has classified no sheet yet. Pages keep their own
         // size until one can say what the matched page size is.

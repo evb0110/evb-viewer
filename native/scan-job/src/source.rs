@@ -654,7 +654,7 @@ struct ClassifiedPage {
     outputs: Vec<CroppedOutput>,
 }
 
-// Pass two visits every output in page order. Only names can be truncated.
+// Visits every output in page order. Only names can be truncated.
 // Keep early review entries and the first ties at each growing canvas edge.
 #[derive(Default)]
 struct ReviewTracker {
@@ -1002,7 +1002,8 @@ pub struct CanvasAccumulator {
     votes: PaperTally,
     cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
-    review: Option<ReviewTracker>,
+    /// Every cropped output in page order. Naming them needs the totals first.
+    outputs: Vec<(Cell, CroppedOutput)>,
     dpi: f64,
     detection_open: bool,
 }
@@ -1016,7 +1017,7 @@ impl CanvasAccumulator {
             votes: PaperTally::default(),
             cropped_votes: PaperTally::default(),
             cropped_cohorts: std::collections::BTreeMap::new(),
-            review: None,
+            outputs: Vec::new(),
             dpi: 1.,
             detection_open,
         }
@@ -1048,18 +1049,17 @@ impl CanvasAccumulator {
                 .entry(cohort_key)
                 .or_default()
                 .push(output.width_points, output.height_points);
+            self.outputs.push((page.key, output));
         }
         if is_larger_rect(page.size, (self.w, self.h)) {
             (self.w, self.h) = page.size;
         }
         self.dpi = self.dpi.max(p.options.dpi);
     }
-    /// Prepares pass-2 streaming review state when cropped cohorts exist.
-    /// Returns `true` only when the caller must replay pages in ascending
-    /// order through `add_review`.
-    pub fn begin_review(&mut self) -> bool {
+    /// Sizes and names the cropped outputs against the totals of the whole document.
+    fn review(&mut self) -> Option<ReviewTracker> {
         if self.cropped_cohorts.is_empty() {
-            return false;
+            return None;
         }
         let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
         let is_dominant =
@@ -1085,39 +1085,26 @@ impl CanvasAccumulator {
             sizing.iter().map(|c| c.width_points).fold(0_f64, f64::max),
             sizing.iter().map(|c| c.height_points).fold(0_f64, f64::max),
         );
-        self.review = Some(ReviewTracker {
+        let mut tracker = ReviewTracker {
             dominant: dom_key.filter(|_| has_dominant),
             dominant_target,
             canvas: dominant_target,
             ref_size,
             ..Default::default()
-        });
-        true
-    }
-    pub fn add_review(&mut self, p: &Page, record: &V) {
-        let Some(tracker) = self.review.as_mut() else {
-            return;
         };
-        let Some(page) = classify_page(p, record, self.detection_open) else {
-            return;
-        };
-        let cohort_key = self
-            .cropped_cohorts
-            .contains_key(&Some(page.key))
-            .then_some(page.key);
-        for output in page.outputs {
-            tracker.push(cohort_key, output);
+        for (key, output) in std::mem::take(&mut self.outputs) {
+            let cohort = self.cropped_cohorts.contains_key(&Some(key)).then_some(key);
+            tracker.push(cohort, output);
         }
+        Some(tracker)
     }
-    /// Finalizes the matched canvas using exact pass-1 cohort aggregates and
-    /// pass-2 streaming review state prepared by `begin_review` / `add_review`.
+    /// Finalizes the matched canvas and its review.
     pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
         if self.votes.total == 0 {
             return (None, None);
         }
-        debug_assert!(self.cropped_cohorts.is_empty() || self.review.is_some());
         let (applied_policy, reference, named, total_count, width_driver, height_driver) =
-            if let Some(tracker) = self.review {
+            if let Some(tracker) = self.review() {
                 let ref_size = tracker.ref_size;
                 let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
                 (self.w, self.h) = canvas_size;
@@ -1278,40 +1265,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_tracker_emits_width_and_height_drivers_without_outliers() {
-        let mut tracker = ReviewTracker {
-            dominant: None,
-            dominant_target: (0.0, 0.0),
-            ref_size: (400.0, 600.0),
-            ..ReviewTracker::default()
+    fn review_emits_width_and_height_drivers_without_outliers() {
+        let output = |page_number, half, width_points, height_points| CroppedOutput {
+            page_number,
+            half,
+            width_points,
+            height_points,
         };
-        let outputs = [
-            CroppedOutput {
-                page_number: 1,
-                half: CanvasHalf::Full,
-                width_points: 400.0,
-                height_points: 600.0,
-            },
-            CroppedOutput {
-                page_number: 2,
-                half: CanvasHalf::Left,
-                width_points: 440.0, // within 1.2x of ref_size, widest
-                height_points: 610.0,
-            },
-            CroppedOutput {
-                page_number: 3,
-                half: CanvasHalf::Right,
-                width_points: 410.0,
-                height_points: 650.0, // within 1.2x of ref_size, tallest
-            },
-        ];
-        for output in outputs {
-            tracker.push(None, output);
-        }
+        let key = (0, 0);
         let mut acc = CanvasAccumulator::new(false);
         acc.dpi = 150.0;
         acc.votes.total = 3;
-        acc.review = Some(tracker);
+        for output in [
+            output(1, CanvasHalf::Full, 400.0, 600.0),
+            output(2, CanvasHalf::Left, 440.0, 610.0), // the widest, below 1.2x
+            output(3, CanvasHalf::Right, 410.0, 650.0), // the tallest, below 1.2x
+        ] {
+            acc.cropped_cohorts
+                .entry(Some(key))
+                .or_default()
+                .push(output.width_points, output.height_points);
+            acc.outputs.push((key, output));
+        }
         let (_canvas, review) = acc.finish_with_review(true);
         let review = review.expect("expected matchedSizeReview JSON");
         assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
