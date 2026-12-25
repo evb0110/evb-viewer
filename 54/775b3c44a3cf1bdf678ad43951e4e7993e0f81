@@ -1,0 +1,58 @@
+packages/i18n-app/messages/de.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2447-2448
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2431-2432
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_4aa2abd4105702 496-573
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2417-2418
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2487-2488
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_704f23e2577782 50,52,313-360
+packages/i18n-app/messages/nl.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2428-2429
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_4aa2abd4105702 430-434,501-512,622-624,819-821,2665-2675
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_4aa2abd4105702 28-29,36-37,40,56,59-63,234-241,264-284,342
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_4aa2abd4105702 88-94,98-99
+packages/i18n-app/messages/it.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2424-2425
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_4aa2abd4105702 178
+desktop/scripts/package.mjs
+  s_1f15482e47b125::t_4aa2abd4105702 201-202
+desktop/src/updates.rs
+  s_1f15482e47b125::t_4aa2abd4105702 69-70,85-86,104-107,113,438,750-752,1251-1254,1261-1262,1269
+  s_1f15482e47b125::t_704f23e2577782 433
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_4aa2abd4105702 23-25,41,344-346
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2438-2439
+desktop/updater/src/linux/system.rs
+  ai_agent 162-164,529,535-540
+  s_1f15482e47b125::t_4aa2abd4105702 9-12,33-39,71-79,104,106,115-119,124,129-135,146-161,165-200,395-397,399-409,527-528,530-534,541-548
+  s_1f15482e47b125::t_704f23e2577782 122-123
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2392-2393
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2436-2437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "54775b3c44a3cf1bdf678ad43951e4e7993e0f81",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
