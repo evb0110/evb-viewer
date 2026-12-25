@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
 const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
+/// The working copy may lack pages of the damaged destination.
+const PAGES_MISSING: &str = "evbPagesMissing";
 const OPENED_CONTENT: &str = "evbOpenedContent";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
@@ -16,6 +18,8 @@ const OPENED_PAGES: &str = "evbOpenedPages";
 pub enum PreparedOpen {
     Decrypted,
     Repaired,
+    /// Repaired from a file that is cut off or names pages it does not have.
+    Incomplete,
 }
 
 pub const DOCUMENTS_DIR: &str = "documents";
@@ -246,9 +250,22 @@ impl Manifest {
     /// Record why the working copy was made before its first revision can be recovered.
     pub(super) fn mark_prepared_open(&mut self, kind: PreparedOpen) {
         self.extra.insert(PREPARED_OPEN.into(), Value::Bool(true));
-        if matches!(kind, PreparedOpen::Decrypted) {
-            self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
+        match kind {
+            PreparedOpen::Decrypted => {
+                self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
+            }
+            PreparedOpen::Incomplete => self.mark_pages_missing(),
+            PreparedOpen::Repaired => {}
         }
+    }
+
+    pub(super) fn mark_pages_missing(&mut self) {
+        self.extra.insert(PAGES_MISSING.into(), Value::Bool(true));
+    }
+
+    /// Whether the damaged destination may hold pages the working copy lacks.
+    pub fn pages_missing(&self) -> bool {
+        self.extra.get(PAGES_MISSING) == Some(&Value::Bool(true))
     }
 
     /// Only a decrypted copy needs the warning. Consent belongs to the current open session.
@@ -261,6 +278,7 @@ impl Manifest {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(PAGES_MISSING);
         self.forget_opened();
     }
 

@@ -73,6 +73,10 @@ pub struct Rotation {
 pub struct Report {
     pub page_count: u32,
     pub warnings: Vec<String>,
+    // A repair that may lack pages of the file it was made from: the file is
+    // cut off, or its page tree names more pages than it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages_missing: bool,
 }
 
 pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write) -> Result<Report> {
@@ -237,6 +241,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
         Ok(page_count) => Ok(Report {
             page_count,
             warnings: Vec::new(),
+            pages_missing: false,
         }),
         Err(error) if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES => {
             Err(error)
@@ -248,6 +253,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -283,6 +289,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -311,6 +318,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -474,6 +482,7 @@ fn assemble_sources<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing: false,
     })
 }
 
@@ -585,6 +594,7 @@ fn execute_classic_indexed<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -676,6 +686,7 @@ fn execute_rewrite_modern<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -711,8 +722,9 @@ fn execute_mutating<S: ByteSource>(
 
     let bytes = read_eager(&inputs[0].0, inputs[0].1)?;
     let mut warnings = Vec::new();
+    let mut pages_missing = false;
     let (mut doc, pages) = match operation {
-        Operation::ConformanceRepair => load_for_repair(&bytes, &mut warnings)?,
+        Operation::ConformanceRepair => load_for_repair(&bytes, &mut warnings, &mut pages_missing)?,
         _ => load(&bytes, &mut warnings)?,
     };
     let page_count = u32::try_from(pages.len())?;
@@ -758,6 +770,7 @@ fn execute_mutating<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing,
     })
 }
 
@@ -826,8 +839,14 @@ fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<Objec
 }
 
 /// `load` for the copy that an unreadable document opens as: here, and only
-/// here, a damaged page tree is mended.
-fn load_for_repair(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<ObjectId>)> {
+/// here, a damaged page tree is mended. `pages_missing`: pages of the document
+/// may not be among those that are left.
+fn load_for_repair(
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+    pages_missing: &mut bool,
+) -> Result<(Document, Vec<ObjectId>)> {
+    *pages_missing = recovery::is_cut_off(bytes);
     let mut found = Vec::new();
     match load(bytes, &mut found) {
         Ok(loaded) => {
@@ -836,7 +855,7 @@ fn load_for_repair(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document
         }
         Err(error) if is_page_tree_error(error.as_ref()) => {
             let mut doc = load_document(bytes, warnings, recovery::load_with_any_page_tree)?;
-            recovery::mend_page_tree(&mut doc)?;
+            *pages_missing |= recovery::mend_page_tree(&mut doc)?;
             warnings.push("PDF page tree is damaged, kept the pages that are in the file".into());
             let pages = page_ids(&doc)?;
             Ok((doc, pages))

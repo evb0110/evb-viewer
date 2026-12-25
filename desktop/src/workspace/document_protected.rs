@@ -3,7 +3,11 @@
 //! file without its protection, so the first Save of an open session asks first
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, session};
-use crate::{pilot_edit::PilotEdit, shell::settings::Settings, store::fsio};
+use crate::{
+    pilot_edit::PilotEdit,
+    shell::settings::Settings,
+    store::{fsio, publication::name_with_suffix},
+};
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +35,21 @@ impl SharedDocument {
         self.protected
             && !self.unprotected_ok
             && !cx.global::<Settings>().suppresses_unencrypted_notice()
+    }
+
+    /// The name Save As proposes: the document's own, or another one for a repaired copy that may lack
+    /// pages, whose damaged original stays.
+    pub fn save_as_name(&self) -> Option<String> {
+        let name = self
+            .destination()
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
+        Some(if self.pages_missing {
+            name_with_suffix(&name, "-repaired").unwrap_or(name)
+        } else {
+            name
+        })
     }
 
     /// The reader accepted that this session's saves remove the protection.

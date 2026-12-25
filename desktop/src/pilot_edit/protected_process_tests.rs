@@ -329,6 +329,64 @@ fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_a
     edits.retire(true).unwrap();
 }
 
+/// A file cut off in transfer has lost its second page: the original stays as it is, and the repaired
+/// copy goes to another file.
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn a_cut_off_pdf_opens_as_an_incomplete_copy_that_never_replaces_it() {
+    let (docs, store) = root("cut-off");
+    let source = docs.join("cut.pdf");
+    plain(&source, false);
+    let whole = fs::read(&source).unwrap();
+    let cut = whole
+        .windows(7)
+        .position(|bytes| bytes == b"6 0 obj")
+        .unwrap();
+    let original = &whole[..cut + 40];
+    fs::write(&source, original).unwrap();
+    assert_eq!(
+        engine::read_page_sizes(&source).unwrap_err().code,
+        "corrupt-xref"
+    );
+    let mut edits = PilotEdit::repair_open(&source, &store).unwrap();
+    assert!(edits.projection().pages_missing && edits.needs_save_as());
+    let copy = working(&edits);
+    let pages = boxes(&copy);
+    assert_eq!(pages.len(), 1);
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    edits
+        .highlight(
+            0,
+            pages[0],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    // A plain Save, Repair PDF and Save, and a Save As that names the original.
+    for (save_as, repair, code) in [
+        (None, false, "save-as"),
+        (None, true, "save-as"),
+        (Some(source.as_path()), false, "incomplete-original"),
+    ] {
+        let ticket = edits
+            .begin_save(save_as, &revision, pages.clone(), repair)
+            .unwrap();
+        assert_eq!(edits.finish_save(ticket.run()).unwrap_err().code, code);
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+    let target = docs.join("cut-repaired.pdf");
+    let ticket = edits
+        .begin_save(Some(&target), &revision, pages, false)
+        .unwrap();
+    edits.finish_save(ticket.run()).unwrap();
+    assert!(!edits.projection().pages_missing && !edits.needs_save_as());
+    assert!(text(&target).contains("Page number 1"));
+    assert_eq!(fs::read(&source).unwrap(), original);
+    edits.retire(false).unwrap();
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
 fn a_damaged_pdf_opens_as_its_repaired_copy_and_repair_and_save_publishes_a_valid_file() {
@@ -343,6 +401,7 @@ fn a_damaged_pdf_opens_as_its_repaired_copy_and_repair_and_save_publishes_a_vali
     assert!(super::opens_prepared("corrupt-xref"));
 
     let edits = PilotEdit::repair_open(&source, &store).unwrap();
+    assert!(!edits.projection().pages_missing && !edits.needs_save_as());
     let copy = working(&edits);
     assert_eq!(engine::read_page_sizes(&copy).unwrap().pages.len(), 2);
     assert!(text(&copy).contains("Page number 2"));

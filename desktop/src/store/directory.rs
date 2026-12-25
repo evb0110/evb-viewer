@@ -1007,6 +1007,18 @@ impl DocumentDirectory {
         Ok(())
     }
 
+    /// Protects the damaged file at `path` like a signed original: the working copy may lack pages it
+    /// still holds. Lasts until a Save As.
+    pub fn protect_incomplete_original(&mut self, path: &Path) -> Result<(), StoreError> {
+        self.protect_signed_original(path)?;
+        if self.manifest.pages_missing() {
+            return Ok(());
+        }
+        let mut next = self.manifest.clone();
+        next.mark_pages_missing();
+        self.commit(next)
+    }
+
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
@@ -1210,7 +1222,11 @@ impl DocumentDirectory {
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)
         {
-            return Err(StoreError::SignedOriginal);
+            return Err(if self.manifest.pages_missing() {
+                StoreError::IncompleteOriginal
+            } else {
+                StoreError::SignedOriginal
+            });
         }
         Ok(())
     }

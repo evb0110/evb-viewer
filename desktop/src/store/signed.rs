@@ -4,6 +4,8 @@
 //! replaced: its first save is a Save As to another file. The store keeps the original's identity in
 //! `signed-originals/<directory id>.json`, the record the old app reads, and refuses a plain Save and a
 //! Save As to any spelling of that file: the same lookup path, the same resolved path, or the same file id.
+//! A damaged original whose repaired copy may lack pages is kept by the same record; the manifest tells
+//! which of the two it is.
 
 use super::{fsio, lease, witness};
 use serde_json::{Value, json};

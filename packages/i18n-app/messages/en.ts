@@ -2437,6 +2437,8 @@ export default {
             readingAnnotations: 'Finish reading the annotations before saving.',
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name. Your edits are still open.',
+            incompleteOriginal:
+                'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
@@ -2609,6 +2611,8 @@ export default {
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
+            pagesMissingDescription:
+                '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
             workingCopyLostTitle: 'Unsaved changes not found',

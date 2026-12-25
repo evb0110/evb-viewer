@@ -9,6 +9,17 @@ fn contains(bytes: &[u8], word: &[u8]) -> bool {
     bytes.windows(word.len()).any(|window| window == word)
 }
 
+/// Whether `bytes` end before the file did: past its last whole object a file
+/// has its index or trailer, and never the start of another object.
+pub(super) fn is_cut_off(bytes: &[u8]) -> bool {
+    let end = bytes
+        .windows(ENDOBJ.len())
+        .rposition(|w| w == ENDOBJ)
+        .map_or(0, |at| at + ENDOBJ.len());
+    let tail = &bytes[end..];
+    contains(tail, b" obj") || !(contains(tail, b"xref") || contains(tail, b"trailer"))
+}
+
 /// `bytes` with the unusable terminal pointer hidden. The normal reader still
 /// applies structural, object and stream limits, then lopdf reconstructs from
 /// object headers and the newest trailer, including incremental data.
@@ -60,22 +71,25 @@ pub(super) fn load_with_any_page_tree(bytes: &[u8]) -> Result<Document> {
 
 /// Makes the page tree name exactly the pages that are in the file: a kid that
 /// is not there or leads back to its own parent is left out, one listed twice is
-/// there twice, and `/Count`, `/Type` and `/Parent` follow the kids.
-pub(super) fn mend_page_tree(doc: &mut Document) -> Result<()> {
+/// there twice, and `/Count`, `/Type` and `/Parent` follow the kids. Returns
+/// whether the tree named a page that is not in the file.
+pub(super) fn mend_page_tree(doc: &mut Document) -> Result<bool> {
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut mending = Mending {
         doc,
         placed: HashSet::new(),
         visits: 0,
+        missing: false,
     };
     mending.place(root, &mut Vec::new())?;
-    Ok(())
+    Ok(mending.missing)
 }
 
 struct Mending<'a> {
     doc: &'a mut Document,
     placed: HashSet<ObjectId>,
     visits: usize,
+    missing: bool,
 }
 
 impl Mending<'_> {
@@ -93,6 +107,7 @@ impl Mending<'_> {
             return Err("PDF page tree exceeded the structural depth limit".into());
         }
         let Ok(dict) = self.doc.get_dictionary(id) else {
+            self.missing = true;
             return Ok(None);
         };
         let mut dict = dict.clone();
@@ -107,6 +122,7 @@ impl Mending<'_> {
             _ => dict.has(b"Contents") || dict.has(b"MediaBox"),
         };
         if kids.is_err() && !is_page {
+            self.missing = true;
             return Ok(None);
         }
         let place = if self.placed.insert(id) {
@@ -123,7 +139,12 @@ impl Mending<'_> {
                 let kid = match kid {
                     Object::Reference(kid) if !parents.contains(&kid) => kid,
                     Object::Dictionary(_) => self.doc.add_object(kid),
-                    _ => continue,
+                    // A way back to a parent names no page of its own.
+                    Object::Reference(_) => continue,
+                    _ => {
+                        self.missing = true;
+                        continue;
+                    }
                 };
                 if let Some((kid, pages)) = self.place(kid, parents)? {
                     self.doc.get_dictionary_mut(kid)?.set("Parent", place);
@@ -132,6 +153,8 @@ impl Mending<'_> {
                 }
             }
             parents.pop();
+            let declared = dict.get_deref(b"Count", self.doc).and_then(Object::as_i64);
+            self.missing |= declared.is_ok_and(|declared| declared > count);
             dict.set("Type", "Pages");
             dict.set("Kids", found);
             dict.set("Count", count);

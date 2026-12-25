@@ -2208,6 +2208,48 @@ fn a_file_with_a_damaged_page_tree_opens_with_the_pages_it_has() {
 }
 
 #[test]
+fn a_repair_tells_whether_pages_may_be_missing() {
+    use crate::structure::{execute, Operation};
+    let missing = |name: &str, input: &[u8]| {
+        execute(&Operation::ConformanceRepair, &[input], &mut Vec::new())
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .pages_missing
+    };
+    let both = [(3, WIDE_71), (4, WIDE_72)];
+    let sound = page_tree_pdf(2, &["3 0 R", "4 0 R"], &both);
+    let text = String::from_utf8(sound.clone()).unwrap();
+    let cut = |at: &str| sound[..text.find(at).unwrap()].to_vec();
+    let start = text[text.find("startxref\n").unwrap()..].to_owned();
+    let open = b"7 0 obj\n<< /Length 900 >>\nstream\n0 0 m";
+    let untyped = WIDE_72.replace("/Type /Page ", "");
+    let few = "<< /Type /Pages /Parent 2 0 R /Count 0 /Kids [4 0 R] >>";
+    let many = "<< /Type /Pages /Parent 2 0 R /Count 7 /Kids [4 0 R] >>";
+    let kidless = "<< /Type /Pages /Parent 2 0 R /Count 1 >>";
+    let looped = "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [4 0 R 9 0 R] >>";
+    let cases = [
+        ("a sound file", false, sound.clone()),
+        ("a wrong startxref", false, replaced(&sound, &start, "startxref\n0\n%%EOF\n")),
+        ("no startxref", false, cut("startxref")),
+        ("cut in the index", false, cut("trailer")),
+        ("cut before the index", true, cut("xref\n0 1")),
+        ("cut in an object", true, [cut("xref\n0 1").as_slice(), open].concat()),
+        ("cut in a later revision", true, [sound.as_slice(), open].concat()),
+        ("a page of no type", false, page_tree_pdf(2, &["3 0 R", "4 0 R"], &[both[0], (4, &untyped)])),
+        ("a page listed twice", false, page_tree_pdf(3, &["3 0 R", "4 0 R", "3 0 R"], &both)),
+        ("a low count", false, page_tree_pdf(1, &["3 0 R", "4 0 R"], &both)),
+        ("a low inner count", false, page_tree_pdf(2, &["3 0 R", "5 0 R"], &[both[0], both[1], (5, few)])),
+        ("a node inside itself", false, page_tree_pdf(2, &["3 0 R", "9 0 R"], &[both[0], both[1], (9, looped)])),
+        ("a high count", true, page_tree_pdf(5, &["3 0 R", "4 0 R"], &both)),
+        ("a high inner count", true, page_tree_pdf(2, &["3 0 R", "5 0 R"], &[both[0], both[1], (5, many)])),
+        ("a missing page", true, page_tree_pdf(2, &["3 0 R", "9 0 R", "4 0 R"], &both)),
+        ("a node without its kids", true, page_tree_pdf(2, &["3 0 R", "5 0 R", "4 0 R"], &[both[0], both[1], (5, kidless)])),
+    ];
+    for (name, expected, input) in cases {
+        assert_eq!(missing(name, &input), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_repair_refuses_ciphertext_whose_trailer_is_lost_and_a_file_of_no_pages() {
     use crate::structure::{execute, Operation};
     let refused =

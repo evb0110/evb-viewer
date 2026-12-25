@@ -1,7 +1,7 @@
 //! The open's own working copy without the engine (M18): what its last view keeps, and the password.
 use super::{PilotEdit, Secret};
 use crate::store::{
-    Store,
+    Store, StoreError,
     directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source},
     drill::testing as hooks,
     manifest::{DOCUMENTS_DIR, PreparedOpen},
@@ -58,6 +58,92 @@ fn the_last_view_removes_only_an_unedited_prepared_copy() {
     assert!(exists(&ids[1]), "unsaved generated output stays");
     assert!(exists(&ids[2]), "an unmarked rewrite stays as before");
     assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The damaged original may hold pages its repaired copy lacks: no Save replaces it, after a crash
+/// neither, until a Save As to another file.
+#[test]
+fn recovery_keeps_an_incomplete_original_from_every_save() {
+    let root = crate::store::testing::scratch("prepared-incomplete");
+    let store = Store::open(&root.join("store")).unwrap();
+    let source = root.join("book.pdf");
+    let copy = root.join("copy.pdf");
+    fs::write(&source, b"%PDF-1.7 cut off").unwrap();
+    let whole = document(&store, &source, true, Some(PreparedOpen::Repaired));
+    assert!(!whole.needs_save_as() && !whole.projection().pages_missing);
+    whole.retire(false).unwrap();
+    let edits = document(&store, &source, true, Some(PreparedOpen::Incomplete));
+    let id = edits.directory_id().unwrap();
+    {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        doc.protect_incomplete_original(&source).unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        doc.mutate(expected, Mutation::new(Change::Append(b" and edit")))
+            .unwrap();
+    }
+    assert!(edits.needs_save_as() && edits.projection().pages_missing);
+    // The crash: nothing retires the document.
+    drop(edits);
+    let recover = || {
+        let doc = DocumentDirectory::open(&store, &id).unwrap();
+        let path = doc.state().destination.unwrap().into();
+        PilotEdit::recover(path, &store, doc, "tab", |_| None)
+            .unwrap()
+            .0
+    };
+    let recovered = recover();
+    assert!(recovered.dirty());
+    assert!(recovered.needs_save_as() && recovered.projection().pages_missing);
+    {
+        let mut slot = recovered.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        let mut save = |save_as| {
+            doc.save(SaveOptions {
+                expected,
+                save_as,
+                ..SaveOptions::default()
+            })
+        };
+        assert!(matches!(save(None), Ok(SaveResult::NeedsSaveAs)));
+        assert!(matches!(
+            save(Some(source.as_path())),
+            Err(StoreError::IncompleteOriginal)
+        ));
+        assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 cut off");
+        assert!(matches!(
+            save(Some(copy.as_path())),
+            Ok(SaveResult::Saved { .. })
+        ));
+    }
+    assert!(!recovered.needs_save_as() && !recovered.projection().pages_missing);
+    drop(recovered);
+    let published = recover();
+    assert!(!published.needs_save_as() && !published.projection().pages_missing);
+    assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 cut off");
+    assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7 working copy and edit");
+    published.retire(false).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A Save whose own repair may lose pages writes nothing and protects the file from then on.
+#[test]
+fn a_repair_that_may_lose_pages_protects_a_document_that_opened_whole() {
+    let root = crate::store::testing::scratch("save-incomplete");
+    let store = Store::open(&root.join("store")).unwrap();
+    let source = root.join("book.pdf");
+    fs::write(&source, b"%PDF-1.7 source").unwrap();
+    let edits = document(&store, &source, false, None);
+    let (_, refused, _) = {
+        let mut slot = edits.document.directory.lock().unwrap();
+        super::keeps_incomplete_original(slot.as_mut().unwrap())
+    };
+    assert_eq!(refused.unwrap_err().code, "save-as");
+    assert!(edits.needs_save_as() && edits.projection().pages_missing);
+    assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
+    edits.retire(true).unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -572,6 +572,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
+                NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
@@ -589,6 +590,10 @@ mod tests {
                 NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
                 NoticeText::FileName(
                     "errors.workspace.recoveryProtectionHint",
+                    "sample.pdf".into(),
+                ),
+                NoticeText::FileName(
+                    "errors.workspace.pagesMissingDescription",
                     "sample.pdf".into(),
                 ),
                 NoticeText::Count("errors.file.renderMemoryTiles", 7),
