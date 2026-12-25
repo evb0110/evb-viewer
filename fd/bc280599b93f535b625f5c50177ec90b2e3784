@@ -1,0 +1,20 @@
+native/evb-djvu/src/conversion/text.rs
+  ai_agent 488,499,568-569,609
+  s_84b357b50b1ccc::t_b4de7d9eb61645 3,93-94,103-112,116-117,131-132,134,136,139,146-169,171-280,284-285,287-295,297-330,333-334,340,352,355,357-358,442-487,489-498,500-507,509-512,517-518,524-525,531-532,538-539,542-567,570-576,578-580,586-608,610-614,620,622-625,627-634,636-677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fdbc280599b93f535b625f5c50177ec90b2e3784",
+  "prompts": {},
+  "sessions": {
+    "s_84b357b50b1ccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "65c15f40-9c2e-4559-89fd-7140f33a62a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
