@@ -847,7 +847,7 @@ impl std::io::Write for HashWriter {
 const MAX_PAINTED_DEPTH: usize = 64;
 
 /// The digest of `object` and of all it refers to, with the stored bytes of streams but without object
-/// numbers. `None` where a part is missing, cannot be read or refers back to itself. `digests` keeps
+/// numbers. `None` where a part cannot be read or refers back to itself; a missing one is null, as PDF says. `digests` keeps
 /// those of indirect objects; one that is still being read has `None`.
 fn painted_digest<S: ByteSource>(
     source: &SourcePdf<S>,

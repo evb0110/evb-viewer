@@ -2128,11 +2128,7 @@ mod equalize_sizes_tests {
                 if now[0] == opened[0] {
                     wrong.push(format!("{case}: the same mark"));
                 }
-                if matches!(
-                    change,
-                    Change::DirectPart | Change::MissingPicture | Change::OwnFormLoop
-                ) && now[0].is_some()
-                {
+                if matches!(change, Change::DirectPart | Change::OwnFormLoop) && now[0].is_some() {
                     wrong.push(format!("{case}: a mark"));
                 }
                 // The other pages stay known, unless they share the dictionary that changed.
