@@ -1,7 +1,8 @@
 //! Puts the numbers of the second reading into the text of the first one.
 //!
 //! A digit changes only when the network clearly sees another value at its
-//! place. It keeps its own set of digits, and all other signs stay. A new
+//! place. It keeps its own set of digits, and all other signs stay. A run of
+//! digits is filled up when the model missed some digits of a clear number. A new
 //! number goes only where one line and one place in it are certain.
 use super::{is_digit, is_letter, numbers::Digit, overlap, Number, Read, Setting, CLEAR};
 use crate::{BBox, BlockKind, Line, Orientation, StrongDirection, Word};
@@ -16,6 +17,8 @@ pub(super) struct Change {
     read: usize,
     at: Range<usize>,
     text: String,
+    /// The number, when it has more digits than the text had.
+    wider: Option<[f64; 4]>,
 }
 
 /// What a number does to the text.
@@ -80,7 +83,12 @@ pub(super) fn plan(number: &Number, reads: &[Read]) -> Option<Edit> {
         // A comma may well stand between two new numbers.
         return (!signs && sure && number.commas.is_empty()).then_some(Edit::Insert);
     }
-    change(number, reads, digits).map(Edit::Change)
+    let changes = if !signs && digits.len() < number.digits.len() {
+        vec![fill(number, reads, digits)?]
+    } else {
+        change(number, reads, digits)?
+    };
+    Some(Edit::Change(changes))
 }
 
 /// New values for today's digits when each of them stands on one digit.
@@ -137,10 +145,56 @@ fn change(number: &Number, reads: &[Read], old: Vec<Place>) -> Option<Vec<Change
                 read: place.0,
                 at: at..at + zero.len_utf8(),
                 text: digit(new.value, zero).into(),
+                wider: None,
             });
         }
     }
     Some(changes)
+}
+
+/// The whole number for a run of digits in which the model missed some. Each
+/// digit of the run stands on a digit of its own.
+fn fill(number: &Number, reads: &[Read], old: Vec<Place>) -> Option<Change> {
+    let clear = number.digits.iter().all(|d| d.certainty >= CLEAR);
+    let apart = matches!(
+        number.setting,
+        Setting::Free | Setting::Enclosed | Setting::Slash
+    );
+    if !clear || !apart || !number.commas.is_empty() {
+        return None;
+    }
+    let (read, first) = *old.first()?;
+    let signs = &reads[read].signs;
+    let last = first + old.len() - 1;
+    let whole = old.iter().copied().eq((first..=last).map(|j| (read, j)))
+        && !(first > 0 && is_digit(&signs[first - 1].text))
+        && !signs.get(last + 1).is_some_and(|s| is_digit(&s.text));
+    if !whole {
+        return None;
+    }
+    let start = signs[first].at?;
+    let (_, zero) = value(&signs[first].text)?;
+    for (i, sign) in signs[first..=last].iter().enumerate() {
+        let joined = sign.at? == start + i * zero.len_utf8();
+        if !joined || value(&sign.text)?.1 != zero {
+            return None;
+        }
+    }
+    let mut free = number.digits.iter();
+    for bbox in from_left(signs[first..=last].iter().map(|s| s.bbox)) {
+        // The nearest digit, which no digit before it has taken.
+        let nearest = number.digits.iter().min_by(|a, b| {
+            let away = |d: &Digit| (middle(&d.bbox) - middle(&bbox)).abs();
+            away(a).total_cmp(&away(b))
+        })?;
+        free.find(|d| d.bbox == nearest.bbox)?;
+    }
+    Some(Change {
+        read,
+        at: start..start + old.len() * zero.len_utf8(),
+        text: number.digits.iter().map(|d| digit(d.value, zero)).collect(),
+        wider: Some(number.bbox),
+    })
 }
 
 fn from_left(boxes: impl Iterator<Item = [f64; 4]>) -> Vec<[f64; 4]> {
@@ -154,13 +208,22 @@ fn stands_on(old: &[f64; 4], new: &Digit, height: f64) -> bool {
 }
 
 /// Writes the changes. No other sign of a word is touched.
-pub(super) fn write(lines: &mut [Line], reads: &[Read], mut changes: Vec<&Change>) {
+pub(super) fn write(lines: &mut [Line], reads: &[Read], mut changes: Vec<&Change>, scale: f64) {
     // From the end of each word, so that the places before a change hold.
     changes.sort_by_key(|c| std::cmp::Reverse(c.at.start));
-    for Change { read, at, text } in changes {
+    for change in changes {
+        let Change {
+            read,
+            at,
+            text,
+            wider,
+        } = change;
         let read = &reads[*read];
         let word = &mut lines[read.line].words[read.word];
         word.text.replace_range(at.clone(), text);
+        if let Some(bbox) = wider {
+            word.bbox = union(word.bbox, on_page(bbox, scale));
+        }
     }
 }
 

@@ -174,7 +174,7 @@ fn apply(lines: &mut Vec<Line>, reads: &[Read], found: &[Found], scale: f64) {
         Edit::Change(changes) => Some(changes),
         Edit::Insert => None,
     });
-    edit::write(lines, reads, changes.flatten().collect());
+    edit::write(lines, reads, changes.flatten().collect(), scale);
     for Found { number, edit } in found {
         if *edit == Edit::Insert {
             edit::insert(lines, number, edit::on_page(&number.bbox, scale));
@@ -517,6 +517,37 @@ mod tests {
     }
 
     #[test]
+    fn missing_digits_of_a_clear_number_are_filled_in() {
+        let fill = |old: &str, new: Number| {
+            let left = new.bbox[0] as i32 + 40;
+            after(vec![line(1, 100, &[("كتاب", 400), (old, left)])], vec![new])
+        };
+        let new = || number("12345", 200, 100);
+        // The model saw the last digit only.
+        assert_eq!(fill("٥", new()), "كتاب ١٢٣٤٥");
+        assert_eq!(fill("۷", new()), "كتاب ۱۲۳۴۵");
+        assert_eq!(fill("7", new()), "كتاب 12345");
+        assert_eq!(
+            fill("\u{200f}٧\u{200e}", new()),
+            "كتاب \u{200f}١٢٣٤٥\u{200e}"
+        );
+        // It saw digits of two sets, a sign or a letter.
+        assert_eq!(fill("1٧", new()), "كتاب 1٧");
+        assert_eq!(fill("٧.", number("123456", 200, 100)), "كتاب ٧.");
+        assert_eq!(fill("٧ا", number("123456", 200, 100)), "كتاب ٧ا");
+        // The number is not clear in every digit or has a comma.
+        let mut unsure = new();
+        unsure.digits[1].certainty = 0.85;
+        assert_eq!(fill("٥", unsure), "كتاب ٥");
+        assert_eq!(fill("٥", number("12,45", 200, 100)), "كتاب ٥");
+        let near = Number {
+            setting: Setting::Near,
+            ..new()
+        };
+        assert_eq!(fill("٥", near), "كتاب ٥");
+    }
+
+    #[test]
     fn digits_whose_boxes_run_backwards_keep_their_order() {
         // The model gives و١٠ with the box of ٠ left of the box of ١.
         // The page in `after` draws words with letters just so.
@@ -528,6 +559,13 @@ mod tests {
         };
         assert_eq!(backwards("و١٠", "10"), "و١٠");
         assert_eq!(backwards("و١٧", "10"), "و١٠");
+    }
+
+    #[test]
+    fn two_changes_in_one_word_keep_their_places() {
+        let words = [("٧/٨", 200)];
+        let new = vec![number("12", 190, 100), number("34", 220, 100)];
+        assert_eq!(after(vec![line(1, 100, &words)], new), "١٢/٣٤");
     }
 
     #[test]
