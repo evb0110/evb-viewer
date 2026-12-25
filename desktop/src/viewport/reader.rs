@@ -136,7 +136,7 @@ impl Readers {
             .sum()
     }
 
-    /// Queues a test gate that pauses the next `Viewer::reopen` until sent `Ok(())` or `Err(...)`.
+    /// Queues a test gate that pauses the next open or reopen of a tab until sent `Ok(())` or `Err(...)`.
     #[cfg(test)]
     pub(crate) fn push_open_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
         let (tx, rx) = futures::channel::oneshot::channel();

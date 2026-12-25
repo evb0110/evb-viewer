@@ -8,6 +8,7 @@ use gpui::AppContext;
 
 mod ahead;
 mod identity;
+mod opening;
 mod pictures;
 mod recovery;
 mod scan_results;

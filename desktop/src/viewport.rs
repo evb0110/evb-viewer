@@ -1278,9 +1278,17 @@ impl Viewer {
             .readers
             .clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        #[cfg(test)]
+        let gate = readers.take_open_gate();
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && let Ok(Err(error)) = gate.await
+            {
+                return Err(error);
+            }
+            Opened::open(path, edits, readers, lease)
+        });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
