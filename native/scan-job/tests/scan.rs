@@ -597,9 +597,9 @@ fn a_page_with_too_much_picture_data_is_named_in_the_error(
     let detection = DetectOptions {
         settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
     };
-    let error = detect(&host, &detection)
-        .err()
-        .expect("the page is refused");
+    let Err(error) = detect(&host, &detection) else {
+        panic!("the page is refused");
+    };
     assert!(error.to_string().starts_with("Page 1: "), "{error}");
     fs::remove_dir_all(dir)?;
     Ok(())
