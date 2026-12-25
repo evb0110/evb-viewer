@@ -1123,6 +1123,45 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[gpui::test]
+    fn cancelling_a_painted_picture_retires_its_editor_rasters(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("cancel-painted-picture", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.place_image(test_png(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_some());
+            let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+            assert!(
+                !pictures.turns.is_empty(),
+                "the picture must really have been painted"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_none());
+            let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+            assert!(pictures.turns.is_empty());
+            assert!(pictures.previews.is_empty());
+            assert!(pictures.asked.is_empty());
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(!edits.dirty());
+            assert_eq!(edits.live().count(), 0);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A saved picture that is moved stays on its page until the view can paint it, and never vanishes
     /// when its pixels cannot be read.
     #[gpui::test]

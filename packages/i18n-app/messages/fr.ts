@@ -1418,6 +1418,7 @@ export default {
     menu: {
         noRecentFiles: 'Aucun fichier récent',
         clearRecentFiles: 'Effacer les fichiers récents',
+        removeUnavailableRecentFiles: 'Retirer les fichiers indisponibles',
         file: 'Fichier',
         openFile: 'Ouvrir un fichier...',
         openRecent: 'Ouvrir un fichier récent',
@@ -1950,6 +1951,10 @@ export default {
         recentFiles: 'Fichiers récents',
         clearRecentFiles: 'Effacer les fichiers récents',
         removeFromRecent: 'Retirer des fichiers récents',
+        removeUnavailable: 'Retirer les indisponibles',
+        removeUnavailableHint:
+            'Retire de cette liste les fichiers qui n’existent plus. Ceux qui ne peuvent pas être vérifiés pour le moment, par exemple sur un disque déconnecté, sont conservés.',
+        unavailableRemoved: 'Les fichiers indisponibles ont été retirés des fichiers récents',
         searchRecentFiles: 'Rechercher dans les fichiers récents',
         noRecentFiles: 'Aucun fichier récent pour le moment',
         noSearchResults: 'Aucun fichier récent correspondant',
@@ -2340,12 +2345,19 @@ export default {
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la vérification des mises à jour',
         errorDescription: 'Impossible de vérifier les mises à jour : {message}',
-        checkFailed: 'La recherche de mises à jour a échoué. Réessayez plus tard.',
+        checkFailed:
+            'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',
-        networkUnavailable: 'Le service de mise à jour est inaccessible. Vérifiez votre connexion Internet et réessayez.',
+        networkUnavailable:
+            'Le service de mise à jour est inaccessible, mais votre version actuelle continue de fonctionner : vérifiez votre connexion Internet et réessayez.',
         feedUnavailable: 'La version {version} ne dispose pas de flux de mise à jour. Téléchargez cette version manuellement.',
-        downloadFailed: 'Le téléchargement de la mise à jour a échoué. Réessayez de la télécharger.',
+        downloadFailed:
+            'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
+        downloadStorageFailed:
+            'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
         installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installNotConfirmed:
+            'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
             'Vous n’avez pas l’autorisation de mettre à jour cette application. Demandez à votre administrateur d’installer la mise à jour ou utilisez une copie dans votre dossier Applications.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
@@ -2413,6 +2425,7 @@ export default {
             clear: 'Échec de l’effacement des fichiers récents',
             notFoundTitle: 'Le fichier récent n’est plus disponible',
             notFoundDescription: '« {name} » est introuvable et a été retiré des fichiers récents',
+            restore: 'Impossible de restaurer les fichiers récents',
         },
         file: {
             renderFailedDescription: 'La page n’a pas pu être affichée. Réessayez.',
@@ -2661,6 +2674,8 @@ export default {
             }),
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
+            documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             documentNotReopenedTitle: 'Document non rouvert',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',

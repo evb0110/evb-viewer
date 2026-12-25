@@ -18,13 +18,13 @@ import {
     sanitizeElectronLaunchEnv,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
-const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const OCR_CUTOVER_FONT_FAMILY = 'EvbOcrCutoverSans';
 GlobalFonts.registerFromPath(
     join(REPO_ROOT, 'scripts', 'fixtures', 'ocr-language-fonts', 'NotoSans-Regular.ttf'),
     OCR_CUTOVER_FONT_FAMILY,
 );
-const HARNESS_ENTRY = join(REPO_ROOT, 'tests', 'integration', 'native', 'ocrRasterCutoverHarness.ts');
+const HARNESS_ENTRY = join(import.meta.dirname, 'ocrRasterCutoverHarness.ts');
 const TESSDATA_DIR = join(REPO_ROOT, 'resources', 'tesseract', 'tessdata');
 const GREEK_SCAN_PNG = join(REPO_ROOT, 'tests', 'fixtures', 'electron', 'greek-sublanguage', 'ell-registry-200ppi.png');
 const NOLDEKE_SCAN_PDF = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');

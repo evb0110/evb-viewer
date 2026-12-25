@@ -12,6 +12,7 @@
 //!   copies run on a background thread so startup is never slowed down.
 
 use crate::{
+    assistant::providers::store::accent,
     ocr::registry,
     profile_inspect, scan,
     shell::{
@@ -895,41 +896,6 @@ fn merge_annotation_styles(
 
 // ---- Part 2: Recent files and reading positions (`recentFiles.json`)
 
-/// The root of the removable or network volume `path` lives on (`getVolumeRoot` / #2979).
-fn volume_root(path: &Path) -> Option<PathBuf> {
-    if cfg!(windows) {
-        return path.ancestors().last().map(Path::to_path_buf);
-    }
-    let depth = ["/run/media", "/media", "/Volumes", "/mnt"]
-        .iter()
-        .zip([5, 4, 3, 3])
-        .find_map(|(top, depth)| path.starts_with(top).then_some(depth))?;
-    let parts = path.components();
-    (parts.clone().count() > depth).then(|| parts.take(depth).collect())
-}
-
-/// `isVolumeMounted`: an empty mount point sits on its parent's device; a mounted volume sits on its own.
-fn volume_mounted(path: &Path) -> bool {
-    let Some(root) = volume_root(path) else {
-        return true;
-    };
-    let Ok(mounted) = fs::metadata(&root) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        root.parent()
-            .and_then(|parent| fs::metadata(parent).ok())
-            .is_some_and(|parent| parent.dev() != mounted.dev())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = mounted;
-        true
-    }
-}
-
 fn valid_reading_view(value: &Value) -> Option<Value> {
     let obj = value.as_object()?;
     let current_page = obj.get("currentPage")?.as_u64().filter(|&p| p >= 1)?;
@@ -1056,16 +1022,6 @@ fn parse_stable_recent_entry(raw: &Value) -> Option<StableRecentEntry> {
 }
 
 fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
-    import_recent_files_with_probe(stable_dir, next_dir, |path| {
-        path.is_file() || !volume_mounted(path)
-    })
-}
-
-fn import_recent_files_with_probe(
-    stable_dir: &Path,
-    next_dir: &Path,
-    keep_path: impl Fn(&Path) -> bool,
-) -> StepResult {
     let bytes = match read_stable_file(&stable_dir.join("recentFiles.json"), MAX_JSON_BYTES) {
         ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
         ReadStable::Retry => return StepResult::Retry { copied: false },
@@ -1147,16 +1103,14 @@ fn import_recent_files_with_probe(
         }
     }
 
-    // Fill remaining slots up to LIMIT with Stable entries sorted newest-first by timestamp,
-    // skipping files that no longer exist on a mounted disk.
+    // Fill remaining slots up to LIMIT with Stable entries sorted newest-first by timestamp.
+    // This runs before the first window and a network folder can stall a stat, so no listed file
+    // is probed here: the session's background scan marks the missing ones.
     for entry in stable_entries {
         if next_files.len() >= recent::LIMIT {
             break;
         }
         if next_paths.contains(&entry.original_path) {
-            continue;
-        }
-        if !keep_path(Path::new(&entry.original_path)) {
             continue;
         }
         next_paths.insert(entry.original_path);
@@ -1298,6 +1252,15 @@ fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
     let mut customized = !matches!((driver, id), ("codex", "codex") | ("claude", "claude"))
         || !enabled
         || !display_name.eq_ignore_ascii_case(driver);
+
+    if let Some(color) = obj
+        .get("accentColor")
+        .and_then(Value::as_str)
+        .and_then(accent)
+    {
+        clean.insert("accentColor".into(), json!(color));
+        customized = true;
+    }
 
     for key in ["binaryPath", "homePath", "shadowHomePath"] {
         if let Some(path) = obj
@@ -1933,6 +1896,7 @@ mod tests {
         let work = &instances[0];
         assert_eq!(work["id"], "work-claude");
         assert_eq!(work["homePath"], "~/.claude-work");
+        assert_eq!(work["accentColor"], "#336699");
         assert_eq!(work["launchArgsSecret"], true);
         assert!(work.get("launchArgs").is_none());
         assert!(work.get("launchArgsEncrypted").is_none());
@@ -2110,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_files_keep_next_first_skip_missing_on_mounted_disk_and_keep_absent_volume() {
+    fn recent_files_keep_next_first_and_every_stable_entry_even_when_missing() {
         let dir = tempfile::tempdir().unwrap();
         let stable = dir.path().join("EVB Viewer");
         let next = dir.path().join("EVB Viewer Next");
@@ -2199,11 +2163,12 @@ mod tests {
             .map(|f| f["fileName"].as_str().unwrap())
             .collect();
         // Next entry stays first (even though timestamp 100 < 900), followed by Stable newest-first;
-        // deleted local file is skipped; absent-disk file is kept.
+        // missing files stay listed, as in Stable, without a probe before the first window.
         assert_eq!(
             names,
             vec![
                 "next-open.pdf",
+                "deleted.pdf",
                 "stable-newer.pdf",
                 "offline.pdf",
                 "stable-older.pdf"
@@ -2211,8 +2176,8 @@ mod tests {
         );
         // Matching Next entry filled its missing readingView from Stable.
         assert_eq!(files[0]["readingView"]["currentPage"], 4);
-        assert_eq!(files[1]["readingView"]["currentPage"], 2);
-        assert_eq!(files[2]["readingView"]["currentPage"], 7);
+        assert_eq!(files[2]["readingView"]["currentPage"], 2);
+        assert_eq!(files[3]["readingView"]["currentPage"], 7);
     }
 
     #[test]

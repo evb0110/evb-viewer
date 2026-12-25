@@ -1,7 +1,7 @@
 //! Isolated HTTPS. Every server has its own key, CA, ephemeral port and routes.
 //! No OS trust store, proxy, external network, profile or installer is involved.
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     Arc, Mutex,
@@ -18,6 +18,7 @@ pub struct Response {
     status: u16,
     headers: String,
     declared_len: usize,
+    stalled: bool,
     pub body: Vec<u8>,
 }
 
@@ -28,6 +29,7 @@ impl Response {
             status: 200,
             headers: String::new(),
             declared_len: body.len(),
+            stalled: false,
             body,
         }
     }
@@ -37,6 +39,14 @@ impl Response {
             status,
             ..Self::ok([])
         }
+    }
+
+    /// Announces one more byte than it sends and waits for the client to leave.
+    #[allow(dead_code)] // Only the app's tests cancel a transfer.
+    pub fn stalled(mut self) -> Self {
+        self.declared_len += 1;
+        self.stalled = true;
+        self
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -136,6 +146,11 @@ impl Server {
                     .write_all(head.as_bytes())
                     .and_then(|()| tls.write_all(&reply.body))
                     .and_then(|()| tls.flush());
+                if reply.stalled {
+                    let limit = Some(Duration::from_secs(30));
+                    tls.sock.set_read_timeout(limit).unwrap();
+                    let _ = tls.read(&mut [0]);
+                }
             }
         });
         server.handle = Some(handle);

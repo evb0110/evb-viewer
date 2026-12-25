@@ -71,8 +71,8 @@ for (const [source, target] of [
     if (source === 'scripts' && target === 'electron') {
         // Erased type imports carry no runtime coupling (including menu automation).
         boundaryRules.at(-1).to.dependencyTypesNot = ['type-only'];
-        // The scan CLI and Electron share the desktop engine process binding.
-        boundaryRules.at(-1).from.pathNot = '^(?:scripts/ci/stageExactPdfFixture|scripts/scan)\\.ts$';
+        // Staging for the Electron exact-PDF lane uses that app's engine process.
+        boundaryRules.at(-1).from.pathNot = '^scripts/ci/stageExactPdfFixture\\.ts$';
     }
 }
 

@@ -340,7 +340,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
             // A declined system prompt leaves a retryable download, not a startup report.
             if (
-                ((nextStatus.phase === 'error' && nextStatus.reason === 'install-failed') || nextStatus.reason === 'update-applied') &&
+                ((nextStatus.phase === 'error' &&
+                    (nextStatus.reason === 'install-failed' || nextStatus.reason === 'install-not-confirmed')) ||
+                    nextStatus.reason === 'update-applied') &&
                 nextStatus.requestedHere === false
             ) {
                 void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update report', error));

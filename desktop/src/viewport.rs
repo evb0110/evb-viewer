@@ -2488,6 +2488,33 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
+    /// Space reads on by one screen, as in Stable, and keeps the last lines in
+    /// sight. A page shown whole gives way to the next one.
+    fn scroll_screen(&mut self, forward: bool) {
+        let height = self.viewport.1;
+        let page = self.geometry_page(self.page);
+        let whole = self.geometry.as_ref().is_some_and(|geometry| {
+            let row = geometry.rows.iter().find(|row| row.end_page >= page);
+            row.is_some_and(|row| {
+                let shown = row.rect.height <= height + 1.0;
+                // Rows several to a screen go by the screen too.
+                shown && (!self.continuous || row.rect.height * 2.0 > height)
+            })
+        });
+        if whole {
+            self.wheel.fence();
+            if self.continuous {
+                self.step_row(forward);
+            } else {
+                self.step_to_edge(forward);
+            }
+            return;
+        }
+        // Chromium's step for the same key.
+        let screen = (height * 0.875).max(height - 40.0);
+        self.scroll_by(0.0, if forward { screen } else { -screen });
+    }
+
     fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
@@ -2748,8 +2775,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2761,7 +2793,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -2882,8 +2914,9 @@ impl Viewer {
                 }
                 self.entry.clear();
             }
-            "pagedown" | "space" if !modifiers.shift => self.turn(true),
-            "pageup" | "space" => self.turn(false),
+            "pagedown" if !modifiers.shift => self.turn(true),
+            "pageup" => self.turn(false),
+            "space" => self.scroll_screen(!modifiers.shift),
             "home" => self.jump(1),
             "end" => self.jump(self.pages().len()),
             "down" => self.scroll_by(0.0, ARROW_STEP),
@@ -5252,6 +5285,7 @@ impl Render for Viewer {
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
+            .children(self.fullscreen_page_editor(window, cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
         div()

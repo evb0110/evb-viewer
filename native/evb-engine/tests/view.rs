@@ -832,6 +832,28 @@ fn each_message_answers_once_and_malformed_requests_get_errors() {
 }
 
 #[test]
+fn a_panic_fails_its_own_request_and_the_session_serves_on() {
+    let scratch = Scratch::new("panic");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&pdf, "r"),
+        render(1, 1, (64, 64), 0.5, plain),
+        // The byte count of this tile overflows, which stands for any panic in a decoder.
+        render(2, 1, (u32::MAX, u32::MAX), 0.5, plain),
+        render(3, 1, (64, 64), 0.5, plain),
+        json!("close").to_string(),
+    ]);
+    assert_eq!(replies[2].header["type"], "error");
+    assert_eq!(replies[2].header["generation"], 2);
+    assert_eq!(replies[2].header["code"], "panic");
+    assert_eq!(replies[3].header["type"], "tile");
+    assert_eq!(replies[3].payload, replies[1].payload);
+    assert_eq!(replies[4].header["type"], "closed");
+}
+
+#[test]
 fn cancel_skips_queued_pdf_renders_without_restarting_the_session() {
     let scratch = Scratch::new("cancel-pdf");
     let pdf = scratch.0.join("freetext.pdf");

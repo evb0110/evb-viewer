@@ -526,6 +526,79 @@ fn opening_catalog_preserves_the_first_page_without_loading_bookmarks() {
     open(1, true, true);
 }
 
+#[test]
+fn opening_catalog_only_reads_named_destinations_for_actions_that_can_use_them() {
+    use evb_pdf_reader::pdf_source::{
+        reset_source_pdf_loaded_object_count, source_pdf_loaded_object_count,
+    };
+
+    // Internal links may use a large destination directory even when opening the file
+    // never consults it. Compare object reads, not wall time or cache warmth.
+    let run = |entries: usize, action: &str, legacy: bool| {
+        let input = temporary_path("opening-destinations", "pdf");
+        let _cleanup = RemoveOnDrop(vec![input.clone()]);
+        let mut doc = Document::with_version("1.4");
+        let pages = doc.new_object_id();
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+        doc.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)],
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 200.into()],
+            },
+        );
+        let dest = Object::Array(vec![page.into(), Object::Name(b"Fit".to_vec())]);
+        let mut catalog = dictionary! {
+            "Type" => "Catalog", "Pages" => pages,
+            "PageLabels" => dictionary! { "Nums" => vec![0.into(), dictionary! { "S" => "r" }.into()] },
+        };
+        let mut names = Vec::new();
+        let mut dests = lopdf::Dictionary::new();
+        for i in 0..entries {
+            let key = format!("link-{i:04}");
+            let id = doc.add_object(dest.clone());
+            names.extend([Object::string_literal(key.as_bytes()), id.into()]);
+            dests.set(key.as_bytes(), id);
+        }
+        if entries != 0 {
+            if legacy {
+                catalog.set("Dests", doc.add_object(dests));
+            } else {
+                let tree = doc.add_object(dictionary! { "Names" => names });
+                catalog.set("Names", dictionary! { "Dests" => tree });
+            }
+        }
+        match action {
+            "direct" => catalog.set("OpenAction", dest),
+            "named" => catalog.set("OpenAction", Object::string_literal("link-0000")),
+            "none" => {}
+            _ => unreachable!(),
+        }
+        let root = doc.add_object(catalog);
+        doc.trailer.set("Root", root);
+        doc.save(&input).unwrap();
+        reset_source_pdf_loaded_object_count();
+        let result = metadata_command(Op::ReadOpeningCatalog, &input, None);
+        let count = source_pdf_loaded_object_count();
+        assert_eq!(result["pageLabels"][0]["style"], "r");
+        assert_eq!(
+            result["openingPageIndex"].as_u64(),
+            (action != "none").then_some(0)
+        );
+        count
+    };
+    for legacy in [false, true] {
+        for action in ["none", "direct"] {
+            assert_eq!(
+                run(256, action, legacy),
+                run(0, action, legacy),
+                "unrelated destinations added work for {action}, legacy={legacy}"
+            );
+        }
+        run(1, "named", legacy);
+    }
+}
+
 const EAGER_PDF_BYTE_CEILING: usize = 512 * 1024 * 1024;
 const STRUCTURAL_METADATA_STREAM_BYTES: i64 = EAGER_PDF_BYTE_CEILING as i64 + 1;
 
