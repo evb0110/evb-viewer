@@ -180,6 +180,13 @@ pub enum Saved {
 struct Slot {
     store: Option<Store>,
     directory: Mutex<Option<DocumentDirectory>>,
+    /// What the views show of `directory`, as the last worker left it. A worker can hold `directory` for as
+    /// long as a drive takes, and the window thread never waits for that. None before the first one.
+    shown: Mutex<Option<Shown>>,
+    /// The last view closed while a worker made the directory. That worker removes it.
+    left: AtomicBool,
+    /// The file as it opened, with its folder resolved.
+    real: Option<PathBuf>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
     opened: Option<Mutex<File>>,
@@ -209,52 +216,189 @@ struct Slot {
     unplaced: AtomicBool,
 }
 
+/// What a view needs of a document's directory.
+struct Shown {
+    /// None: the file the document was opened from.
+    destination: Option<PathBuf>,
+    published_destination: bool,
+    directory: Option<String>,
+    requires_save_as: bool,
+    pages_missing: bool,
+    working: Option<store::lease::ReadLease>,
+    version: Option<String>,
+    /// The byte revision, as a Save names it.
+    token: String,
+}
+
+impl Shown {
+    fn again(&self) -> Self {
+        Self {
+            destination: self.destination.clone(),
+            published_destination: self.published_destination,
+            directory: self.directory.clone(),
+            requires_save_as: self.requires_save_as,
+            pages_missing: self.pages_missing,
+            working: self.working.as_ref().map(store::lease::ReadLease::again),
+            version: self.version.clone(),
+            token: self.token.clone(),
+        }
+    }
+
+    fn projection(self, source: &Path) -> DocumentProjection {
+        DocumentProjection {
+            destination: self.destination.unwrap_or_else(|| source.to_owned()),
+            published_destination: self.published_destination,
+            directory: self.directory,
+            requires_save_as: self.requires_save_as,
+            pages_missing: self.pages_missing,
+            working: self.working,
+            version: self.version,
+        }
+    }
+}
+
+/// The directory in the hands of a worker. The views see what it left when it ends.
+struct Held<'a> {
+    slot: &'a Slot,
+    /// None only while it drops.
+    directory: Option<std::sync::MutexGuard<'a, Option<DocumentDirectory>>>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Option<DocumentDirectory>;
+
+    fn deref(&self) -> &Self::Target {
+        self.directory.as_ref().expect("held")
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.directory.as_mut().expect("held")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let Some(directory) = self.directory.take() else {
+            return;
+        };
+        if std::thread::panicking() {
+            return;
+        }
+        let shown = self.slot.look(&directory);
+        *self.slot.shown.lock().unwrap() = Some(shown);
+        drop(directory);
+        // Only now: a close that found the directory held has set this before it looked again.
+        if self.slot.left.load(Ordering::SeqCst)
+            && let Ok(directory) = self.slot.directory.try_lock()
+        {
+            self.slot.left.store(false, Ordering::SeqCst);
+            let mut held = self.slot.held(directory);
+            if let Some(directory) = held.take()
+                && let Err(error) = directory.remove()
+            {
+                log::warn!("Cannot remove a closed document's recovery data: {error}");
+            }
+        }
+    }
+}
+
+/// The directory of a closed document whose last Save is not settled. Settling it asks the drive.
+pub struct Unsettled(DocumentDirectory);
+
+impl Unsettled {
+    /// A file of the drive that settling asks.
+    pub fn file(&self) -> PathBuf {
+        let manifest = self.0.snapshot();
+        let records = manifest.pending_publish.iter();
+        let mut records = records.chain(manifest.unsettled.iter().flatten());
+        records
+            .next()
+            .map_or_else(PathBuf::new, |record| PathBuf::from(&record.destination))
+    }
+
+    /// Settles the Save and removes the directory. Answers the versions the Save left beside their files.
+    /// Only for a worker.
+    pub fn settle(self) -> Result<Vec<KeptOriginal>, Error> {
+        self.0.remove().map_err(store_error)
+    }
+}
+
 impl Slot {
+    fn store(&self) -> Result<&Store, Error> {
+        let store = self.store.as_ref();
+        store.ok_or_else(|| Error::new("store", "No document store for this session"))
+    }
+
+    /// The directory for work on it, which can take long: only for a worker.
+    fn hold(&self) -> Held<'_> {
+        self.held(self.directory.lock().unwrap())
+    }
+
+    fn held<'a>(
+        &'a self,
+        directory: std::sync::MutexGuard<'a, Option<DocumentDirectory>>,
+    ) -> Held<'a> {
+        Held {
+            slot: self,
+            directory: Some(directory),
+        }
+    }
+
+    /// What the views show now. Waits for no worker.
+    fn shown(&self) -> Shown {
+        match self.directory.try_lock() {
+            Ok(directory) => self.look(&directory),
+            Err(std::sync::TryLockError::WouldBlock) => match &*self.shown.lock().unwrap() {
+                Some(shown) => shown.again(),
+                None => self.look(&None),
+            },
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                panic!("a worker failed with the document's directory")
+            }
+        }
+    }
+
     /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
     fn keep_draft_copy(&self) -> Result<(), String> {
-        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+        let (Some(store), Some(directory)) = (&self.store, &*self.hold()) else {
             return Ok(());
         };
         keep_draft_copy(store, directory)
     }
 
-    fn projection(&self, source: &Path) -> DocumentProjection {
-        let slot = self.directory.lock().unwrap();
-        self.projection_locked(source, &slot)
-    }
-
-    fn projection_locked(
-        &self,
-        source: &Path,
-        slot: &Option<DocumentDirectory>,
-    ) -> DocumentProjection {
+    fn look(&self, slot: &Option<DocumentDirectory>) -> Shown {
         let unplaced = self.unplaced.load(Ordering::Relaxed);
         let Some(document) = slot.as_ref() else {
-            return DocumentProjection {
-                destination: source.to_owned(),
+            return Shown {
+                destination: None,
                 published_destination: true,
                 directory: None,
                 requires_save_as: unplaced,
                 pages_missing: false,
                 working: None,
                 version: self.fact.clone(),
+                token: "0:0".to_owned(),
             };
         };
         let state = document.state();
         let published_destination = state.destination.is_some();
-        let working = self.working_lease(document);
-        DocumentProjection {
-            destination: state
-                .destination
-                .map_or_else(|| source.to_owned(), PathBuf::from),
+        Shown {
+            destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),
             requires_save_as: unplaced
                 || !published_destination
                 || state.protected_original.is_some(),
             pages_missing: document.snapshot().pages_missing(),
-            working,
+            working: self.working_lease(document),
             version: state.baseline,
+            token: format!(
+                "{}:{}",
+                state.current.map_or(0, |current| current.id),
+                state.byte_revision
+            ),
         }
     }
 
@@ -456,11 +600,11 @@ impl Slot {
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
     fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
         let (id, destination, baseline, copy) = {
-            let mut slot = self.directory.lock().unwrap();
-            let Some(directory) = slot.as_mut() else {
+            let slot = self.hold();
+            let Some(directory) = slot.as_ref() else {
                 return Ok(());
             };
-            if directory.snapshot().current.is_some() || directory.clone_destination().is_ok() {
+            if directory.snapshot().current.is_some() {
                 return Ok(());
             }
             let manifest = directory.snapshot();
@@ -488,7 +632,7 @@ impl Slot {
         };
         let kept = (|| {
             if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
-                let mut slot = self.directory.lock().unwrap();
+                let mut slot = self.hold();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
                 {
@@ -1278,61 +1422,113 @@ fn ensure_directory<'a>(
     revision: &str,
 ) -> Result<&'a mut DocumentDirectory, Error> {
     if slot.is_none() {
-        let store = document
-            .store
-            .as_ref()
-            .ok_or_else(|| Error::new("store", "No document store for this session"))?;
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".into());
-        let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-        // A second view opened after the replacement names the new file, not the one the edits are on.
-        let other = !moved
-            && (engine::file_revision(source)? != revision
-                || document.opened.as_ref().is_some_and(|file| {
-                    engine::handle_revision(&file.lock().unwrap())
-                        .is_ok_and(|opened| opened != revision)
-                }))
-            && document.unchanged(source).is_none();
-        let created = if moved || other {
-            // The file was moved, deleted or replaced after it opened: its bytes are still the open
-            // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
-            // Save finds the conflict; without a file Save asks for Save As.
-            let mut opened = document.opened_bytes()?;
-            let destination = other
-                .then(|| store::fsio::resolve_destination(source))
-                .transpose()?
-                .map(|path| path.to_string_lossy().into_owned());
-            document.replaced.store(true, Ordering::Relaxed);
-            let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
-            DocumentDirectory::create(
-                store,
-                Name::File(&name),
-                None,
-                Init::Source {
-                    source: Source::Writer(&mut copy),
-                    imported: other,
-                    open_only: !other,
-                    destination,
-                },
-            )
-        } else {
-            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
-                .map(|mut directory| {
-                    // At once where that is free; `keep_copy` handles the other disks.
-                    let _ = directory.clone_destination();
-                    directory
-                })
-        };
-        *slot = Some(created.map_err(store_error)?);
+        *slot = Some(create_directory(document, source, revision)?);
     }
     Ok(slot.as_mut().unwrap())
+}
+
+/// How long the first draft of a document waits for the drive of its file.
+const DRAFT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// As `ensure_directory`, for a draft: the edits are stored whether the drive of their file answers or not.
+/// Without an answer the directory names the version that was opened, and what became of the file is found
+/// out by the next one who needs it.
+fn ensure_draft_directory(
+    slot: &mut Option<DocumentDirectory>,
+    document: &Arc<Slot>,
+    source: &Path,
+    revision: &str,
+) -> Result<(), Error> {
+    if slot.is_some() {
+        return Ok(());
+    }
+    let created = {
+        let (document, file, revision) = (document.clone(), source.to_owned(), revision.to_owned());
+        store::reach::within(source, DRAFT_WAIT, move || {
+            create_directory(&document, &file, &revision)
+        })
+    };
+    *slot = Some(match created {
+        Some(Ok(created)) => created,
+        // The bytes that were opened are gone, which an answer of the drive says.
+        Some(Err(error)) if error.code == changed().code => return Err(error),
+        Some(Err(_)) | None => {
+            let fact = document.fact.clone().ok_or_else(changed)?;
+            let destination = document.real.as_deref().unwrap_or(source);
+            let init = Init::Opened(destination, fact);
+            DocumentDirectory::create(
+                document.store()?,
+                Name::File(&file_name(source)),
+                None,
+                init,
+            )
+            .map_err(store_error)?
+        }
+    });
+    Ok(())
+}
+
+fn file_name(source: &Path) -> String {
+    source.file_name().map_or_else(
+        || "document.pdf".into(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn create_directory(
+    document: &Slot,
+    source: &Path,
+    revision: &str,
+) -> Result<DocumentDirectory, Error> {
+    let store = document.store()?;
+    let name = file_name(source);
+    let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    // A second view opened after the replacement names the new file, not the one the edits are on.
+    let other = !moved
+        && (engine::file_revision(source)? != revision
+            || document.opened.as_ref().is_some_and(|file| {
+                engine::handle_revision(&file.lock().unwrap())
+                    .is_ok_and(|opened| opened != revision)
+            }))
+        && document.unchanged(source).is_none();
+    let created = if moved || other {
+        // The file was moved, deleted or replaced after it opened: its bytes are still the open
+        // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
+        // Save finds the conflict; without a file Save asks for Save As.
+        let mut opened = document.opened_bytes()?;
+        let destination = other
+            .then(|| store::fsio::resolve_destination(source))
+            .transpose()?
+            .map(|path| path.to_string_lossy().into_owned());
+        document.replaced.store(true, Ordering::Relaxed);
+        let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
+        DocumentDirectory::create(
+            store,
+            Name::File(&name),
+            None,
+            Init::Source {
+                source: Source::Writer(&mut copy),
+                imported: other,
+                open_only: !other,
+                destination,
+            },
+        )
+    } else {
+        DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source)).map(
+            |mut directory| {
+                // At once where that is free; `keep_copy` handles the other disks.
+                let _ = directory.clone_destination();
+                directory
+            },
+        )
+    };
+    created.map_err(store_error)
 }
 
 /// The file of a document as it was when it opened. The edits keep it to compare and copy these bytes later.
 pub struct OpenedFile {
     file: File,
+    real: Option<PathBuf>,
     fact: Option<String>,
 }
 
@@ -1340,7 +1536,8 @@ impl OpenedFile {
     pub fn open(path: &Path) -> Option<Self> {
         let file = File::open(path).ok()?;
         let fact = store::witness::metadata_fact(&file).ok();
-        Some(Self { file, fact })
+        let real = store::fsio::resolve_destination(path).ok();
+        Some(Self { file, real, fact })
     }
 }
 
@@ -1353,7 +1550,8 @@ impl PilotEdit {
 
     /// The edits of the file at `source`, which `opened` holds.
     pub fn on(source: PathBuf, store: Option<Store>, opened: Option<OpenedFile>) -> Self {
-        let (opened, fact) = opened.map_or((None, None), |it| (Some(it.file), it.fact));
+        let (opened, real, fact) =
+            opened.map_or((None, None, None), |it| (Some(it.file), it.real, it.fact));
         Self {
             source,
             document: Arc::new(Slot {
@@ -1370,6 +1568,9 @@ impl PilotEdit {
                 originals: Default::default(),
                 store,
                 directory: Mutex::new(None),
+                shown: Default::default(),
+                left: Default::default(),
+                real,
             }),
             history: Arc::default(),
             unpublished: false,
@@ -1430,8 +1631,7 @@ impl PilotEdit {
             return;
         }
         let copied = || {
-            let directory = slot.directory.lock().unwrap();
-            directory
+            slot.hold()
                 .as_ref()
                 .is_none_or(|directory| directory.snapshot().current.is_some())
         };
@@ -1456,7 +1656,7 @@ impl PilotEdit {
                     .is_some_and(|fact| holds(&self.source, fact))
             });
         let (pages, marks) = described.unzip();
-        if let Some(directory) = slot.directory.lock().unwrap().as_mut()
+        if let Some(directory) = slot.hold().as_mut()
             && directory.snapshot().current.is_none()
             && let Err(error) =
                 directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
@@ -1675,7 +1875,7 @@ impl PilotEdit {
             }
         }
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
-        *edits.document.directory.lock().unwrap() = Some(directory);
+        *edits.document.hold() = Some(directory);
         Ok((edits, notes))
     }
 
@@ -1698,8 +1898,9 @@ impl PilotEdit {
 
     /// Whether recovered edits show on the store's copy because the drive of their file does not answer.
     pub fn is_away(&self) -> bool {
-        let slot = self.document.directory.lock().unwrap();
-        slot.as_ref().is_some_and(DocumentDirectory::is_away)
+        let shown = self.document.shown();
+        shown.directory.is_some()
+            && (shown.destination.as_deref()).is_some_and(store::reach::is_known_silent)
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -1764,7 +1965,7 @@ impl PilotEdit {
     }
 
     pub(crate) fn projection(&self) -> DocumentProjection {
-        self.document.projection(&self.source)
+        self.document.shown().projection(&self.source)
     }
 
     pub(crate) fn shares_store(&self, other: &Self) -> bool {
@@ -1796,9 +1997,7 @@ impl PilotEdit {
     /// refused publication, or when another program replaced the file. The view then shows what the next
     /// Save would publish.
     pub fn working(&self) -> Option<store::lease::ReadLease> {
-        let document = self.document.directory.lock().unwrap();
-        let document = document.as_ref()?;
-        self.document.working_lease(document)
+        self.document.shown().working
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
@@ -2463,6 +2662,7 @@ impl PilotEdit {
     /// Keeps a result of the old app unsaved while the store has no copy of it.
     pub fn set_unplaced(&self) {
         self.document.unplaced.store(true, Ordering::Relaxed);
+        drop(self.document.hold());
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2702,11 +2902,11 @@ impl PilotEdit {
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
         let document = self.document.clone();
         let source = self.source.clone();
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         let created_here = slot.is_none();
         let result = self.store_drafts_locked(&mut slot, revision, notes, permit);
         let projection =
-            (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
+            (created_here && slot.is_some()).then(|| document.look(&slot).projection(&source));
         (result, projection)
     }
 
@@ -2732,7 +2932,12 @@ impl PilotEdit {
         if slot.is_none() && !pending {
             return Ok(None);
         }
-        let document = ensure_directory(slot, &self.document, &self.source, revision)?;
+        ensure_draft_directory(slot, &self.document, &self.source, revision)?;
+        // The document can have closed while its drive was asked.
+        if permit.strong_count() == 0 {
+            return Ok(named(slot));
+        }
+        let document = slot.as_mut().expect("the directory of the draft");
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
         if history_revision(document) != self.history.revision() {
@@ -2766,18 +2971,51 @@ impl PilotEdit {
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
     /// for the next start to settle). Answers the versions an unfinished Save left beside their files.
+    /// Can ask the drive: the window thread uses `close`.
     pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
-        let mut slot = self.document.directory.lock().unwrap();
-        if slot.as_ref().is_some_and(|document| {
+        let (mut kept, unsettled) = self.close(discarded)?;
+        if let Some(unsettled) = unsettled {
+            kept.extend(unsettled.settle()?);
+        }
+        Ok(kept)
+    }
+
+    /// As `retire`, without asking a drive or waiting for one. A directory whose last Save is not settled
+    /// comes back marked as discarded: a worker settles it, or else the next start.
+    pub fn close(&self, discarded: bool) -> Result<(Vec<KeptOriginal>, Option<Unsettled>), Error> {
+        let slot = &self.document;
+        let mut held = match slot.directory.try_lock() {
+            Ok(directory) => slot.held(directory),
+            Err(_)
+                if (slot.shown.lock().unwrap().as_ref())
+                    .is_some_and(|shown| shown.directory.is_some()) =>
+            {
+                // Only the store is written now: a Save or a page operation keeps the document open.
+                slot.hold()
+            }
+            Err(_) => {
+                slot.left.store(true, Ordering::SeqCst);
+                let Ok(directory) = slot.directory.try_lock() else {
+                    return Ok((Vec::new(), None));
+                };
+                slot.left.store(false, Ordering::SeqCst);
+                slot.held(directory)
+            }
+        };
+        if held.as_ref().is_some_and(|document| {
             let manifest = document.snapshot();
             // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
             discarded || !manifest.needs_publication() || manifest.is_unedited_prepared_open()
-        }) && let Some(document) = slot.take()
+        }) && let Some(document) = held.take()
         {
-            self.document.copied.store(false, Ordering::Relaxed);
-            return document.remove().map_err(store_error);
+            slot.copied.store(false, Ordering::Relaxed);
+            if document.snapshot().is_settled() {
+                return Ok((document.remove().map_err(store_error)?, None));
+            }
+            let document = document.discard().map_err(store_error)?;
+            return Ok((Vec::new(), Some(Unsettled(document))));
         }
-        Ok(Vec::new())
+        Ok((Vec::new(), None))
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
@@ -2815,17 +3053,7 @@ impl PilotEdit {
                 "Choose a new file name to save a copy.",
             ));
         }
-        let token = match self.document.directory.lock().unwrap().as_ref() {
-            Some(document) => {
-                let state = document.state();
-                format!(
-                    "{}:{}",
-                    state.current.map_or(0, |current| current.id),
-                    state.byte_revision
-                )
-            }
-            None => "0:0".to_owned(),
-        };
+        let token = self.document.shown().token;
         let pending = Arc::make_mut(&mut self.history).begin_save(Some(token));
         // The plan holds what the working bytes lack: deletions of saved objects and every live change.
         let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
@@ -3107,7 +3335,7 @@ impl SaveTicket {
                 left_out: None,
             };
         }
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         crate::store::drill::delay_at("save-run");
         let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =

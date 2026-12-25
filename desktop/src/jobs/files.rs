@@ -62,9 +62,12 @@ impl Lanes {
         if self.running.len() >= MOST || fresh >= self.places {
             return None;
         }
-        let in_folder = |folder: &Path| self.running.iter().filter(|run| run.folder == folder);
-        let place = (self.waiting.iter())
-            .position(|(folder, _)| in_folder(folder).count() + 1 < self.places)?;
+        let in_folder = |folder: &Path| {
+            let running = self.running.iter();
+            running.filter(|run| run.folder == folder).count()
+        };
+        let place =
+            (self.waiting.iter()).position(|(folder, _)| in_folder(folder) + 1 < self.places)?;
         let (folder, work) = self.waiting.remove(place)?;
         self.next += 1;
         self.running.push(Running {
@@ -191,6 +194,10 @@ fn run_on<T: Send + 'static>(
         }
     });
     submit(lanes, file, work);
+    answer(rx)
+}
+
+fn answer<T: Send + 'static>(rx: oneshot::Receiver<thread::Result<T>>) -> Answer<T> {
     Answer(Box::pin(async move {
         match rx.await {
             Ok(done) => done.unwrap_or_else(|panic| panic::resume_unwind(panic)),
@@ -198,6 +205,37 @@ fn run_on<T: Send + 'static>(
             Err(_) => unreachable!("work on a file ended without an answer"),
         }
     }))
+}
+
+/// Runs `work` on a thread of its own at once, whatever else waits. For the drafts of unsaved work: they are
+/// written while every place is taken, and there is never more than one such work for a document.
+pub(crate) fn run_apart<T: Send + 'static>(
+    executor: &BackgroundExecutor,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Answer<T> {
+    if cfg!(test) {
+        return Answer(Box::pin(executor.spawn(async move { work() })));
+    }
+    let (tx, rx) = oneshot::channel();
+    let work = move || {
+        let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
+    };
+    let cell = std::sync::Arc::new(Mutex::new(Some(work)));
+    let given = cell.clone();
+    let take = |cell: &Mutex<Option<_>>| cell.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let thread = thread::Builder::new()
+        .name("evb-apart".into())
+        .spawn(move || {
+            if let Some(work) = take(&given) {
+                work();
+            }
+        });
+    if thread.is_err()
+        && let Some(work) = take(&cell)
+    {
+        executor.spawn(async move { work() }).detach();
+    }
+    answer(rx)
 }
 
 /// As `run` for work nobody waits for.

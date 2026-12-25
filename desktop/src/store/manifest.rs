@@ -22,6 +22,9 @@ const OPENED_MARKS: &str = "evbOpenedMarks";
 /// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 
+/// The reader discarded the document, and only its last Save is still to be settled.
+const DISCARDED: &str = "evbDiscarded";
+
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
     Decrypted,
@@ -218,6 +221,19 @@ impl Manifest {
     /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.
     pub fn is_dirty(&self) -> bool {
         self.drafts.is_some() || self.needs_publication()
+    }
+
+    /// Whether every publish of the document has a known outcome.
+    pub fn is_settled(&self) -> bool {
+        self.pending_publish.is_none() && self.unsettled.is_none()
+    }
+
+    pub(super) fn mark_discarded(&mut self) {
+        self.extra.insert(DISCARDED.into(), true.into());
+    }
+
+    pub fn is_discarded(&self) -> bool {
+        self.extra.get(DISCARDED) == Some(&Value::Bool(true))
     }
 
     /// Recovery may have consumed the drafts into working bytes before

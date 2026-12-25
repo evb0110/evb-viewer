@@ -365,6 +365,10 @@ impl Checkpoints {
                 let Ok(manifest) = manifest::decode_bytes(&bytes) else {
                     continue;
                 };
+                if manifest.is_discarded() {
+                    stored.directories.remove(&tab.tab_id);
+                    continue;
+                }
                 if (manifest.destination.is_none() && manifest.current.is_none())
                     || (tab.requires_save_as_on_first_save != Some(true)
                         && manifest.destination.is_some()
@@ -566,15 +570,21 @@ impl Checkpoints {
             if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
                 continue;
             }
+            let is_discarded = manifest.is_discarded();
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
             // closed cleanly) before offering recovery: if nothing unsaved remains, clean up the
             // directory without reopening a tab the user closed.
-            let manifest = if manifest.pending_publish.is_some() || manifest.unsettled.is_some() {
+            let manifest = if is_discarded || !manifest.is_settled() {
                 let settled = {
                     let id = id.clone();
                     self.store.on_drive(&id.clone(), move |store| {
                         let mut document = DocumentDirectory::open(store, &id).ok()?;
-                        let kept = document.take_kept_originals();
+                        let mut kept = document.take_kept_originals();
+                        if is_discarded {
+                            // A Save that cannot be settled keeps the directory for another start.
+                            kept.extend(document.remove().unwrap_or_default());
+                            return Some((kept, None));
+                        }
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();
@@ -591,6 +601,7 @@ impl Checkpoints {
                             None => continue,
                         }
                     }
+                    None if is_discarded => continue,
                     None => manifest,
                 }
             } else {

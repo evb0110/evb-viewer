@@ -1736,14 +1736,19 @@ pub(super) fn window_opens(cx: &mut App) {
     }
 }
 
-/// The extractions that a close of `scope` stops: those running when it ends the app.
-pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
-    // Only on macOS does the app go on without a window.
-    let ends = match scope {
+/// Whether the app ends with a close of `scope`.
+pub fn ends_app(scope: Scope, cx: &App) -> bool {
+    match scope {
         Scope::Tab => false,
+        // Only on macOS does the app go on without a window.
         Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
         Scope::Quit | Scope::UpdateRestart => true,
-    };
+    }
+}
+
+/// The extractions that a close of `scope` stops: those running when it ends the app.
+pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
+    let ends = ends_app(scope, cx);
     let running = &cx.global::<Session>().extracting;
     let jobs = running.iter().filter(|_| ends);
     jobs.map(|running| running.job).collect()
@@ -2641,6 +2646,7 @@ pub async fn start(
         if let Some(profile) = cx.update(|cx| profile(cx)) {
             for notice in &kept_originals {
                 let (profile, notice) = (profile.clone(), notice.clone());
+                let file = notice.original.clone();
                 let remember = move || {
                     if let Err(error) = crate::store::kept_notices::remember(&profile, &notice) {
                         stderr_line!(
@@ -2649,7 +2655,7 @@ pub async fn start(
                         );
                     }
                 };
-                files::run_detached(notice.original.clone(), cx.background_executor(), remember);
+                files::run_detached(file, cx.background_executor(), remember);
             }
         }
         let shown = cx.update(|cx| {

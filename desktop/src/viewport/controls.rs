@@ -1048,7 +1048,8 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    let saving = doc.saving && !(scope == Scope::Quit && doc.save_hangs());
+                    !survives && (saving || doc.paging || doc.correcting || doc.ocr.applying())
                 })
         };
         if blocked || !self.finish_image(true, cx) {

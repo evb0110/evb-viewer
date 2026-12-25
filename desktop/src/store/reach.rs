@@ -167,6 +167,47 @@ pub(crate) fn without_silent<T: Send + 'static>(
     }
 }
 
+/// What `work` finds, which uses `file`. None when it takes longer than `limit`: it is given up then. That
+/// says nothing about the drive, which can be slow.
+pub(crate) fn within<T: Send + 'static>(
+    file: &Path,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    #[cfg(test)]
+    if drills::limit().is_none() {
+        return Some(work());
+    }
+    let (tx, rx) = mpsc::channel();
+    let wanted = Arc::new(AtomicBool::new(true));
+    let asked = wanted.clone();
+    #[cfg(test)]
+    let file = file.to_owned();
+    #[cfg(not(test))]
+    let _ = file;
+    let worker = thread::Builder::new()
+        .name("evb-within".into())
+        .spawn(move || {
+            WANTED.set(Some(asked));
+            #[cfg(test)]
+            {
+                drills::wait(&file);
+                drills::read(&file);
+            }
+            let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
+        })
+        .ok()?;
+    let done = rx.recv_timeout(limit);
+    wanted.store(false, Ordering::SeqCst);
+    match done {
+        Ok(done) => Some(done.unwrap_or_else(|panic| panic::resume_unwind(panic))),
+        Err(_) => {
+            let_go(&worker);
+            None
+        }
+    }
+}
+
 fn leave_out(file: &Path, work: Option<Weak<()>>) {
     stderr_line!(
         "evb-viewer-next: this start goes on without {}, whose drive does not answer",

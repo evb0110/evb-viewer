@@ -161,14 +161,9 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
 }
 
 impl Viewer {
-    pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
-        if let Some(doc) = &self.document
-            && let Some(bytes) = revision_file_bytes(&doc.revision)
-        {
-            return Some(bytes);
-        }
-        let path = self.file(cx)?;
-        std::fs::metadata(path).ok().map(|meta| meta.len())
+    pub(super) fn document_file_bytes(&self) -> Option<u64> {
+        // While it draws, the window asks no drive.
+        revision_file_bytes(&self.document.as_ref()?.revision)
     }
 
     /// Renders Stable's 1.9 rem status bar at the bottom of the reader pane.
@@ -270,7 +265,7 @@ impl Viewer {
 
         let mut has_metric = false;
         if has_document && !visual_pending && !compact {
-            let size_text = match self.document_file_bytes(cx) {
+            let size_text = match self.document_file_bytes() {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
                     .replace("{size}", &format_bytes(bytes, &strings)),

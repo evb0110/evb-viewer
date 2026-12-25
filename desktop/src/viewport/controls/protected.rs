@@ -355,7 +355,7 @@ impl Viewer {
         self.unlocked(
             self.next_document,
             path,
-            Ok(Unlock::NeedsPassword),
+            (Ok(Unlock::NeedsPassword), None),
             window,
             cx,
         );
@@ -372,7 +372,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let id = self.next_document;
-        self.unlocked(id, path, Ok(Unlock::Opened(Box::new(edits))), window, cx);
+        let now = crate::store::witness::path_fact(&path).ok().flatten();
+        let opened = Ok(Unlock::Opened(Box::new(edits)));
+        self.unlocked(id, path, (opened, now), window, cx);
     }
 
     fn password_dialog(&mut self) -> Option<&mut PasswordDialog> {
@@ -1145,7 +1147,13 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
     view.update_in(cx, |viewer, window, cx| {
         viewer.close(cx);
         let id = viewer.next_document;
-        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+        viewer.unlocked(
+            id,
+            path.clone(),
+            (Ok(Unlock::NeedsPassword), None),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1238,7 +1246,13 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
     // Simulate wrong password returned by engine.
     view.update_in(cx, |viewer, window, cx| {
         let id = viewer.next_document;
-        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+        viewer.unlocked(
+            id,
+            path.clone(),
+            (Ok(Unlock::NeedsPassword), None),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1408,7 +1422,13 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
     view.update_in(cx, |viewer, window, cx| {
         viewer.close(cx);
         let id = viewer.next_document;
-        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+        viewer.unlocked(
+            id,
+            path.clone(),
+            (Ok(Unlock::NeedsPassword), None),
+            window,
+            cx,
+        );
     });
     cx.run_until_parked();
 
@@ -1457,7 +1477,13 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
         viewer.dismiss(window, cx);
         viewer.clear_error(cx);
         let id = viewer.next_document;
-        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+        viewer.unlocked(
+            id,
+            path.clone(),
+            (Ok(Unlock::NeedsPassword), None),
+            window,
+            cx,
+        );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".repeat(2_000)));
         assert!(viewer.password_paste(window, cx));
         assert_eq!(

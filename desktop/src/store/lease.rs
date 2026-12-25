@@ -177,6 +177,24 @@ pub struct ReadLease {
     pub length: u64,
 }
 
+impl ReadLease {
+    /// Another one of the same bytes.
+    pub fn again(&self) -> Self {
+        *self
+            .leases
+            .table()
+            .counts
+            .entry(self.file.clone())
+            .or_insert(0) += 1;
+        Self {
+            leases: self.leases.clone(),
+            path: self.path.clone(),
+            file: self.file.clone(),
+            length: self.length,
+        }
+    }
+}
+
 impl Drop for ReadLease {
     fn drop(&mut self) {
         let mut table = self.leases.table();
@@ -186,7 +204,9 @@ impl Drop for ReadLease {
             return;
         }
         table.counts.remove(&self.file);
-        if table.retiring.remove(&self.file) && !table.named.contains(&self.file) {
+        let is_last = table.retiring.remove(&self.file) && !table.named.contains(&self.file);
+        drop(table);
+        if is_last {
             // S6: the last holder released a file nothing names. A failure leaves it to recovery.
             let _ = super::fsio::remove(&self.path);
         }

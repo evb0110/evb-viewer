@@ -48,7 +48,7 @@ impl OcrBasis {
 impl PilotEdit {
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
-        let slot = self.document.directory.lock().unwrap();
+        let slot = self.document.hold();
         let document = slot.as_ref();
         if let Some(document) = document
             && let Some(current) = document.state().current
@@ -64,6 +64,8 @@ impl PilotEdit {
         let input = document
             .and_then(|document| document.state().destination)
             .map_or_else(|| self.source.clone(), PathBuf::from);
+        // The drive is asked without the directory.
+        drop(slot);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
             input,
@@ -83,7 +85,7 @@ impl PilotEdit {
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
-        let mut slot = self.document.directory.lock().unwrap();
+        let mut slot = self.document.hold();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.

@@ -78,6 +78,7 @@ pub struct SharedDocument {
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
     pub saving: bool,
+    saving_since: std::time::Instant,
     saving_intent: Option<FailedSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
@@ -212,6 +213,7 @@ impl SharedDocument {
             edits,
             generation: 0,
             saving: false,
+            saving_since: std::time::Instant::now(),
             saving_intent: None,
             saved_without_waiting: false,
             partial_saves: 0,
@@ -243,6 +245,13 @@ impl SharedDocument {
     /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
     fn lane(&self) -> PathBuf {
         PathBuf::from(format!("document-{}/store", self.key))
+    }
+
+    /// Whether a Save has run for so long that its drive may never answer. What it writes is stored too, so a
+    /// Quit need not wait: the next start finds out what became of it.
+    pub fn save_hangs(&self) -> bool {
+        const LONG: std::time::Duration = std::time::Duration::from_secs(10);
+        self.saving && self.saving_since.elapsed() > LONG
     }
 
     pub fn save_failed(&self) -> bool {
@@ -576,12 +585,7 @@ impl SharedDocument {
         self.settle_flushes();
         if let Some(edits) = &self.edits {
             self.working = None;
-            match edits.retire(discarded) {
-                Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
-                ),
-            }
+            close_edits(edits, discarded, cx);
         }
         session::forget(cx.entity_id(), cx);
     }
@@ -622,12 +626,7 @@ impl SharedDocument {
             self.directory = None;
             // No checkpoint names the discarded result again.
             self.published_destination &= !edits.unplaced();
-            match edits.retire(true) {
-                Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
-                ),
-            }
+            close_edits(&edits, true, cx);
         }
         cx.notify();
     }
@@ -989,7 +988,7 @@ impl SharedDocument {
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = files::run(self.lane(), cx.background_executor(), move || {
+        let task = files::run_apart(cx.background_executor(), move || {
             edits.store_drafts_with_projection(&revision, &notes, &writer)
         });
         cx.spawn(async move |this, cx| {
@@ -1126,6 +1125,7 @@ impl SharedDocument {
         );
         self.saving = ticket.is_ok();
         if self.saving {
+            self.saving_since = std::time::Instant::now();
             self.saving_intent = Some(intent);
             self.failed_save = None;
             self.drafts.reset();
@@ -1202,6 +1202,34 @@ pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDoc
         let document = document.read(cx);
         (!from_disk || !document.dirty()) && document.shows(grant)
     })
+}
+
+/// Removes what the store keeps of a closed document. A Save that is not settled asks the drive of its file,
+/// which a worker does: when the app ends first, the next start settles it.
+fn close_edits(edits: &PilotEdit, discarded: bool, cx: &mut App) {
+    let (kept, unsettled) = match edits.close(discarded) {
+        Ok(closed) => closed,
+        Err(error) => {
+            stderr_line!(
+                "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
+            );
+            return;
+        }
+    };
+    session::remember_kept_originals(kept, cx);
+    let Some(unsettled) = unsettled else {
+        return;
+    };
+    let work = files::run(unsettled.file(), cx.background_executor(), move || {
+        unsettled.settle()
+    });
+    cx.spawn(async move |cx| match work.await {
+        Ok(kept) => cx.update(|cx| session::remember_kept_originals(kept, cx)),
+        Err(error) => stderr_line!(
+            "evb-viewer-next: the next start settles a closed document's last Save: {error}"
+        ),
+    })
+    .detach();
 }
 
 /// A recovered document: its directory reopened after a crash, its drafts in the history.

@@ -330,7 +330,7 @@ impl PilotEdit {
             DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
-        *edits.document.directory.lock().unwrap() = Some(directory);
+        *edits.document.hold() = Some(directory);
         Ok(edits)
     }
 }

@@ -3560,14 +3560,16 @@ impl WorkspaceWindow {
     }
 
     /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
-    /// file has nothing to lose, and that file may never answer. One with recovered work waits, as
-    /// does an update restart, which brings every tab back.
+    /// file has nothing to lose, and that file may never answer. The work of one that recovers work
+    /// stays in the store for the next start, so it only holds a window that closes while the app goes
+    /// on. An update restart brings every tab back and waits for all.
     fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
         self.restoring.iter().any(|tab| {
             self.tabs.get(tab).is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
-                    && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+                    && (scope == Scope::UpdateRestart
+                        || viewer.owner().is_some() && !session::ends_app(scope, cx))
             })
         })
     }
