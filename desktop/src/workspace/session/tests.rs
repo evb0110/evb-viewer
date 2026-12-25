@@ -534,6 +534,39 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The view being moved owns its export: letting the tab go would end it without a word.
+#[gpui::test]
+fn a_tab_with_a_running_export_stays_in_its_window(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("moving-export");
+    let (sender, _writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        let (seed, _) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    for (exporting, windows) in [(true, 1), (false, 2)] {
+        source
+            .update(cx, |workspace, window, cx| {
+                let viewer = workspace.active_viewer().unwrap().clone();
+                viewer.update(cx, |viewer, _| viewer.set_exporting_for_test(exporting));
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| workspaces(cx).len()), windows);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
     discarded_note_stays_private(false, false, true, cx);
