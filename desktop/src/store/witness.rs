@@ -117,8 +117,8 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 /// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
 /// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
 /// file without changing it, and a volume can show the time of a rename late, so a file of the same length is
-/// read again. Where the time of the last change is not told, two undisturbed reads must find the same: the
-/// clock of such a volume can miss a write during the first.
+/// read again. Two undisturbed reads must always find the same. The clock of a volume moves in steps, some
+/// milliseconds on a local disk, so a write during the first read can leave every time as it was.
 pub fn read_unchanged<T: PartialEq>(
     path: &Path,
     read: impl FnMut(&mut File, u64) -> io::Result<T>,
@@ -140,7 +140,7 @@ pub fn read_approved<T: PartialEq>(
         super::drill::point("content-read")?;
         let now = approval(path)?;
         if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
-            if tells_last_change(&approved) || first.as_ref() == Some(&found) {
+            if first.as_ref() == Some(&found) {
                 return Ok(Some((found, approved)));
             }
             first = Some(found);
@@ -333,8 +333,10 @@ pub fn approval_of(file: &File, stat: &Stat) -> String {
     let changed = super::drill::point("change-time")
         .and_then(|()| change_time(file, stat))
         .ok()
-        .flatten()
-        .map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
+        .flatten();
+    #[cfg(test)]
+    let changed = changed.map(|at| super::drill::testing::clock(at));
+    let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
     format!("{}{CHANGED}{changed}", stat.fact())
 }
 
