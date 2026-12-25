@@ -2460,10 +2460,11 @@ impl Viewer {
                             .to_owned(),
                     )
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .w_full()
+                    .text_center()
+                    .whitespace_normal()
                     .pt(px(tokens::SPACE_SM * scale))
+                    .px(px(tokens::SPACE_3XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.muted)
                     .child(

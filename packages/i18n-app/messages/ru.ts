@@ -1435,6 +1435,7 @@ export default {
     menu: {
         noRecentFiles: 'Нет недавних файлов',
         clearRecentFiles: 'Очистить недавние файлы',
+        removeUnavailableRecentFiles: 'Удалить недоступные файлы',
         file: 'Файл',
         openFile: 'Открыть файл...',
         openRecent: 'Открыть недавние',
@@ -1982,12 +1983,16 @@ export default {
         recentFiles: 'Недавние файлы',
         clearRecentFiles: 'Очистить список',
         removeFromRecent: 'Удалить из недавних',
+        removeUnavailable: 'Удалить недоступные',
+        removeUnavailableHint:
+            'Удаляет из списка файлы, которых больше нет. Файлы, которые сейчас нельзя проверить, например на отключённом диске, остаются.',
+        unavailableRemoved: 'Недоступные файлы удалены из списка недавних',
         searchRecentFiles: 'Поиск недавних файлов',
         noRecentFiles: 'Недавних файлов пока нет',
         noSearchResults: 'Подходящих недавних файлов нет',
         preparingBatch: 'Подготавливаем документ...',
         preparingBatchEta: 'Осталось примерно: {eta}',
-        start: 'Начать',
+        start: 'Главная',
         workspace: 'Рабочая область',
         openSubtitle: 'Выберите PDF, DjVu или изображение.',
         openFileEllipsis: 'Открыть файл',
@@ -2342,7 +2347,7 @@ export default {
         performanceDescription: 'Настройте баланс между отзывчивостью EVB Viewer и фоновой работой.',
         performanceMode: 'Режим производительности',
         performanceModeDescription:
-            'Авто подстраивается под это устройство. Ручные изменения применяются после перезапуска приложения или перезагрузки веб-версии.',
+            'Авто подстраивается под это устройство. Ручные изменения вступят в силу при следующем запуске EVB Viewer.',
         performanceModeAuto: 'Авто (рекомендуется)',
         performanceModeLow: 'Низкий — минимум фоновой работы',
         performanceModeMedium: 'Средний — сбалансированный',
@@ -2455,6 +2460,7 @@ export default {
             clear: 'Не удалось очистить список недавних файлов',
             notFoundTitle: 'Недавний файл больше недоступен',
             notFoundDescription: '«{name}» не найден и удалён из списка недавних файлов',
+            restore: 'Не удалось восстановить список недавних файлов',
         },
         file: {
             renderFailedDescription: 'Не удалось отобразить страницу. Попробуйте ещё раз.',
@@ -2699,6 +2705,8 @@ export default {
             sessionRestoreDescription: 'Не удалось снова открыть вкладки прошлого сеанса. Данные для восстановления сохранены.',
             documentLeftOut: 'Не удалось перенести один документ из прошлого сеанса. Его файлы сохранены в {path}.',
             windowLeftOut: 'Не удалось снова открыть вкладки одного из прошлых окон. Данные о них сохранены в {path}.',
+            graphicsDriverFailed:
+                'Сбой графического драйвера: приложение теперь рисует без него. Документы не затронуты, но прокрутка может быть медленнее. Часто помогает обновление графического драйвера.',
             documentNotReopenedTitle: 'Документ не открыт повторно',
             documentNotReopenedDescription:
                 'При открытии {fileName} работа просмотрщика прервалась, поэтому документ не был открыт повторно. Его можно снова открыть из списка «Недавние файлы».',
@@ -2872,7 +2880,12 @@ export default {
         restartTooltip: 'Перезапустить чтение страниц на той же странице и масштабе',
         restartBusyTooltip: 'Нельзя перезапустить во время сохранения или изменения документа',
         total: 'Итого',
-        processCount: 'Процессов: {count}',
+        processCount: plural({
+            one: '{count} процесс',
+            few: '{count} процесса',
+            many: '{count} процессов',
+            other: '{count} процесса',
+        }),
         sectionTasks: 'Активные задачи',
         sectionCaches: 'Кэши памяти и графика',
         sectionComputer: 'Компьютер и режим',
