@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --depth 1 origin tag v0.1.637 --no-tags
-          rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown,wasm32-wasip1-threads
       # Not Git's bash: its tar reads D: as a host name.
       - name: Build
         shell: pwsh
