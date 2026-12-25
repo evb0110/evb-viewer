@@ -1,0 +1,13 @@
+desktop/src/assistant/consent.rs
+  ai_agent 14
+desktop/src/assistant/panel/guide.rs
+  ai_agent 172
+desktop/src/assistant/runtime.rs
+  ai_agent 239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "67e01780be656cf9d4f73ad882586788a390bdaa",
+  "prompts": {}
+}
