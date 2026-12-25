@@ -1427,7 +1427,7 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
         drop(doc);
         let doc = fixture.reopen();
         hooks::take_read();
-        let (found, _) = doc.judge_destination_to_show().unwrap();
+        let found = doc.judge_destination_to_show().unwrap();
         let read = hooks::take_read();
         hooks::clear();
         outcomes.push((case, read / length, matches!(found, Destination::Same(_))));

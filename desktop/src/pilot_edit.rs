@@ -1555,21 +1555,14 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None),
-            |(now, lasting)| (Ok(now), lasting),
-        );
+        let now = directory.judge_destination_to_show();
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
-                let is_named =
-                    store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
-                // Under a note, the next start need not read the file.
-                (is_named && lasting.is_none())
+                store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact))
                     || directory
-                        .rebaseline_seen(fact.clone(), lasting)
+                        .rebaseline(fact.clone())
                         .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
                         .is_ok()
-                    || is_named
             }
             Ok(Destination::Other) => {
                 *slot.disproved.get_mut() = true;

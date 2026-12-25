@@ -542,8 +542,6 @@ fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
     }
     file.sync_all().unwrap();
     drop(file);
-    // The reader opens a file some time after its last change.
-    crate::store::drill::testing::let_time_pass();
     let disk = Disk::open(&root, cx);
     cx.update(|cx| {
         let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);

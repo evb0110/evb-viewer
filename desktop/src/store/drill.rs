@@ -143,6 +143,7 @@ pub mod testing {
     }
 
     /// How much later it is than the clock says.
+    #[allow(dead_code)]
     pub fn later() -> Duration {
         LATER.get()
     }

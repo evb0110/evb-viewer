@@ -312,20 +312,19 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let look = witness::Look::at_path(destination)?.ok_or_else(|| {
+                let baseline = publication::witness(destination, false)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
                     destination: Some(destination.to_string_lossy().into_owned()),
-                    baseline: Some(look.fact().into()),
+                    baseline: Some(baseline),
                     destination_text_identity: Some(manifest::mint_text_identity()),
                     ..base
                 };
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
-                initial.note_approval(look.lasting());
-                doc.commit_with(initial, true)
+                doc.commit_with(doc.approving(initial), true)
             }
             Init::Source {
                 source,
@@ -943,16 +942,7 @@ impl DocumentDirectory {
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
     /// those bytes keep naming them, and a baseline that names its content keeps that.
-    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
-        self.rebaseline_seen(fact, None)
-    }
-
-    /// As `rebaseline`, with the `witness::Look::lasting` of the file whose bytes were compared.
-    pub fn rebaseline_seen(
-        &mut self,
-        mut fact: String,
-        lasting: Option<String>,
-    ) -> Result<(), StoreError> {
+    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
         self.admit()?;
         if witness::content_fact(&fact).is_none()
             && let Some(content) = self
@@ -982,7 +972,6 @@ impl DocumentDirectory {
                 *witness = fact.clone();
             }
         }
-        next.note_approval(lasting);
         self.commit(next)
     }
 
@@ -1082,14 +1071,11 @@ impl DocumentDirectory {
 
     /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
     /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
-    /// read once, and its `witness::Look::lasting` comes along for `rebaseline_seen`. Neither is enough to
-    /// replace the file: a Save compares the bytes itself.
-    pub fn judge_destination_to_show(
-        &self,
-    ) -> io::Result<(publication::Destination, Option<String>)> {
+    /// read once. Neither is enough to replace the file: a Save compares the bytes itself.
+    pub fn judge_destination_to_show(&self) -> io::Result<publication::Destination> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
-            return Ok((publication::Destination::Missing, None));
+            return Ok(publication::Destination::Missing);
         };
         let path = Path::new(path);
         if let Some(noted) = manifest.baseline_approval()
@@ -1097,7 +1083,7 @@ impl DocumentDirectory {
             && witness::proves_unchanged(&found, noted)
             && let Some(fact) = witness::approved_fact(&found)
         {
-            return Ok((publication::Destination::Same(fact.into()), None));
+            return Ok(publication::Destination::Same(fact.into()));
         }
         publication::judge_to_show(path, baseline, self.original())
     }
@@ -2217,13 +2203,28 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        self.commit_with(next, false)
+        self.commit_with(self.approving(next), false)
+    }
+
+    /// `next`, with a note of the destination's last change where it names a new baseline. Only then: a later
+    /// note could take another program's change for the baseline.
+    fn approving(&self, mut next: Manifest) -> Manifest {
+        let before = &self.manifest;
+        if next.baseline != before.baseline || next.destination != before.destination {
+            let approval = next
+                .destination
+                .as_deref()
+                .and_then(|path| witness::approval(Path::new(path)).ok().flatten());
+            next.note_approval(approval);
+        }
+        next
     }
 
     /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
     /// like any other: the view must follow it.
     fn commit_change(&mut self, next: Manifest) -> Result<(), StoreError> {
-        match self.commit(next.clone()) {
+        let next = self.approving(next);
+        match self.commit_with(next.clone(), false) {
             Err(error) if self.manifest == next => {
                 log::warn!("A document change committed with a sync error: {error}");
                 Ok(())
