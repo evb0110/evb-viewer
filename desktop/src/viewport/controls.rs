@@ -3189,7 +3189,10 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
         // From the page's top left, in its own pixels.
         let place = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
         let [a, _, _, d, e, f] = place.matrix;
-        gpui::point(px((a * x + e) as f32), px((d * (1600. - y) + f) as f32))
+        gpui::point(
+            gpui::px((a * x + e) as f32),
+            gpui::px((d * (1600. - y) + f) as f32),
+        )
     };
     view.update_in(cx, |viewer, _, cx| viewer.become_djvu_for_test(cx));
     cx.run_until_parked();
