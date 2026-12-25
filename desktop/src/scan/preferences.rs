@@ -1427,6 +1427,37 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_clock_costs_no_book_its_choices() {
+        const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+        let options = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let book = |i: usize| format!("{i:064x}");
+        let has = |saved: &Saved, i| saved.document_entry(&book(i)).is_some();
+        let normal = 20_000.0 * DAY_MS;
+
+        let mut saved = Saved::default();
+        assert!(saved.record_document(&book(0), &options, normal));
+        assert!(saved.record_document(&book(1), &options, normal + 200.0 * DAY_MS));
+        assert!(has(&saved, 0), "a clock 200 days ahead");
+        assert!(saved.record_document(&book(0), &options, normal + 1.0));
+        assert!(has(&saved, 0) && has(&saved, 1), "the clock put right");
+
+        // Room is made in the order of use, whatever the clock said: book 1 is now the oldest, and
+        // book 2, written while the clock stood at 1970, is not.
+        for i in 2..MAX_DOCUMENTS {
+            let clock = if i == 2 { 0.0 } else { normal + i as f64 };
+            assert!(saved.record_document(&book(i), &options, clock));
+        }
+        for (next, oldest) in [(MAX_DOCUMENTS, 1), (MAX_DOCUMENTS + 1, 0)] {
+            assert!(has(&saved, oldest) && has(&saved, 2));
+            assert!(saved.record_document(&book(next), &options, normal + next as f64));
+            assert!(!has(&saved, oldest) && has(&saved, 2), "{next}");
+        }
+    }
+
+    #[test]
     fn old_entries_make_room_and_unreadable_ones_stay() {
         let options = Options {
             layout_mode: LayoutMode::ForceSingle,
