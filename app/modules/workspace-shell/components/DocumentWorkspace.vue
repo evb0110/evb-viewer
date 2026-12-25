@@ -49,7 +49,6 @@
                         class="workspace-viewer-host"
                         :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
                         :inert="!presentation.showWorkspaceViewerDocument.value"
-                        @mousedown.capture="handleViewerMouseSideButton"
                     >
                         <WorkspaceDocumentAlerts
                             :visible="surfaceMode === 'reader'"
@@ -228,7 +227,6 @@ import WorkspaceDocumentSidebar from '@app/modules/workspace-shell/components/Wo
 import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components/WorkspaceScanCleanupSurface.vue';
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import { runDetached } from '@app/utils/asyncGuard';
-import { useDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
 import { createDocumentViewContext, documentViewStagedKey } from '@app/modules/workspace-shell/documentViewContext';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useWorkspacePresentation } from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
@@ -605,7 +603,6 @@ const readerToolbar: IReaderToolbarBinding = {
         'go-to-page': navigation.handleGoToPage,
     },
 };
-const { runAgentAction, readAgentResource } = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);
 
 const inlineSearch = useTemplateRef('inlineSearch');
 function focusCompactSearch() {
@@ -666,8 +663,6 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     canExportDocx,
     viewerCapabilities,
     waitForDocumentOpenSettled: presentation.waitForDocumentOpenSettled,
-    runAgentAction,
-    readAgentResource,
     readerToolbar,
 });
 const workspaceToolbarSnapshot = computed(workspaceExpose.getToolbarSnapshot);

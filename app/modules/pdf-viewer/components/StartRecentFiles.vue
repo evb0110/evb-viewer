@@ -668,7 +668,7 @@ html.dark .start-recent {
 }
 
 @media (hover: hover) {
-    .recent-row--data:hover:not(.is-disabled, :has(.recent-action:hover), :has(.recent-location--reveal:hover)) {
+    .recent-row--data:hover:not(.is-disabled, :has(.recent-action:hover)) {
         background: var(--app-start-row-hover-bg);
     }
 }

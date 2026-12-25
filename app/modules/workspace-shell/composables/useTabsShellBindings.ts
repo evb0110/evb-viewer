@@ -99,7 +99,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         checkForUpdates,
         openNewPane,
         handleWindowTabsAction,
-        toggleAssistant,
         toggleMaximizedPane,
         togglePenTabletMode,
         openNewWhiteboard,

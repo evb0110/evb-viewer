@@ -393,13 +393,6 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     readerToolbar: IReaderToolbarBinding;
     getOpenFailure: () => IWorkspaceOpenFailure | null;
     waitForDocumentOpenSettled: () => Promise<void>;
-    runAgentAction: (
-        actionId: string,
-        input?: Record<string, unknown>,
-        options?: { dryRun?: boolean },
-        context?: IWorkspaceAgentCommandContext,
-    ) => Promise<Record<string, unknown>>;
-    readAgentResource: (uri: string, context?: IWorkspaceAgentCommandContext) => Promise<Record<string, unknown>>;
     commentAtPoint?: (pageNumber: number, pageX: number, pageY: number, options?: { preferTextAnchor?: boolean }) => Promise<boolean>;
     getAllShapes?: () => unknown[];
     getAutomationStateSnapshot: () => IWorkspaceAutomationStateSnapshot;

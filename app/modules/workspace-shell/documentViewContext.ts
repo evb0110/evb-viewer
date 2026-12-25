@@ -82,7 +82,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const preserveInitialStateForFirstSource =
         documentView.restored || (controller.snapshot.value.phase === 'presented' && documentView.toolbarSnapshot.value.initialVisualReady);
     const { file, annotations, metadata, saveService, save, failure, driver, print } = document;
-    const { workingCopyPath, documentRevisionToken, documentRevisionInfo, originalPath, pdfData, pdfSrc } = file;
+    const { workingCopyPath, documentRevisionToken, originalPath, pdfData, pdfSrc } = file;
     // What this view shows of the document: its page, zoom, panels and selection.
     // A source being replaced reports no pages before its successor counts them.
     const view = useWorkspaceViewerShellState(initialViewState, openSurface, (count, previous) =>
@@ -125,15 +125,12 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         ),
         preferredTab: view.sidebarTab,
     });
-    const isPdfDocument = computed(() => renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
     const { isCompactViewport } = useCompactViewport();
     const search = useWorkspaceSearchSidebar({
         isCompactViewport,
         sidebarTabs,
-        isPdfDocument,
         workingCopyPath,
         documentRevisionToken,
-        documentRevisionInfo,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         dragMode: view.dragMode,

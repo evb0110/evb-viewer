@@ -145,8 +145,8 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         return true;
     }
 
-    function handlePrintShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key !== 'p' || !hasCommandShortcutModifiers(event) || !shouldHandleRendererAccelerators) {
+    function handlePrintShortcut(event: KeyboardEvent, key: string) {
+        if (key !== 'p' || !hasCommandShortcutModifiers(event)) {
             return false;
         }
         event.preventDefault();
@@ -157,8 +157,8 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         return true;
     }
 
-    function handleSaveShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key !== 's' || !hasCommandShortcutModifiers(event) || !shouldHandleRendererAccelerators || !pdfSrc.value) {
+    function handleSaveShortcut(event: KeyboardEvent, key: string) {
+        if (key !== 's' || !hasCommandShortcutModifiers(event) || !pdfSrc.value) {
             return false;
         }
         event.preventDefault();
@@ -189,15 +189,15 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         return true;
     }
 
-    function preventSaveShortcutDefault(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key === 's' && hasCommandShortcutModifiers(event) && shouldHandleRendererAccelerators) {
+    function preventSaveShortcutDefault(event: KeyboardEvent, key: string) {
+        if (key === 's' && hasCommandShortcutModifiers(event)) {
             event.preventDefault();
         }
     }
 
     // Web-only: the desktop Edit menu owns these accelerators.
-    function handleImageShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (!hasCommandShortcutModifiers(event, { shift: true }) || !shouldHandleRendererAccelerators || (key !== 'i' && key !== 'v')) {
+    function handleImageShortcut(event: KeyboardEvent, key: string) {
+        if (!hasCommandShortcutModifiers(event, { shift: true }) || (key !== 'i' && key !== 'v')) {
             return false;
         }
         event.preventDefault();
@@ -209,10 +209,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         return true;
     }
 
-    function handleZoomShortcut(event: KeyboardEvent, shouldHandleRendererAccelerators: boolean) {
-        if (!shouldHandleRendererAccelerators) {
-            return false;
-        }
+    function handleZoomShortcut(event: KeyboardEvent) {
         if (isZoomInKey(event)) {
             event.preventDefault();
             deps.handleZoomIn();
@@ -354,10 +351,10 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         const hasCommandMod = hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, { shift: true });
         const key = readShortcutKey(event);
         if (hasCommandMod) {
-            if (handleSaveShortcut(event, key, shouldHandleRendererAccelerators)) {
+            if (handleSaveShortcut(event, key)) {
                 return;
             }
-            if (handlePrintShortcut(event, key, shouldHandleRendererAccelerators)) {
+            if (handlePrintShortcut(event, key)) {
                 return;
             }
         }
@@ -383,14 +380,14 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
             return;
         }
 
-        if (handleImageShortcut(event, key, shouldHandleRendererAccelerators)) {
+        if (handleImageShortcut(event, key)) {
             return;
         }
         if (handleSidebarShortcut(event, key)) {
             return;
         }
-        preventSaveShortcutDefault(event, key, shouldHandleRendererAccelerators);
-        handleZoomShortcut(event, shouldHandleRendererAccelerators);
+        preventSaveShortcutDefault(event, key);
+        handleZoomShortcut(event);
     }
 
     function handleImagePaste(event: ClipboardEvent) {

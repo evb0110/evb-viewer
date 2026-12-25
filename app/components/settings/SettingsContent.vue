@@ -73,9 +73,6 @@
                 :settings="settings"
                 :locale-items="localeItems"
                 :selected-flag-icon="selectedFlagIcon"
-                :show-title-bar-setting="isDesktopRuntime"
-                @update:system-title-bar="updateSettingSafely('systemTitleBar', $event)"
-                :show-windows-scale-help="isDesktopRuntime && hostSnapshot.platform === 'win32'"
                 @update:author-name="updateSettingSafely('authorName', $event)"
                 @update:theme="applyTheme"
                 @update:locale="applyLocale"
@@ -145,9 +142,7 @@
         >
             <SettingsPrivacyPanel
                 :settings="settings"
-                :show-usage-count="isDesktopRuntime"
                 @update:client-diagnostics-preference="applyClientDiagnosticsPreference"
-                @update:usage-count-enabled="updateSettingSafely('usageCountEnabled', $event)"
             />
         </section>
 
@@ -164,24 +159,6 @@
         </section>
 
         <ReuseUpdates v-if="!systemInstaller && isUpdateSupported" />
-
-        <!-- Keep the async-hydrating agent MCP panel below static panels so
-             provider/status expansion cannot shift Shortcuts or Updates controls. -->
-        <section
-            v-if="isDesktopRuntime"
-            v-show="matches.assistant"
-            class="app-inspector-section settings-band"
-        >
-            <SettingsAgentPanel
-                :assistant-panel-enabled="settings.assistantPanelEnabled"
-                :status="agentMcpStatus"
-                :is-busy="isAgentMcpBusy"
-                @update:assistant-panel-enabled="updateAssistantPanelEnabled"
-                @set-enabled="setAgentMcpEnabled"
-                @refresh="refreshAgentMcpStatus"
-                @open-install="openAgentMcpInstall"
-            />
-        </section>
 
         <section
             v-show="matches.about"
@@ -223,21 +200,11 @@ import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
-import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
-import type { IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import { useFailureToast } from '@app/composables/useFailureToast';
-import { useUiScale } from '@app/composables/useUiScale';
 import { LOCALE_DEFINITIONS } from '@i18n-core';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
-import { getErrorMessage } from '@app/utils/error';
-import { getAgentCapability } from '@app/utils/getAgentCapability';
-import { getShellCapability } from '@app/utils/getShellCapability';
-import { captureAssistantFailure, getAssistantExpectedOutcome } from '@app/modules/agent-panel/public/assistantFailure';
-import type { TAssistantFailureAction } from '@app/modules/agent-panel/public/assistantFailure';
-import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsPenTabletPanel from '@app/components/settings/SettingsPenTabletPanel.vue';
 import SettingsPerformancePanel from '@app/components/settings/SettingsPerformancePanel.vue';
@@ -264,8 +231,6 @@ function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
     openDisclosures.value = open ? [...openDisclosures.value, disclosure] : openDisclosures.value.filter((item) => item !== disclosure);
 }
 
-const { isDesktopRuntime } = useRuntimeEnvironment();
-const { hostSnapshot } = useUiScale();
 const appVersion = resolveRendererAppVersion();
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
@@ -378,18 +343,8 @@ const {
 
 const selectedFlagIcon = computed(() => LOCALE_FLAGS[settings.value.locale]);
 const annotationColorSwatches = ANNOTATION_COLOR_SWATCHES;
-const agentMcpRuntime = shallowRef<Omit<IAgentMcpIntegrationStatus, 'enabled'> | null>(null);
-const agentMcpStatus = computed(
-    () =>
-        agentMcpRuntime.value && {
-            ...agentMcpRuntime.value,
-            enabled: settings.value.agentMcpEnabled,
-        },
-);
-const isAgentMcpBusy = ref(false);
 const settingsLoadPending = ref(false);
 const settingsLoadFailed = computed(() => !isLoaded.value && !settingsLoadPending.value && settingsLoadFailure.value !== null);
-let assistantPanelPreferenceSave: Promise<boolean> | null = null;
 let diagnosticsPreferenceSave: Promise<boolean> | null = null;
 
 const settingsLoadFailurePresentation = computed<IFailurePresentation | null>(() => {
@@ -412,9 +367,7 @@ watch(settingsLoadFailurePresentation, (presentation) => {
     }
 });
 const lifecycle = createDisposalFlag();
-const shortcutsDescription = computed(() =>
-    isDesktopRuntime.value ? t('settings.shortcutsDescription') : t('settings.browserShortcutsDescription'),
-);
+const shortcutsDescription = computed(() => t('settings.browserShortcutsDescription'));
 
 const localeItems = computed(() =>
     LOCALE_OPTION_DEFINITIONS.map((option) => ({
@@ -480,7 +433,6 @@ const matches = computed(() => {
             t('settings.themeLight'),
             t('settings.themeDark'),
             t('settings.language'),
-            ...(isDesktopRuntime.value ? [t('settings.systemTitleBar')] : []),
             t('settings.uiScale'),
             t('settings.uiScaleAuto'),
             t('settings.uiScaleCompact'),
@@ -527,7 +479,6 @@ const matches = computed(() => {
             t('settings.privacy'),
             t('settings.clientDiagnostics'),
             t('settings.clientDiagnosticsDescription'),
-            isDesktopRuntime.value ? t('settings.usageCount') : '',
         ),
         shortcuts: includes(
             t('settings.shortcuts'),
@@ -535,9 +486,6 @@ const matches = computed(() => {
             ...shortcutItems.value.flatMap(({ label, keys }) => [label, ...keys]),
         ),
         updates: isUpdateSupported.value && includes(t('settings.updates'), t('settings.checkForUpdates'), t('updates.channel')),
-        assistant:
-            isDesktopRuntime.value &&
-            includes(t('settings.assistantPanel'), t('settings.agentMcp'), t('settings.agentMcpDescription'), t('assistant.providers')),
         about: includes(t('settings.aboutTitle'), t('settings.aboutDescription'), t('settings.openAbout'), appVersion),
     };
 });
@@ -731,131 +679,11 @@ function handleSkipUpdate() {
     void skipUpdateVersion();
 }
 
-async function updateAssistantPanelEnabled(enabled: boolean) {
-    if (!isLoaded.value) {
-        return;
-    }
-    updateSetting('assistantPanelEnabled', enabled);
-    assistantPanelPreferenceSave = save().finally(() => {
-        assistantPanelPreferenceSave = null;
-    });
-    await assistantPanelPreferenceSave;
-}
-
-function showExpectedAssistantOutcome(action: TAssistantFailureAction, expected: IExpectedOutcome, description: string) {
-    BrowserLogger.warn('settings', 'Assistant settings operation was not completed', {
-        action,
-        expected,
-    });
-    toast.add({
-        color: 'warning',
-        title: t('settings.agentMcpStatusError'),
-        description,
-    });
-}
-
-function presentAssistantFailure(error: unknown, action: TAssistantFailureAction, logMessage: string) {
-    const expected = getAssistantExpectedOutcome(error);
-    if (expected) {
-        showExpectedAssistantOutcome(action, expected, getErrorMessage(error) || t('settings.agentMcpUnavailable'));
-        return;
-    }
-
-    presentFailureToast(
-        captureAssistantFailure(error, {
-            action,
-            section: 'settings',
-            logMessage,
-            title: t('settings.agentMcpStatusError'),
-        }),
-    );
-}
-
-async function refreshAgentMcpStatus() {
-    if (!isDesktopRuntime.value || isAgentMcpBusy.value) {
-        return;
-    }
-
-    isAgentMcpBusy.value = true;
-    try {
-        await getAgentCapability().getMcpIntegrationStatus();
-    } catch (error) {
-        if (lifecycle.isDisposed()) {
-            return;
-        }
-        presentAssistantFailure(error, 'mcp-refresh', 'Failed to refresh agent MCP integration status');
-    } finally {
-        if (!lifecycle.isDisposed()) {
-            isAgentMcpBusy.value = false;
-        }
-    }
-}
-
-async function setAgentMcpEnabled(enabled: boolean) {
-    if (!isDesktopRuntime.value || isAgentMcpBusy.value) {
-        return;
-    }
-
-    isAgentMcpBusy.value = true;
-    try {
-        const result = await getAgentCapability().setMcpIntegrationEnabled(enabled);
-        if (lifecycle.isDisposed()) {
-            return;
-        }
-        if (!result.ok) {
-            showExpectedAssistantOutcome(
-                'mcp-update',
-                {
-                    kind: 'expected',
-                    code: result.cancelled ? 'canceled' : 'temporarily-unavailable',
-                },
-                result.error ?? t('settings.agentMcpUnavailable'),
-            );
-        }
-    } catch (error) {
-        if (lifecycle.isDisposed()) {
-            return;
-        }
-        presentAssistantFailure(error, 'mcp-update', 'Failed to update agent MCP integration status');
-        try {
-            await getAgentCapability().getMcpIntegrationStatus();
-        } catch (statusError) {
-            BrowserLogger.warn('settings', 'Failed to refresh agent MCP status after update failure', { statusError });
-        }
-    } finally {
-        if (!lifecycle.isDisposed()) {
-            isAgentMcpBusy.value = false;
-        }
-    }
-}
-
-function openAgentMcpInstall() {
-    const installUrl = agentMcpStatus.value?.installUrl ?? 'https://developers.openai.com/codex/app';
-    void getShellCapability()
-        .openExternal(installUrl)
-        .catch((error: unknown) => {
-            if (lifecycle.isDisposed()) {
-                return;
-            }
-            presentAssistantFailure(error, 'mcp-install', 'Failed to open agent MCP install URL');
-        });
-}
-
-if (isDesktopRuntime.value) {
-    const unsubscribe = getAgentCapability().onMcpIntegrationChanged?.((status) => {
-        agentMcpRuntime.value = status;
-    });
-    onScopeDispose(() => unsubscribe?.());
-}
-
 onMounted(() => {
     if (!isLoaded.value) {
         void retrySettingsLoad();
     }
     void ensureUpdatesInitialized();
-    if (isDesktopRuntime.value) {
-        void refreshAgentMcpStatus();
-    }
 });
 
 onBeforeUnmount(() => {

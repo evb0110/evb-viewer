@@ -28,8 +28,6 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'handleCrop'
     | 'handleNumberPages'
     | 'waitForDocumentOpenSettled'
-    | 'runAgentAction'
-    | 'readAgentResource'
     | 'readerToolbar'
     | 'openCompactAnnotationTools'
 > {
@@ -306,13 +304,6 @@ export function createWorkspaceExpose(
         closeAllDropdowns: view.closeAllDropdowns,
         readerToolbar: owners.readerToolbar,
         waitForDocumentOpenSettled: owners.waitForDocumentOpenSettled,
-        runAgentAction: async (...args) => {
-            if (document.isMoving.value) {
-                throw new Error(t('tabs.moving'));
-            }
-            return owners.runAgentAction(...args);
-        },
-        readAgentResource: owners.readAgentResource,
         handleOcrComplete: async (payload) => {
             await document.ocr.applyResult(payload as Parameters<typeof document.ocr.applyResult>[0]);
         },

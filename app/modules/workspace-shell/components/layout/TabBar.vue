@@ -341,41 +341,6 @@ const fileActions = computed(() => {
     return actions;
 });
 
-const windowActions = computed(() => {
-    const actions: IContextMenuAction[] = [];
-    if (isCommandEnabled({ kind: 'move-to-new-window' })) {
-        actions.push({
-            key: 'move-to-new-window',
-            label: t('menu.moveTabToNewWindow'),
-            icon: 'i-ph-arrow-square-out',
-            command: { kind: 'move-to-new-window' },
-        });
-    }
-
-    actions.push(
-        ...windowTransferTargets.value.flatMap((targetWindow) => {
-            const command = {
-                kind: 'move-to-window',
-                targetWindowId: targetWindow.windowId,
-            } as const;
-            if (!isCommandEnabled(command)) {
-                return [];
-            }
-
-            return [
-                {
-                    key: `move-to-window-${targetWindow.windowId}`,
-                    label: `${t('menu.moveTabToWindow')}: ${targetWindow.label}`,
-                    icon: 'i-ph-arrow-square-out',
-                    command,
-                },
-            ];
-        }),
-    );
-
-    return actions;
-});
-
 const splitActions = computed(() =>
     buildDirectionalActions(
         'split',
