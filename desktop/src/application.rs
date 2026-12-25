@@ -684,12 +684,12 @@ pub fn run(
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
-    let next_import = match (installed_profile, &mut chosen) {
+    let (next_import, next_exports) = match (installed_profile, &mut chosen) {
         (Some(profile), Some(Ok(chosen))) if takes_over_next => {
             crate::store::installed::next::run(profile, chosen)
         }
         // Without a store the start ends below, and says why.
-        _ => None,
+        _ => Default::default(),
     };
     let stable_import = profile
         .as_deref()
@@ -757,6 +757,7 @@ pub fn run(
         if let Some(notice) = next_import {
             session::set_next_import(notice, cx);
         }
+        session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {

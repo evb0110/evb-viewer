@@ -822,6 +822,75 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
     assert_eq!(fs::read(&source).unwrap(), before);
 }
 
+/// A start copied an unsaved Scan Cleanup result and ended before it recorded the copy. The old app's file is
+/// gone or has other bytes now. The drafts are on the copy, so the document opens; half a copy is no copy.
+#[test]
+fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
+    for (now, whole) in [("gone", true), ("changed", true), ("gone", false)] {
+        let copy = Copy::new();
+        let source = copy.base.join("Book-clean.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let dir = copy.root.join("documents/taken");
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = Manifest::new("pdf".into(), Some("Book-clean.pdf".into()));
+        manifest.destination = Some(source.to_string_lossy().into());
+        manifest.baseline = witness::file_witness(&source, false).unwrap();
+        manifest.drafts = Some("drafts-abc.json".into());
+        fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+        let drafts = json!({"annotationRecovery": {
+            "artifactId": "document-drafts",
+            "documentInstanceId": "session",
+            "workingCopyRef": dir.join("document.pdf"),
+            "workingByteRevision": "1",
+            "annotationMutationGeneration": 0,
+            "payload": {
+                "version": 3,
+                "annotationReadRevision": null,
+                "annotationMutationGeneration": 0,
+                "changedFields": {},
+                "entities": [],
+                "drafts": [],
+                "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
+            },
+        }});
+        fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut commits = 0;
+        hooks::on("commit", move || {
+            commits += 1;
+            // The note is on the disk, the document that uses the copy is not.
+            if commits == 1 {
+                return Ok(());
+            }
+            Err(io::Error::other("the disk is full"))
+        });
+        let mut document = DocumentDirectory::open(&store, "taken").unwrap();
+        assert!(document.leave_destination().is_err());
+        hooks::clear();
+        drop(document);
+        assert_eq!(fs::read(dir.join("r1.pdf")).unwrap(), b"%PDF-1.4\n");
+        if now == "gone" {
+            fs::remove_file(&source).unwrap();
+        } else {
+            fs::write(&source, b"%PDF-1.4\nanother one\n").unwrap();
+        }
+        if !whole {
+            fs::write(dir.join("r1.pdf"), b"%PDF").unwrap();
+            copy.refuses_only("taken");
+            continue;
+        }
+        copy.open().unwrap();
+        let mut document = DocumentDirectory::open(&store, "taken").unwrap();
+        document.leave_destination().unwrap();
+        assert!(document.drafts().unwrap().is_some(), "{now}");
+        assert_eq!(document.read(0, 9).unwrap(), b"%PDF-1.4\n", "{now}");
+    }
+}
+
 /// The predecessor keeps the path as the user opened it, for example through a Documents folder that was
 /// moved and left a link behind.
 #[cfg(unix)]

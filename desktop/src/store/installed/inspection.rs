@@ -237,6 +237,15 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
+/// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
+/// file it was made of can be gone or have other bytes.
+fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
+    let (content, _) = manifest.being_taken().filter(|(_, opened)| *opened)?;
+    let path = dir.join(manifest.taken_file()?);
+    let length = path.metadata().ok()?.len();
+    (witness::content_of_path(&path, length).ok()? == content).then_some(path)
+}
+
 /// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
 pub(super) fn document(dir: &Path) -> io::Result<bool> {
@@ -291,7 +300,8 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         let bytes = read(&dir.join(name))?;
         let drafts = crate::bounded_json::from_slice(&bytes)?;
         let current = manifest.current.as_ref();
-        if current.is_none() {
+        let copy = taken_copy(dir, &manifest);
+        if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
             // Reading all of it could hold up the first window, so nothing is compared here.
             fs::File::open(path)?;
@@ -301,7 +311,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
                 return Ok(false);
             }
         }
-        let view = current.map(|revision| dir.join(&revision.file));
+        let view = current.map(|revision| dir.join(&revision.file)).or(copy);
         let view = view
             .as_deref()
             .or(destination)
