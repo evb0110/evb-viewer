@@ -309,3 +309,60 @@ fn a_tab_that_wakes_to_a_changed_file_joins_its_open_document(cx: &mut TestAppCo
     });
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Writes other bytes of the same length into the file itself and puts its time back, as a sync program can.
+fn rewrite_unseen(path: &Path) {
+    let length = std::fs::metadata(path).unwrap().len();
+    let before = witness::path_fact(path).unwrap();
+    let time = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(path).unwrap();
+    *bytes.last_mut().unwrap() = b' ';
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    assert_eq!(std::fs::metadata(path).unwrap().len(), length);
+    assert_eq!(witness::path_fact(path).unwrap(), before);
+}
+
+/// Size, time and file number do not tell this change, only the time of the last change does, and on a
+/// volume with a coarse clock not even that. The new pages must show either way.
+#[gpui::test]
+fn a_change_that_keeps_size_and_time_is_never_hidden(cx: &mut TestAppContext) {
+    for coarse in [false, true] {
+        let root = scratch("changed-with-its-time-kept");
+        let book = root.join("book.pdf");
+        if coarse {
+            crate::store::drill::testing::stop_clock();
+        }
+        let (handle, _documents) = window_with(&root, &["book.pdf"], cx);
+        let pages = |cx: &mut TestAppContext| {
+            handle
+                .update(cx, |w, _, cx| {
+                    let viewer = w.active_viewer().unwrap();
+                    viewer.read(cx).agent_tab(cx).page_count
+                })
+                .unwrap()
+        };
+        assert_eq!(pages(cx), Some(1));
+        rewrite_unseen(&book);
+        cx.update(|cx| {
+            let readers = &cx.global::<Session>().readers;
+            let opened = readers.inert_pdf_pages(book.clone(), vec![PAGE; 2]);
+            present(opened, false, cx);
+        });
+        cx.run_until_parked();
+        let shown = pages(cx);
+        crate::store::drill::testing::clear();
+        assert_eq!(
+            shown,
+            Some(2),
+            "coarse clock: {coarse}: the old pages are in front"
+        );
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
