@@ -1,0 +1,11 @@
+native/evb-engine/tests/native_scan_export.rs
+  ai_agent 1282,1284,1286-1291,1293-1328
+native/evb-engine/src/image_export/pdf.rs
+  ai_agent 42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c823670906fd8ed428a4ad42570171b6cf1f4ade",
+  "prompts": {}
+}
