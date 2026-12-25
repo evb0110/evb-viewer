@@ -1,0 +1,13 @@
+desktop/src/viewport/review.rs
+  ai_agent 116-118,146,833-834,844,860
+desktop/src/viewport/find.rs
+  ai_agent 32,1150-1152,1166,1585,1928
+desktop/src/viewport/results.rs
+  ai_agent 500,781,791,795
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b9fc143a91a2b07fb543e1eee4f9472576c60efd",
+  "prompts": {}
+}
