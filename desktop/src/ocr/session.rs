@@ -40,6 +40,8 @@ pub enum Status {
 #[derive(Default)]
 pub struct Session {
     pub settings: Settings,
+    /// The languages were chosen or used in this file. Until then it offers those of the last OCR.
+    pub own_languages: bool,
     pub status: Status,
     /// How long the pages of the run still take.
     pub estimate: Estimate,
@@ -58,6 +60,22 @@ pub struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
+    /// the language of the app.
+    pub fn offer_languages(&mut self, cx: &App) {
+        if self.own_languages || self.active() {
+            return;
+        }
+        let active = &cx.global::<crate::shell::settings::Settings>().active;
+        if !active.ocr_languages.is_empty() {
+            self.settings.languages = active.ocr_languages.clone();
+        } else if let Some(code) =
+            registry::of_interface(crate::shell::catalog::LANGUAGES[active.strings.language].0)
+        {
+            self.settings.languages = vec![code];
+        }
     }
 
     pub fn applying(&self) -> bool {

@@ -206,10 +206,10 @@ impl Viewer {
         let Some(document) = self.ocr_document() else {
             return;
         };
-        let (settings, cached_states) = {
-            let doc = document.read(cx);
+        let (settings, cached_states) = document.update(cx, |doc, cx| {
+            doc.ocr.offer_languages(cx);
             (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
-        };
+        });
         let search_label = text(cx, "ocr.languagePicker.searchPlaceholder");
         let custom_label = text(cx, "ocr.customRange");
         let search = cx.new(|cx| Field::inline_search("", search_label, cx));
@@ -588,7 +588,9 @@ impl Viewer {
         if let Some(document) = self.ocr_document() {
             document.update(cx, |document, cx| {
                 if !document.ocr.active() {
+                    let before = document.ocr.settings.languages.clone();
                     change(&mut document.ocr.settings);
+                    document.ocr.own_languages |= document.ocr.settings.languages != before;
                     cx.notify();
                 }
             });
@@ -2266,6 +2268,11 @@ mod tests {
                 )
             };
             let running = toast(cx).expect("starting closes the dialog and shows progress");
+            assert_eq!(
+                cx.global::<Settings>().active.ocr_languages,
+                ["eng"],
+                "the next file starts with the languages of this run"
+            );
             assert_eq!(running.title.as_ref(), "OCR");
             assert_eq!(running.lifetime, ui::ToastLifetime::Persistent);
             assert!(running.spinning && !running.dismissible);
@@ -2312,6 +2319,37 @@ mod tests {
             (failed.actions[0].on_click)(window, cx);
             assert!(toast(cx).is_none());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_starts_with_the_language_of_the_app_then_with_the_last_one_used(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-languages", cx);
+        cx.executor().allow_parking();
+        let offered = |cx: &mut gpui::VisualTestContext| {
+            open(&view, cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                let document = view.read(cx).ocr_document().unwrap();
+                document.read(cx).ocr.settings.languages.clone()
+            })
+        };
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+        });
+        assert_eq!(offered(cx), ["deu"], "the first OCR reads the app's language");
+
+        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        assert_eq!(offered(cx), ["rus", "eng"], "then those of the last OCR");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.edit_ocr(cx, |s| s.toggle("eng")));
+            Settings::remember_ocr_languages(&["fra"], cx);
+        });
+        assert_eq!(offered(cx), ["rus"], "a file keeps what was chosen in it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

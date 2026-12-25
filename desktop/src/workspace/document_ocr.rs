@@ -45,6 +45,8 @@ impl SharedDocument {
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
         });
+        self.ocr.own_languages = true;
+        crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         self.ocr.handle = Some(handle.clone());
         self.ocr.stopping = false;
         self.ocr.unseen = false;
