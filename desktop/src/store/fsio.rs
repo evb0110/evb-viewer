@@ -33,6 +33,13 @@ pub fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_name_refused(error)
 }
 
+/// What stands at `path` itself, a link not followed.
+pub fn entry(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(path)?;
+    fs::symlink_metadata(path)
+}
+
 /// The volume takes no such name (`ENAMETOOLONG`, or `ERROR_INVALID_NAME` for a long one on Windows).
 pub fn is_name_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidFilename
@@ -343,6 +350,8 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {

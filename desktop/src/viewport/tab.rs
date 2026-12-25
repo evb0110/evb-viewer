@@ -8,6 +8,7 @@
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
+    bounded_json::shown,
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
@@ -561,10 +562,8 @@ impl Viewer {
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    shown(&name.to_string_lossy()).into_owned()
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
@@ -598,7 +597,7 @@ impl Viewer {
                     .map(|path| path.to_string_lossy().into_owned()),
                 file_name: source
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned()),
+                    .map(|name| shown(&name.to_string_lossy()).into_owned()),
                 requires_save_as_on_first_save: shared
                     .as_ref()
                     .filter(|s| s.read(cx).requires_save_as)
@@ -880,6 +879,16 @@ impl Viewer {
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+    }
+
+    /// Whether the tab and the status bar mark the document as unsaved: also after a change the disk did not
+    /// confirm, which Close and Save do not ask about.
+    pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self.shared().is_some_and(|shared| {
+                let edits = shared.read(cx).edits.as_ref();
+                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+            })
     }
 
     #[cfg(test)]
@@ -1631,10 +1640,7 @@ impl Viewer {
                 Err(error) => {
                     let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
-                        viewer.editor.feedback_key_with_detail(
-                            "errors.save.reopenFailed",
-                            error.to_string(),
-                        );
+                        viewer.reopen_failed(error.to_string(), cx);
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");
@@ -2830,7 +2836,7 @@ pub(super) mod tests {
         });
     }
 
-    fn page_bounds(
+    pub(in crate::viewport) fn page_bounds(
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {

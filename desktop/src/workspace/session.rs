@@ -744,11 +744,17 @@ pub(super) fn scan_writes(
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
-/// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
+/// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
 /// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
 /// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    // No close asked the fields.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.keep_typed_values(window, cx);
+        });
+    }
     let preserved = preserve_each(SharedDocument::flush_drafts, cx);
     cx.spawn(async move |_| {
         let preserved = preserved.await;
@@ -1186,6 +1192,18 @@ pub fn show_about(cx: &mut App) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
                 workspace.show_about(window, cx);
+            });
+        }
+    });
+}
+
+/// Opens Settings in the front window with the keyboard shortcuts unfolded.
+pub fn show_shortcuts(cx: &mut App) {
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.show_shortcuts(window, cx);
             });
         }
     });
@@ -2589,11 +2607,20 @@ pub async fn start(
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| store.root().to_owned())
     });
+    let profile_of_notices = profile_dir.clone();
     let mut untold = match store_root {
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    let untold = left_out::untold(&root);
+                    let mut untold = left_out::untold(&root);
+                    if let Some(profile) = profile_of_notices {
+                        if let Err(error) = crate::store::kept_notices::check(&profile) {
+                            stderr_line!(
+                                "evb-viewer-next: kept-original notices cannot be read: {error}"
+                            );
+                        }
+                        untold = untold.with_lists(&root, &profile);
+                    }
                     (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
@@ -2601,8 +2628,10 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
@@ -2660,7 +2689,11 @@ pub async fn start(
         let settings = cx.global::<crate::shell::settings::Settings>();
         recovery.notices(&settings.active.strings)
     }));
-    if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
+    if !startup_notices.is_empty()
+        || !kept_originals.is_empty()
+        || !copies.is_empty()
+        || !unproved.is_empty()
+    {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
             for notice in &kept_originals {
@@ -2684,6 +2717,9 @@ pub async fn start(
                         }
                         for copy in copies {
                             workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                        }
+                        for folder in unproved {
+                            workspace.add_unproved_notice(folder, cx);
                         }
                     })
                     .is_ok()

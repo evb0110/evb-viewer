@@ -87,6 +87,7 @@ pub mod testing {
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
         static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
+        static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
@@ -106,6 +107,29 @@ pub mod testing {
     /// Runs `hook` each time this thread reaches `name`, until `clear`.
     pub fn on(name: &str, hook: impl FnMut() -> io::Result<()> + 'static) {
         HOOKS.with(|hooks| hooks.borrow_mut().insert(name.into(), Box::new(hook)));
+    }
+
+    /// The next change of the bytes gets its name at `manifest`, and then the disk shows neither it nor the
+    /// folder, until `clear` and the returned call: access is back, to the change when it `landed`, else to
+    /// the manifest from before.
+    pub fn lose_change(manifest: std::path::PathBuf, landed: bool) -> impl FnOnce() {
+        use crate::store::manifest::decode_bytes;
+        let revision = |bytes: &[u8]| decode_bytes(bytes).unwrap().current.map_or(1, |it| it.id);
+        let mut before = std::fs::read(&manifest).unwrap();
+        let from = revision(&before);
+        let away = manifest.with_extension("away");
+        let (path, hidden) = (manifest.clone(), away.clone());
+        on("atomic-directory-sync", move || {
+            let now = std::fs::read(&path)?;
+            if revision(&now) == from {
+                before = now;
+                return Ok(());
+            }
+            std::fs::write(&hidden, if landed { &now } else { &before })?;
+            std::fs::remove_file(&path)?;
+            Err(io::Error::other(super::Forced))
+        });
+        move || std::fs::rename(away, manifest).unwrap()
     }
 
     /// What a share answers that knows no full sync, and a disk that cannot write.
@@ -132,6 +156,19 @@ pub mod testing {
     /// The volume gives its files no id, until `clear`.
     pub fn no_file_ids() {
         HAS_NO_IDS.set(true);
+    }
+
+    /// The volume takes no name of more bytes, as an encrypted home folder, until `clear`.
+    pub fn names_up_to(bytes: usize) {
+        NAME_LIMIT.set(bytes);
+    }
+
+    pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default();
+        if name.len() > NAME_LIMIT.get() {
+            return Err(io::ErrorKind::InvalidFilename.into());
+        }
+        Ok(())
     }
 
     pub fn file_id(told: u64) -> u64 {
@@ -180,6 +217,7 @@ pub mod testing {
     pub fn clear() {
         CLOCK_STANDS.set(false);
         HAS_NO_IDS.set(false);
+        NAME_LIMIT.set(usize::MAX);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());

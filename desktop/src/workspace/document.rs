@@ -126,6 +126,7 @@ pub struct SharedDocument {
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
+    unprotected_copy_ok: bool,
 }
 
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
@@ -241,6 +242,7 @@ impl SharedDocument {
             moves: Vec::new(),
             forgotten: 0,
             unprotected_ok: false,
+            unprotected_copy_ok: false,
         }
     }
 
@@ -1108,7 +1110,12 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::FinishPicture)));
         }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
-        if self.asks_before_save(cx) {
+        // A Save As that picked the protected file itself is no copy.
+        let copy = match &intent {
+            FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::Save | FailedSave::PickSaveAs | FailedSave::Repair => false,
+        };
+        if self.asks_before_save(copy, cx) {
             return Some(Err(Error::new(
                 "unprotected",
                 "Saving removes this PDF's password protection.",
@@ -1197,6 +1204,8 @@ impl SharedDocument {
         if let Ok(saved) = &result {
             self.grant = None;
             if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
+                // The document is now the copy, which has no protection left to lose.
+                self.unprotected_ok = true;
                 session::opened_file(&self.destination, cx);
             }
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {

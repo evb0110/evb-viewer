@@ -40,6 +40,16 @@ pub(crate) fn ensure_annotation_editable_flags(
     Ok(())
 }
 
+/// The popup a note names. A reference to an object that is not in the file reads as `null` and
+/// names none; one that was not loaded stays, so that writing it fails.
+pub(crate) fn note_popup_ref(
+    document: &impl PdfObjectSource,
+    note: &Dictionary,
+) -> Option<ObjectId> {
+    annotation_related_ref(note, b"Popup")
+        .filter(|id| !matches!(document.stored_object(*id), Some(Object::Null)))
+}
+
 pub(crate) fn resolve_note_target(
     document: &impl PdfObjectSource,
     target_id: ObjectId,
@@ -63,7 +73,7 @@ pub(crate) fn resolve_note_target(
     Ok(NoteTarget {
         annotation_id: target_id,
         annotation_subtype: target_subtype,
-        popup_ref: annotation_related_ref(target_dict, b"Popup"),
+        popup_ref: note_popup_ref(document, target_dict),
         target_is_popup: false,
     })
 }

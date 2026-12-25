@@ -90,6 +90,8 @@ pub enum UserReason {
     PublicationUncertain,
     /// The disk with the app's own data has no room. Another place for the file does not help.
     AppDiskFull(PathBuf),
+    /// Nobody can say whether the working copy took the change.
+    ChangeUncertain,
     CapturePixels(usize),
     CaptureMiB(usize),
 }

@@ -16,7 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
-use super::installed::next;
+use super::installed::{inspection, next};
 use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
@@ -218,6 +218,12 @@ pub enum Init<'a> {
     },
 }
 
+/// A commit whose end the disk did not show: it holds `next`, or the manifest from before.
+struct Lost {
+    reason: String,
+    next: Manifest,
+}
+
 struct Created {
     length: u64,
     witness: Option<String>,
@@ -229,8 +235,9 @@ pub struct DocumentDirectory {
     dir: PathBuf,
     manifest: Manifest,
     damaged: bool,
-    /// Why every call is refused until the directory is opened again; see `commit`.
-    refusal: Option<String>,
+    /// The commit nobody can tell the end of; see `commit_with`. Every call is refused until the directory
+    /// is opened again.
+    lost: Option<Lost>,
     byte_revision: u64,
     retained: BTreeSet<u64>,
     leases: Leases,
@@ -273,7 +280,7 @@ impl DocumentDirectory {
             dir,
             manifest,
             damaged: false,
-            refusal: None,
+            lost: None,
             byte_revision: 0,
             retained: BTreeSet::new(),
             leases: Leases::default(),
@@ -665,8 +672,8 @@ impl DocumentDirectory {
                 self.id
             )));
         }
-        match &self.refusal {
-            Some(reason) => Err(StoreError::Refused(reason.clone())),
+        match &self.lost {
+            Some(lost) => Err(StoreError::Uncertain(lost.reason.clone())),
             None => Ok(()),
         }
     }
@@ -1308,11 +1315,49 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Whether a commit ended and nobody can tell how; see `commit_with`.
+    pub fn uncertain(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
+    /// it holds nothing unsettled. After a lost commit the disk decides, read again: while it shows neither
+    /// version the directory stays, and so does one that got the change. The next start then offers it. The
+    /// question about unsaved work did not speak of that change, so its answer discards only a commit that
+    /// left the bytes alone.
+    pub fn may_go(&mut self, discarded: bool) -> bool {
+        let mut discarded = discarded;
+        let mut holds = &self.manifest;
+        if let Some(lost) = &self.lost {
+            let shown = fs::read(self.dir.join(MANIFEST_NAME))
+                .ok()
+                .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+            if shown.as_ref() == Some(&lost.next) {
+                discarded &= lost.next.current == self.manifest.current;
+                holds = &lost.next;
+            } else if shown.as_ref() != Some(&self.manifest) {
+                return false;
+            }
+        }
+        // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
+        let goes = discarded || !holds.needs_publication() || holds.is_unedited_prepared_open();
+        if goes {
+            self.manifest = holds.clone();
+            self.lost = None;
+        }
+        goes
+    }
+
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
+    /// It notes there that the work was given up, so no later start offers it (`Manifest::is_discarded`).
     /// Answers the versions settling kept beside their files.
-    pub fn remove(self) -> Result<Vec<KeptOriginal>, StoreError> {
+    pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
+        self.resolve_pending()?;
+        if self.is_unsettled() && !self.manifest.is_discarded() {
+            self.commit(self.manifest.discarding())?;
+        }
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
 
@@ -1321,12 +1366,17 @@ impl DocumentDirectory {
         self.remove_recorded(next::clean_up)
     }
 
+    /// Whether the outcome of an interrupted Save is still unknown.
+    fn is_unsettled(&self) -> bool {
+        self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some()
+    }
+
     fn remove_recorded(
         mut self,
         record: impl FnOnce(&Path, &str),
     ) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
-        if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+        if self.is_unsettled() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));
@@ -1338,7 +1388,8 @@ impl DocumentDirectory {
     }
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
-    /// A refused directory stays, however little its manifest says it holds.
+    /// A refused directory stays, however little its manifest says it holds, and so does one with work
+    /// whose manifest is not there.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.refused.contains(id) {
             return Ok(());
@@ -1349,6 +1400,9 @@ impl DocumentDirectory {
             return Ok(());
         }
         // Without a manifest nothing says that its work is in its file.
+        if inspection::is_unproved(&dir) {
+            return Ok(());
+        }
         if dir.join(MANIFEST_NAME).is_file() {
             next::clean_up(store.root(), id);
         }
@@ -2005,7 +2059,8 @@ impl DocumentDirectory {
             ..self.manifest.clone()
         };
         let result = self.commit(next);
-        if self.manifest.current.is_none() {
+        // After a lost commit the manifest on the disk may name the file.
+        if self.manifest.current.is_none() && self.lost.is_none() {
             self.discard_copy(&current.file);
         }
         result?;
@@ -2378,10 +2433,15 @@ impl DocumentDirectory {
                         self.discard_copy(file);
                     }
                 } else {
-                    self.refusal = Some(format!(
+                    let reason = format!(
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id
-                    ));
+                    );
+                    self.lost = Some(Lost {
+                        reason: reason.clone(),
+                        next,
+                    });
+                    return Err(StoreError::Uncertain(reason));
                 }
                 return Err(error.into());
             }

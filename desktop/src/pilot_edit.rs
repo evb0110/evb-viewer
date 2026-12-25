@@ -68,7 +68,7 @@ mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
-mod protected_tests;
+pub(crate) mod protected_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -202,6 +202,8 @@ struct Slot {
     disproved: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
+    /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
+    uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
@@ -686,7 +688,7 @@ fn content(file: &mut File) -> std::io::Result<String> {
 }
 
 fn changed() -> Error {
-    Error::new("revision", "The source changed. Your edits are still open.")
+    Error::new("revision", "The source changed.")
 }
 
 /// `Slot::base`: a PDF to read, and what keeps its bytes there.
@@ -1336,6 +1338,7 @@ impl PilotEdit {
                 replaced: Default::default(),
                 disproved: Default::default(),
                 copied: Default::default(),
+                uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
@@ -1380,6 +1383,18 @@ impl PilotEdit {
             && same(&file)
         {
             let _ = slot.content.set(content);
+        }
+    }
+
+    /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
+    /// put another one in its place. Reads the whole file: call it on a worker.
+    pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
+        // Not the history, which the next edit would have to copy.
+        let document = self.document.clone();
+        move |revision| {
+            let mut opened = document.opened_bytes().ok()?;
+            let is_version = engine::handle_revision(&opened).ok()? == revision;
+            is_version.then(|| crate::preview_cache::hash_reader(&mut *opened).ok())?
         }
     }
 
@@ -1887,17 +1902,13 @@ impl PilotEdit {
                 .then(created(a).cmp(&created(b)))
                 .then(a.identity.id.cmp(&b.identity.id))
         });
-        let contents = connected
-            .iter()
-            .find_map(|entity| {
-                entity
-                    .fields
-                    .get("contents")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-            })
-            .unwrap_or("")
-            .to_owned();
+        // `firstAuthoredText`: the kept highlight takes every different comment, its own first.
+        let mut comments: Vec<&str> = Vec::new();
+        for entity in &connected {
+            let text = entity.fields.get("contents").and_then(Value::as_str);
+            comments.extend(text.filter(|text| !text.is_empty() && !comments.contains(text)));
+        }
+        let contents = comments.join("\n\n");
         let canonical = connected[0].identity.id.clone();
         let mut patch = serde_json::Map::new();
         patch.insert("color".into(), color.into());
@@ -2415,6 +2426,17 @@ impl PilotEdit {
         self.unpublished || !self.late.is_empty() || self.unplaced() || self.history.dirty()
     }
 
+    /// Whether the disk did not confirm the last change, so that nobody can call the document saved. It is
+    /// not `dirty`: there is nothing a Save could write.
+    pub fn uncertain(&self) -> bool {
+        let known = &self.document.uncertain;
+        if let Ok(slot) = self.document.directory.try_lock() {
+            let uncertain = slot.as_ref().is_some_and(DocumentDirectory::uncertain);
+            known.store(uncertain, Ordering::Relaxed);
+        }
+        known.load(Ordering::Relaxed)
+    }
+
     /// Whether the document waits in the old app's own folder for a place of its own.
     pub fn unplaced(&self) -> bool {
         self.document.unplaced.load(Ordering::Relaxed)
@@ -2759,16 +2781,36 @@ impl PilotEdit {
         }
     }
 
+    /// A change that adds `bytes` to the document and whose commit the disk does not confirm, as a page
+    /// operation can end: the history does not follow it. See `lose_change` for `landed` and the answer.
+    #[cfg(test)]
+    pub fn lose_change_for_test(
+        &self,
+        bytes: &[u8],
+        revision: &str,
+        landed: bool,
+    ) -> impl FnOnce() + use<> {
+        use crate::store::drill::testing;
+        let mut slot = self.document.directory.lock().unwrap();
+        let directory =
+            ensure_directory(&mut slot, &self.document, &self.source, revision).unwrap();
+        let access = testing::lose_change(directory.path("manifest.json"), landed);
+        let expected = directory.state().current.map(|current| current.id);
+        let lost = directory.mutate(expected, Mutation::new(Change::Append(bytes)));
+        testing::clear();
+        assert!(matches!(lost, Err(StoreError::Uncertain(_))), "{lost:?}");
+        access
+    }
+
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
-    /// for the next start to settle). Answers the versions an unfinished Save left beside their files.
+    /// for the next start to settle, and so does a change the disk did not confirm). Answers the versions an unfinished Save left beside their files.
     pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
-        if slot.as_ref().is_some_and(|document| {
-            let manifest = document.snapshot();
-            // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
-            discarded || !manifest.needs_publication() || manifest.is_unedited_prepared_open()
-        }) && let Some(document) = slot.take()
+        if slot
+            .as_mut()
+            .is_some_and(|document| document.may_go(discarded))
+            && let Some(document) = slot.take()
         {
             self.document.copied.store(false, Ordering::Relaxed);
             return document.remove().map_err(store_error);
@@ -3564,10 +3606,10 @@ fn publish(
                     "conflict",
                     match kept_original {
                         Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                            "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                        None => "The file changed in another program. Use Save As.".to_owned(),
                     },
                 )),
                 kept_originals,
@@ -3575,10 +3617,7 @@ fn publish(
         }
         Ok(SaveResult::Stale { .. }) => (
             unsaved(bindings),
-            Err(Error::new(
-                "revision",
-                "The document changed. Your edits are still open.",
-            )),
+            Err(Error::new("revision", "The document changed.")),
             kept_originals,
         ),
         Ok(SaveResult::NeedsSaveAs) => (
@@ -3994,15 +4033,15 @@ pub(crate) fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",
-            "That file is a signed original. Choose another name; your edits are still open.",
+            "That file is a signed original. Choose another name.",
         ),
         StoreError::IncompleteOriginal => Error::new(
             "incomplete-original",
-            "The damaged original may hold more pages. Choose another name; your edits are still open.",
+            "The damaged original may hold more pages. Choose another name.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
-            "The file cannot be saved there. Choose another folder; your edits are still open.",
+            "The file cannot be saved there. Choose another folder.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
             Some(false) => Error::new(
@@ -4010,21 +4049,18 @@ pub(crate) fn store_error(error: StoreError) -> Error {
                     StoreError::Io(error) => write_error_code(error),
                     _ => "publication",
                 },
-                format!(
-                    "Nothing was written. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("Nothing was written. {}", failure.cause),
             ),
             _ => Error::new(
                 "publication",
-                format!(
-                    "The save may not have completed. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("The save may not have completed. {}", failure.cause),
             )
             .with_reason(crate::engine::UserReason::PublicationUncertain),
         },
-        other => Error::new("store", format!("{other}. Your edits are still open.")),
+        StoreError::Uncertain(reason) => {
+            Error::new("store", reason).with_reason(crate::engine::UserReason::ChangeUncertain)
+        }
+        other => Error::new("store", other),
     }
 }
 
@@ -4037,18 +4073,6 @@ fn resolve_targets(
 ) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
-    }
-    #[derive(Deserialize)]
-    struct Chunk {
-        entries: Vec<Entry>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Entry {
-        name: Option<String>,
-        page_index: u32,
-        object_number: u32,
-        generation_number: u16,
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
@@ -4065,45 +4089,79 @@ fn resolve_targets(
     if header["format"] != "evb-pdf-annotation-name-index" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation index format"));
     }
-    let mut named = vec![None; removals.len()];
-    let mut objects = vec![None; removals.len()];
-    for line in lines {
-        let chunk: Chunk = serde_json::from_str(&line?).map_err(|e| Error::new("protocol", e))?;
+    match_removals(lines, removals)
+}
+
+/// Finds each removal in the chunks of an annotation name index.
+fn match_removals(
+    chunks: impl Iterator<Item = std::io::Result<String>>,
+    removals: &[Removal],
+) -> Result<Vec<Target>, Error> {
+    #[derive(Deserialize)]
+    struct Chunk {
+        entries: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        name: Option<String>,
+        page_index: u32,
+        object_number: u32,
+        generation_number: u16,
+    }
+    #[derive(Clone, Default)]
+    struct Found {
+        named: Option<Target>,
+        /// Another annotation of the page has the name too. Then only the bound object with that
+        /// name is the right one.
+        shared: bool,
+        object: Option<Target>,
+        named_object: Option<Target>,
+    }
+    let mut found = vec![Found::default(); removals.len()];
+    for chunk in chunks {
+        let chunk: Chunk = serde_json::from_str(&chunk?).map_err(|e| Error::new("protocol", e))?;
         for entry in chunk.entries {
             let target = Target {
                 page_index: entry.page_index,
                 object_number: entry.object_number,
                 generation_number: entry.generation_number,
             };
-            for (i, removal) in removals.iter().enumerate() {
+            for (found, removal) in found.iter_mut().zip(removals) {
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                if entry.name.as_ref() == Some(&removal.identity.name) {
-                    if named[i].is_some() {
-                        return Err(Error::new("revision", "Ambiguous saved annotation"));
-                    }
-                    named[i] = Some(target);
+                let named = entry.name.as_ref() == Some(&removal.identity.name);
+                if named {
+                    found.shared = found.named.replace(target).is_some();
                 }
                 if kinds::object(removal.pdf_ref.as_deref())
                     == Some((entry.object_number, entry.generation_number))
                 {
-                    objects[i] = Some(target);
+                    found.object = Some(target);
+                    found.named_object = named.then_some(target);
                 }
             }
         }
     }
-    let resolved: Vec<Target> = named
-        .into_iter()
-        .zip(objects)
-        .map(|(named, object)| named.or(object))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?;
-    let mut seen = std::collections::HashSet::with_capacity(resolved.len());
-    Ok(resolved
-        .into_iter()
-        .filter(|target| seen.insert(*target))
-        .collect())
+    let mut seen = std::collections::HashSet::with_capacity(found.len());
+    let mut targets = Vec::with_capacity(found.len());
+    for found in found {
+        let target = if found.shared {
+            found
+                .named_object
+                .ok_or_else(|| Error::new("revision", "Ambiguous saved annotation"))?
+        } else {
+            found
+                .named
+                .or(found.object)
+                .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?
+        };
+        if seen.insert(target) {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or SVG image.";
