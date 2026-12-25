@@ -756,6 +756,7 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
 pub(crate) fn save_log(cx: &mut App) {
     use crate::{
         app_log,
+        output::log_file::LogFile,
         shell::{catalog, settings::Settings},
         ui,
     };
@@ -777,6 +778,14 @@ pub(crate) fn save_log(cx: &mut App) {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let choice = cx.prompt_for_new_path(&dir, Some(&name));
+        // The log must be savable without the store too, which may be what failed. Start-up settles
+        // the records in the store and in the profile. A diagnostic run has no profile to write to.
+        let records = match &cx.global::<Session>().store {
+            Some(store) => store.root().to_path_buf(),
+            None => profile(cx)
+                .unwrap_or_else(|| std::env::temp_dir().join(crate::version::product_name())),
+        };
+        let words = strings.clone();
         cx.spawn(async move |cx| {
             let result: Result<Option<PathBuf>, String> = async {
                 let Some(path) = choice
@@ -786,12 +795,12 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
+                // The reader approved the file as it is now, not as the worker finds it.
+                let file = LogFile::choose(path, records, &words)?;
+                #[cfg(test)]
+                crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
-                    .spawn(async move {
-                        app_log::save_snapshot(&path, language, &graphics)
-                            .map_err(|e| e.to_string())?;
-                        Ok(Some(path))
-                    })
+                    .spawn(async move { file.save(language, &graphics, &words).map(Some) })
                     .await
             }
             .await;
@@ -1826,16 +1835,21 @@ pub async fn start(
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
-    let store = cx.update(|cx| cx.global::<Session>().store.clone());
-    let recovery = cx
-        .background_executor()
-        .spawn(async move {
-            store.map_or_else(
-                || Ok(Vec::new()),
-                |store| crate::output::recover(store.root()),
-            )
-        })
-        .await;
+    let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
+    // Only the owner of the profile settles records. The store of a diagnostic run can be the one
+    // in the real profile, whose owner must do it and tell the reader.
+    let recovery = match profile_dir.clone() {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move {
+                    // A log saved without the store leaves its record in the profile.
+                    let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
+                    crate::output::recover(roots.into_iter().flatten())
+                })
+                .await
+        }
+        None => Default::default(),
+    };
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -1845,7 +1859,6 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
-    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
@@ -2054,22 +2067,13 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
-        cx.update(|cx| {
-            let strings = &cx
-                .global::<crate::shell::settings::Settings>()
-                .active
-                .strings;
-            match recovery {
-                Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
-                Err(error) => {
-                    stderr_line!("evb-viewer-next: export recovery: {error}");
-                    startup_notices
-                        .push(strings.text("errors.export.restoredOnNextStart").to_owned());
-                }
-            }
-        });
+    for error in &recovery.problems {
+        stderr_line!("evb-viewer-next: export recovery: {error}");
     }
+    startup_notices.extend(cx.update(|cx| {
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        recovery.notices(&settings.active.strings)
+    }));
     if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);

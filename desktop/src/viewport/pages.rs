@@ -763,13 +763,18 @@ impl Viewer {
             let choice = destination.await;
             let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
             let updated = this.update(cx, |viewer, cx| {
+                // The reader approved the file as it is now, not as the worker finds it.
+                let strings = &cx.global::<Settings>().active.strings;
+                let choice = choice.map(|choice| {
+                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
+                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     fail(agent);
                     return;
                 }
-                let destination = match choice {
-                    Ok(Ok(Some(path))) => path,
+                let copy = match choice {
+                    Ok(Ok(Some(copy))) => copy,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         fail(agent);
@@ -781,8 +786,12 @@ impl Viewer {
                         return;
                     }
                 };
-                let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, generation, destination, source, cx)
+                #[cfg(test)]
+                crate::store::drill::point("export:chosen").unwrap();
+                let started = copy.and_then(|copy| {
+                    shared.update(cx, |shared, cx| {
+                        shared.extract(pages, generation, copy, source, cx)
+                    })
                 });
                 let task = match started {
                     Ok(task) => task,
@@ -933,6 +942,41 @@ mod tests {
             BTreeSet::from([4, 5, 6]),
             "the anchor followed too"
         );
+    }
+
+    /// As for the other exports: a folder in the way when the chooser closes refuses the place,
+    /// although it is gone before the worker starts.
+    #[gpui::test]
+    fn an_extract_destination_is_judged_when_the_chooser_closes(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-late", cx);
+        cx.executor().allow_parking();
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("late.pdf");
+        std::fs::create_dir(&path).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.extract_pages(targets, None, cx);
+            })
+        });
+        let folder = path.clone();
+        testing::on("export:chosen", move || std::fs::remove_dir(&folder));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        testing::clear();
+        cx.update(|_, cx| {
+            let refused = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("errors.export.writeFailed");
+            let detail = view.read(cx).editor.feedback_detail().unwrap_or_default();
+            assert!(detail.contains(refused), "{detail}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
