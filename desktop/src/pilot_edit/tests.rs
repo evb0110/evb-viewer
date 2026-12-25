@@ -1287,6 +1287,38 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
 }
 
 #[test]
+fn an_icon_is_placed_as_its_largest_picture() {
+    use base64::Engine as _;
+    let pictures = [16_u32, 48].map(|side| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(side, side, image::Rgba([10, 4 * side as u8, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        (side as u8, png)
+    });
+    let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+    let mut at = icon.len() + 16 * pictures.len();
+    for (side, png) in &pictures {
+        icon.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+        icon.extend((png.len() as u32).to_le_bytes());
+        icon.extend((at as u32).to_le_bytes());
+        at += png.len();
+    }
+    icon.extend(pictures.iter().flat_map(|(_, png)| png));
+
+    let prepared = super::prepare_image(&icon);
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+    let raster = prepared.unwrap().raster;
+    assert_eq!(raster["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(raster["dataBase64"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(shown.dimensions(), (48, 48));
+    assert_eq!(shown.get_pixel(20, 20).0, [10, 192, 30, 255]);
+}
+
+#[test]
 fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
     let p = page();
