@@ -1,0 +1,47 @@
+desktop/updater/tests/windows_sys.rs
+  s_1f15482e47b125::t_e0be774d97b84b 121-152
+desktop/scripts/windows/setup-test.ps1
+  s_1f15482e47b125::t_e0be774d97b84b 1-553
+desktop/scripts/package-windows.mjs
+  s_1f15482e47b125::t_e0be774d97b84b 1,30-49,51
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_d0518b90fb302e 21-22,64-65
+build/installer.nsh
+  s_1f15482e47b125::t_e0be774d97b84b 35-1418,1422-1425,1428-1431,1435-1436,1471
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+build/package-files.cjs
+  s_1f15482e47b125::t_e0be774d97b84b 1-50
+desktop/updater/src/windows/rights.rs
+  s_1f15482e47b125::t_d0518b90fb302e 19,35
+desktop/scripts/windows/stable.nsh
+  s_1f15482e47b125::t_e0be774d97b84b 18,27-39,50-52
+desktop/scripts/package.test.mjs
+  s_1f15482e47b125::t_e0be774d97b84b 3,17,107-439,581-583
+  ai_agent 802-805,811
+.github/workflows/offload.yml
+  s_1f15482e47b125::t_e0be774d97b84b 597-639
+desktop/updater/src/identity.rs
+  s_1f15482e47b125::t_d0518b90fb302e 82-84,86-87,142-143
+  s_1f15482e47b125::t_e0be774d97b84b 85,88-90,140-141,144
+desktop/updater/src/windows/sys.rs
+  ai_agent 361-370
+patches/app-builder-lib@26.15.3.patch
+  ai_agent 51-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e9d50043db8157d334f22947e736be7ba20090e8",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
