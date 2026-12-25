@@ -1,0 +1,27 @@
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 37-41
+desktop/src/workspace/session/tests.rs
+  ai_agent 364-438,12669-12685
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1638
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 130-132,620,635-636,661-682,1339-1346,1486,1509,1720
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 44-47
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 39-60,329,433-435,437-440,445-446
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 43-50,676,925-943,1205,1276,1447-1459,3622
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 75-77
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 23,90-91,292-295,817-821,877-878,922-941,1406-1407,2214-2299,2312-2327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "9c26b47ee9b5d3b790ca317cc7de184b85428211",
+  "prompts": {}
+}
