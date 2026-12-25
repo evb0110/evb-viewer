@@ -14,7 +14,7 @@ use crate::{
             handles::{Frame, HANDLES, Handle},
         },
     },
-    selection::layer::Placement,
+    selection::layer::{LinkKey, Placement},
     shell::commands::Action,
 };
 use gpui::{
@@ -1005,6 +1005,38 @@ impl Viewer {
             }
             false
         }
+    }
+
+    /// Keyboard focus moves to one sticky note, as Tab moves it.
+    pub(super) fn focus_note_marker(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = &mut self.document {
+            doc.text.leave_link();
+        }
+        self.editor.select(Some(id.to_owned()));
+        window.focus(&self.focus, cx);
+        self.focus_note_marker_keyboard(id.to_owned(), cx);
+    }
+
+    /// Keyboard focus moves to one link, as Tab moves it.
+    pub(super) fn focus_link(&mut self, key: LinkKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = &mut self.document {
+            doc.text.focus_link(key);
+        }
+        self.release_annotation_for_link();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Delete and the arrow keys act on the selected annotation, so none stays selected once a link
+    /// has the keyboard.
+    pub(super) fn release_annotation_for_link(&mut self) {
+        self.editor.note_tooltip.clear_keyboard();
+        self.editor.select(None);
     }
 
     /// Keys on a selected annotation: Delete or Backspace removes it, Escape releases it, arrows move it.

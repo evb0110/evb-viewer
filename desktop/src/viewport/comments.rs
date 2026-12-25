@@ -10,7 +10,8 @@ use super::{Viewer, tab::Panel};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     history::annotations::{Entity, Kind},
-    pilot_edit::{InventoryOmission, kinds},
+    pilot_edit::{InventoryOmission, geometry::Rect, kinds},
+    selection::layer::Remark,
     shell::{
         catalog::Strings,
         settings::Settings,
@@ -429,6 +430,55 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
             .any(|token| token.contains(query))
 }
 
+impl super::Document {
+    /// The annotations over the shown pages as a screen reader reads them, worded as in the list.
+    /// The page reads its text boxes itself.
+    pub(super) fn remarks(&self, strings: &Strings, focused: Option<&str>) -> Vec<Remark> {
+        let Some(edits) = &self.edits else {
+            return Vec::new();
+        };
+        edits
+            .live()
+            .filter(|entity| entity.kind != Kind::TextBox)
+            .filter(|entity| {
+                self.text
+                    .placement(entity.page_index as usize + 1)
+                    .is_some()
+            })
+            .filter_map(|entity| {
+                let number = entity.page_index as usize + 1;
+                let page = *self.pages.get(entity.page_index as usize)?;
+                let row = row(entity);
+                let mut heading = strings.text(row.kind).to_owned();
+                if entity.kind == Kind::TextMarkup {
+                    let lines: Vec<Rect> =
+                        serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
+                    let lines: Vec<_> = lines
+                        .into_iter()
+                        .filter_map(|line| line.pdf(page).ok())
+                        .collect();
+                    let words = self.text.words_in(number, &lines);
+                    if !words.is_empty() {
+                        heading = format!("{heading} · {words}");
+                    }
+                }
+                Some(Remark {
+                    page: number,
+                    role: match entity.kind {
+                        Kind::Note => Role::Button,
+                        Kind::TextMarkup => Role::Mark,
+                        _ => Role::Image,
+                    },
+                    name: row.accessible_name(&heading, ""),
+                    rect: kinds::bounds(entity)?.pdf(page).ok()?,
+                    focused: focused == Some(row.id.as_str()),
+                    id: row.id,
+                })
+            })
+            .collect()
+    }
+}
+
 impl super::tab::Sidebar {
     pub(super) fn notes_filter(
         &mut self,
@@ -540,7 +590,7 @@ impl Viewer {
     }
 
     /// Activates an annotation list row, committing any other open note first.
-    fn activate_note_row(
+    pub(super) fn activate_note_row(
         &mut self,
         id: String,
         open_editor: bool,
@@ -1576,6 +1626,159 @@ mod tests {
             assert_eq!(display_timestamp_ms(&note), Some(1781526840000));
             assert_eq!(note.fields["modifiedAt"], modified);
         }
+    }
+
+    #[gpui::test]
+    fn the_page_reads_its_notes_and_marks_after_its_text(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            pilot_edit::NoteDraft,
+            viewport::tab::tests::{PAGE, editable_tab},
+        };
+        let (dir, view, cx) = editable_tab("a11y-page-notes", cx);
+        cx.simulate_accessibility_activation();
+        let (words, note) = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = crate::selection::tests::linked_page(json!([]));
+                assert!(doc.text.select_all());
+                let selected = doc.text.selected();
+                let words = selected[0].1.text.split_whitespace().collect::<Vec<_>>();
+                let words = words.join(" ");
+                let mut edits = doc.edits.clone().unwrap();
+                edits
+                    .markup("Highlight", 0, PAGE, &selected[0].1.quads, "#ffdf40", 0.5)
+                    .unwrap();
+                doc.text.clear();
+                let mut note = NoteDraft::sticky(0, PAGE, [62., 700.], "#00ffff").unwrap();
+                note.text = "Check this".into();
+                let id = note.id().to_owned();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                window.focus(&viewer.focus, cx);
+                (words, id)
+            })
+        });
+        assert!(!words.is_empty());
+        let page = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let nodes = crate::ui::a11y_nodes(window);
+                let page = nodes
+                    .values()
+                    .find(|node| node["aria"]["role"] == "Document")
+                    .unwrap();
+                page["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| nodes[id.as_str().unwrap()]["aria"].clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let read = page(cx);
+        let at = |role: &str| {
+            read.iter()
+                .position(|aria| aria["role"] == role)
+                .unwrap_or_else(|| panic!("no {role} in {read:#?}"))
+        };
+        assert!(at("TextRun") < at("Mark"), "{read:#?}");
+        assert_eq!(read[at("Mark")]["label"], format!("Highlight · {words}"));
+        let button = &read[at("Button")];
+        assert_eq!(button["label"], "Pop-up Note · Check this");
+        let actions = button["on_action"].as_array().unwrap();
+        for action in ["Click", "Focus"] {
+            assert!(actions.iter().any(|on| on == action), "{actions:?}");
+        }
+
+        // Tab puts the reader on the note, and Enter opens it.
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(
+                    viewer.editor.note_tooltip.keyboard_focused_id(),
+                    Some(note.as_str())
+                );
+                viewer.activate_note_row(note.clone(), true, window, cx);
+                assert_eq!(viewer.note_draft(cx).unwrap().text, "Check this");
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_on_a_link_spares_the_note_that_had_the_keyboard_before(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            pilot_edit::NoteDraft,
+            viewport::tab::tests::{PAGE, editable_tab},
+        };
+        let (dir, view, cx) = editable_tab("a11y-note-then-link", cx);
+        let note = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = crate::selection::tests::linked_page(json!([
+                    {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}
+                ]));
+                let mut edits = doc.edits.clone().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [62., 700.], "#00ffff").unwrap();
+                note.text = "Keep this".into();
+                let id = note.id().to_owned();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                window.focus(&viewer.focus, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        let focus_note = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.focus_note_marker(&note, window, cx);
+                    assert_eq!(viewer.editor.selected(), Some(note.as_str()));
+                });
+            });
+            cx.run_until_parked();
+        };
+        let assert_kept = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert!(
+                    edits.live().any(|entity| entity.identity.id == note),
+                    "Delete on the link deleted the note"
+                );
+                assert_eq!(viewer.editor.selected(), None);
+                assert_eq!(viewer.editor.note_tooltip.keyboard_focused_id(), None);
+            });
+        };
+
+        // Tab goes from the note to the link.
+        focus_note(cx);
+        cx.simulate_keystrokes("tab");
+        let link = cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                let link = text.leave_link().expect("Tab reaches the link");
+                text.focus_link(link);
+                link
+            })
+        });
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+
+        // A screen reader puts the focus on the link itself.
+        focus_note(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.focus_link(link, window, cx));
+        });
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
