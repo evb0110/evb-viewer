@@ -106,7 +106,7 @@ runner_pid=$!
 
 app_log="$log_dir/app.ndjson"
 window_log="$log_dir/window.log"
-ready_marker="$(pnpm exec tsx scripts/release/printPackagedStartupReadyMarker.ts)"
+ready_marker="$(node --import tsx scripts/release/printPackagedStartupReadyMarker.ts)"
 
 timeout_secs=50
 deadline=$((SECONDS + timeout_secs))

@@ -33,6 +33,7 @@ const BLOCK_BYTES: usize = 64 * 1024;
 const REPLACED_FILES: &[&str] = &[
     "settings.json",
     "recentFiles.json",
+    "recentFiles.older.json",
     "update-health.json",
     "kept-original-notices.json",
     "scan-cleanup-settings.json",
@@ -478,6 +479,11 @@ fn profile_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
         "recentFiles.json" => decoded(
             "evb",
             "recent files and their reading views (recentFiles.ts)",
+            read_json(path, meta).and_then(|value| recent_files(&value)),
+        ),
+        "recentFiles.older.json" => decoded(
+            "evb",
+            "recent files past the ten the old app keeps (recent.rs)",
             read_json(path, meta).and_then(|value| recent_files(&value)),
         ),
         "update-health.json" => decoded(

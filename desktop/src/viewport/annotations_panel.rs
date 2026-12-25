@@ -13,6 +13,7 @@ use super::{
     },
     tab::TabEvent,
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::ui::swatch;
 use crate::{
     shell::{
@@ -626,7 +627,7 @@ impl Viewer {
             };
             div()
                 .id("annotation-inspector-idle")
-                .role(Role::Status)
+                .message(Voice::Quiet, labels.text(idle_key).to_owned())
                 .flex()
                 .items_start()
                 .gap_2()
