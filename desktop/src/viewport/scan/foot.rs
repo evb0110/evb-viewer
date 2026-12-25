@@ -345,7 +345,8 @@ impl Viewer {
             .items_start()
             .min_w_0();
         let lines = match state {
-            _ if loading => lines.child(quiet(
+            // A quick load never flashes its words; the button waits from the start.
+            _ if loading && self.scan_choices_loading.is_shown() => lines.child(quiet(
                 "scan-start-loading",
                 Voice::Status,
                 theme.text,

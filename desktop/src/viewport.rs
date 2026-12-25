@@ -833,6 +833,7 @@ pub struct Viewer {
     tab_busy_loading: DelayedLoading,
     review_loading: DelayedLoading,
     search_loading: DelayedLoading,
+    scan_choices_loading: DelayedLoading,
     notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
     bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
     /// The complete frame on screen, kept for the next page turn or zoom.
@@ -1001,6 +1002,7 @@ impl Viewer {
             tab_busy_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
+            scan_choices_loading: DelayedLoading::default(),
             notes_import: crate::ui::Kept::new(),
             bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
@@ -4883,6 +4885,8 @@ impl Viewer {
         self.search_loading.active(searching, cx);
         let review_held = self.review_held(cx);
         self.review_loading.active(review_held, cx);
+        let choices_due = self.scan_open() && self.scan_loading(cx);
+        self.scan_choices_loading.active(choices_due, cx);
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 

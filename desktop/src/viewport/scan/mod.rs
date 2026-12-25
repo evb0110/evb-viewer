@@ -694,7 +694,7 @@ impl Viewer {
     }
 
     /// Cleanup waits for the choices saved for this document.
-    fn scan_loading(&self, cx: &App) -> bool {
+    pub(in crate::viewport) fn scan_loading(&self, cx: &App) -> bool {
         self.shared()
             .is_some_and(|shared| shared.read(cx).scan.loading())
     }
@@ -2236,10 +2236,31 @@ mod tests {
                         cx.notify();
                     });
                 });
+                crate::viewport::NO_LOADING_INDICATORS.set(true);
                 cx.refresh().unwrap();
                 cx.run_until_parked();
-                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-                assert_eq!(tree.contains("Loading settings"), held, "{state:?}");
+                let says_so = |cx: &mut gpui::VisualTestContext| {
+                    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                    tree.contains("Loading settings")
+                };
+                assert!(!says_so(cx), "{state:?}: a quick load shows no words");
+                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{state:?}: the button waits from the start");
+                crate::viewport::NO_LOADING_INDICATORS.set(false);
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.refused = None;
+                        viewer
+                            .scan_choices_loading
+                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                assert_eq!(says_so(cx), held, "{state:?}");
                 let button = cx.debug_bounds("scan-cleanup").unwrap();
                 cx.simulate_click(button.center(), gpui::Modifiers::none());
                 // The sample cannot be cleaned, so a press that gets through is refused.
