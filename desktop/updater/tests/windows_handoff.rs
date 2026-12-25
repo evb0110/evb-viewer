@@ -121,6 +121,8 @@ struct FakePlatform {
     app: AppExit,
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
+    /// MCP proxies of the app, and how many more a client starts after that.
+    proxies: Cell<(usize, usize)>,
     locked: Cell<Option<&'static str>>,
     scope: Result<Scope, Blocked>,
     installer_exit: InstallerExit,
@@ -143,6 +145,7 @@ impl FakePlatform {
             attempts: RefCell::new(Vec::new()),
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
+            proxies: Cell::new((0, 0)),
             locked: Cell::new(None),
             scope: Ok(Scope::ThisUser),
             installer_exit: InstallerExit::Code(0),
@@ -181,13 +184,27 @@ impl Platform for FakePlatform {
         Ok(self.app)
     }
 
-    fn processes_inside(&self, _dir: &Path) -> io::Result<Vec<PathBuf>> {
+    fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        if self.proxies.get().0 > 0 {
+            return Ok(vec![dir.join(APP_EXECUTABLE)]);
+        }
         let mut residual = self.residual.borrow_mut();
         Ok(if residual.is_empty() {
             Vec::new()
         } else {
             residual.remove(0)
         })
+    }
+
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
+        let mut residual = self.residual.borrow_mut();
+        Ok(!residual.is_empty() && residual.remove(0).iter().any(|image| image == app_exe))
+    }
+
+    fn end_proxies(&self, app_exe: &Path) {
+        assert!(app_exe.ends_with(APP_EXECUTABLE));
+        let (_, more) = self.proxies.get();
+        self.proxies.set((more.min(1), more.saturating_sub(1)));
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
@@ -977,6 +994,32 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
     assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
+fn an_update_ends_the_mcp_proxies_that_hold_the_folder() {
+    // At once, and again when a client starts its proxy anew.
+    for (more, installs) in [(0, true), (1, true), (1000, false)] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        platform.proxies.set((2, more));
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        if installs {
+            assert_eq!(outcome, Outcome::Installed, "{more}");
+        } else {
+            assert_eq!(
+                outcome,
+                Outcome::Deferred {
+                    reason: format!("{APP_EXECUTABLE} is still running from the installation"),
+                    problem: Problem::StillRunning,
+                    relaunched: true
+                }
+            );
+        }
+        assert_eq!(platform.ran_installer(), installs);
+    }
 }
 
 #[test]

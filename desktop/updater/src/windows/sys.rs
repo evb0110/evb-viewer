@@ -1,7 +1,7 @@
 //! Win32 mechanisms for the update launcher: process waits by handle,
 //! process enumeration, share-mode locks, Authenticode and process start.
 
-use std::ffi::c_void;
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessCommandLineInformation,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
@@ -24,6 +27,9 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN,
     WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
 };
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -32,11 +38,12 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicAccountingInformation, QueryInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcessId, GetExitCodeProcess,
-    OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess, GetCurrentProcessId,
+    GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use super::{
     APP_EXECUTABLE, AppExit, InstallerExit, Platform, Scope, Timeouts, image_missing,
@@ -117,11 +124,134 @@ fn processes() -> io::Result<Vec<(u32, String)>> {
     }
 }
 
-/// Whether a process with this executable name runs, from any folder.
+/// Whether an app of this name runs, in any folder. Its MCP proxies do not count.
 pub(super) fn is_running(executable: &str) -> io::Result<bool> {
-    Ok(processes()?
-        .iter()
-        .any(|(_, name)| name.eq_ignore_ascii_case(executable)))
+    Ok(processes()?.iter().any(|(pid, name)| {
+        name.eq_ignore_ascii_case(executable)
+            && !open_process(*pid, PROCESS_QUERY_LIMITED_INFORMATION)
+                .is_some_and(|process| runs_proxy(&process))
+    }))
+}
+
+fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
+    // SAFETY: plain handle request; null on failure.
+    owned(unsafe { OpenProcess(access, 0, pid) })
+}
+
+/// The processes of `app_exe`. One that cannot be opened is not known to be.
+fn processes_of(app_exe: &Path) -> io::Result<Vec<(u32, OwnedHandle)>> {
+    let name = app_exe.file_name().unwrap_or_default();
+    let mut found = Vec::new();
+    for (pid, image) in processes()? {
+        if name.eq_ignore_ascii_case(&image)
+            && let Some(process) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            && image_path(&process).is_ok_and(|image| same_file(&image, app_exe))
+        {
+            found.push((pid, process));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the command line is that of an MCP proxy. No, if it cannot be read.
+fn runs_proxy(process: &OwnedHandle) -> bool {
+    let Some(arguments) = command_line(process).and_then(|line| split_arguments(&line)) else {
+        return false;
+    };
+    let arguments: Vec<&OsStr> = arguments.iter().skip(1).map(OsString::as_os_str).collect();
+    crate::mcp_proxy::is_invocation(&arguments)
+}
+
+/// NUL-terminated.
+fn command_line(process: &OwnedHandle) -> Option<Vec<u16>> {
+    // A command line has at most 32767 characters. Aligned for the structure.
+    let mut buffer = vec![0u64; 9 * 1024];
+    let mut length = 0;
+    // SAFETY: the buffer is writable and has the stated size.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * size_of::<u64>()) as u32,
+            &mut length,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call wrote this structure at the start of the buffer, and its
+    // text into the same buffer, which outlives the copy.
+    let text = unsafe {
+        let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        if text.Buffer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(text.Buffer, usize::from(text.Length) / 2)
+    };
+    Some(text.iter().copied().chain([0]).collect())
+}
+
+fn split_arguments(line: &[u16]) -> Option<Vec<OsString>> {
+    if line.first().is_none_or(|&unit| unit == 0) {
+        return None;
+    }
+    let mut count = 0;
+    // SAFETY: `line` ends with NUL. The result is freed below.
+    let arguments = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+    if arguments.is_null() {
+        return None;
+    }
+    let read = |index| {
+        // SAFETY: the system returned `count` NUL-terminated strings.
+        unsafe {
+            let start = *arguments.add(index);
+            let length = (0..).take_while(|&at| *start.add(at) != 0).count();
+            OsString::from_wide(std::slice::from_raw_parts(start, length))
+        }
+    };
+    let found = (0..count as usize).map(read).collect();
+    // SAFETY: CommandLineToArgvW allocated it, and nothing refers to it now.
+    unsafe { LocalFree(arguments.cast()) };
+    Some(found)
+}
+
+/// Whether the process belongs to the user of this one.
+fn is_ours(process: &OwnedHandle) -> bool {
+    fn user(process: HANDLE) -> Option<Vec<u64>> {
+        let mut token = std::ptr::null_mut();
+        // SAFETY: a live process handle and a writable place for the token.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let token = owned(token)?;
+        // More than TOKEN_USER with the longest SID, and aligned for it.
+        let mut buffer = vec![0u64; 32];
+        let mut length = 0;
+        // SAFETY: the buffer is writable and has the stated size.
+        let read = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * size_of::<u64>()) as u32,
+                &mut length,
+            )
+        };
+        (read != 0).then_some(buffer)
+    }
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let own = user(unsafe { GetCurrentProcess() });
+    match (user(process.as_raw_handle()), own) {
+        // SAFETY: both buffers hold a TOKEN_USER whose SID lies in the same buffer.
+        (Some(theirs), Some(own)) => unsafe {
+            EqualSid(
+                (*theirs.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+                (*own.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            ) != 0
+        },
+        _ => false,
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -355,6 +485,34 @@ impl Platform for WindowsPlatform {
             }
         }
         Ok(found)
+    }
+
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
+        Ok(processes_of(app_exe)?
+            .iter()
+            .any(|(_, process)| !runs_proxy(process)))
+    }
+
+    fn end_proxies(&self, app_exe: &Path) {
+        const END_WAIT_MS: u32 = 5000;
+        let Ok(running) = processes_of(app_exe) else {
+            return;
+        };
+        if !running.iter().all(|(_, process)| runs_proxy(process)) {
+            return;
+        }
+        let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // `running` keeps its handles open, so no id of them is used again.
+        for (pid, _) in &running {
+            let Some(process) = open_process(*pid, access).filter(is_ours) else {
+                continue;
+            };
+            // SAFETY: a live handle with the rights for both calls.
+            unsafe {
+                TerminateProcess(process.as_raw_handle(), 0);
+                WaitForSingleObject(process.as_raw_handle(), END_WAIT_MS);
+            }
+        }
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {

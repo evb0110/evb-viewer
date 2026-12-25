@@ -194,6 +194,11 @@ pub trait Platform {
     -> io::Result<AppExit>;
     /// Image paths of other processes running from inside `dir`.
     fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
+    /// Whether the app at `app_exe` runs. A proxy of it is not the app.
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool>;
+    /// Ends this user's MCP proxies of `app_exe`, which their clients hold open,
+    /// and waits for that. Does nothing while the app itself runs.
+    fn end_proxies(&self, app_exe: &Path);
     /// Whether another handle prevents opening `path` exclusively.
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
     /// Checks a valid Authenticode signature from exactly `publisher`.
@@ -723,18 +728,7 @@ impl Launcher<'_> {
         original: [u8; 32],
         installed: bool,
     ) -> Result<File, String> {
-        if let Some(dir) = app.parent()
-            && self
-                .platform
-                .processes_inside(dir)
-                .map_err(|e| e.to_string())?
-                .iter()
-                .any(|image| {
-                    image
-                        .file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
-                })
-        {
+        if self.platform.app_runs(app).map_err(|e| e.to_string())? {
             return Err("the app is already running".to_owned());
         }
         let file = open_image(app).map_err(|e| e.to_string())?;
@@ -977,6 +971,8 @@ impl Launcher<'_> {
     fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
         loop {
+            // Again each time, because a client can start its proxy anew.
+            self.platform.end_proxies(&dir.join(APP_EXECUTABLE));
             let running = self
                 .platform
                 .processes_inside(dir)

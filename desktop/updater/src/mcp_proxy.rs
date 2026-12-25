@@ -19,7 +19,7 @@ pub fn is_legacy_script(argument: &OsStr) -> bool {
 }
 
 /// Whether the arguments after the executable are those of a proxy.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn is_invocation(arguments: &[&OsStr]) -> bool {
     matches!(arguments, [argument]
         if *argument == OsStr::new(NATIVE_ARG) || is_legacy_script(argument))
