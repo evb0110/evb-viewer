@@ -509,22 +509,31 @@ jobs:
       - name: Package
         run: node desktop/scripts/package.mjs --identity stable --unsigned --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin" --out "$RUNNER_TEMP/evb-out"
 
-      - name: Collect the packages
+      # The release path's own checks: exact names, sizes and update file.
+      - name: Collect and check the packages
+        env:
+          LEG: ${{ matrix.target }}
         run: |
-          set -euo pipefail
-          mkdir packages
-          find "$RUNNER_TEMP/evb-out/installers" -maxdepth 1 -type f \
-            \( -name 'EVB-Viewer-*' -o -name 'latest-*.yml' \) ! -name '*.blockmap' \
-            -exec cp {} packages/ \;
-          ls -l packages
-          case "$RUNNER_OS" in Linux) expected=1 ;; Windows) expected=2 ;; *) expected=3 ;; esac
-          test "$(find packages -type f | wc -l)" -eq "$expected"
+          cat > "$RUNNER_TEMP/collect.mts" <<'EOF'
+          import { join } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const { GITHUB_SHA: commit, LEG: leg, RUNNER_TEMP: temp, VERSION: version } = process.env;
+          const load = (name) => import(pathToFileURL(join(process.cwd(), 'scripts/release', name)).href);
+          const { nativeMatrix, stageNativeLeg } = await load('nativeArtifacts.ts');
+          const { verifyNativeFeed } = await load('nativeFeed.ts');
+          const target = nativeMatrix[leg.replace('macos-', 'mac-')];
+          const output = join(temp, 'offload-packages');
+          await stageNativeLeg(target, { identity: 'stable', version, commit }, join(temp, 'evb-out/installers'), output);
+          await verifyNativeFeed(target, version, output);
+          EOF
+          node --import tsx "$RUNNER_TEMP/collect.mts"
+          ls -l "$RUNNER_TEMP/offload-packages"
 
       - name: Upload the packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: offload-package-${{ matrix.target }}
-          path: packages/
+          path: ${{ runner.temp }}/offload-packages/
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
