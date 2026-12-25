@@ -367,6 +367,8 @@ fn split_direction_label(direction: Direction) -> &'static str {
     }
 }
 
+pub(super) const RECENT_RESTORE_TOAST_ID: &str = "recent-restore";
+
 fn toast_labels(cx: &App) -> ui::ToastLabels {
     let strings = &cx.global::<Settings>().active.strings;
     ui::ToastLabels {
@@ -1879,6 +1881,28 @@ impl WorkspaceWindow {
     pub(crate) fn remove_default_app_offer(&mut self, cx: &mut Context<Self>) {
         self.toasts.update(cx, |host, cx| {
             host.remove(crate::default_app::OFFER_TOAST_ID, cx);
+        });
+    }
+
+    pub(super) fn show_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("emptyState.unavailableRemoved").to_owned();
+        let undo = strings.text("menu.undo").to_owned();
+        let toasts = self.toasts.downgrade();
+        let item = ui::ToastItem::new(RECENT_RESTORE_TOAST_ID, ui::ToastTone::Info, title)
+            .lifetime(ui::ToastLifetime::SavedFile)
+            .action(ui::ToastAction::new("undo", undo, move |_, cx| {
+                let _ = toasts.update(cx, |host, cx| {
+                    host.remove(RECENT_RESTORE_TOAST_ID, cx);
+                });
+                session::restore_removed_recent(cx);
+            }));
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    pub(super) fn remove_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |host, cx| {
+            host.remove(RECENT_RESTORE_TOAST_ID, cx);
         });
     }
 

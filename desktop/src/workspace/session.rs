@@ -11,8 +11,9 @@ mod history;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
-    clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, reading_views,
-    recent_entries, recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
+    clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view,
+    reading_views, recent_entries, recent_files, recent_load_failed, remember_view,
+    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
 };
 
 use super::{
@@ -1174,6 +1175,23 @@ pub(crate) fn show_error_with_reason(
     if let Some(handle) = handle {
         let _ = handle.update(cx, |workspace, _, cx| {
             workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+        });
+    }
+}
+
+/// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
+fn offer_recent_restore(can: bool, cx: &mut App) {
+    if can {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.show_recent_restore_offer(cx);
+            });
+        }
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.remove_recent_restore_offer(cx);
         });
     }
 }
