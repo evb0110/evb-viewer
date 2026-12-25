@@ -1,0 +1,9 @@
+desktop/src/viewport/find.rs
+  ai_agent 1582
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4669b93be375a2c95053df6ac20f401005f1da93",
+  "prompts": {}
+}
