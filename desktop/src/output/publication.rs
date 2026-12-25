@@ -217,6 +217,8 @@ impl Destination {
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
             journal.retain();
+        } else {
+            close(journal);
         }
         result
     }
@@ -627,6 +629,16 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
         }
     }
     Ok(None)
+}
+
+/// Removes the record of a settled export, the plan first. A plan without its commit mark would make the next
+/// start undo the export, so while another program holds the plan, the whole record waits for that start.
+fn close(journal: OwnedScratch) {
+    let plan = journal.path().join(PLAN);
+    match fsio::retry_windows(|| fs::remove_file(&plan)) {
+        Err(error) if !fsio::is_missing(&error) => journal.retain(),
+        _ => drop(journal),
+    }
 }
 
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {

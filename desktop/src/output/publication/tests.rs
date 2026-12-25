@@ -578,6 +578,24 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     }
 }
 
+#[test]
+fn a_plan_that_cannot_be_removed_keeps_its_commit_mark() {
+    let b = Batch::new();
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    fs::write(folder.join(COMMIT), b"1").unwrap();
+    // Stands in for a plan that another program holds: a folder cannot be removed as a file.
+    fs::remove_file(folder.join(PLAN)).unwrap();
+    fs::create_dir(folder.join(PLAN)).unwrap();
+    close(journal);
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
+
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    close(journal);
+    assert!(!folder.exists());
+}
+
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
 const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
 
