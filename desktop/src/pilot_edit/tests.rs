@@ -349,6 +349,39 @@ fn an_overlapping_highlight_of_the_same_colour_merges_as_one_command() {
 }
 
 #[test]
+fn a_highlight_over_commented_ones_keeps_every_comment() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let line = |from: f64, to: f64| [[from, 100., to, 100., from, 90., to, 90.]];
+    let mut commented = |from, to, text: &str| {
+        let id = edits
+            .markup("Highlight", 0, page(), &line(from, to), "#ffd400", 0.35)
+            .unwrap();
+        let patch = json!({ "contents": text }).as_object().unwrap().clone();
+        edits.update(&id, patch).unwrap();
+        id
+    };
+    let ids = [
+        commented(30., 60., "First"),
+        commented(80., 110., "Second"),
+        commented(130., 160., "First"),
+    ];
+    edits
+        .markup("Highlight", 0, page(), &line(50., 140.), "#ffd400", 0.35)
+        .unwrap();
+    let live: Vec<_> = edits.live().collect();
+    assert_eq!(live.len(), 1);
+    let contents = live[0].fields["contents"].as_str().unwrap();
+    let mut comments: Vec<_> = contents.split("\n\n").collect();
+    // Highlights of the same millisecond have no fixed order.
+    comments.sort_unstable();
+    assert_eq!(comments, ["First", "Second"]);
+    // One Undo returns each highlight with its own comment.
+    assert!(edits.undo());
+    let back = ids.map(|id| edits.get(&id).unwrap().fields["contents"].clone());
+    assert_eq!(back, ["First", "Second", "First"]);
+}
+
+#[test]
 fn a_press_finds_the_topmost_annotation_of_its_page() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let below = edits

@@ -1751,17 +1751,13 @@ impl PilotEdit {
                 .then(created(a).cmp(&created(b)))
                 .then(a.identity.id.cmp(&b.identity.id))
         });
-        let contents = connected
-            .iter()
-            .find_map(|entity| {
-                entity
-                    .fields
-                    .get("contents")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-            })
-            .unwrap_or("")
-            .to_owned();
+        // `firstAuthoredText`: the kept highlight takes every different comment, its own first.
+        let mut comments: Vec<&str> = Vec::new();
+        for entity in &connected {
+            let text = entity.fields.get("contents").and_then(Value::as_str);
+            comments.extend(text.filter(|text| !text.is_empty() && !comments.contains(text)));
+        }
+        let contents = comments.join("\n\n");
         let canonical = connected[0].identity.id.clone();
         let mut patch = serde_json::Map::new();
         patch.insert("color".into(), color.into());
