@@ -1550,6 +1550,9 @@ fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf
         .mutate(None, Mutation::new(Change::Append(b"edited\n")))
         .unwrap();
     let state = document.state();
+    // A tab names the file as the store does. Without the folder no other spelling of it can be matched, such
+    // as the short name of the temporary folder on Windows, and its document stays.
+    let named = PathBuf::from(state.destination.clone().unwrap());
     // What a crash at the point leaves, without what a failed Save still writes.
     let at_the_cut = copy.base.join("cut");
     if let Some(point) = point {
@@ -1579,7 +1582,7 @@ fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf
     if folder_stays {
         fs::create_dir(&drive).unwrap();
     }
-    (file, dir)
+    (named, dir)
 }
 
 /// Only a Save that was confirmed makes a document clean. One that was cut is work, also while its file
