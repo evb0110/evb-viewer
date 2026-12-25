@@ -1,0 +1,9 @@
+desktop/src/whiteboard.rs
+  ai_agent 210-212,214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "59359759ea40dc416bf1f91b5e1218d0021d1608",
+  "prompts": {}
+}
