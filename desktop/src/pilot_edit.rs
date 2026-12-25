@@ -3801,18 +3801,6 @@ fn resolve_targets(
     if removals.is_empty() {
         return Ok(Vec::new());
     }
-    #[derive(Deserialize)]
-    struct Chunk {
-        entries: Vec<Entry>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Entry {
-        name: Option<String>,
-        page_index: u32,
-        object_number: u32,
-        generation_number: u16,
-    }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
     let result = run_engine(&[source], &scratch, job, stop)?;
@@ -3828,45 +3816,79 @@ fn resolve_targets(
     if header["format"] != "evb-pdf-annotation-name-index" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation index format"));
     }
-    let mut named = vec![None; removals.len()];
-    let mut objects = vec![None; removals.len()];
-    for line in lines {
-        let chunk: Chunk = serde_json::from_str(&line?).map_err(|e| Error::new("protocol", e))?;
+    match_removals(lines, removals)
+}
+
+/// Finds each removal in the chunks of an annotation name index.
+fn match_removals(
+    chunks: impl Iterator<Item = std::io::Result<String>>,
+    removals: &[Removal],
+) -> Result<Vec<Target>, Error> {
+    #[derive(Deserialize)]
+    struct Chunk {
+        entries: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        name: Option<String>,
+        page_index: u32,
+        object_number: u32,
+        generation_number: u16,
+    }
+    #[derive(Clone, Default)]
+    struct Found {
+        named: Option<Target>,
+        /// Another annotation of the page has the name too. Then only the bound object with that
+        /// name is the right one.
+        shared: bool,
+        object: Option<Target>,
+        named_object: Option<Target>,
+    }
+    let mut found = vec![Found::default(); removals.len()];
+    for chunk in chunks {
+        let chunk: Chunk = serde_json::from_str(&chunk?).map_err(|e| Error::new("protocol", e))?;
         for entry in chunk.entries {
             let target = Target {
                 page_index: entry.page_index,
                 object_number: entry.object_number,
                 generation_number: entry.generation_number,
             };
-            for (i, removal) in removals.iter().enumerate() {
+            for (found, removal) in found.iter_mut().zip(removals) {
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                if entry.name.as_ref() == Some(&removal.identity.name) {
-                    if named[i].is_some() {
-                        return Err(Error::new("revision", "Ambiguous saved annotation"));
-                    }
-                    named[i] = Some(target);
+                let named = entry.name.as_ref() == Some(&removal.identity.name);
+                if named {
+                    found.shared = found.named.replace(target).is_some();
                 }
                 if kinds::object(removal.pdf_ref.as_deref())
                     == Some((entry.object_number, entry.generation_number))
                 {
-                    objects[i] = Some(target);
+                    found.object = Some(target);
+                    found.named_object = named.then_some(target);
                 }
             }
         }
     }
-    let resolved: Vec<Target> = named
-        .into_iter()
-        .zip(objects)
-        .map(|(named, object)| named.or(object))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?;
-    let mut seen = std::collections::HashSet::with_capacity(resolved.len());
-    Ok(resolved
-        .into_iter()
-        .filter(|target| seen.insert(*target))
-        .collect())
+    let mut seen = std::collections::HashSet::with_capacity(found.len());
+    let mut targets = Vec::with_capacity(found.len());
+    for found in found {
+        let target = if found.shared {
+            found
+                .named_object
+                .ok_or_else(|| Error::new("revision", "Ambiguous saved annotation"))?
+        } else {
+            found
+                .named
+                .or(found.object)
+                .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?
+        };
+        if seen.insert(target) {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or SVG image.";
