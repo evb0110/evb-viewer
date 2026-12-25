@@ -2706,6 +2706,8 @@ export default {
                 'A aplicação não consegue ler ou alterar os seus próprios ficheiros. Verifique se a sua conta pode alterar esta pasta e tudo o que ela contém e abra novamente a aplicação: {path}',
             startupOtherComputer:
                 'Este perfil está marcado como aberto noutro computador, «{name}». Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente noutro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
             startupOpenAnyway: 'Abrir mesmo assim',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',

@@ -79,13 +79,19 @@ pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
     dialog(title, &description);
 }
 
-/// Asks whether to open a profile that another computer may still use.
+/// Asks whether to open a profile that another computer may still use. None
+/// stands for one with the name of this computer.
 #[cfg(unix)]
-pub(super) fn open_anyway(computer: &str) -> bool {
+pub(super) fn open_anyway(computer: Option<&str>) -> bool {
     let strings = saved_language();
-    let question = strings
-        .text("errors.runtime.startupOtherComputer")
-        .replace("{name}", computer);
+    let question = match computer {
+        Some(name) => strings
+            .text("errors.runtime.startupOtherComputer")
+            .replace("{name}", name),
+        None => strings
+            .text("errors.runtime.startupSameNameComputer")
+            .to_owned(),
+    };
     stderr_line!("{question}");
     confirm(
         crate::version::product_name(),
@@ -97,7 +103,7 @@ pub(super) fn open_anyway(computer: &str) -> bool {
 
 /// The lock on Windows is an open file handle, so it never outlives its owner.
 #[cfg(windows)]
-pub(super) fn open_anyway(_: &str) -> bool {
+pub(super) fn open_anyway(_: Option<&str>) -> bool {
     false
 }
 

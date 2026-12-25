@@ -2722,6 +2722,8 @@ export default {
                 'L’application ne peut pas lire ou modifier ses propres fichiers. Vérifiez que votre compte peut modifier ce dossier et tout son contenu, puis relancez l’application : {path}',
             startupOtherComputer:
                 'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupSameNameComputer:
+                'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupOpenAnyway: 'Ouvrir quand même',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',

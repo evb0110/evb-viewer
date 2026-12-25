@@ -2649,6 +2649,8 @@ export default {
                 'The app cannot read or change its own files. Make sure that your account may change this folder and everything in it, then start the app again: {path}',
             startupOtherComputer:
                 'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupSameNameComputer:
+                'This profile is marked as open, possibly on another computer with the same name as this one. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
             startupOpenAnyway: 'Open anyway',
             reload: 'Reload App',
             copy: 'Copy details',

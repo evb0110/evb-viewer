@@ -2740,6 +2740,8 @@ export default {
                 'Die App kann ihre eigenen Dateien nicht lesen oder ändern. Prüfen Sie, ob Ihr Konto diesen Ordner und alles darin ändern darf, und starten Sie die App erneut: {path}',
             startupOtherComputer:
                 'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
             startupOpenAnyway: 'Trotzdem öffnen',
             reload: 'App neu laden',
             copy: 'Details kopieren',

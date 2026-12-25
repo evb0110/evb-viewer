@@ -2704,6 +2704,8 @@ export default {
                 'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of je account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
             startupOtherComputer:
                 'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupSameNameComputer:
+                'Dit profiel staat gemarkeerd als geopend, mogelijk op een andere computer met dezelfde naam als deze. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
             startupOpenAnyway: 'Toch openen',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',

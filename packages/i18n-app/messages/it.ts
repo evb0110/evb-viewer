@@ -2701,6 +2701,8 @@ export default {
                 'L’app non può leggere o modificare i propri file. Verifica che il tuo account possa modificare questa cartella e tutto il suo contenuto, poi avvia di nuovo l’app: {path}',
             startupOtherComputer:
                 'Questo profilo risulta aperto su un altro computer, “{name}”. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupSameNameComputer:
+                'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
             startupOpenAnyway: 'Apri comunque',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',
