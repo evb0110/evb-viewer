@@ -1,4 +1,5 @@
 use crate::{policy::*, Result};
+use evb_native_support::{NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
@@ -1227,14 +1228,26 @@ pub fn raster(
     let scale = dpi as f64 / 72.;
     let width = (size.0 * scale).round().max(1.) as u64;
     let height = (size.1 * scale).round().max(1.) as u64;
-    region(
+    match region(
         source,
         number,
         v,
         (width, height),
         (0, 0, width, height),
         uncrop,
-    )
+    ) {
+        Ok(bytes) => Ok(bytes),
+        // The renderer takes no page with more than 64 MiB of picture data. The samples of a
+        // plain scan can still be read, so one such page does not stop the whole book.
+        Err(error) => match source.raster(number, dpi as f64, media, max_pixels) {
+            Ok(Some(bytes)) => Ok(bytes),
+            _ => {
+                let NativeErrorEnvelope { code, message } =
+                    NativeErrorEnvelope::from_error(error.as_ref());
+                Err(NativeError::new(code, format!("Page {number}: {message}")).into())
+            }
+        },
+    }
 }
 
 /// Render only the requested source rectangle, preserving the page transform.
@@ -1267,7 +1280,7 @@ pub fn region(
             for px in rows.chunks_exact(4) {
                 data.extend_from_slice(&px[..3]);
             }
-            Ok::<_, evb_native_support::NativeError>(())
+            Ok::<_, NativeError>(())
         },
     )?;
     Ok(data)

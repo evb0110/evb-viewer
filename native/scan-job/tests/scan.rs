@@ -576,6 +576,49 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The renderer takes no page with more than 64 MiB of picture data.
+#[test]
+fn a_page_with_a_very_large_picture_is_cleaned_like_any_other(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-large-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    // 600 dpi: a tinted sheet with dark lines, 69 MiB of samples.
+    let (width, height) = (4_800usize, 5_000usize);
+    let mut rgb = vec![0u8; width * height * 3];
+    for (y, row) in rgb.chunks_exact_mut(width * 3).enumerate() {
+        let line = (600..4_400).contains(&y) && y % 120 < 24;
+        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+            let ink = line && (600..4_200).contains(&x) && x % 60 < 40;
+            pixel.copy_from_slice(if ink { &[70, 30, 30] } else { &[236, 224, 190] });
+        }
+    }
+    assert!(rgb.len() > 64 * 1024 * 1024);
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&rgb, 4_800, 5_000, 576., 600., None, None),
+    )?;
+    drop(rgb);
+    let settings = serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    let detection = DetectOptions {
+        settings: settings.clone(),
+    };
+    assert_eq!(detect(&host, &detection)?.page_count, 1);
+    host.rename("output", "records")?;
+    let options = ConvertOptions {
+        settings,
+        detection: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(convert(&host, &options)?.summary.unwrap().output_pages, 1);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
