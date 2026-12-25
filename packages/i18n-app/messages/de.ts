@@ -2505,6 +2505,8 @@ export default {
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedWithoutRecovered:
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2700,6 +2702,12 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            folderLeftOut:
+                'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            protectionLeftOut:
+                'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
+            secretsNotCarried:
+                'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',

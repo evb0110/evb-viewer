@@ -936,7 +936,8 @@ impl Viewer {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
+                (!survives && edits.dirty() && !shared.leaves_waiting())
+                    .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
