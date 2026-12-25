@@ -82,7 +82,6 @@ enum Request {
     Exit {
         finish_quit: Option<bool>,
         until: Instant,
-        reason: Reason,
     },
 }
 
@@ -204,8 +203,9 @@ impl Shared {
         finish_quit
     }
 
-    /// Why the app ends now. A system end counts from its request on, also when it
-    /// overtakes a quit. Without a settled shutdown it was a fatal one.
+    /// Why the app ends, as of now: a system end counts from its request on, also
+    /// when it overtakes a quit whose exit is already queued. Without a settled
+    /// shutdown it was a fatal one.
     fn reason(&self) -> Reason {
         if self.system_started.load(Ordering::SeqCst) {
             return Reason::SystemShutdown;
@@ -256,7 +256,7 @@ impl Owner {
         requests: mpsc::UnboundedSender<Request>,
         stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
         sweep_jobs: impl Fn() + Send + Sync + 'static,
-        on_exit: impl Fn(Exit, Option<bool>, Reason, Instant) + Send + Sync + 'static,
+        on_exit: impl Fn(Exit, Option<bool>, Instant) + Send + Sync + 'static,
     ) -> Self {
         let shared = Shared::new(requests);
         let preserve_shared = shared.clone();
@@ -372,7 +372,7 @@ impl Owner {
             },
             move |exit, until| {
                 let finish_quit = exit_shared.settle_preservation(None);
-                on_exit(exit, finish_quit, exit_shared.reason(), until);
+                on_exit(exit, finish_quit, until);
             },
         );
         Self {
@@ -568,16 +568,12 @@ fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
 /// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
 /// The calling thread is the shutdown's own and has nothing else to do, so it is the clock of the rest: no
 /// other thread has to start for the process to end.
-fn process_exit(exit: Exit, finish_quit: Option<bool>, reason: Reason, until: Instant) -> ! {
+fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
     let code = match exit {
         Exit::Finished { code } => code,
         Exit::Forced { code, .. } => std::process::exit(code),
     };
-    if send(Request::Exit {
-        finish_quit,
-        reason,
-        until,
-    }) {
+    if send(Request::Exit { finish_quit, until }) {
         thread::sleep(until.saturating_duration_since(Instant::now()));
     } else {
         let left = until.saturating_duration_since(Instant::now());
@@ -586,12 +582,19 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, reason: Reason, until: In
     std::process::exit(code)
 }
 
+fn exit_reason() -> Reason {
+    OWNER
+        .get()
+        .map_or(Reason::Fatal, |owner| owner.shared.reason())
+}
+
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
-/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`).
+/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
+/// is asked right then, because the system can end the session while the last write is awaited.
 pub(crate) fn leave(
     finish_quit: Option<bool>,
-    reason: Reason,
+    reason: impl Fn() -> Reason + 'static,
     until: Instant,
     write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
@@ -612,7 +615,7 @@ pub(crate) fn leave(
             if let Some(clean) = finish_quit {
                 session::finish_quit(clean, cx);
             }
-            if reason == Reason::Graceful && !LOG_OFF.get() {
+            if reason() == Reason::Graceful && !LOG_OFF.get() {
                 super::update::confirm_by_quit(cx);
             }
             cx.quit();
@@ -636,7 +639,7 @@ pub fn install(cx: &mut App) {
                 supervisor.sweep();
             }
         },
-        |exit, finish_quit, reason, until| process_exit(exit, finish_quit, reason, until),
+        |exit, finish_quit, until| process_exit(exit, finish_quit, until),
     );
     if OWNER.set(owner).is_err() {
         return;
@@ -691,11 +694,9 @@ pub fn install(cx: &mut App) {
                 }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit {
-                    finish_quit,
-                    reason,
-                    until,
-                } => leave(finish_quit, reason, until, write_traces, cx),
+                Request::Exit { finish_quit, until } => {
+                    leave(finish_quit, exit_reason, until, write_traces, cx)
+                }
             });
         }
     })
@@ -801,7 +802,7 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
             requests,
             || true,
             || {},
-            |_, _, _, _| {},
+            |_, _, _| {},
         ))
         .ok()
         .unwrap();
@@ -878,7 +879,6 @@ mod tests {
         exits: std_mpsc::Receiver<(Exit, Option<bool>)>,
         jobs_stopped: Arc<AtomicUsize>,
         sweeps: Arc<AtomicUsize>,
-        reason: Arc<Mutex<Option<Reason>>>,
     }
 
     fn harness(stop_ok: bool) -> Harness {
@@ -893,8 +893,6 @@ mod tests {
         let sweeps = Arc::new(AtomicUsize::new(0));
         let stopped = jobs_stopped.clone();
         let swept = sweeps.clone();
-        let reason = Arc::new(Mutex::new(None));
-        let ended = reason.clone();
         let owner = Owner::new(
             clocks,
             tx,
@@ -905,8 +903,7 @@ mod tests {
             move || {
                 swept.fetch_add(1, Ordering::SeqCst);
             },
-            move |exit, finish_quit, reason, _| {
-                *ended.lock().unwrap() = Some(reason);
+            move |exit, finish_quit, _| {
                 let _ = exit_tx.lock().unwrap().send((exit, finish_quit));
             },
         );
@@ -916,7 +913,6 @@ mod tests {
             exits,
             jobs_stopped,
             sweeps,
-            reason,
         }
     }
 
@@ -1087,7 +1083,7 @@ mod tests {
         assert_eq!(finish_quit, None);
     }
 
-    /// The reason that leaves with the exit, for each way out.
+    /// The reason that `leave` asks for, for each way out.
     #[test]
     fn an_exit_names_what_ended_the_app() {
         let exit = |h: &mut Harness| {
@@ -1105,7 +1101,7 @@ mod tests {
                 }
             }
             h.exits.recv_timeout(UNHURRIED.system).expect("an exit");
-            h.reason.lock().unwrap().take()
+            h.owner.shared.reason()
         };
         type Way = fn(&Owner);
         let ways: [(Way, Reason); 6] = [
@@ -1126,7 +1122,10 @@ mod tests {
         for (index, (leave, reason)) in ways.into_iter().enumerate() {
             let mut h = harness_on(UNHURRIED, true);
             leave(&h.owner);
-            assert_eq!(exit(&mut h), Some(reason), "{index}");
+            assert_eq!(exit(&mut h), reason, "{index}");
+            // The exit is queued, but the app has not left yet.
+            h.owner.system_shutdown();
+            assert_eq!(h.owner.shared.reason(), Reason::SystemShutdown, "{index}");
         }
 
         // The system can also ask when only the cleanup of a quit is left.
@@ -1143,7 +1142,7 @@ mod tests {
                 sweeping.lock().unwrap().send(()).unwrap();
                 waiting.lock().unwrap().recv().unwrap();
             },
-            move |_, _, reason, _| ended.send(reason).unwrap(),
+            move |_, _, _| ended.send(()).unwrap(),
         );
         owner.quit_without_windows();
         let Some(Request::Preserve(done)) = futures::executor::block_on(requests.next()) else {
@@ -1153,10 +1152,8 @@ mod tests {
         swept.recv_timeout(UNHURRIED.system).unwrap();
         owner.system_shutdown();
         go_on.send(()).unwrap();
-        assert_eq!(
-            exits.recv_timeout(UNHURRIED.system).unwrap(),
-            Reason::SystemShutdown
-        );
+        exits.recv_timeout(UNHURRIED.system).unwrap();
+        assert_eq!(owner.shared.reason(), Reason::SystemShutdown);
     }
 
     #[test]

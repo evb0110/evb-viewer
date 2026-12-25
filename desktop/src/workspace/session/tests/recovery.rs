@@ -578,7 +578,7 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
         let traces = move || trace.store(true, std::sync::atomic::Ordering::SeqCst);
         crate::application::shutdown::leave(
             None,
-            crate::jobs::shutdown::Reason::SystemShutdown,
+            || crate::jobs::shutdown::Reason::SystemShutdown,
             until,
             traces,
             cx,
