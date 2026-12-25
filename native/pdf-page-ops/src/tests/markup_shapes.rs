@@ -97,7 +97,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
 }
 
 #[test]
-fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
+fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
     let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
     let foreign_reply_id = document.new_object_id();
     let markup = document.get_dictionary_mut(markup_id).unwrap();
@@ -144,9 +144,10 @@ fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"C", b"CA", b"AP", b"Contents", b"M", b"NM", b"QuadPoints"],
+        &[b"C", b"CA", b"AP", b"Contents", b"RC", b"M", b"NM", b"QuadPoints"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(read_annotation_name(after).as_deref(), Some("markup-preserve"));
 }
 
@@ -1683,6 +1684,79 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
         "stale markup owner lookup walked too many page-tree nodes: {}",
         page_tree_node_read_count()
     );
+}
+
+#[test]
+fn recolours_a_highlight_whose_page_reference_names_another_page() {
+    let (mut base, first_page_id) = create_test_document();
+    let pages_id = base
+        .get_dictionary(first_page_id)
+        .unwrap()
+        .get(b"Parent")
+        .and_then(Object::as_reference)
+        .unwrap();
+    let second_page_id = base.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+    let detached_page_id = base.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+    let pages = base.get_dictionary_mut(pages_id).unwrap();
+    pages.set(
+        "Kids",
+        vec![first_page_id.into(), Object::Reference(second_page_id)],
+    );
+    pages.set("Count", 2);
+
+    for wrong_page_id in [first_page_id, detached_page_id] {
+        let mut document = base.clone();
+        let markup_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![20.into(), 20.into(), 100.into(), 50.into()],
+            "C" => vec![1.into(), 1.into(), 0.into()],
+            "P" => wrong_page_id,
+        });
+        document
+            .get_dictionary_mut(second_page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(markup_id)]);
+        let mut incremental = IncrementalDocument::from_document(document, 0, None);
+        let mutation = MarkupMutation {
+            hints: vec![MarkupSubtypeHint {
+                subtype: "Highlight".to_string(),
+                page_index: 1,
+                marker_rect: MarkerRect {
+                    left: 0.1,
+                    top: 0.5,
+                    width: 0.4,
+                    height: 0.3,
+                },
+                markup_geometry: None,
+                app_annotation_id: None,
+                annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
+                color: Some("#00ff00".to_string()),
+                author: None,
+                created_at: None,
+                modified_at: None,
+                contents: None,
+                id: Some("wrong-page-reference".to_string()),
+                page_markup_index: Some(0),
+                source: Some("editor".to_string()),
+                opacity: None,
+            }],
+        };
+
+        apply_markup_mutations(&mut incremental, &mutation, "D:20260829120500+04'00'")
+            .expect("the page that lists the highlight owns it");
+
+        let color = incremental
+            .dictionary(markup_id)
+            .unwrap()
+            .get(b"C")
+            .and_then(Object::as_array)
+            .unwrap()
+            .iter()
+            .map(|value| value.as_float().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(color, [0.0, 1.0, 0.0]);
+    }
 }
 
 #[test]

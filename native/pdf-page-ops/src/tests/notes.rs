@@ -25,6 +25,29 @@ fn long_pasted_note_round_trips_in_a_single_pdf_text_string() {
 }
 
 #[test]
+fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
+    let same = "first line\nsecond line";
+    let other = "first line\nanother line";
+    for (contents, text, kept) in [
+        (Some(Object::string_literal("first line\rsecond line")), same, true),
+        (Some(Object::string_literal("first line\r\nsecond line")), same, true),
+        (Some(Object::string_literal("first line\nsecond line")), other, false),
+        (Some(Object::string_literal("first line")), "", false),
+        (Some(Object::Reference((9, 0))), other, true),
+        (None, "", true),
+        (None, other, false),
+    ] {
+        let mut dict = dictionary! { "RC" => Object::string_literal("<p>formatted</p>") };
+        if let Some(contents) = contents.clone() {
+            dict.set("Contents", contents);
+        }
+        set_annotation_dict_contents(&mut dict, text, "D:20260609123456Z");
+        assert_eq!(dict.has(b"RC"), kept, "{contents:?} -> {text:?}");
+        assert_eq!(pdf_string_to_text(dict.get(b"Contents").unwrap()).as_deref(), Some(text));
+    }
+}
+
+#[test]
 fn updates_note_text_on_target_and_popup() {
     let mut document = Document::with_version("1.7");
     let popup_id = document.add_object(dictionary! {
@@ -272,6 +295,68 @@ fn saves_a_changed_note_whose_popup_is_not_in_the_file() {
     );
     let before = document.get_dictionary(target_id).unwrap();
     assert_ne!(note.get(b"Rect").unwrap(), before.get(b"Rect").unwrap());
+}
+
+#[test]
+fn a_comment_window_keeps_its_size_and_moves_with_its_note() {
+    for inline in [false, true] {
+        let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
+        let window = Object::Array(vec![50.into(), (-40).into(), 250.into(), 80.into()]);
+        document
+            .get_dictionary_mut(popup_id)
+            .unwrap()
+            .set("Rect", window.clone());
+        if inline {
+            let popup = document.get_dictionary(popup_id).unwrap().clone();
+            document
+                .get_dictionary_mut(target_id)
+                .unwrap()
+                .set("Popup", popup);
+        }
+        // The icon stands at 10, 60 to 40, 90 on a page of 200 x 100 points.
+        for (left, top, expected) in [
+            (0.05, 0.1, [50.0, -40.0, 250.0, 80.0]),
+            (0.2, 0.0, [80.0, -30.0, 280.0, 90.0]),
+        ] {
+            apply_native_mutations(
+                &mut document,
+                &NativeMutationsFile {
+                    updates: vec![NoteTextUpdate {
+                        object_number: target_id.0,
+                        generation_number: target_id.1,
+                        text: "edited".to_string(),
+                    }],
+                    geometry_updates: vec![NoteGeometryUpdate {
+                        object_number: target_id.0,
+                        generation_number: target_id.1,
+                        page_index: 0,
+                        marker_rect: MarkerRect {
+                            left,
+                            top,
+                            width: 0.15,
+                            height: 0.3,
+                        },
+                        color: None,
+                        open: None,
+                    }],
+                    ..NativeMutationsFile::default()
+                },
+                "D:20260831124500Z",
+            )
+            .unwrap();
+            let popup = if inline {
+                let note = document.get_dictionary(target_id).unwrap();
+                note.get(b"Popup").unwrap().as_dict().unwrap()
+            } else {
+                document.get_dictionary(popup_id).unwrap()
+            };
+            let rect = parse_rect(popup.get(b"Rect").unwrap()).unwrap();
+            for (actual, expected) in [rect.x1, rect.y1, rect.x2, rect.y2].into_iter().zip(expected)
+            {
+                assert_approximately(actual, expected);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1475,6 +1560,58 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
 }
 
 #[test]
+fn a_note_is_saved_on_a_page_of_fewer_units_than_its_icon() {
+    let (mut document, page_id) = create_test_document();
+    let page = document.get_dictionary_mut(page_id).unwrap();
+    // A plan of 11 by 17 inches in a program that measures in inches.
+    page.set("MediaBox", vec![0.into(), 0.into(), 11.into(), 17.into()]);
+    page.set("UserUnit", 72);
+    let input_path = temp_pdf_path("append-inch-note-input");
+    let output_path = temp_pdf_path("append-inch-note-output");
+    let _files = RemovePdfFilesOnDrop([input_path.clone(), output_path.clone()]);
+    let mut original_bytes = Vec::new();
+    document.save_to(&mut original_bytes).unwrap();
+    write(&input_path, &original_bytes).unwrap();
+    write(&output_path, &original_bytes).unwrap();
+
+    append_native_mutations(
+        &input_path,
+        &output_path,
+        &NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "inch-note".to_string(),
+                text: "door is too narrow".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.5,
+                    top: 0.5,
+                    width: 0.025,
+                    height: 0.016,
+                },
+                author: None,
+                color: None,
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        },
+        "D:20260831120000Z",
+    )
+    .unwrap();
+
+    let loaded = Document::load(&output_path).unwrap();
+    let note = get_page_annots(&loaded, page_id)
+        .unwrap()
+        .iter()
+        .filter_map(|object| loaded.get_dictionary(object.as_reference().ok()?).ok())
+        .find(|dict| annotation_subtype(dict) == "text")
+        .unwrap();
+    let rect = parse_rect(note.get(b"Rect").unwrap()).unwrap();
+    assert_eq!((rect.x1, rect.y1, rect.x2, rect.y2), (0.0, 0.0, 11.0, 17.0));
+}
+
+#[test]
 fn canonical_notes_input_also_writes_a_text_annotation() {
     let (mut document, page_id) = create_test_document();
     let input_path = temp_pdf_path("append-canonical-text-note-input");
@@ -2445,9 +2582,10 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"Rect", b"Contents", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
+        &[b"Rect", b"Contents", b"RC", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(pdf_string_to_text(after.get(b"T").unwrap()).as_deref(), Some("Foreign author"));
     assert_eq!(
         pdf_string_to_text(after.get(b"CreationDate").unwrap()).as_deref(),
@@ -4412,6 +4550,82 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
 }
 
 #[test]
+fn a_recoloured_note_gets_a_picture_in_its_new_colour() {
+    for version in ["1.7", "2.0"] {
+        let (mut doc, page_id) = create_versioned_note_test_doc(version, None);
+        let picture = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+            },
+            b"q 1 0.82 0 rg 0 0 16 16 re f Q\n".to_vec(),
+        ));
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Name" => "Comment",
+            "F" => 4,
+            "Rect" => vec![20.into(), 120.into(), 40.into(), 140.into()],
+            "C" => vec![1.into(), Object::Real(0.8196), 0.into()],
+            "Contents" => text_object("From another program"),
+            "NM" => text_object("foreign-note"),
+            "AP" => dictionary! { "N" => picture },
+            "P" => page_id,
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let bytes = saved_bytes(&mut doc);
+        // The picture's object and its drawing after the note is moved in `color`.
+        let moved = |color: &str| {
+            let update = NativeMutationsFile {
+                geometry_updates: vec![NoteGeometryUpdate {
+                    object_number: note_id.0,
+                    generation_number: note_id.1,
+                    page_index: 0,
+                    marker_rect: MarkerRect {
+                        left: 0.4,
+                        top: 0.3,
+                        width: 0.08,
+                        height: 0.1,
+                    },
+                    color: Some(Some(color.to_string())),
+                    open: Some(false),
+                }],
+                ..NativeMutationsFile::default()
+            };
+            let saved =
+                append_native_mutations_to_bytes(&bytes, &update, "D:20261225000000Z").unwrap();
+            let saved = Document::load_mem(&saved.data).unwrap();
+            let shown = saved
+                .get_dictionary(note_id)
+                .unwrap()
+                .get(b"AP")
+                .and_then(Object::as_dict)
+                .and_then(|states| states.get(b"N"))
+                .and_then(Object::as_reference)
+                .unwrap();
+            let drawing = &saved
+                .get_object(shown)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content;
+            (shown, String::from_utf8_lossy(drawing).into_owned())
+        };
+        assert_eq!(
+            moved("#ffd100").0,
+            picture,
+            "PDF {version}: the same colour"
+        );
+        let (shown, drawing) = moved("#00ff00");
+        assert_ne!(shown, picture, "PDF {version}: another colour");
+        assert!(drawing.contains("0 1 0 rg"), "{drawing}");
+    }
+}
+
+#[test]
 fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
     let modified = "D:20261202000000Z";
     let (mut doc, page_id) = create_versioned_note_test_doc("2.0", None);
@@ -4509,7 +4723,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
                 width: 0.08,
                 height: 0.1,
             },
-            color: Some(Some("#00ff00".to_string())),
+            color: Some(None),
             open: Some(true),
         }],
         ..NativeMutationsFile::default()

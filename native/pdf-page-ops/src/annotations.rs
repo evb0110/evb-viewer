@@ -110,15 +110,12 @@ pub(crate) fn text_note_pdf_rect(
             TEXT_NOTE_ICON_SIZE_PT / page_view.height(),
         ),
     };
-    if !width.is_finite()
-        || !height.is_finite()
-        || width <= 0.0
-        || height <= 0.0
-        || width > 1.0
-        || height > 1.0
-    {
-        return Err("Text note icon does not fit within the PDF page dimensions".into());
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("The PDF page has no room for a text note".into());
     }
+    // A page can have fewer than 20 units: a small one, or a plan whose
+    // UserUnit makes one unit an inch. There the page is the icon's side.
+    let (width, height) = (width.min(1.0), height.min(1.0));
 
     // Expand around the marker's centre, keeping the icon inside the page.
     let anchor = MarkerRect {
@@ -136,6 +133,10 @@ fn text_note_pdf_rect_from_existing(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
+    // A legacy marker becomes a note only where the whole icon has room.
+    if page_view.width().min(page_view.height()) < TEXT_NOTE_ICON_SIZE_PT {
+        return Err("Text note icon does not fit within the PDF page dimensions".into());
+    }
     let existing_rect = parse_rect(document.resolved(dict.get(b"Rect")?)?)?;
     let marker_rect = pdf_rect_to_marker_rect(existing_rect, page_view, page_rotation)?;
     text_note_pdf_rect(marker_rect, page_view, page_rotation)
@@ -215,6 +216,51 @@ fn set_annotation_geometry_dict(
     set_annotation_modified_at(dict, modified_at);
 }
 
+/// Whether a popup is a comment window of its own size, not one written over the icon.
+pub(crate) fn popup_has_window_size(popup: PdfRect) -> bool {
+    popup.width() > TEXT_NOTE_ICON_SIZE_PT + 1.0 && popup.height() > TEXT_NOTE_ICON_SIZE_PT + 1.0
+}
+
+/// Where a note stood before an update, and whether it stays on that page.
+#[derive(Clone, Copy)]
+struct NoteOrigin {
+    rect: Option<PdfRect>,
+    same_page: bool,
+}
+
+/// Moves a popup with its note. A comment window larger than the note keeps its size.
+fn set_popup_geometry_dict(
+    popup: &mut Dictionary,
+    origin: NoteOrigin,
+    (page_id, note, modified_at): (ObjectId, PdfRect, &str),
+) {
+    let window = popup
+        .get(b"Rect")
+        .ok()
+        .and_then(|rect| parse_rect(rect).ok())
+        .filter(|rect| popup_has_window_size(*rect))
+        .zip(origin.rect)
+        .filter(|(rect, before)| rect.width() > before.width() && rect.height() > before.height());
+    let rect = window.map_or(note, |(window, before)| {
+        // An icon is resized about its centre, so only a move shifts the centre.
+        let (dx, dy) = if origin.same_page {
+            (
+                (note.x1 + note.x2 - before.x1 - before.x2) / 2.0,
+                (note.y1 + note.y2 - before.y1 - before.y2) / 2.0,
+            )
+        } else {
+            (note.x1 - window.x1, note.y2 - window.y2)
+        };
+        PdfRect {
+            x1: window.x1 + dx,
+            y1: window.y1 + dy,
+            x2: window.x2 + dx,
+            y2: window.y2 + dy,
+        }
+    });
+    set_annotation_geometry_dict(popup, page_id, rect, modified_at);
+}
+
 fn remove_annotation_refs_from_page(
     document: &mut impl PdfObjectStore,
     page_id: ObjectId,
@@ -275,15 +321,23 @@ pub(crate) fn update_note_geometry(
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
 
+        let color = read_annotation_color(document, document.dictionary(target.annotation_id)?);
         let target_dict = document.dictionary_mut(target.annotation_id)?;
+        let origin = NoteOrigin {
+            rect: written_rect(target_dict),
+            same_page: source_page_id == destination_page_id,
+        };
         let placement = (destination_page_id, pdf_rect, modified_at);
-        let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
+        let pdf_rect = place_note_target(target_dict, origin, marker_form, placement, update);
         if marker_form {
             attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        } else if target.annotation_subtype == "text" {
+            recolor_note_picture(document, target.annotation_id, color)?;
         }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
-            set_annotation_geometry_dict(popup_dict, destination_page_id, pdf_rect, modified_at);
+            let placement = (destination_page_id, pdf_rect, modified_at);
+            set_popup_geometry_dict(popup_dict, origin, placement);
         }
 
         let refs: Vec<_> = std::iter::once(target.annotation_id)
@@ -734,6 +788,7 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
+    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
     let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
     dict.set(
@@ -864,6 +919,27 @@ fn attach_pdf_2_0_note_appearance_to_object(
     Ok(())
 }
 
+/// A picture stored with a note shows the colour it was drawn in, and print and other programs draw
+/// the picture. A note that was `color` before an update gets a new picture when it is another now.
+fn recolor_note_picture(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+    color: Option<String>,
+) -> Result<()> {
+    let note = document.dictionary(object_id)?;
+    if !note.has(b"AP") || read_annotation_color(document, note) == color {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, note) else {
+        return Ok(());
+    };
+    let picture = document.add_object(stream);
+    let note = document.dictionary_mut(object_id)?;
+    note.set("AP", dictionary! { "N" => Object::Reference(picture) });
+    note.remove(b"AS");
+    Ok(())
+}
+
 /// Rewrites an existing note, or a legacy FreeText marker, in canonical form.
 fn rewrite_text_note(
     dict: &mut Dictionary,
@@ -978,6 +1054,7 @@ pub(crate) fn set_text_note_annotation_fields(
 /// inline to `pdf_rect` on its page, with the update's colour and state.
 fn place_note_target(
     dict: &mut Dictionary,
+    origin: NoteOrigin,
     marker_form: bool,
     (page_id, pdf_rect, modified_at): (ObjectId, PdfRect, &str),
     update: &NoteGeometryUpdate,
@@ -990,7 +1067,7 @@ fn place_note_target(
     set_annotation_geometry_dict(dict, page_id, pdf_rect, modified_at);
     apply_note_style_update(dict, update);
     if let Ok(Object::Dictionary(popup)) = dict.get_mut(b"Popup") {
-        set_annotation_geometry_dict(popup, page_id, pdf_rect, modified_at);
+        set_popup_geometry_dict(popup, origin, (page_id, pdf_rect, modified_at));
     }
     pdf_rect
 }
@@ -1418,8 +1495,28 @@ pub(crate) fn set_annotation_object_contents(
 }
 
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
+    drop_stale_rich_text(dict, text);
     dict.set("Contents", note_contents(text));
     set_annotation_modified_at(dict, modified_at);
+}
+
+/// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
+/// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
+/// formatting, and so does a `/Contents` stored as an object of its own, which cannot be read here.
+fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+    let old = match dict.get(b"Contents") {
+        Ok(Object::Reference(_)) => return,
+        Ok(contents) => pdf_string_to_text(contents).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let lines = |text: &str| {
+        text.trim_matches('\0')
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    if lines(&old) != lines(text) {
+        dict.remove(b"RC");
+    }
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {
