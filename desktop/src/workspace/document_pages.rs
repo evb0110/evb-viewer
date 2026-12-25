@@ -492,6 +492,7 @@ mod draft_receipts {
         };
         let during = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
+                doc.persist = true;
                 doc.set_note("a", Some(note("before the Save")), cx);
                 let target = root.path().join("copy.pdf");
                 let intent = FailedSave::SaveAs {

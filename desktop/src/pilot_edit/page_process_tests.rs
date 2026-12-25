@@ -4758,6 +4758,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
+<<<<<<< HEAD
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
 fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
     during.update(edits.clone(), notes.clone());
@@ -4964,19 +4965,36 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
 
 /// One session edits and saves three times, saves as a copy and saves again. Each Save must reach the file, on
 /// every kind of volume the documents' folder can be on, and leave nothing beside it.
+=======
+/// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
+/// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
+/// version of the file open, as a second window or another program does.
+>>>>>>> fix/second-save-on-shares
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn saves_of_one_session_follow_each_other_on_this_volume() {
     let mut check = check("one-session", 6);
     let folder = check.source.parent().unwrap().to_owned();
     let copy = check.source.with_file_name("one-session copy.pdf");
-    let mut failed = Vec::new();
-    for (nth, step) in ["first", "second", "third", "save as", "after save as"]
-        .into_iter()
-        .enumerate()
-    {
-        let target = if nth < 3 { &check.source } else { &copy }.clone();
-        highlight(&mut check, nth as u32);
+    let (mut failed, mut held, mut wanted) = (Vec::new(), Vec::new(), Vec::new());
+    for step in [
+        "first",
+        "second",
+        "third",
+        "undo",
+        "save as",
+        "after save as",
+    ] {
+        let on_copy = step.ends_with("save as");
+        let target = if on_copy { &copy } else { &check.source }.clone();
+        if step == "undo" {
+            assert!(check.edits.undo());
+            wanted.pop();
+        } else {
+            highlight(&mut check, wanted.len() as u32);
+            wanted.push(wanted.len() as u32);
+        }
+        held.extend(fs::File::open(&target));
         let pages = boxes(&check);
         let to = (step == "save as").then_some(copy.as_path());
         let saved = check.edits.save(to, &check.revision, &pages);
@@ -4984,8 +5002,7 @@ fn saves_of_one_session_follow_each_other_on_this_volume() {
             Ok(saved) => format!("{saved:?}"),
             Err(error) => format!("REFUSED [{}] {}", error.code, error.message),
         };
-        let found = fs::read(&target).is_ok().then(|| highlighted(&target));
-        let wanted: Vec<u32> = (0..=nth as u32).collect();
+        let found = target.exists().then(|| highlighted(&target));
         let mut beside: Vec<_> = fs::read_dir(&folder)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -5000,7 +5017,7 @@ fn saves_of_one_session_follow_each_other_on_this_volume() {
             reread(&mut check);
         }
     }
-    drop(check);
+    drop((check, held));
     let mut left: Vec<_> = fs::read_dir(&folder)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
