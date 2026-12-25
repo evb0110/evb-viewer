@@ -294,7 +294,10 @@ fn a_waiting_change_that_is_out_of_date_leaves_the_keyring_alone(cx: &mut gpui::
             ("PATH".into(), profile.path().into()),
         ];
         install_with(Some(profile.path().to_owned()), false, env, cx);
-        cx.global_mut::<Assistant>().test_keyring = Some(memory.clone());
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.test_keyring = Some(memory.clone());
+        // Reset enables the provider, whose models would be read on a real thread.
+        assistant.applied.0 = false;
         load_instances(cx);
     });
     cx.run_until_parked();
