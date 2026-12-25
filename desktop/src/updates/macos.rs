@@ -118,9 +118,9 @@ impl Installer for Mac {
 
     /// Both copies share the profile, so the other one starts after the quit.
     fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
-        let app = app.to_owned();
+        let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
         Ok(Box::new(move || {
-            macos::open_after_exit(&app)
+            macos::open_copy(&app, &running)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
         }))
     }
@@ -130,7 +130,9 @@ impl Installer for Mac {
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        let not_opened = macos::recover_image(self.verifier.installed(), running);
+        let bundle = self.verifier.installed();
+        let image = macos::recover_image(bundle, running).map(|why| (Problem::NotOpened, why));
+        let copy = macos::copy_not_opened(bundle).map(|why| (Problem::DidNotStart, why));
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
         let previous = macos::recover(&self.dir).map_or_else(
@@ -138,9 +140,9 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
-        // The person asked for the image after whatever else is settled here.
-        if *settled && let Some(failed) = not_opened {
-            return Ok(Some((PreviousHandoff::NotOpened(failed), None)));
+        // The person asked for either after whatever else is settled here.
+        if *settled && let Some((problem, why)) = copy.or(image) {
+            return Ok(Some((PreviousHandoff::NotOpened(problem, why), None)));
         }
         let attempted = Journal::load(&self.dir)
             .ok()

@@ -5,14 +5,14 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
+use super::handoff::staging_dir;
 use super::install::{bundle_idle, is_left};
 use super::journal::{Journal, SWAP_APP};
+use super::opening::{self, Item};
 use super::signature::MacVerifier;
-use super::successor::{exists, move_new};
+use super::successor::{Folder, exists, move_new};
 use super::{Error, Reason, SCRATCH_DIR, bundle};
 use crate::successor::Native;
 use crate::{PublisherPolicy, ReleaseTag, Target};
@@ -74,6 +74,8 @@ fn newer_than(
 /// recovery of an exchange that is not settled looks for the app it names.
 pub struct Placed {
     app: PathBuf,
+    /// The user can put another app there while the update waits.
+    folder: Option<Folder>,
     staging: PathBuf,
     kept: bool,
 }
@@ -86,7 +88,11 @@ impl Placed {
 
 impl Drop for Placed {
     fn drop(&mut self) {
-        if !self.kept && settled(&self.staging).unwrap_or(false) && bundle_idle(&self.app) {
+        if !self.kept
+            && settled(&self.staging).unwrap_or(false)
+            && bundle_idle(&self.app)
+            && Folder::at(&self.app).is_ok_and(|there| there == self.folder)
+        {
             let _ = fs::remove_dir_all(&self.app);
         }
     }
@@ -120,30 +126,33 @@ pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option
         _ => {}
     }
     bundle::copy(bundle, &copy)?;
+    // The move keeps it.
+    let folder = Folder::at(&copy).map_err(failed)?;
     move_new(&copy, target)?;
     Ok(Some(Placed {
         app: target.to_owned(),
+        folder,
         staging: staging.to_owned(),
         kept: false,
     }))
 }
 
-/// Opens `app` once this process has ended, because both copies of the app
-/// share one profile and only one of them can have it.
-pub fn open_after_exit(app: &Path) -> io::Result<()> {
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg("while kill -0 \"$1\"; do sleep 0.1; done; exec /usr/bin/open \"$2\"")
-        .arg("sh")
-        .arg(std::process::id().to_string())
-        .arg(app)
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
+/// Opens the user's own copy `copy` once this process has ended, because both
+/// copies share one profile and only one of them can have it. The running app
+/// `bundle` opens again if that fails.
+pub fn open_copy(copy: &Path, bundle: &Path) -> io::Result<()> {
+    let staging = staging_dir(copy)?;
+    fs::create_dir_all(&staging)?;
+    let item = Item::App {
+        app: copy,
+        otherwise: bundle,
+    };
+    opening::open(item, &staging)
+}
+
+/// Why the user's own copy did not open for the app `bundle`, told once.
+pub fn copy_not_opened(bundle: &Path) -> Option<String> {
+    opening::take_failure(&staging_dir(&own_copy(bundle)?).ok()?)
 }
 
 #[cfg(test)]
@@ -201,6 +210,22 @@ mod tests {
         let placed = place_copy(&shared, &target, &staging).unwrap();
         placed.unwrap().keep();
         assert_eq!(mark().as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn an_app_that_took_the_place_of_the_new_copy_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let target = root.join("home/Applications/Viewer.app");
+        let shared = root.join("Shared/Viewer.app");
+        app(&shared, "test.viewer", "running");
+        let placed = place_copy(&shared, &target, &root.join("staging")).unwrap();
+        assert!(placed.is_some());
+        fs::remove_dir_all(&target).unwrap();
+        app(&target, "test.viewer", "theirs");
+        drop(placed);
+        let mark = fs::read_to_string(target.join("Contents/mark")).unwrap();
+        assert_eq!(mark, "theirs");
     }
 
     /// The disk is full, so the helper can neither write down that it was

@@ -103,8 +103,9 @@ pub enum PreviousHandoff {
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),
     Linux(Reply),
-    /// The disk image for an administrator did not open after the quit.
-    NotOpened(String),
+    /// The disk image for an administrator, or the user's own copy, did not open
+    /// after the quit.
+    NotOpened(Problem, String),
 }
 
 impl PreviousHandoff {
@@ -122,7 +123,7 @@ impl PreviousHandoff {
             Self::Mac(outcome) => outcome.problem(),
             Self::Linux(Reply::Refused { problem, .. }) => Some(*problem),
             Self::Linux(_) => None,
-            Self::NotOpened(_) => Some(Problem::NotOpened),
+            Self::NotOpened(problem, _) => Some(*problem),
         }
     }
 }

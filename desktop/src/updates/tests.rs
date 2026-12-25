@@ -853,7 +853,7 @@ fn an_image_that_did_not_open_is_told_and_offered_again() {
     publish_mac(&server, VERSION, false);
     through_an_administrator(&probe);
     *probe.attempted.lock().unwrap() = None;
-    let failed = PreviousHandoff::NotOpened("the image: not mounted".into());
+    let failed = PreviousHandoff::NotOpened(Problem::NotOpened, "the image: not mounted".into());
     *probe.previous.lock().unwrap() = Some(failed);
     let mut app = probe.start_with(mac_updater(&server, Channel::Nightly), "0.1.630");
     let report = app.startup_report().unwrap();

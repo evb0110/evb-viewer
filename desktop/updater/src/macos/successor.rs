@@ -531,14 +531,14 @@ struct Removal {
 /// Which folder it is, under any name. The device is left out because its
 /// number can change when the computer restarts.
 #[derive(PartialEq, Serialize, Deserialize)]
-struct Folder {
+pub(super) struct Folder {
     inode: u64,
     created: SystemTime,
 }
 
 impl Folder {
     /// `None` only if nothing has this name.
-    fn at(path: &Path) -> io::Result<Option<Self>> {
+    pub(super) fn at(path: &Path) -> io::Result<Option<Self>> {
         match path.symlink_metadata() {
             Ok(metadata) => Ok(Some(Self {
                 inode: metadata.ino(),

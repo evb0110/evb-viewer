@@ -596,19 +596,30 @@ impl Session {
         detail: String,
         relaunch: Option<&dyn Launcher>,
     ) -> Outcome {
-        if let Err(error) = self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
-            return Outcome::Pending {
+        let outcome = match self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
+            Ok(()) => {
+                self.clean_up();
+                Outcome::NotApplied { reason, detail }
+            }
+            Err(error) => Outcome::Pending {
                 phase: self.journal.phase,
                 detail: error.detail,
-            };
-        }
-        self.clean_up();
+            },
+        };
+        // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
-            && self.can_replace()
+            && (self.asked_by_another()
+                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
         {
             self.relaunch(launcher);
         }
-        Outcome::NotApplied { reason, detail }
+        outcome
+    }
+
+    /// Whether the app that asked is not the one that is replaced. Then it has
+    /// quit and is as it was, whatever became of the target.
+    fn asked_by_another(&self) -> bool {
+        self.previous != self.journal.target
     }
 
     /// Opens the previous version. At its start it asks whether an installer
@@ -616,6 +627,14 @@ impl Session {
     /// journal is terminal by now and nothing else needs it.
     fn relaunch(&mut self, launcher: &dyn Launcher) {
         self.stage = Box::new(());
+        if self.asked_by_another()
+            && self
+                .verifier
+                .verify_bundle(&self.previous, self.trust, &self.installed_requirement)
+                .is_err()
+        {
+            return;
+        }
         let _ = launcher.launch(&self.previous);
     }
 
@@ -672,24 +691,26 @@ impl Session {
             }
             return outcome;
         }
+        // The target itself does not open in these cases.
+        let other = self.asked_by_another().then_some(launcher);
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
         }) {
             return self.not_applied(
                 Reason::ShipItActive,
                 "a ShipIt install is still running".into(),
-                None,
+                other,
             );
         }
         // The staged files are the user's to change while the helper waited.
         if let Err(error) = self.verify_version(&target, &self.journal.old_version) {
-            return self.not_applied(error.reason, error.detail, None);
+            return self.not_applied(error.reason, error.detail, other);
         }
         if let Err(error) = self.verify_version(&staged, &self.journal.new_version) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
         }
         if !self.can_replace() {
-            return self.not_applied(Reason::Busy, "the installation became busy".into(), None);
+            return self.not_applied(Reason::Busy, "the installation became busy".into(), other);
         }
         if let Err(error) = self.record(Phase::Swapping, None, None) {
             return self.not_applied(error.reason, error.detail, Some(launcher));

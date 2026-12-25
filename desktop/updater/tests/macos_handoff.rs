@@ -522,6 +522,30 @@ fn after_a_failed_update_of_an_older_copy_the_app_that_asked_opens() {
     case.version(&shared, OLD);
 }
 
+/// The files of the older copy change while the update waits, so it is neither
+/// replaced nor opened. The app that asked opens again if it is still intact.
+#[test]
+fn when_an_older_copy_has_changed_only_an_intact_app_that_asked_opens() {
+    for intact in [true, false] {
+        let (mut case, shared, asking) = Case::older_copy();
+        case.runs_ms = Some("8000");
+        let mut child = case.start("");
+        let changed = case.target.join("Contents/changed");
+        fs::write(&changed, "by the user").unwrap();
+        if !intact {
+            fs::write(shared.join("Contents/changed"), "by someone").unwrap();
+        }
+        decide(&mut child, "commit");
+        drop(asking);
+        assert_eq!(child.wait().unwrap().code(), Some(10));
+        assert_eq!(case.phase(), Phase::NotApplied);
+        assert!(changed.exists());
+        assert_eq!(runs(&shared), intact);
+        let launches = fs::read_to_string(case.stage.join("launches")).unwrap_or_default();
+        assert_eq!(launches, if intact { "free\n" } else { "" });
+    }
+}
+
 /// The update of the user's own copy is asked for by the app for all users,
 /// which has to end before the new version may start.
 #[test]

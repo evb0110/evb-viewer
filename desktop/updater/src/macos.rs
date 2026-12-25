@@ -40,6 +40,7 @@ mod handoff;
 mod image;
 mod install;
 mod journal;
+mod opening;
 mod own_copy;
 mod process;
 mod signature;
@@ -61,7 +62,7 @@ pub use install::{
     forget, obstacle, recover, report_launch,
 };
 pub use journal::{Journal, Phase};
-pub use own_copy::{Placed, newer_copy, open_after_exit, own_copy, place_copy};
+pub use own_copy::{Placed, copy_not_opened, newer_copy, open_copy, own_copy, place_copy};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
 pub use swap::can_swap;

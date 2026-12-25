@@ -654,7 +654,7 @@ fn handoff_detail(previous: &PreviousHandoff) -> Option<String> {
         PreviousHandoff::Mac(outcome) => Some(format!("{outcome:?}")),
         PreviousHandoff::Linux(Reply::Refused { detail, .. }) => Some(detail.clone()),
         PreviousHandoff::Linux(reply) => Some(format!("{reply:?}")),
-        PreviousHandoff::NotOpened(detail) => Some(detail.clone()),
+        PreviousHandoff::NotOpened(_, detail) => Some(detail.clone()),
     }
 }
 
