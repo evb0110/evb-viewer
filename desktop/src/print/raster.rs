@@ -147,7 +147,8 @@ pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
 const STRIP: usize = 64;
 
 /// What one page may take in the print queue at more than the least resolution. Text on white paper
-/// stays below it at 600 dpi on A4; a coloured or tinted sheet would take 35 to 104 MB.
+/// stays below it at 600 dpi on A4, also with a line marked in colour; a coloured or tinted sheet
+/// would take 35 to 104 MB.
 pub(super) const QUEUE: usize = 24 << 20;
 
 /// A part of the page with something on it, in its pixels.
@@ -155,6 +156,15 @@ pub(super) const QUEUE: usize = 24 << 20;
 pub(super) struct Area {
     pub(super) rows: Range<usize>,
     pub(super) columns: Range<usize>,
+    /// Without colour, so it is sent as grey even where the page has colour elsewhere.
+    pub(super) grey: bool,
+}
+
+impl Area {
+    /// The bytes of one row as they are sent, filled up to four.
+    fn stride(&self) -> usize {
+        (self.columns.len() * if self.grey { 1 } else { 3 }).next_multiple_of(4)
+    }
 }
 
 impl Bitmap {
@@ -180,9 +190,19 @@ impl Bitmap {
             }
             if left < right {
                 let first = index * STRIP;
+                let columns = left / depth..right.div_ceil(depth);
+                let bytes = columns.start * depth..columns.end * depth;
+                let grey = self.grey
+                    || strip.chunks_exact(stride).all(|row| {
+                        let pixels = row[bytes.clone()].as_chunks::<3>().0;
+                        pixels
+                            .iter()
+                            .all(|[blue, green, red]| blue == green && green == red)
+                    });
                 areas.push(Area {
                     rows: first..first + strip.len() / stride,
-                    columns: left / depth..right.div_ceil(depth),
+                    columns,
+                    grey,
                 });
             }
         }
@@ -194,11 +214,17 @@ impl Bitmap {
         let depth = self.depth();
         let stride = (self.width as usize * depth).next_multiple_of(4);
         let line = area.columns.len() * depth;
-        let wide = line.next_multiple_of(4);
-        let mut bytes = vec![0; wide * area.rows.len()];
-        for (row, to) in area.rows.clone().zip(bytes.chunks_exact_mut(wide)) {
+        let mut bytes = vec![0; area.stride() * area.rows.len()];
+        for (row, to) in area.rows.clone().zip(bytes.chunks_exact_mut(area.stride())) {
             let from = row * stride + area.columns.start * depth;
-            to[..line].copy_from_slice(&self.rows[from..from + line]);
+            let from = &self.rows[from..from + line];
+            if area.grey && !self.grey {
+                for (&[level, ..], to) in from.as_chunks::<3>().0.iter().zip(to) {
+                    *to = level;
+                }
+            } else {
+                to[..line].copy_from_slice(from);
+            }
         }
         bytes
     }
@@ -218,9 +244,11 @@ impl Bitmap {
     }
 
     /// What the areas take in the print queue.
-    pub(super) fn queued(&self, areas: &[Area]) -> usize {
-        let line = |area: &Area| (area.columns.len() * self.depth()).next_multiple_of(4);
-        areas.iter().map(|area| line(area) * area.rows.len()).sum()
+    pub(super) fn queued(areas: &[Area]) -> usize {
+        areas
+            .iter()
+            .map(|area| area.stride() * area.rows.len())
+            .sum()
     }
 }
 
@@ -418,23 +446,21 @@ mod tests {
             [
                 Area {
                     rows: STRIP..STRIP * 2,
-                    columns: 4..7
+                    columns: 4..7,
+                    grey: true,
                 },
                 Area {
                     rows: STRIP * 3..STRIP * 3 + 7,
-                    columns: 0..1
+                    columns: 0..1,
+                    grey: false,
                 },
             ]
         );
-        // Three pixels of three bytes, filled up to twelve; then one, filled up to four.
-        assert_eq!(page.queued(&areas), STRIP * 12 + 7 * 4);
+        // Three grey pixels, filled up to four bytes; then one of three bytes, filled up to four.
+        assert_eq!(Bitmap::queued(&areas), STRIP * 4 + 7 * 4);
         let bytes = page.cut(&areas[0]);
-        assert_eq!(bytes.len(), STRIP * 12);
-        assert_eq!(
-            bytes[..12],
-            [0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0]
-        );
-        assert_eq!(bytes[12..24][6..9], [5, 5, 5]);
+        assert_eq!(bytes.len(), STRIP * 4);
+        assert_eq!(bytes[..8], [0, 255, 255, 0, 255, 255, 5, 0]);
         assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
     }
 
@@ -470,6 +496,7 @@ mod tests {
                 let whole = Area {
                     rows: 0..down as usize,
                     columns: 0..across as usize,
+                    grey: true,
                 };
                 let (sheet_x, sheet_y) = page.on_paper(&whole, &place);
                 assert_eq!(sheet_x.start, place.origin.0.round() as i32);
@@ -501,6 +528,7 @@ mod tests {
                 let ink = Area {
                     rows: first.rows.start + ink..first.rows.end,
                     columns: first.columns.clone(),
+                    grey: true,
                 };
                 near(
                     page.on_paper(&ink, &place).1.start,
@@ -540,13 +568,81 @@ mod tests {
                 grey: !colour,
                 rows: padded,
             };
-            page.queued(&page.areas())
+            Bitmap::queued(&page.areas())
         };
         assert!(page(600, 255, false) < QUEUE, "text on white paper");
         assert!(page(600, 240, false) > QUEUE, "a tinted scan");
         assert!(page(600, 255, true) > QUEUE, "coloured");
         assert!(page(300, 240, false) < 9 << 20);
         assert!(page(300, 240, true) < 27 << 20);
+    }
+
+    /// A4 at 600 dpi with 60 lines of text from edge to edge of the type area, one of them marked in yellow.
+    #[test]
+    fn a_marked_line_makes_only_its_own_strips_coloured() {
+        let (width, height) = (4960, 7016);
+        let marked = 3000..3060;
+        let mut page = image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
+        for y in 500..6500 {
+            for x in 500..4400 {
+                let ink = y % 100 < 60 && x % 7 < 3;
+                if ink || marked.contains(&y) {
+                    let mark = image::Rgb([255, 235, 60]);
+                    page.put_pixel(x, y, if ink { image::Rgb([90; 3]) } else { mark });
+                }
+            }
+        }
+        let page = bitmap(&encoded(&page), false).unwrap();
+        assert!(!page.grey);
+        let areas = page.areas();
+        let coloured: Vec<_> = areas.iter().filter(|area| !area.grey).collect();
+        let strips = 3000 / STRIP..3059 / STRIP + 1;
+        assert_eq!(coloured.len(), strips.len());
+        assert_eq!(coloured[0].rows.start, strips.start * STRIP);
+        assert!(Bitmap::queued(&areas) < QUEUE, "it keeps 600 dpi");
+        let whole = |area: &Area| Area {
+            rows: area.rows.clone(),
+            columns: area.columns.clone(),
+            grey: false,
+        };
+        assert!(Bitmap::queued(&areas.iter().map(whole).collect::<Vec<_>>()) > QUEUE);
+
+        // The strips meet on the paper, whatever each of them is.
+        let place = place(
+            &PageSize {
+                width_pts: 595.28,
+                height_pts: 841.89,
+            },
+            &a4(),
+        );
+        let mut seams = 0;
+        for pair in areas.windows(2) {
+            let [(above_x, above), (below_x, below)] =
+                [&pair[0], &pair[1]].map(|area| page.on_paper(area, &place));
+            if pair[0].rows.end == pair[1].rows.start {
+                assert_eq!(above.end, below.start, "no gap and no overlap");
+                seams += usize::from(pair[0].grey != pair[1].grey);
+            }
+            if pair[0].columns == pair[1].columns {
+                assert_eq!(above_x, below_x, "no shift");
+            }
+        }
+        assert_eq!(seams, 2, "above and below the mark");
+
+        // The grey ink has one value on both sides.
+        for area in &areas {
+            let bytes = page.cut(area);
+            let depth = if area.grey { 1 } else { 3 };
+            let row = (area.rows.clone())
+                .position(|row| row >= 500 && row % 100 < 60)
+                .unwrap();
+            // The first column with ink is 504 (7 * 72), whatever the strip.
+            let ink = row * area.stride() + (504 - area.columns.start) * depth;
+            assert!(
+                bytes[ink..ink + depth].iter().all(|&level| level == 90),
+                "{area:?}"
+            );
+        }
     }
 
     #[test]

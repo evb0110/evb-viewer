@@ -680,17 +680,16 @@ mod platform {
             let place = raster::place(size, &self.paper());
             let page = raster::bitmap(png, place.turned)?;
             let areas = page.areas();
-            if dpi > raster::LEAST_DPI && page.queued(&areas) > raster::QUEUE {
+            if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
                 return Ok(false);
             }
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biPlanes: 1,
-                biBitCount: if page.grey { 8 } else { 24 },
                 biCompression: BI_RGB,
                 ..Default::default()
             };
-            // The colours that the bytes of a grey page stand for.
+            // The colours that the bytes of a grey strip stand for.
             let mut bitmap = Greys {
                 header,
                 colors: std::array::from_fn(|level| RGBQUAD {
@@ -713,6 +712,7 @@ mod platform {
                     }
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
                     let bytes = page.cut(area);
+                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
                     bitmap.header.biWidth = across;
                     // Negative: rows run top-down, as the engine writes them.
                     bitmap.header.biHeight = -count;
