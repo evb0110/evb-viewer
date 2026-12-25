@@ -1410,6 +1410,7 @@ fn interrupted_staging_never_reaches_the_destination() {
 fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
     let mut points = vec![
         ("save", "s4-replaced"),
+        ("save", "s5-set-aside"),
         ("save", "s5-before-acknowledge"),
         ("save-sequence", "s4-replaced"),
     ];
@@ -1458,6 +1459,26 @@ fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
             "{point}: no second publish"
         );
     }
+}
+
+/// A computer that stops can leave the replaced file of a Save that was done, and no record names it. The next
+/// Save cannot know what it is: it keeps it under a name the reader sees, and goes on.
+#[test]
+fn a_replaced_file_that_was_left_does_not_stop_the_next_save() {
+    let fixture = Fixture::new("left-replaced");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let left = publication::displaced_path(&book);
+    fs::write(&left, EXTERNAL).unwrap();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+    let kept = fixture.files.join("Book (original).pdf");
+    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
 }
 
 /// The original moved aside and the copy not yet linked in: recovery puts the original back.
