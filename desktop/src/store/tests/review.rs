@@ -160,7 +160,7 @@ fn review_random_orders() {
         eprintln!("FUZZ {kind}: {count} times, shortest seed {seed}\n    {}", log.join("\n    "));
     }
     eprintln!("FUZZ {done} of {runs} runs, {} kinds of violation", bad.len());
-    assert!(!bad.keys().any(|kind| kind.starts_with("last good version gone")));
+    assert!(bad.keys().all(|kind| kind.starts_with("nothing to save, file differs")));
 }
 
 type Violations = std::collections::BTreeMap<String, (u64, u64, Vec<String>)>;
@@ -180,6 +180,8 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
         // Versions which must stay readable beside the document.
         let mut foreign: Vec<Vec<u8>> = vec![];
         let mut good = ORIGINAL.to_vec();
+        // What the document's last Save wrote, or what it opened.
+        let mut last_saved = good.clone();
         let mut revisions: BTreeSet<u64> = BTreeSet::from([1]);
         let mut n = 0u32;
         let mut report = |kind: &str, log: &Vec<String>| {
@@ -235,7 +237,9 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
                     }));
                     if matches!(result, Ok(SaveResult::Saved { .. })) && had_current {
                         let at = fs::read(&book).ok();
-                        if at != bytes { report("said saved, file differs", &log); }
+                        // Nothing to save: the store leaves the file alone, also when another program wrote it.
+                        if at != bytes { report(if bytes.as_ref() != Some(&last_saved) { "said saved with edits, file differs" } else { "nothing to save, file differs" }, &log); }
+                        if at == bytes && let Some(at) = &at { last_saved = at.clone(); }
                         if let Some(at) = at { good = at; }
                     }
                 }
@@ -279,6 +283,7 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
                     if !holds(&f, &good) { report("last good version gone after discard", &log); }
                     if f.beside().iter().any(|x| x.starts_with('.')) { report("hidden file left after discard", &log); }
                     break_doc(&f, &book, &mut foreign, &mut good, &mut revisions);
+                    last_saved = good.clone();
                     doc = open_described(&f, &book);
                     continue;
                 }
