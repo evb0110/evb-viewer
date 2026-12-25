@@ -1435,6 +1435,7 @@ export default {
     menu: {
         noRecentFiles: 'Нет недавних файлов',
         clearRecentFiles: 'Очистить недавние файлы',
+        removeUnavailableRecentFiles: 'Удалить недоступные файлы',
         file: 'Файл',
         openFile: 'Открыть файл...',
         openRecent: 'Открыть недавние',
@@ -1982,6 +1983,10 @@ export default {
         recentFiles: 'Недавние файлы',
         clearRecentFiles: 'Очистить список',
         removeFromRecent: 'Удалить из недавних',
+        removeUnavailable: 'Удалить недоступные',
+        removeUnavailableHint:
+            'Удаляет из списка файлы, которых больше нет. Файлы, которые сейчас нельзя проверить, например на отключённом диске, остаются.',
+        unavailableRemoved: 'Недоступные файлы удалены из списка недавних',
         searchRecentFiles: 'Поиск недавних файлов',
         noRecentFiles: 'Недавних файлов пока нет',
         noSearchResults: 'Подходящих недавних файлов нет',
@@ -2467,6 +2472,7 @@ export default {
             clear: 'Не удалось очистить список недавних файлов',
             notFoundTitle: 'Недавний файл больше недоступен',
             notFoundDescription: '«{name}» не найден и удалён из списка недавних файлов',
+            restore: 'Не удалось восстановить список недавних файлов',
         },
         file: {
             renderFailedDescription: 'Не удалось отобразить страницу. Попробуйте ещё раз.',

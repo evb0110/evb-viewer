@@ -39,8 +39,8 @@ afterAll(async () => {
     await shutdownDesktopEngine();
 });
 
-const holdFileHandleScript = resolve('tests/integration/native/hold-file-handle.ps1');
-const publicationHarness = resolve('tests/integration/native/windowsAtomicPdfPublicationHarness.cjs');
+const holdFileHandleScript = resolve('tests/integration/native/electron/hold-file-handle.ps1');
+const publicationHarness = resolve('tests/integration/native/electron/windowsAtomicPdfPublicationHarness.cjs');
 const runtimeRoot = resolve('.devkit');
 
 async function makePdf(text: string) {
