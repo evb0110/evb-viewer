@@ -191,6 +191,16 @@ fn split_form_field(
     let mut field = source_field.clone();
     field.remove(b"Kids");
     field.remove(b"Parent");
+    if widget {
+        // Its copy on the page carries its actions. Only a field of several copies takes /AA from here.
+        field.remove(b"A");
+        if source_id
+            .and_then(|id| annotations.get(&id))
+            .is_none_or(|copies| copies.len() < 2)
+        {
+            field.remove(b"AA");
+        }
+    }
     let mut field = copy(Object::Dictionary(field))?.as_dict()?.clone();
     let id = if widget {
         let copies = source_id.and_then(|id| annotations.get(&id));
