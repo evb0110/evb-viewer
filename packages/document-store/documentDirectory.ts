@@ -1172,6 +1172,24 @@ export class DocumentDirectory {
         return null;
     }
 
+    /** A discarded document must not forget a displaced file. Retire publication records
+     * conservatively, without authorizing removal of any displaced version. */
+    settleForDiscard() {
+        return this.run(async () => {
+            const { pendingPublish, unsettled = [] } = this.manifest;
+            if (!pendingPublish && unsettled.length === 0) {
+                return true;
+            }
+            const records = [...unsettled, ...(pendingPublish ? [pendingPublish] : [])].map((record) => ({
+                ...record,
+                baseline: undefined,
+            }));
+            await this.commit({ ...this.manifest, pendingPublish: undefined, unsettled: records });
+            await this.resolvePending();
+            return this.manifest.unsettled === undefined;
+        });
+    }
+
     /**
      * Recovery step 3, also run before every Save: settles each publish whose outcome is unknown and drops its record,
      * adopting the latest when its destination holds what it published. A record whose destination cannot be read

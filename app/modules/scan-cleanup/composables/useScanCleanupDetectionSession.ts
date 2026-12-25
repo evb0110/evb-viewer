@@ -559,7 +559,6 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             layoutMode: options.settings.layoutMode,
             preserveOriginalQuality: lossless,
             crop: options.settings.crop,
-            marginsMm: options.settings.marginsMm,
             normalizeIllumination: !lossless && (options.settings.normalizeIllumination ?? true),
             autoDewarp: !lossless && (options.settings.autoDewarp ?? false),
             autoDewarpDepth: options.settings.autoDewarpDepth,
@@ -1604,9 +1603,8 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             reviewIndex.value = EMPTY_REVIEW_INDEX;
         }
         if (documentChanged || pageCountChanged) {
-            // Margins are applied after a page is split, so a change to
-            // them alone keeps every page's layout: the matched page stays
-            // measurable while detection measures the content again.
+            // Keep layouts if only the legacy margin portion differs. New
+            // signatures leave margins out entirely; they are applied after detection.
             clearDetectionEvidence(
                 !pageCountChanged &&
                     changedPages.size === 0 &&

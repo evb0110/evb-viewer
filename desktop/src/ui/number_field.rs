@@ -245,7 +245,9 @@ impl NumberField {
         cx.new(|cx| {
             let field = cx.new(|cx| Field::inline_number(&text, label, true, scale, cx));
             let observe = cx.observe(&field, |this: &mut Self, field, cx| {
-                let next_text = field.read(cx).text().to_owned();
+                let Some(next_text) = field.read(cx).entry().map(str::to_owned) else {
+                    return;
+                };
                 if next_text == this.last_text {
                     return;
                 }
@@ -543,7 +545,7 @@ impl NumberField {
         cx: &mut Context<Self>,
         emit: bool,
     ) -> Option<Option<f64>> {
-        let raw = self.field.read(cx).text().to_owned();
+        let raw = self.field.read(cx).entry()?.to_owned();
         let next = self.entered(&raw);
         let sep = active_decimal_separator(cx);
         let formatted = next
@@ -1246,6 +1248,89 @@ mod tests {
             Some(15.0)
         );
         assert_eq!(cx.debug_bounds("margin-num").unwrap(), bounds_before);
+    }
+
+    #[gpui::test]
+    fn numeric_value_and_commit_ignore_ime_preedit(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(280.), px(120.)), |_, cx| {
+            let number = NumberField::new(
+                NumberFieldConfig::range(10.0, 100.0, 1.0),
+                Some(50.0),
+                "Crop width",
+                cx,
+            );
+            cx.subscribe(
+                &number,
+                |this: &mut NumberHarness, _, ev: &NumberCommitted, cx| {
+                    this.committed.push(ev.0);
+                    cx.notify();
+                },
+            )
+            .detach();
+            NumberHarness {
+                number,
+                committed: Vec::new(),
+            }
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).number.read(cx).field().clone();
+            let focus = field.focus_handle(cx);
+            window.focus(&focus, cx);
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..2), "75", None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let number = view.read(cx).number.clone();
+            assert!(number.read(cx).field().read(cx).is_composing());
+            assert_eq!(number.read(cx).value(), Some(50.0));
+            assert_eq!(
+                number.update(cx, |number, cx| number.commit_value(cx)),
+                None
+            );
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |h, _| h.committed.is_empty()));
+        cx.update(|window, cx| {
+            let field = view.read(cx).number.read(cx).field().clone();
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "", None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(50.0)
+        );
+        cx.update(|window, cx| {
+            let number = view.read(cx).number.clone();
+            let field = number.read(cx).field().clone();
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..2), "75", None, window, cx);
+                field.unmark_text(window, cx);
+            });
+            number.update(cx, |number, cx| number.commit(window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(75.0)
+        );
+        assert_eq!(
+            view.read_with(&cx, |h, _| h.committed.clone()),
+            vec![Some(75.0)]
+        );
     }
 
     #[gpui::test]
