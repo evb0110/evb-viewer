@@ -4,10 +4,10 @@ import type { IncomingMessage, Server } from 'node:http';
 import { connect as createNetConnection } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { isAbortError } from '@contracts/isAbortError';
-import { createHttpHandler } from '@electron/features/agent/mcp/createHttpHandler';
+import { createHttpHandler } from '@electron/features/agent/createMcpHttpHandler';
 import { abortAssistantToolRequestsForBinding } from '@electron/features/agent/mcpServer';
 import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
-import type { IProcessMcpRequestOptions } from '@electron/features/agent/mcp/mcpServerCore';
+import type { IProcessMcpRequestOptions } from '@contracts/mcp/mcpServerCore';
 import { requireTabId } from '@contracts/windowTabs';
 
 const servers: Server[] = [];

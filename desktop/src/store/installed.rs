@@ -2,6 +2,7 @@
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
 mod inspection;
+pub(crate) mod left_out;
 pub(super) mod space;
 #[cfg(test)]
 mod tests;
@@ -217,7 +218,14 @@ fn prepare_in(
         .restored_documents
         .is_none()
         .then_some(Activation { path, receipt });
-    Ok((root, checked.refused, activation))
+    // The intent is on disk and everything was inspected, so records may move now.
+    let mut refused = checked.refused;
+    refused.extend(left_out::keep(
+        &root,
+        &checked.left_out,
+        &checked.unread_windows,
+    )?);
+    Ok((root, refused, activation))
 }
 
 #[cfg(test)]

@@ -456,7 +456,7 @@ describe('changed-area classifier', () => {
     });
 
     it('rebuilds the native desktop when the assistant model manifest it embeds changes', () => {
-        const selected = classifyChangedFiles(['electron/features/agent/t3ModelManifest.json'], COMPLETE_PR).selected;
+        const selected = classifyChangedFiles(['packages/contracts/t3ModelManifest.json'], COMPLETE_PR).selected;
         expect(selected).toContain('desktop_native');
         expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], COMPLETE_PR).selected).not.toContain('desktop_native');
     });
@@ -1897,7 +1897,10 @@ describe('changed-area classifier', () => {
             expect(ciWorkflow.concurrency.group).not.toContain("github.event_name == 'pull_request' && github.ref || github.run_id");
             expect(ciWorkflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
             expect(jobs.publication_policy?.name).toBe('Publication Policy');
-            expect(gate.name).toBe('gates_ok');
+            // GitHub counts a skipped required check as passed, so a draft must not publish the required name.
+            expect(gate.name).toBe(
+                "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}",
+            );
             expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(
                 "${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );

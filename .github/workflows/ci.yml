@@ -1122,7 +1122,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
@@ -1379,7 +1378,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -2494,7 +2492,10 @@ jobs:
           if-no-files-found: ignore
 
   gates_ok:
-    name: gates_ok
+    # A skipped required check counts as passed. A draft skips this job, so it
+    # must not publish the required name, or auto-merge would merge the head as
+    # soon as the draft is marked ready.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}
     if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     needs:
       - publication_policy
