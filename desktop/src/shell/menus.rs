@@ -206,6 +206,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut).disabled(!can_cut),
             MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy)
                 .disabled(!can_copy),
+            MenuItem::action(label("textReview.paragraphs"), commands::CopyAsParagraphs)
+                .disabled(!enabled(Action::CopyAsParagraphs)),
             MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste)
                 .disabled(!can_paste),
             MenuItem::os_action(
@@ -527,6 +529,38 @@ mod tests {
         Menu::new(label.to_owned()).items([MenuItem::submenu(Menu::new("Recent").items([
             MenuItem::action("Book.pdf", OpenRecent { path: path.into() }).disabled(disabled),
         ]))])
+    }
+
+    /// The user may choose from an open menu after the app has rebuilt it, so an item keeps
+    /// the action it was shown with. A released item releases its action too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_open_native_menu_keeps_its_actions_when_it_is_rebuilt() {
+        use gpui::Action;
+        use gpui_platform_macos::MenuCommand;
+        use objc2_app_kit::NSMenuItem;
+        // SAFETY: AppKit menu items need no run loop, and only this thread sees these.
+        let main = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        let recent = |path: &str| OpenRecent { path: path.into() };
+        let show = |path| {
+            let item = NSMenuItem::new(main);
+            MenuCommand::attach(&item, recent(path).boxed_clone(), false);
+            item
+        };
+        let open = show("first.pdf");
+        let rebuilt = show("second.pdf");
+        let chosen = |item: &NSMenuItem| MenuCommand::of(item).expect("the item owns its action");
+        assert!(chosen(&open).action().partial_eq(&recent("first.pdf")));
+        assert!(chosen(&rebuilt).action().partial_eq(&recent("second.pdf")));
+        // An entry AppKit adds itself has no action to run.
+        assert!(MenuCommand::of(&NSMenuItem::new(main)).is_none());
+        let action = objc2::rc::autoreleasepool(|_| {
+            let item = show("closed.pdf");
+            let weak = objc2::rc::Weak::from_retained(&chosen(&item));
+            assert!(weak.load().is_some());
+            weak
+        });
+        assert!(action.load().is_none());
     }
 
     fn collect_actions<'a>(

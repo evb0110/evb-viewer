@@ -24,6 +24,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory, installed::left_out},
@@ -40,7 +41,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What the start-up claim found, for the updater's install admission.
@@ -271,6 +272,8 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// The Combine list that takes a selection from Explorer, and when its last picture came.
+    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
@@ -328,6 +331,7 @@ pub fn install(
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
+        combining: None,
         stable_import: None,
         options,
         size,
@@ -844,6 +848,53 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     });
 }
 
+/// The pictures of one selection come one by one. A longer pause ends it.
+const COMBINE_PAUSE: Duration = Duration::from_secs(10);
+
+/// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
+/// one by one, so it follows the last single one. Several at once are complete by themselves.
+pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    with_front_window(cx, move |cx| {
+        let now = cx.background_executor().now();
+        let part = paths.len() == 1;
+        let list = part
+            .then(|| cx.global_mut::<Session>().combining.take())
+            .flatten()
+            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+            .and_then(|(list, _)| list.upgrade());
+        let receiving = list.and_then(|list| {
+            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
+                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
+                Some((handle, tab))
+            })?;
+            Some((handle, tab, list))
+        });
+        let list = if let Some((handle, tab, list)) = receiving {
+            // The user may have gone to another tab or window of ours meanwhile.
+            if cx.active_window().is_none() {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    activate_if_inactive(window);
+                    workspace.activate_tab(&tab, window, cx);
+                });
+            }
+            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+            Some(list)
+        } else {
+            front(cx).and_then(|handle| {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        activate_if_inactive(window);
+                        workspace.combine_files(paths, window, cx)
+                    })
+                    .ok()?
+            })
+        };
+        if part {
+            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+        }
+    });
+}
+
 /// Opens `Panel::Updates` in the front workspace window when available and not
 /// blocked by another modal dialog. Returns `true` if a window opened (or
 /// already showed) the dialog.
@@ -1130,12 +1181,15 @@ pub(crate) fn show_error_with_reason(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
-        });
-    }
+    // macOS runs on without windows, and a file can fail to open then.
+    with_front_window(cx, move |cx| {
+        let (handle, target_pane) = target_window(target.as_ref(), cx);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            });
+        }
+    });
 }
 
 /// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
@@ -1716,9 +1770,10 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     let lease = document.lease_current();
                     let source = match state.destination {
                         Some(destination) => PathBuf::from(destination),
-                        None if lease.is_some() => {
-                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
-                        }
+                        None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+                            document.snapshot(),
+                            tab.file_name.as_deref(),
+                        )),
                         None => return Err("the generated document has no working copy".into()),
                     };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
@@ -1784,10 +1839,15 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
+    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
-        let task = cx
-            .background_executor()
-            .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
+        let profile = profile_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            if let Some(profile) = profile {
+                crate::scan::completed::bring_in(&profile, &checkpoints.store);
+            }
+            claim(&checkpoints).map(|restore| (restore, checkpoints))
+        });
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -1941,14 +2001,8 @@ pub async fn start(
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    match left_out::untold(&root) {
-                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
-                        Ok(_) => None,
-                        Err(error) => {
-                            stderr_line!("evb-viewer-next: what was left out: {error}");
-                            None
-                        }
-                    }
+                    let untold = left_out::untold(&root);
+                    (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
         }
@@ -1961,6 +2015,23 @@ pub async fn start(
                 .active
                 .strings;
             startup_notices.extend(untold.notices(root, strings));
+        });
+    }
+    let unread_secrets = match profile_dir {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move { UnreadSecrets::find(&profile) })
+                .await
+        }
+        None => None,
+    };
+    if let Some(unread) = &unread_secrets {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.push(unread.notice(strings));
         });
     }
     if session_restore_issue {
@@ -2008,6 +2079,10 @@ pub async fn start(
                     .is_ok()
             })
         });
+        if shown && let Some(unread) = unread_secrets {
+            // On this thread, as every other change of that file.
+            cx.update(|_| unread.told());
+        }
         if shown && let Some((root, untold)) = untold {
             let written = cx
                 .background_executor()

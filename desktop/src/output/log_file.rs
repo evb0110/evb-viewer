@@ -1,5 +1,8 @@
 //! The saved log, published through the shared output destination.
-use super::publication::{Destination, Failure};
+use super::{
+    annotations::Form,
+    publication::{Destination, Failure},
+};
 use crate::{
     app_log,
     shell::catalog::Strings,
@@ -7,13 +10,8 @@ use crate::{
 };
 use std::{
     io::{self, Write as _},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
-
-pub(super) fn named(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-}
 
 /// An approved destination for the log.
 pub struct LogFile {
@@ -31,7 +29,7 @@ impl LogFile {
         store: Option<&Store>,
         strings: &Strings,
     ) -> Result<Self, String> {
-        let chosen = named(&path);
+        let chosen = Form::Text.names(&path);
         if !chosen {
             path.as_mut_os_string().push(".txt");
         }
