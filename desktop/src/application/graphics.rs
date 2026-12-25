@@ -12,6 +12,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// Runs that file's tests with ours, on every system: a dependency's own are not run.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../vendor/gpui_renderer_d3d11/src/software.rs"]
+mod software;
+
 const FILE: &str = ".graphics-start";
 const STARTING: &str = "starting";
 const SOFTWARE: &str = "software";

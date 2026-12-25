@@ -44,14 +44,27 @@ pub(crate) fn driver_failed(error: &anyhow::Error) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Losses(Option<Instant>);
+pub(crate) struct Losses {
+    last: Option<Instant>,
+    /// The lost device has not been replaced yet.
+    open: bool,
+}
 
 impl Losses {
-    /// Records a loss. True when the one before it is recent.
+    /// Records that the device is lost. True when it is a new loss and the one
+    /// before it is recent. A driver update can leave one loss open for long.
     pub(crate) fn repeated(&mut self, now: Instant) -> bool {
-        self.0
+        if std::mem::replace(&mut self.open, true) {
+            return false;
+        }
+        self.last
             .replace(now)
             .is_some_and(|last| now.duration_since(last) < LOSS_WINDOW)
+    }
+
+    /// A new device took the place of the lost one.
+    pub(crate) fn replaced(&mut self) {
+        self.open = false;
     }
 }
 
@@ -101,7 +114,20 @@ mod tests {
         let start = Instant::now();
         let mut losses = Losses::default();
         assert!(!losses.repeated(start));
+        losses.replaced();
         assert!(!losses.repeated(start + LOSS_WINDOW));
+        losses.replaced();
         assert!(losses.repeated(start + LOSS_WINDOW + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_loss_that_takes_several_tries_is_one_loss() {
+        let start = Instant::now();
+        let mut losses = Losses::default();
+        for second in 0..60 {
+            assert!(!losses.repeated(start + Duration::from_secs(second)));
+        }
+        losses.replaced();
+        assert!(losses.repeated(start + Duration::from_secs(61)));
     }
 }
