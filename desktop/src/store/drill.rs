@@ -136,7 +136,8 @@ pub mod testing {
         // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
         const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
         if CLOCK_STANDS.get() {
-            0
+            // No whole second: those stand for a slower clock.
+            1
         } else if CLOCK_IS_SLOW.get() {
             told - told % STEP
         } else {

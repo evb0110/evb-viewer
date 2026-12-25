@@ -120,7 +120,8 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 /// file without changing it, and a volume can show the time of a rename late, so a file of the same length is
 /// read again. Two undisturbed reads must always find the same. A write in the step of the clock in which the
 /// file was last changed leaves every time as it was, so the second read starts in a later step: a write during
-/// the first one shows in the bytes, and one during the second in the times.
+/// the first one shows in the bytes, and one during the second in the times. FAT tells no last change: there a
+/// write during the second read shows only by its modification time, unless the program puts the old one back.
 pub fn read_unchanged<T: PartialEq>(
     path: &Path,
     read: impl FnMut(&mut File, u64) -> io::Result<T>,
@@ -128,43 +129,112 @@ pub fn read_unchanged<T: PartialEq>(
     Ok(read_approved(path, read)?.map(|(found, _)| found))
 }
 
-/// Longer than a step of the clock that times the files of a volume: up to 15.6 ms on Windows, 10 on Linux.
-const CLOCK_STEP: Duration = Duration::from_millis(20);
+/// What one undisturbed read found, and which version of the file it read.
+pub struct Look<T> {
+    found: T,
+    approval: String,
+    at: Instant,
+}
+
+impl<T> Look<T> {
+    /// Waits until the volume's clock has left the step in which this look saw the file.
+    fn wait(&self) {
+        let left = clock_step(&self.approval).saturating_sub(self.at.elapsed());
+        if !left.is_zero() {
+            let _ = super::drill::point("clock-wait");
+            std::thread::sleep(left);
+        }
+    }
+}
+
+/// Longer than a step of the clock that times the last change of the file with this `approval`: up to 15.6 ms on
+/// Windows, 10 on Linux. Some servers and older volumes count whole seconds, which the time itself shows.
+fn clock_step(approval: &str) -> Duration {
+    const SECOND: i128 = if cfg!(windows) {
+        10_000_000
+    } else {
+        1_000_000_000
+    };
+    let changed = approval.split_once(CHANGED);
+    let changed = changed.and_then(|(_, changed)| changed.parse::<i128>().ok());
+    match changed {
+        Some(changed) if changed % SECOND == 0 => Duration::from_millis(1_050),
+        _ => Duration::from_millis(20),
+    }
+}
+
+/// Reads the file at `path` once. `None` where it changes meanwhile; the flag tells whether its length stayed.
+fn look<T>(
+    path: &Path,
+    read: &mut impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<(Option<Look<T>>, bool)> {
+    let mut file = File::open(path)?;
+    let before = stat(&file)?;
+    let at = Instant::now();
+    let approval = approval_of(&file, &before);
+    let found = read(&mut file, before.size)?;
+    super::drill::point("content-read")?;
+    let now = self::approval(path)?;
+    let keeps_length = same_length(now.as_deref(), Some(&approval));
+    let is_steady = approval_of_file(&file)? == approval && now.as_ref() == Some(&approval);
+    let look = is_steady.then_some(Look {
+        found,
+        approval,
+        at,
+    });
+    Ok((look, keeps_length))
+}
+
+/// The first of the two reads of `holds_after`. Who checks many files looks at all of them first, so the wait
+/// between the reads passes once.
+pub fn first_look(path: &Path) -> Option<Look<String>> {
+    look(path, &mut content_of_file).ok()?.0
+}
 
 /// As `read_unchanged`, with the `approval` of the file that was read.
 pub fn read_approved<T: PartialEq>(
     path: &Path,
+    read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<(T, String)>> {
+    read_approved_after(None, path, read)
+}
+
+fn read_approved_after<T: PartialEq>(
+    first: Option<&Look<T>>,
+    path: &Path,
     mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<(T, String)>> {
-    let mut first = None;
-    let mut last_look: Option<Instant> = None;
-    for _ in 0..3 {
-        if let Some(look) = last_look {
-            std::thread::sleep(CLOCK_STEP.saturating_sub(look.elapsed()));
+    let mut last: Option<Look<T>> = None;
+    for _ in 0..4 {
+        let before = last.as_ref().or(first);
+        if let Some(before) = before {
+            before.wait();
         }
-        let mut file = File::open(path)?;
-        let before = stat(&file)?;
-        last_look = Some(Instant::now());
-        let approved = approval_of(&file, &before);
-        let found = read(&mut file, before.size)?;
-        super::drill::point("content-read")?;
-        let now = approval(path)?;
-        if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
-            if first.as_ref() == Some(&found) {
-                return Ok(Some((found, approved)));
-            }
-            first = Some(found);
+        let (now, keeps_length) = look(path, &mut read)?;
+        // A mark set since the last look can be in the present step of the clock again.
+        let is_same = before.zip(now.as_ref()).is_some_and(|(before, now)| {
+            before.found == now.found && before.approval == now.approval
+        });
+        if is_same {
+            return Ok(now.map(|now| (now.found, now.approval)));
         }
-        if !same_length(now.as_deref(), Some(&approved)) {
+        if !keeps_length {
             break;
         }
+        last = now.or(last);
     }
     Ok(None)
 }
 
 /// Whether the file at `path` has the `content`, all of it and nothing more, and does not change meanwhile.
 pub fn holds(path: &Path, content: &str) -> io::Result<bool> {
-    Ok(read_unchanged(path, content_of_file)?.is_some_and(|found| found == content))
+    holds_after(None, path, content)
+}
+
+/// `holds`, where the `first_look` at the file is done already.
+pub fn holds_after(first: Option<&Look<String>>, path: &Path, content: &str) -> io::Result<bool> {
+    let found = read_approved_after(first, path, content_of_file)?;
+    Ok(found.is_some_and(|(found, _)| found == content))
 }
 
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
@@ -668,6 +738,19 @@ mod tests {
             Some("file-v2:3:1:2:3 content-v2:3:abd")
         ));
         assert!(!same_version(None, None));
+    }
+
+    #[test]
+    fn a_clock_of_whole_seconds_is_waited_for_longer() {
+        let second = if cfg!(windows) {
+            10_000_000i128
+        } else {
+            1_000_000_000
+        };
+        let step = |changed: &str| clock_step(&format!("file-v2:1:2:3:4{CHANGED}{changed}"));
+        assert!(step(&(second * 1_700_000_000).to_string()) > Duration::from_secs(1));
+        assert!(step(&(second * 1_700_000_000 + 1).to_string()) < Duration::from_millis(50));
+        assert!(step(UNKNOWN) < Duration::from_millis(50));
     }
 
     /// The metadata fact equals the one Node's `fs.statSync(path, { bigint: true })` reports, where Node runs.
