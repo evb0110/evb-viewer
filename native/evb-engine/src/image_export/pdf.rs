@@ -4,8 +4,8 @@ use super::{
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    export_page_is_mixed, job_source, page_export_dpi, page_slice, ExportPageCoverage,
-    ExportPageDpi,
+    export_page_is_mixed, job_source, page_export_dpi, page_picture_bytes, page_slice,
+    ExportPageCoverage, ExportPageDpi,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
@@ -14,6 +14,7 @@ use evb_pdf_reader::{
 };
 use evb_pdf_tile::{
     ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
+    MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use std::io::Write;
@@ -191,18 +192,30 @@ impl Page {
         })
     }
 
-    /// About what `encode_page` holds at its peak: the pictures it decodes, which
-    /// the page resolution follows, one RGBA strip, and all of the RGB for JPEG.
-    fn working_set(&self, options: &ExportOptions, dpi: u32) -> Result<u64> {
+    /// About what `encode_page` holds at its peak: the pictures it decodes, one
+    /// RGBA strip, and all of the RGB for JPEG. A scan drawn smaller than it is
+    /// decodes `picture_bytes`, not the pixels of the page. A page with more than
+    /// the limit below waits for its turn in the renderer, which reads it in bands.
+    fn working_set(
+        &self,
+        options: &ExportOptions,
+        dpi: u32,
+        picture_bytes: Option<u64>,
+    ) -> Result<u64> {
         let size = self.size(dpi)?;
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         let strip = pixels.min(u64::from(MAX_TILE_PIXELS));
-        let whole = match options.format {
-            ExportFormat::Jpeg | ExportFormat::Zip => 6,
-            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => 3,
+        let rgb = pixels.saturating_mul(3);
+        let pictures = picture_bytes
+            .unwrap_or(0)
+            .min(MAX_TOTAL_IMAGE_DECODED_BYTES as u64)
+            .max(rgb);
+        let buffered = match options.format {
+            ExportFormat::Jpeg | ExportFormat::Zip => rgb,
+            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => 0,
         };
-        Ok(pixels
-            .saturating_mul(whole)
+        Ok(pictures
+            .saturating_add(buffered)
             .saturating_add(strip.saturating_mul(4)))
     }
 
@@ -503,9 +516,10 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         host.workers(),
         |page| {
             let slice = page_slice(&mut session, page, intent)?;
+            let pictures = page_picture_bytes(&mut session, page).ok().flatten();
             session.finish_request();
             let weight = geometry[&page]
-                .working_set(options, page_dpi(page))?
+                .working_set(options, page_dpi(page), pictures)?
                 .saturating_add(slice.len() as u64);
             Ok((slice, weight))
         },
@@ -561,8 +575,9 @@ fn recorded_resolution() {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
     use super::{
-        keep_scan_pixels, picture_resolution, resolution_for_pages, ExportDpiLimit,
-        ExportPageCoverage, ExportPageDpi, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE,
+        keep_scan_pixels, page_picture_bytes, picture_resolution, resolution_for_pages,
+        ExportDpiLimit, ExportPageCoverage, ExportPageDpi, Page, PdfRect, ViewerSourceSession,
+        EXPORT_STRIP_MAX_PIXELS, MAX_EDGE,
     };
     use evb_raster_io::{decode_png, DecodeLimits};
     use serde_json::{json, Value};
@@ -722,6 +737,52 @@ mod print_tests {
                 bytes[a..a + n].to_vec()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_scan_that_is_drawn_smaller_weighs_what_it_decodes() {
+        let page = "/MediaBox [0 0 396 576] /Resources << /XObject << /Im 7 0 R >> >>";
+        let mask = "/MediaBox [0 0 396 576] /Resources << /XObject << /Im 8 0 R >> >>";
+        let draw = "q 396 0 0 576 0 0 cm /Im Do Q";
+        let image = |kind: &str| {
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width 6600 /Height 9600 {kind} /Length 1 >>\nstream\nA\nendstream"
+            )
+        };
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[(page, draw), (mask, draw)],
+            &[
+                image("/ColorSpace /DeviceRGB /BitsPerComponent 8"),
+                image("/ColorSpace /DeviceGray /BitsPerComponent 1"),
+            ],
+        );
+        let mut session =
+            ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
+        let options = serde_json::from_value(json!({ "source": "pdf", "format": "png" })).unwrap();
+        let paper = Page {
+            view: PdfRect {
+                x1: 0.,
+                y1: 0.,
+                x2: 396.,
+                y2: 576.,
+            },
+            unit: 1.,
+            rotation: 0,
+        };
+        let drawn = 990 * 1440;
+        let mut weigh = |number| {
+            let pictures = page_picture_bytes(&mut session, number).unwrap();
+            paper.working_set(&options, 180, pictures).unwrap()
+        };
+        // RGB at 1200 dpi: as much as the renderer lets a page decode without waiting.
+        assert_eq!(weigh(1), 128 * 1024 * 1024 + drawn * 4);
+        // The same scan in black and white is an eighth of a byte per pixel.
+        assert_eq!(weigh(2), 6600 * 9600 / 8 + drawn * 4);
+        assert_eq!(
+            paper.working_set(&options, 180, None).unwrap(),
+            drawn * (3 + 4)
+        );
     }
 
     #[test]
