@@ -2,6 +2,7 @@
 
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
 use super::{EditScope, SettingsTab, controls::short_mode_key};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -874,8 +875,7 @@ impl Viewer {
                     .child(
                         div()
                             .id("scan-pages-count")
-                            .role(Role::Status)
-                            .aria_label(SharedString::from(count_aria))
+                            .message(Voice::Quiet, count_aria)
                             .flex()
                             .items_center()
                             .flex_none()
@@ -906,8 +906,7 @@ impl Viewer {
             header = header.child(
                 div()
                     .id("scan-pages-selected")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(selected_label.clone()))
+                    .message(Voice::Status, selected_label.clone())
                     .text_size(s(tokens::TEXT_SIZE_CAPTION))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.primary)

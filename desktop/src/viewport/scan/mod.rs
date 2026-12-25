@@ -10,6 +10,7 @@
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -1184,8 +1185,7 @@ impl Viewer {
             let trigger = div()
                 .id("scan-status")
                 .debug_selector(|| "scan-status".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(status_aria.clone()))
+                .message(Voice::Quiet, status_aria.clone())
                 .flex()
                 .flex_col()
                 .w(s(if self.scan_narrow() { 180. } else { 280. }))
@@ -1418,8 +1418,7 @@ impl Viewer {
                         div()
                             .id("scan-status")
                             .debug_selector(|| "scan-status".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(err.clone()))
+                            .message(Voice::Alert, err.clone())
                             .app_tooltip(err.clone(), "")
                             .min_w_0()
                             .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1454,8 +1453,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(err.clone()))
+                        .message(Voice::Alert, err.clone())
                         .app_tooltip(err.clone(), "")
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1468,8 +1466,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(est.clone()))
+                        .message(Voice::Status, est.clone())
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .text_color(theme.muted)

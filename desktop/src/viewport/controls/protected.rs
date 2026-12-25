@@ -5,6 +5,7 @@
 //! view empty. The typed password lives in a `Secret`: the field shows a dot per character, and
 //! neither the log nor the agent snapshot ever sees it.
 use super::{Dialog, Panel, Status, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
@@ -17,7 +18,7 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
@@ -720,8 +721,7 @@ impl Viewer {
             div()
                 .id("password-error")
                 .debug_selector(|| "password-error".into())
-                .role(Role::Alert)
-                .aria_label(SharedString::from(err.clone()))
+                .message(Voice::Alert, err.clone())
                 .mt(pad(tokens::SPACE_3XL))
                 .text_size(pad(tokens::FONT_SIZE_SM))
                 .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))

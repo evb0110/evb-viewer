@@ -1,6 +1,7 @@
 //! One-based physical pages for offline output, printing, DjVu conversion, and DOCX export.
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     jobs::Stop,
@@ -1297,8 +1298,6 @@ impl Viewer {
                     div()
                         .id("djvu-convert-info-error")
                         .debug_selector(|| "djvu-convert-info-error".into())
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(error_text.clone()))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1313,10 +1312,12 @@ impl Viewer {
                         .text_color(theme.error)
                         .child(
                             div()
+                                .id("djvu-convert-info-error-text")
+                                .message(Voice::Alert, error_text.clone())
                                 .min_w_0()
                                 .flex_1()
                                 .whitespace_normal()
-                                .child(error_text.clone()),
+                                .child(error_text),
                         )
                         .child(
                             div()
@@ -1399,10 +1400,10 @@ impl Viewer {
                 )
                 .invalid(show_range_error),
             );
-        let (id, role, color, summary) = if show_range_error {
+        let (id, voice, color, summary) = if show_range_error {
             (
                 "output-error",
-                Role::Alert,
+                Voice::Alert,
                 theme.error,
                 s.text(if print {
                     "print.invalidRange"
@@ -1414,14 +1415,14 @@ impl Viewer {
         } else if let Target::Print(options) = d.target {
             (
                 "print-summary",
-                Role::Status,
+                Voice::Status,
                 theme.text,
                 print_summary(&s, options, selected_pages.as_ref().map_or(0, Vec::len)),
             )
         } else {
             (
                 "export-summary",
-                Role::Status,
+                Voice::Status,
                 theme.muted,
                 d.export_summary(&s, cx),
             )
@@ -1429,8 +1430,7 @@ impl Viewer {
         let summary = div()
             .id(id)
             .debug_selector(|| id.to_owned())
-            .role(role)
-            .aria_label(SharedString::from(summary.clone()))
+            .message(voice, summary.clone())
             .flex_none()
             .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
             .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))

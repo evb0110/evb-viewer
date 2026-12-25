@@ -11,6 +11,7 @@ use super::{
     Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
     stretched::StretchedPictures,
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
@@ -1414,7 +1415,7 @@ impl Viewer {
                         .child(
                             div()
                                 .id("page-selection-status")
-                                .role(Role::Status)
+                                .message(Voice::Status, selected_label.clone())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(selected_label),

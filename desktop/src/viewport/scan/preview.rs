@@ -12,6 +12,7 @@ use super::{
         paint_spread_cutter, projected_cleaned_content, zone_drag_area, zone_layer_key,
     },
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     jobs::{self, Stop},
     layout::{self, AxisRange, Slack},
@@ -1734,7 +1735,6 @@ impl Viewer {
 
         div()
             .id("scan-size-review-banner")
-            .role(Role::Status)
             .absolute()
             .top_0()
             .left_0()
@@ -1765,7 +1765,15 @@ impl Viewer {
                     .flex_none()
                     .text_color(amber),
             )
-            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
+            .child(
+                div()
+                    .id("scan-size-review-message")
+                    .message(Voice::Status, message.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(message),
+            )
             .child(
                 div()
                     .id("scan-size-review-action")
@@ -1878,7 +1886,7 @@ impl Viewer {
             let main_canvas: AnyElement = if let Some(msg) = empty_message {
                 div()
                     .id("scan-cleaned-empty")
-                    .role(Role::Status)
+                    .message(Voice::Status, msg.clone())
                     .flex()
                     .flex_1()
                     .items_center()
@@ -2438,7 +2446,12 @@ impl Viewer {
             let caption = (!shown.detected).then(|| {
                 div()
                     .id("scan-preview-caption")
-                    .role(Role::Status)
+                    .message(
+                        Voice::Status,
+                        strings
+                            .text("scanCleanup.preview.matchedCanvasProvisional")
+                            .to_owned(),
+                    )
                     .flex_none()
                     .flex()
                     .items_center()
@@ -2457,7 +2470,6 @@ impl Viewer {
                 let details_open = self.scan.preview_ui.error_details_open;
                 div()
                     .id("scan-preview-refresh-error")
-                    .role(Role::Alert)
                     .absolute()
                     .left(px(tokens::SPACE_9XL * scale))
                     .right(px(tokens::SPACE_9XL * scale))
@@ -2480,9 +2492,16 @@ impl Viewer {
                             .justify_center()
                             .gap(px(tokens::SPACE_5XL * scale))
                             .child(
-                                div().text_color(theme.error).child(
-                                    strings.text("scanCleanup.preview.unavailable").to_owned(),
-                                ),
+                                div()
+                                    .id("scan-preview-refresh-error-text")
+                                    .message(
+                                        Voice::Alert,
+                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                    )
+                                    .text_color(theme.error)
+                                    .child(
+                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -2590,7 +2609,6 @@ impl Viewer {
             };
             div()
                 .id("scan-preview-error")
-                .role(Role::Alert)
                 .flex()
                 .flex_1()
                 .items_center()
@@ -2617,6 +2635,11 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id("scan-preview-error-text")
+                                .message(
+                                    Voice::Alert,
+                                    strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                )
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.error)
@@ -2720,7 +2743,7 @@ impl Viewer {
             div()
                 .id("scan-preview-loading")
                 .debug_selector(|| "scan-preview-loading".into())
-                .role(Role::Status)
+                .message(Voice::Status, loading_text.clone())
                 .flex()
                 .flex_col()
                 .flex_1()

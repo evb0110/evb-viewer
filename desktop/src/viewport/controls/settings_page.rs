@@ -10,6 +10,7 @@ mod settings_assistant;
 mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
     field::{self, Field},
@@ -1006,8 +1007,6 @@ impl Viewer {
                     div()
                         .id("settings-page-error")
                         .debug_selector(|| "settings-page-error".into())
-                        .role(Role::Alert)
-                        .aria_label(error_message.clone())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1022,6 +1021,8 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id("settings-page-error-text")
+                                .message(Voice::Alert, error_message.clone())
                                 .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
                                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                 .text_color(theme.muted)
@@ -1492,8 +1493,7 @@ impl Viewer {
                     let status_control = div()
                         .id("settings-default-app-status")
                         .debug_selector(|| "settings-default-app-status".to_owned())
-                        .role(Role::Status)
-                        .aria_label(default_app_already.clone())
+                        .message(Voice::Status, default_app_already.clone())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .text_color(theme.strong)
                         .whitespace_normal()
@@ -1884,15 +1884,15 @@ impl Viewer {
             };
             let mut status_row = div()
                 .id("settings-updates-status")
-                .role(Role::Status)
                 .min_h(px(18. * scale))
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
                 .whitespace_normal();
             let mut status_detail = None;
             if let Some(status) = panel_status {
+                // The status bar and the update toast speak this.
                 status_row = status_row
-                    .aria_label(status.text.clone())
+                    .message(Voice::Quiet, status.text.clone())
                     .child(status.text);
                 status_detail = status.detail;
             }
@@ -2219,7 +2219,7 @@ impl Viewer {
             bands = bands.child(
                 div()
                     .id("settings-no-results")
-                    .role(Role::Status)
+                    .message(Voice::Status, t("searchResults.noResults"))
                     .pt(px(tokens::SPACE_12XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)

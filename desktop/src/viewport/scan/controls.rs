@@ -5,6 +5,7 @@ use super::super::{Viewer, unit::Unit};
 use super::{
     EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -4449,7 +4450,6 @@ impl Viewer {
 
         let mut card = div()
             .id("scan-page-findings-card")
-            .role(Role::Status)
             .flex()
             .flex_col()
             .w_full()
@@ -4527,6 +4527,8 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id(("scan-page-finding", idx))
+                                .message(Voice::Status, format!("{title}. {body}"))
                                 .min_w_0()
                                 .text_size(s(tokens::TEXT_SIZE_SECONDARY))
                                 .font_weight(FontWeight::SEMIBOLD)
