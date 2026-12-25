@@ -2,12 +2,25 @@
 //!
 //! The app starts itself with `--draw-svg` for each one: a few bytes of SVG can ask for hours of work
 //! or all the memory there is, and a drawing on a thread of the app cannot be stopped. The child ends
-//! itself at `TIME` or `MEMORY`. It reads the picture from its input, opens no file or address the
-//! picture names, and answers with `Drawn` on its output.
-use resvg::{tiny_skia, usvg};
+//! itself at `TIME` or `MEMORY`, and when its input closes, as it does with the end of the app. It
+//! reads the length and bytes of the picture from its input, opens no file or address the picture
+//! names, and answers with `Drawn` on its output.
+use resvg::{
+    tiny_skia,
+    usvg::{
+        self,
+        roxmltree::{Document, ParsingOptions},
+    },
+};
 use std::{
+    borrow::Cow,
     io::{self, Read as _, Write as _},
-    sync::Arc,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -17,20 +30,28 @@ const MAX_BYTES: usize = 4 << 20;
 /// larger than it is placed, and a huge one no larger than a page can show.
 const SIDE: (f32, f32) = (2048., 4096.);
 const TIME: Duration = Duration::from_secs(20);
+/// How long the app waits for a child that did not end itself.
+#[cfg(not(test))]
+const PATIENCE: Duration = Duration::from_secs(23);
 const MEMORY: u64 = 1 << 30;
-/// The child's exit code for a picture beyond the limits. Every other failure is an unreadable one.
+/// The child's exit codes for a picture beyond the limits and for one with HTML. Every other failure
+/// is an unreadable one.
 const TOO_LARGE: i32 = 3;
+const HTML: i32 = 4;
 
 #[derive(Debug, PartialEq)]
 pub enum Refused {
     Unreadable,
     TooLarge,
+    /// Holds HTML, as the labels of many diagram tools are. Nothing here can draw it.
+    Html,
 }
 
 pub struct Drawn {
     pub png: Vec<u8>,
-    /// Pixels of the PNG for one pixel of the picture's own size.
-    pub scale: f32,
+    /// The picture's own width and height. The PNG has whole pixels, so a thin one has other
+    /// proportions.
+    pub size: [f32; 2],
 }
 
 /// Whether the bytes are SVG text, or packed: of the picture files only `svgz` is a gzip file.
@@ -47,40 +68,56 @@ pub fn is_svg(bytes: &[u8]) -> bool {
 /// Draws the picture in a process of its own.
 #[cfg(not(test))]
 pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
-    use std::process::{Command, Stdio};
-
     if bytes.len() > MAX_BYTES {
         return Ok(Err(Refused::TooLarge));
     }
     let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("--draw-svg")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.arg("--draw-svg");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let mut child = command.spawn()?;
-    // The child reads everything before it answers. One that ended early says why with its code.
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(bytes);
-    }
-    let mut answer = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .map_or(Ok(0), |mut output| output.read_to_end(&mut answer));
+    ask(command, bytes, PATIENCE)
+}
+
+fn ask(
+    mut command: Command,
+    bytes: &[u8],
+    patience: Duration,
+) -> io::Result<Result<Drawn, Refused>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(io::Error::other("no pipes to the drawing process"));
+    };
+    let picture = [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The child reads everything before it answers. One that ended early says why with its code.
+        let _ = input.write_all(&picture);
+        let mut answer = Vec::new();
+        let read = output.read_to_end(&mut answer);
+        // The input stays open until the child has ended: closing it would end the child.
+        let _ = tx.send((read.map(|_| answer), input));
+    });
+    let Ok((answer, _input)) = rx.recv_timeout(patience) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Err(Refused::TooLarge));
+    };
     let status = child.wait()?;
-    read?;
-    Ok(match (status.code(), answer.split_first_chunk::<4>()) {
-        (Some(0), Some((scale, png))) => Ok(Drawn {
+    let answer = answer?;
+    Ok(match (status.code(), answer.split_first_chunk::<8>()) {
+        (Some(0), Some((&[a, b, c, d, e, f, g, h], png))) => Ok(Drawn {
             png: png.to_vec(),
-            scale: f32::from_le_bytes(*scale),
+            size: [[a, b, c, d], [e, f, g, h]].map(f32::from_le_bytes),
         }),
         (Some(TOO_LARGE), _) => Err(Refused::TooLarge),
+        (Some(HTML), _) => Err(Refused::Html),
         _ => Err(Refused::Unreadable),
     })
 }
@@ -105,51 +142,125 @@ pub fn main() -> i32 {
     });
     // Groups are drawn by recursion, up to 1024 deep.
     let drawing = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
-        let mut bytes = Vec::new();
-        io::stdin()
-            .lock()
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Refused::Unreadable)?;
+        let bytes = picture(&mut io::stdin().lock()).map_err(|_| Refused::Unreadable)?;
+        std::thread::spawn(|| {
+            let _ = io::stdin().read(&mut [0]);
+            std::process::exit(1);
+        });
         draw(&bytes)
     });
     match drawing.map(|thread| thread.join()) {
-        Ok(Ok(Ok(Drawn { png, scale }))) => {
+        Ok(Ok(Ok(Drawn { png, size }))) => {
             let mut output = io::stdout().lock();
             let written = output
-                .write_all(&scale.to_le_bytes())
+                .write_all(size.map(f32::to_le_bytes).as_flattened())
                 .and_then(|()| output.write_all(&png))
                 .and_then(|()| output.flush());
             i32::from(written.is_err())
         }
         Ok(Ok(Err(Refused::TooLarge))) => TOO_LARGE,
+        Ok(Ok(Err(Refused::Html))) => HTML,
         _ => 1,
     }
 }
 
-fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
-    let mut unpacked = Vec::new();
-    let bytes = if bytes.starts_with(&[0x1F, 0x8B]) {
-        flate2::read::GzDecoder::new(bytes)
+fn picture(input: &mut impl io::Read) -> io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    input.read_exact(&mut length)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_BYTES {
+        return Err(io::Error::other("oversized picture"));
+    }
+    let mut bytes = vec![0; length];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn unpacked(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Refused> {
+    let mut bytes = Cow::Borrowed(bytes);
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(&*bytes)
             .take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut unpacked)
             .map_err(|_| Refused::Unreadable)?;
-        &unpacked
-    } else {
-        bytes
-    };
+        bytes = Cow::Owned(unpacked);
+    }
     if bytes.len() > MAX_BYTES {
         return Err(Refused::TooLarge);
     }
+    Ok(bytes)
+}
+
+fn parsed(bytes: &[u8]) -> Result<Document<'_>, Refused> {
     let text = std::str::from_utf8(bytes).map_err(|_| Refused::Unreadable)?;
-    let text = text.trim_start_matches('\u{FEFF}');
+    let options = ParsingOptions {
+        // Illustrator names its namespaces with entities.
+        allow_dtd: true,
+        ..Default::default()
+    };
+    Document::parse_with_options(text.trim_start_matches('\u{FEFF}'), options)
+        .map_err(|_| Refused::Unreadable)
+}
+
+/// Whether a browser would show HTML in this picture. The drawing leaves it out without an error. What
+/// stands beside it for other programs is no replacement: diagram tools shorten the labels there.
+fn has_html(picture: &Document) -> bool {
+    picture.descendants().any(|node| {
+        let empty = |side: &str| {
+            node.attribute(side)
+                .is_some_and(|side| side.trim().parse::<f32>() == Ok(0.))
+        };
+        node.tag_name().name() == "foreignObject"
+            && matches!(
+                node.tag_name().namespace(),
+                None | Some("http://www.w3.org/2000/svg")
+            )
+            && !node
+                .ancestors()
+                .any(|outer| outer.attribute("display") == Some("none"))
+            && node.children().any(|inside| {
+                inside.is_element()
+                    || inside.is_text() && inside.text().is_some_and(|text| !text.trim().is_empty())
+            })
+            && !empty("width")
+            && !empty("height")
+            // Illustrator keeps its own data in one that no browser shows.
+            && node.attribute("requiredExtensions").is_none_or(|names| {
+                names.split_whitespace().all(|name| {
+                    matches!(
+                        name,
+                        "http://www.w3.org/1999/xhtml" | "http://www.w3.org/1998/Math/MathML"
+                    )
+                })
+            })
+    })
+}
+
+fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
+    let bytes = unpacked(bytes)?;
+    let picture = parsed(&bytes)?;
+    if has_html(&picture) {
+        return Err(Refused::Html);
+    }
+    let text = picture.input_text();
+    let html_inside = AtomicBool::new(false);
+    let picture_inside = usvg::ImageHrefResolver::default_data_resolver();
     let mut options = usvg::Options {
         // What a browser gives a picture that names no size.
         default_size: usvg::Size::from_wh(300., 150.).ok_or(Refused::Unreadable)?,
         image_href_resolver: usvg::ImageHrefResolver {
             // The default opens the file an `href` names. Pictures inside the SVG stay.
             resolve_string: Box::new(|_, _| None),
-            ..Default::default()
+            resolve_data: Box::new(|mime, data, options| {
+                if is_svg(&data)
+                    && unpacked(&data)
+                        .is_ok_and(|bytes| parsed(&bytes).is_ok_and(|inside| has_html(&inside)))
+                {
+                    html_inside.store(true, Ordering::Relaxed);
+                }
+                picture_inside(mime, data, options)
+            }),
         },
         ..Default::default()
     };
@@ -157,10 +268,13 @@ fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
     if text.contains("text") || text.contains("image/svg") {
         options.fontdb = Arc::new(fonts());
     }
-    let tree = usvg::Tree::from_str(text, &options).map_err(|error| match error {
+    let tree = usvg::Tree::from_xmltree(&picture, &options).map_err(|error| match error {
         usvg::Error::ElementsLimitReached => Refused::TooLarge,
         _ => Refused::Unreadable,
     })?;
+    if html_inside.load(Ordering::Relaxed) {
+        return Err(Refused::Html);
+    }
     let own = tree.size();
     let longest = own.width().max(own.height());
     let scale = longest.clamp(SIDE.0, SIDE.1) / longest;
@@ -174,7 +288,7 @@ fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
     );
     Ok(Drawn {
         png: canvas.encode_png().map_err(|_| Refused::Unreadable)?,
-        scale,
+        size: [own.width(), own.height()],
     })
 }
 
@@ -209,19 +323,37 @@ mod tests {
             .into_bytes()
     }
 
-    fn pixels(bytes: &[u8]) -> (image::RgbaImage, f32) {
+    fn pixels(bytes: &[u8]) -> (image::RgbaImage, [f32; 2]) {
         let drawn = draw(bytes).unwrap();
         let image = image::load_from_memory(&drawn.png).unwrap().to_rgba8();
-        (image, drawn.scale)
+        (image, drawn.size)
+    }
+
+    #[test]
+    fn a_process_that_does_not_end_is_stopped() {
+        let mut command = if cfg!(windows) {
+            Command::new("ping")
+        } else {
+            Command::new("sleep")
+        };
+        if cfg!(windows) {
+            command.args(["-n", "60", "127.0.0.1"]);
+        } else {
+            command.arg("60");
+        }
+        let started = Instant::now();
+        let answer = ask(command, b"<svg/>", Duration::from_millis(200)).unwrap();
+        assert_eq!(answer.err(), Some(Refused::TooLarge));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
     fn a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit() {
-        let (icon, scale) = pixels(&svg(
+        let (icon, size) = pixels(&svg(
             r#"width="32" height="16""#,
             r##"<rect width="16" height="16" fill="#ff0000"/>"##,
         ));
-        assert_eq!((icon.dimensions(), scale), ((2048, 1024), 64.));
+        assert_eq!((icon.dimensions(), size), ((2048, 1024), [32., 16.]));
         assert_eq!(icon.get_pixel(1000, 500).0, [255, 0, 0, 255]);
         assert_eq!(
             icon.get_pixel(1100, 500).0[3],
@@ -261,6 +393,46 @@ mod tests {
             [0, 0, 255, 255]
         );
         assert_eq!(shown(&file.display().to_string()), [0; 4]);
+    }
+
+    #[test]
+    fn a_picture_with_html_labels_is_refused_and_one_that_loses_nothing_is_drawn() {
+        let label = |attributes: &str, content: &str| {
+            svg(
+                r#"width="32" height="32""#,
+                &format!("<foreignObject {attributes}>{content}</foreignObject>"),
+            )
+        };
+        let html = r#"<div xmlns="http://www.w3.org/1999/xhtml">Start</div>"#;
+        let sized = r#"width="32" height="16""#;
+        let labelled = label(sized, html);
+        assert_eq!(draw(&labelled).err(), Some(Refused::Html));
+        let prefixed = r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject>A</s:foreignObject></s:svg>"#;
+        assert_eq!(draw(prefixed.as_bytes()).err(), Some(Refused::Html));
+        // The shortened text that diagram tools leave for other programs.
+        let shortened = format!(
+            "<switch><foreignObject {sized}>{html}</foreignObject><text>St...</text></switch>"
+        );
+        assert_eq!(draw(&svg("", &shortened)).err(), Some(Refused::Html));
+        let inside = base64::engine::general_purpose::STANDARD.encode(&labelled);
+        let nested =
+            format!(r#"<image width="8" height="8" href="data:image/svg+xml;base64,{inside}"/>"#);
+        assert_eq!(draw(&svg("", &nested)).err(), Some(Refused::Html));
+
+        let own_data = r#"requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/" width="1" height="1""#;
+        for nothing_lost in [
+            label(sized, " <!-- nothing --> "),
+            label(r#"width="0" height="0""#, html),
+            label(r#"display="none""#, html),
+            label(r#"xmlns="urn:other""#, html),
+            svg(
+                "",
+                &format!("<!-- <foreignObject>{html}</foreignObject> -->"),
+            ),
+            label(own_data, "<data/>"),
+        ] {
+            assert!(draw(&nothing_lost).is_ok());
+        }
     }
 
     #[test]

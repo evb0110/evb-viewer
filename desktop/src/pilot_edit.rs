@@ -53,8 +53,10 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
+mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
+pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -177,6 +179,9 @@ struct Slot {
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
+    /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
+    /// from `directory`, which a worker can hold for long: the UI thread reads this.
+    revision_bytes: Mutex<BTreeMap<u64, u64>>,
     /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
     /// which is not the version a plain Save may replace.
     changed_since_crash: bool,
@@ -272,6 +277,24 @@ impl Slot {
         &self,
         directory: &mut DocumentDirectory,
     ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, false)
+    }
+
+    /// As `destination`, but the same size, date and file id do not settle it: the bytes are compared
+    /// with the store's copy of that version, or with what is known of the opened ones. Without either
+    /// the metadata decides. Reads whole files: only for a worker.
+    fn destination_by_content(
+        &self,
+        directory: &mut DocumentDirectory,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, true)
+    }
+
+    fn find_destination(
+        &self,
+        directory: &mut DocumentDirectory,
+        by_content: bool,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
         let manifest = directory.snapshot();
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
@@ -283,22 +306,64 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
-        let found = if holds(&path, &baseline) {
+        let held = holds(&path, &baseline);
+        let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
             store::witness::path_fact(&path)?
         } else {
             let same = match directory.baseline_copy() {
                 Some(copy) => holds_copy(&path, &copy),
-                None => as_opened.then(|| self.unchanged(&path)).flatten(),
+                None => match self.opened_content(directory).filter(|_| as_opened) {
+                    Some(opened) if by_content => holds_content(&path, &opened),
+                    _ if held => Some(baseline.clone()),
+                    _ => as_opened.then(|| self.unchanged(&path)).flatten(),
+                },
             };
-            if let Some(fact) = &same {
+            if let Some(fact) = same.as_ref().filter(|fact| **fact != baseline) {
                 directory.rebaseline(fact.clone()).map_err(store_error)?;
             }
             same
         };
         self.replaced.store(found.is_none(), Ordering::Relaxed);
         Ok(found.map(|fact| (path, fact)))
+    }
+
+    /// What is known of the bytes that were opened.
+    fn opened_content(&self, directory: &DocumentDirectory) -> Option<String> {
+        directory
+            .snapshot()
+            .opened_content()
+            .map(str::to_owned)
+            .or_else(|| self.content.get().cloned())
+    }
+
+    /// Makes the store know the opened bytes while the destination alone holds them: a Save replaces
+    /// them, and Undo must tell them from another program's.
+    fn describe_opened(&self, directory: &mut DocumentDirectory) -> Result<(), Error> {
+        let manifest = directory.snapshot();
+        let Some(path) = manifest.destination.as_ref().filter(|_| {
+            manifest.current.is_none()
+                && manifest.opened_content().is_none()
+                && !self.changed_since_crash
+        }) else {
+            return Ok(());
+        };
+        let opened = match self.content.get() {
+            Some(content) => content.clone(),
+            None => content(&mut File::open(path)?)?,
+        };
+        directory
+            .describe_opened(&opened, None)
+            .map_err(store_error)
+    }
+
+    /// Keeps the revisions the history names. A failure leaves more than that.
+    fn keep_revisions(&self, directory: &mut DocumentDirectory, kept: BTreeSet<u64>) {
+        if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
+            log::warn!("Could not prune the document's history: {error}");
+        }
+        *self.revision_bytes.lock().unwrap() = directory.revision_bytes();
     }
 
     /// The bytes the edits belong to: the working revision, or without one the destination while it is
@@ -313,16 +378,7 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
-            // No copy: the store must still know the opened bytes once a Save replaces them.
-            if directory.snapshot().opened_content().is_none() && !self.changed_since_crash {
-                let opened = match self.content.get() {
-                    Some(content) => content.clone(),
-                    None => content(&mut File::open(&path)?)?,
-                };
-                directory
-                    .describe_opened(&opened, None)
-                    .map_err(store_error)?;
-            }
+            self.describe_opened(directory)?;
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -463,13 +519,19 @@ impl<T: Into<String>> From<T> for Unrecovered {
 
 /// The fact of the file at `path` when its bytes are those of `copy`.
 fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let fact = store::witness::metadata_fact(&file).ok()?;
     (file.metadata().ok()?.len() == copy.length
-        && content(&mut file).ok()?
-            == store::witness::content_of_path(&copy.path, copy.length).ok()?
+        && store::witness::same_bytes(path, &copy.path, copy.length).ok()?
         && holds(path, &fact))
     .then_some(fact)
+}
+
+/// The fact of the file at `path` when its bytes are those `opened` names.
+fn holds_content(path: &Path, opened: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let fact = store::witness::metadata_fact(&file).ok()?;
+    (content(&mut file).ok()? == opened && holds(path, &fact)).then_some(fact)
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -581,8 +643,6 @@ pub struct PilotEdit {
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
-    /// The store revision this history belongs to (1 for the originally opened bytes).
-    history_revision: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// How the change that made `bytes` current affected page order.
@@ -1071,6 +1131,7 @@ impl PilotEdit {
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
                 content: Default::default(),
+                revision_bytes: Default::default(),
                 changed_since_crash: false,
                 replaced: Default::default(),
                 copied: Default::default(),
@@ -1087,7 +1148,6 @@ impl PilotEdit {
             kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
-            history_revision: 1,
             paging: false,
             moved: None,
             untitled: Arc::from("Untitled Bookmark"),
@@ -1194,7 +1254,7 @@ impl PilotEdit {
     /// A generated document already holds its complete working bytes. It can
     /// still be published if the reader failed, until we have edits to apply.
     pub fn needs_import_for_save(&self) -> bool {
-        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.pending())
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1332,7 +1392,7 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
-        edits.history_revision = history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
     }
@@ -1940,12 +2000,8 @@ impl PilotEdit {
         let PreparedImage {
             raster,
             rotation,
-            scale,
+            size: [w, h],
         } = prepared;
-        let (w, h) = (
-            raster["width"].as_f64().unwrap() / scale,
-            raster["height"].as_f64().unwrap() / scale,
-        );
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
@@ -2366,14 +2422,14 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.dirty() || !notes.is_empty();
+        let pending = self.history.pending() || !notes.is_empty();
         if slot.is_none() && !pending {
             return Ok(None);
         }
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
-        if history_revision(document) != self.history_revision {
+        if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
         if document.snapshot().drafts.is_none() && !pending {
@@ -2510,11 +2566,12 @@ impl PilotEdit {
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
-        Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        history
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
-            self.history_revision = revision;
+            history.set_revision(revision);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
@@ -3335,8 +3392,8 @@ const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
-    /// Raster pixels for one pixel of the picture's own size: more than 1 for a drawn SVG.
-    pub scale: f64,
+    /// The picture's own width and height: the raster's, except for a drawn SVG.
+    pub size: [f64; 2],
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3420,12 +3477,17 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     }
     if crate::svg::is_svg(bytes) {
         use crate::svg::{Drawn, Refused, drawn};
-        let Drawn { png, scale } = drawn(bytes)?.map_err(|refused| match refused {
+        let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
             Refused::Unreadable => refuse(),
             Refused::TooLarge => too_large(),
+            Refused::Html => Error::new(
+                "image",
+                "This SVG contains HTML text that cannot be placed. Export it as a PNG image.",
+            )
+            .with_reason(crate::engine::UserReason::ImageHtml),
         })?;
         return Ok(PreparedImage {
-            scale: scale.into(),
+            size: size.map(f64::from),
             ..prepare_image(&png)?
         });
     }
@@ -3469,28 +3531,28 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             _ => {}
@@ -3512,7 +3574,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
-        scale: 1.,
+        size: [out_w, out_h].map(f64::from),
     })
 }
 
