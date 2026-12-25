@@ -1908,7 +1908,13 @@ fn a_file_unreadable_after_a_crash_stays_out_of_view_until_it_is_compared() {
         return;
     }
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let page = |_: u32| None;
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
     let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
     let slot = &edits.document;
     let mut directory = slot.directory.lock().unwrap();
