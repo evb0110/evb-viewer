@@ -2970,5 +2970,7 @@ export default {
             '{path} leidt naar een map die beide apps gebruiken. Er is niets overgezet en uw werk staat nog in EVB Viewer Next. Geef elke app een eigen map en start EVB Viewer opnieuw.',
         linkedDescription:
             'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
+        unfinishedDescription:
+            'Een deel van uw werk uit EVB Viewer Next is niet aangekomen. De map {path} bevat alles. Ontbreekt de map, zet die dan terug vanuit een back-up. Start daarna EVB Viewer opnieuw.',
     },
 };

@@ -79,6 +79,8 @@ pub(crate) enum Notice {
     Shared(PathBuf),
     /// Next's profile is this link, which cannot be set aside. The user has to replace it.
     Linked(PathBuf),
+    /// Not all of the work arrived, and only this folder can hold the rest.
+    Unfinished(PathBuf),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,6 +139,8 @@ struct Adopted {
     /// Each file fact a whiteboard had in Next, and its name there. A backup restores the bytes of
     /// the file but not its fact, and the drafts on it name that one.
     facts: BTreeMap<String, String>,
+    /// Every file this import puts into the store, by its path there.
+    contents: Vec<String>,
 }
 
 /// The records of the imports into this store. One that cannot be read counts as none: work that
@@ -158,31 +162,78 @@ fn records(root: &Path) -> io::Result<Vec<Adopted>> {
     Ok(records)
 }
 
-/// Says that the user let go of this document or window, so that it is not missing here.
-fn closed(root: &Path, dir: &str, name: &str) -> PathBuf {
-    root.join(ADOPTED).join("closed").join(dir).join(name)
+/// What became of a document or window that left the store. Only this record says it: one that is
+/// just not there is missing.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Gone {
+    /// The windows that hold it now. Without any, the user let go of it.
+    continued_as: BTreeSet<String>,
+}
+
+fn gone_path(root: &Path, dir: &str, name: &str) -> PathBuf {
+    root.join(ADOPTED).join("gone").join(dir).join(name)
+}
+
+/// One that cannot be read says nothing.
+fn read_gone(root: &Path, dir: &str, name: &str) -> Option<Gone> {
+    serde_json::from_slice(&fs::read(gone_path(root, dir, name)).ok()?).ok()
 }
 
 /// The store is about to remove a document or a window, because the user closed or discarded it.
 /// If it came from Next, a backup of Next must not bring it back.
 pub(crate) fn let_go(root: &Path, dir: &str, name: &str) {
-    let recorded = records(root).and_then(|records| {
-        let came = records.iter().any(|record| {
-            let names = if dir == DOCUMENTS_DIR {
-                &record.documents
-            } else {
-                &record.windows
-            };
-            names.values().any(|here| here == name)
-        });
-        if came {
-            fsio::write_atomic(&closed(root, dir, name), b"")?;
-        }
-        Ok(())
-    });
-    if let Err(error) = recorded {
+    record_gone(root, dir, name, &[]);
+}
+
+/// The store is about to remove a window whose tabs are in the windows `heirs` now.
+pub(crate) fn hand_over(root: &Path, window: &str, heirs: &[String]) {
+    record_gone(root, WORKSPACES_DIR, window, heirs);
+}
+
+fn record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) {
+    if let Err(error) = try_record_gone(root, dir, name, heirs) {
         log::warn!("a backup of EVB Viewer Next may bring {dir}/{name} back: {error}");
     }
+}
+
+fn try_record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) -> io::Result<()> {
+    let write = |name: &str, gone: &Gone| -> io::Result<()> {
+        fsio::write_atomic(&gone_path(root, dir, name), &serde_json::to_vec(gone)?)
+    };
+    let heirs = || heirs.iter().cloned();
+    let came = records(root)?.iter().any(|record| {
+        let names = if dir == DOCUMENTS_DIR {
+            &record.documents
+        } else {
+            &record.windows
+        };
+        names.values().any(|here| here == name)
+    });
+    if came {
+        let continued_as = heirs().collect();
+        write(name, &Gone { continued_as })?;
+    }
+    // Every start gives a window a new name, so what went on as this one goes on as its heirs.
+    for earlier in fsio::list(&root.join(ADOPTED).join("gone").join(dir))? {
+        if let Some(mut gone) = read_gone(root, dir, &earlier)
+            && gone.continued_as.remove(name)
+        {
+            gone.continued_as.extend(heirs());
+            write(&earlier, &gone)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the store holds this document or window, or its record says what became of it and the
+/// windows that go on with it are there.
+fn is_accounted(root: &Path, dir: &str, name: &str) -> bool {
+    is_present(root, dir, name)
+        || read_gone(root, dir, name).is_some_and(|gone| {
+            let mut heirs = gone.continued_as.iter();
+            heirs.all(|heir| is_present(root, dir, heir))
+        })
 }
 
 /// Whether the store holds this very document or window in a state that opens.
@@ -231,7 +282,7 @@ impl Earlier {
                     if earlier.held.contains(&key) {
                         continue;
                     }
-                    if is_present(root, dir, &here) || is_file(&closed(root, dir, &here)) {
+                    if is_accounted(root, dir, &here) {
                         earlier.held.insert(key);
                     }
                     all.insert(name, here);
@@ -370,12 +421,11 @@ pub(super) fn run_in(
         .into_iter()
         .filter(|receipt| !receipt.placed)
         .collect();
-    let present = next.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     let absent = || -> io::Result<Option<Notice>> {
-        let linked = !present && next.is_dir() && !fsio::same_file(next, profile);
+        let linked = next.is_dir() && !fsio::same_file(next, profile);
         Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
     };
-    if pending.is_empty() && !present {
+    if pending.is_empty() && !is_folder(next)? {
         return absent();
     }
     let root = resolve(profile, state)?;
@@ -391,17 +441,41 @@ pub(super) fn run_in(
         log::warn!("the document store cannot be read, so the work of EVB Viewer Next waits");
         return Ok(Some(Notice::Later));
     }
+    let mut unfinished = BTreeMap::new();
     for receipt in pending {
-        if token(next).as_deref() == Some(receipt.id.as_str()) {
-            fsio::remove(&receipt.path(profile))?;
-        } else {
-            finish(receipt, profile, &staging, &root)?;
+        let (id, path) = (receipt.id.clone(), receipt.path(profile));
+        if token(next)?.as_deref() == Some(id.as_str()) {
+            fsio::remove(&path)?;
+        } else if !finish(receipt, profile, &staging, &root)? {
+            let folder = aside(next, &id);
+            log::warn!("import {id} did not arrive, so it starts over from its folder");
+            if is_missing(next)?
+                && is_folder(&folder)?
+                && token(&folder)?.as_deref() == Some(id.as_str())
+            {
+                // With its token under the old name nothing of it counts as committed.
+                fsio::retry_windows(|| fs::rename(&folder, next))?;
+                fsio::sync_parent(next);
+                drill::point("next-restarted")?;
+                fsio::remove(&path)?;
+            } else {
+                unfinished.insert(id, folder);
+            }
         }
     }
-    // Whatever is left here was never committed.
-    fsio::remove(&staging)?;
-    if !present {
-        return absent();
+    // Whatever else is left here was never committed.
+    for id in fsio::list(&staging)? {
+        if !unfinished.contains_key(&id) {
+            fsio::remove(&staging.join(id))?;
+        }
+    }
+    let _ = fs::remove_dir(&staging);
+    let unfinished = unfinished.into_values().next().map(Notice::Unfinished);
+    if !is_folder(next)? {
+        return match unfinished {
+            Some(notice) => Ok(untold(next, profile)?.or(Some(notice))),
+            None => absent(),
+        };
     }
     let Some(lock) = claim(next)? else {
         log::warn!("EVB Viewer Next is open, so its work moves at a later start");
@@ -417,8 +491,28 @@ pub(super) fn run_in(
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
     drill::point("next-committed")?;
-    finish(receipt, profile, &staging, &root)?;
-    untold(next, profile)
+    if !finish(receipt, profile, &staging, &root)? {
+        return Ok(Some(Notice::Unfinished(aside(next, &id))));
+    }
+    // What arrived is told once, what is missing at every start.
+    Ok(untold(next, profile)?.or(unfinished))
+}
+
+/// Whether there is a folder and no link. An error on the way there says neither.
+fn is_folder(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(error) if fsio::is_missing(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_missing(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(error) if fsio::is_missing(&error) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 /// The path that makes folders of both apps the same or puts one in the other, as a linked
@@ -490,8 +584,12 @@ fn receipts(profile: &Path) -> io::Result<Vec<Receipt>> {
     Ok(found)
 }
 
-fn token(dir: &Path) -> Option<String> {
-    fs::read_to_string(dir.join(TOKEN)).ok()
+fn token(dir: &Path) -> io::Result<Option<String>> {
+    match fs::read(dir.join(TOKEN)) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+        Err(error) if fsio::is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn aside(next: &Path, id: &str) -> PathBuf {
@@ -554,25 +652,25 @@ fn prepare(
             &mut left,
             &known,
         )?;
-        if !(known.is_known() && known.is_whole() && files.is_empty()) {
-            let mut all = known.files;
-            all.extend(files.iter().cloned());
-            let mut facts = known.facts;
-            for name in all.keys() {
-                let board = below(&next.join(WHITEBOARD_DIRECTORY_NAME), name);
-                if let Some(fact) = witness::path_fact(&board)? {
-                    facts.insert(fact, name.clone());
-                }
+        let contents = files_in(staged)?;
+        let mut all = known.files;
+        all.extend(files.iter().cloned());
+        let mut facts = known.facts;
+        for name in all.keys() {
+            let board = below(&next.join(WHITEBOARD_DIRECTORY_NAME), name);
+            if let Some(fact) = witness::path_fact(&board)? {
+                facts.insert(fact, name.clone());
             }
-            let record = serde_json::to_vec(&Adopted {
-                work,
-                files: all,
-                documents,
-                windows,
-                facts,
-            })?;
-            fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
         }
+        let record = serde_json::to_vec(&Adopted {
+            work,
+            files: all,
+            documents,
+            windows,
+            facts,
+            contents,
+        })?;
+        fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
         let checked = inspection::inspect(staged);
         if let Some(folder) = checked.unread_folders.first() {
             let error = format!("the copy in {} cannot be read", folder.display());
@@ -589,7 +687,6 @@ fn prepare(
         checked
             .refused
             .iter()
-            .chain(checked.left_out.keys())
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );
     left.extend(
@@ -704,18 +801,25 @@ fn discard(next: &Path, profile: &Path, staging: &Path, id: &str) {
         .join("native-migration")
         .join(format!("next-{id}.json"));
     let undone = fsio::remove(&receipt)
-        .and_then(|()| fsio::remove(staging))
+        .and_then(|()| fsio::remove(&staging.join(id)))
         .and_then(|()| fsio::remove(&next.join(TOKEN)));
     if let Err(error) = undone {
         log::warn!("an unfinished import is removed at the next start: {error}");
     }
+    let _ = fs::remove_dir(staging);
 }
 
-/// Puts what was committed into the store.
-fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> io::Result<()> {
+/// Puts what was committed into the store. Says no if nothing shows that all of it is there: neither
+/// the record of the import, which the store gets last, nor a complete copy that still waits.
+fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> io::Result<bool> {
     let staged = staging.join(&receipt.id);
+    let record = Path::new(ADOPTED).join(format!("{}.json", receipt.id));
+    let arrived = is_file(&root.join(&record));
+    if !arrived && !is_complete(&staged, root, &record)? {
+        return Ok(false);
+    }
     let mut placed = Vec::new();
-    if let Err(error) = place(&staged, root, &mut placed) {
+    if !arrived && let Err(error) = place(&staged, root, &mut placed) {
         // The start goes on without this work, so it must not show windows whose documents are
         // missing, nor offer documents whose windows are. The next start places it all.
         for (from, to) in placed.iter().rev() {
@@ -737,7 +841,39 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
     if let Err(error) = recorded {
         log::warn!("the finished import is recorded at the next start: {error}");
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Whether every file that the staged record names is there, or already in the store after a start
+/// that was cut short.
+fn is_complete(staged: &Path, root: &Path, record: &Path) -> io::Result<bool> {
+    let bytes = match fs::read(staged.join(record)) {
+        Ok(bytes) => bytes,
+        Err(error) if fsio::is_missing(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Ok(record) = serde_json::from_slice::<Adopted>(&bytes) else {
+        return Ok(false);
+    };
+    let mut names = record.contents.iter();
+    Ok(names.all(|name| is_file(&below(staged, name)) || is_file(&below(root, name))))
+}
+
+/// Every file below `dir`, by its path there.
+fn files_in(dir: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    let mut inner = vec![String::new()];
+    while let Some(folder) = inner.pop() {
+        for (name, kind) in entries(&below(dir, &folder), &mut Vec::new())? {
+            let path = format!("{folder}{name}");
+            if kind.is_dir() {
+                inner.push(format!("{path}/"));
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Windows go first: after a crash, one that names a document still on its way only waits for it,
@@ -775,8 +911,9 @@ pub(crate) fn take_models(profile: &Path) {
 
 pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
-        if receipt.placed && !receipt.models {
-            stable_import::move_ocr_models(&aside(next, &receipt.id), profile)?;
+        let folder = aside(next, &receipt.id);
+        if receipt.placed && !receipt.models && is_folder(&folder)? {
+            stable_import::move_ocr_models(&folder, profile)?;
             receipt.models = true;
             receipt.write(profile)?;
         }
@@ -1335,7 +1472,7 @@ fn copy_store(
             return Ok(true);
         }
         // The name of something the user let go of would say the same of what comes now.
-        if is_file(&closed(root, dir, name)) {
+        if is_file(&gone_path(root, dir, name)) {
             return Ok(true);
         }
         root.join(dir)
@@ -1388,6 +1525,10 @@ fn copy_store(
     }
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
+        // No app opens it like this, so the user has to know where it is.
+        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+            left.push(format!("{DOCUMENTS_DIR}/{id}"));
+        }
         let target = staged.join(DOCUMENTS_DIR).join(target);
         fsio::ensure_dir(&target)?;
         for (name, kind) in entries(&source, left)? {

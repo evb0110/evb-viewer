@@ -2990,5 +2990,7 @@ export default {
             '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
         linkedDescription:
             'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
+        unfinishedDescription:
+            'Une partie de votre travail dans EVB Viewer Next n’est pas arrivée. Le dossier {path} contient tout. S’il manque, restaurez-le depuis une sauvegarde. Redémarrez ensuite EVB Viewer.',
     },
 };

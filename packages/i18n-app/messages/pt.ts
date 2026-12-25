@@ -2974,5 +2974,7 @@ export default {
             '{path} conduz a uma pasta usada por ambas as aplicações. Nada foi transferido e o seu trabalho continua no EVB Viewer Next. Dê a cada aplicação a sua própria pasta e inicie novamente o EVB Viewer.',
         linkedDescription:
             'A pasta de dados do EVB Viewer Next, {path}, é uma ligação. Nada foi transferido. Coloque a pasta real no lugar da ligação e inicie novamente o EVB Viewer.',
+        unfinishedDescription:
+            'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, reponha-a a partir de uma cópia de segurança. Depois inicie novamente o EVB Viewer.',
     },
 };

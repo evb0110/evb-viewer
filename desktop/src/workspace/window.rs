@@ -1894,6 +1894,7 @@ impl WorkspaceWindow {
             ),
             Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
             Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
+            Notice::Unfinished(path) => blocked("nextImport.unfinishedDescription", &path),
         };
         let item = ui::ToastItem::new("next-import-notice", ui::ToastTone::Info, title.to_owned())
             .description(description)
@@ -3695,7 +3696,7 @@ impl WorkspaceWindow {
             };
             let Some(destination) = destination else {
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
                 return;
             };
@@ -3708,7 +3709,7 @@ impl WorkspaceWindow {
                     workspace.abandon_incoming(&tab, window, cx)
                 });
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
             }
         })
@@ -3797,9 +3798,10 @@ impl WorkspaceWindow {
                 }) {
                     return;
                 }
+                let heir = me.read(cx).ok().filter(|_| ok).map(|me| me.id.clone());
                 let committed = source
                     .update(cx, |workspace, window, cx| {
-                        workspace.decide(&tab, ok, window, cx)
+                        workspace.decide(&tab, heir, window, cx)
                     })
                     .unwrap_or(false);
                 let _ = me.update(cx, |workspace, window, cx| {
@@ -3823,12 +3825,19 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
-    fn decide(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The source's decision: commit drops the tab here, for the window `heir` has it on disk;
+    /// otherwise it stays, with a notice.
+    fn decide(
+        &mut self,
+        tab: &str,
+        heir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.outgoing.remove(tab).is_none() {
             return false;
         }
-        if !ok {
+        let Some(heir) = heir else {
             self.merge = None;
             self.sync_chrome(window, cx);
             self.sync_context(cx);
@@ -3838,7 +3847,7 @@ impl WorkspaceWindow {
             session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return false;
-        }
+        };
         let last = self.tabs.len() <= 1;
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
@@ -3848,7 +3857,7 @@ impl WorkspaceWindow {
             self.model.remove(tab);
         }
         if last {
-            session::retire_checkpoint_tagged(&self.id, "transfer-source-written", cx);
+            session::retire_checkpoint_tagged(&self.id, heir, "transfer-source-written", cx);
             window.remove_window();
         } else {
             if self.model.tabs().is_empty() {

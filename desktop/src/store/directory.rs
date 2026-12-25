@@ -1097,7 +1097,10 @@ impl DocumentDirectory {
         if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
             return Ok(());
         }
-        next::let_go(store.root(), DOCUMENTS_DIR, id);
+        // Without a manifest nothing says that its work is in its file.
+        if dir.join(MANIFEST_NAME).is_file() {
+            next::let_go(store.root(), DOCUMENTS_DIR, id);
+        }
         fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())

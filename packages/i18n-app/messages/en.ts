@@ -2915,5 +2915,7 @@ export default {
             '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
         linkedDescription:
             'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
+        unfinishedDescription:
+            'Part of your work from EVB Viewer Next has not arrived. The folder {path} has all of it. If the folder is missing, put it back from a backup. Then start EVB Viewer again.',
     },
 } as const;
