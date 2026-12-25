@@ -4,20 +4,24 @@ use evb_ocr_policy::{
     Block, Line, Page, Paragraph, Script, Word,
 };
 
-fn reading(script: Script, lang: &str, words: &[(&str, f64)]) -> Reading {
+/// One line of places. Several words in one place share its width.
+fn reading(script: Script, lang: &str, places: &[&[(&str, f64)]]) -> Reading {
     let direction = script.direction();
-    let bbox = [0., 100., 200. * words.len() as f64, 140.];
-    let words: Vec<_> = words
-        .iter()
-        .enumerate()
-        .map(|(i, &(text, confidence))| Word {
-            text: text.into(),
-            bbox: [200. * i as f64, 100., 200. * i as f64 + 150., 140.],
-            confidence,
-            direction,
-            lang: Some(lang.into()),
-        })
-        .collect();
+    let bbox = [0., 100., 200. * places.len() as f64, 140.];
+    let mut words = vec![];
+    for (i, place) in places.iter().enumerate() {
+        let width = 150. / place.len() as f64;
+        for (j, &(text, confidence)) in place.iter().enumerate() {
+            let left = 200. * i as f64 + width * j as f64;
+            words.push(Word {
+                text: text.into(),
+                bbox: [left, 100., left + width, 140.],
+                confidence,
+                direction,
+                lang: Some(lang.into()),
+            });
+        }
+    }
     let line = Line {
         bbox,
         direction,
@@ -46,27 +50,37 @@ fn reading(script: Script, lang: &str, words: &[(&str, f64)]) -> Reading {
     }
 }
 
-/// The third of five words, as each model read it.
-fn third(latin: (&str, f64), syriac: (&str, f64)) -> String {
+/// The third of five places, as each model read it.
+fn third(latin: &[(&str, f64)], syriac: &[(&str, f64)]) -> String {
     let syriac = reading(
         Script::Syriac,
         "syr",
         &[
-            ("ܟܬܒܐ", 94.),
-            ("ܡܠܦܢܐ", 93.),
+            &[("ܟܬܒܐ", 94.)],
+            &[("ܡܠܦܢܐ", 93.)],
             syriac,
-            ("ܒܫܘܩܐ", 92.),
-            ("ܡܠܬܐ", 91.),
+            &[("ܒܫܘܩܐ", 92.)],
+            &[("ܡܠܬܐ", 91.)],
         ],
     );
     let latin = reading(
         Script::Latin,
         "eng",
-        &[("ow", 19.), ("bl", 20.), latin, ("plo", 12.), ("woo", 12.)],
+        &[
+            &[("ow", 19.)],
+            &[("bl", 20.)],
+            latin,
+            &[("plo", 12.)],
+            &[("woo", 12.)],
+        ],
     );
     let page = &fusion::fuse(&[syriac, latin])[0];
-    let word = page.words().find(|w| w.bbox[0] == 400.).unwrap();
-    word.text.clone()
+    let words: Vec<_> = page
+        .words()
+        .filter(|w| (400. ..550.).contains(&w.bbox[0]))
+        .map(|w| w.text.as_str())
+        .collect();
+    words.join(" ")
 }
 
 // Readings of real models, except where a comment says otherwise.
@@ -79,7 +93,7 @@ fn a_clear_reference_keeps_its_letters_and_number() {
         (("Mt.5", 83.), ("5.£ܐܐ", 6.)),
         (("v.7", 86.), ("7.ܐ", 65.)),
     ] {
-        assert_eq!(third(latin, syriac), latin.0);
+        assert_eq!(third(&[latin], &[syriac]), latin.0);
     }
 }
 
@@ -95,6 +109,18 @@ fn a_misread_syriac_word_stays_syriac() {
         (("a1", 70.), ("ܗܘ", 85.)),
         (("a1", 72.), ("ܗܘ", 65.)),
     ] {
-        assert_eq!(third(latin, syriac), syriac.0);
+        assert_eq!(third(&[latin], &[syriac]), syriac.0);
     }
+}
+
+#[test]
+fn an_average_does_not_make_a_reference() {
+    let clear = [("abcd", 95.), ("a1", 45.)];
+    assert_eq!(third(&clear, &[("ܝܘܚܢܢ", 65.)]), "ܝܘܚܢܢ");
+}
+
+#[test]
+fn a_badly_read_letter_does_not_hide_a_clear_syriac_word() {
+    let words = third(&[("a1", 80.)], &[("ܗܘ", 85.), ("ܐ", 10.)]);
+    assert!(words.contains("ܗܘ"), "{words}");
 }

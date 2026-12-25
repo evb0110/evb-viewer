@@ -279,12 +279,17 @@ fn body(spans: &mut [Span], syr: usize, passes: &[Reading]) {
             .map_or(0., |n| confidence(n, other))
             .max(spans.get(i + 1).map_or(0., |n| confidence(n, other)));
         // A Latin word with a number is a reference if Latin read it clearly
-        // better. A misread Syriac word scores about the same in both.
+        // better than every Syriac word it covers. A misread Syriac word scores
+        // about the same in both. An average over several words proves nothing.
+        let words: Vec<_> = s.kept().filter(|p| p.owned()).collect();
         let reference = passes[other].script == Script::Latin
-            && score >= 60.
-            && score >= s.scores[&syr] + 10.
-            && s.kept()
-                .any(|p| p.owned() && p.word.text.chars().any(number));
+            && matches!(words[..], [latin]
+                if latin.word.confidence >= 60.
+                    && latin.word.text.chars().any(number)
+                    && s.pieces
+                        .iter()
+                        .filter(|p| p.pass == syr && p.owned())
+                        .all(|p| latin.word.confidence >= p.word.confidence + 10.));
         if reference {
             continue;
         }
