@@ -258,6 +258,11 @@ fn the_session_tries_until_the_mark_is_on_the_disk() {
     let none = left_out::Untold::default();
     assert!(folder(&copy, "work").join("manifest.json").exists());
     assert!(left_out::protect(&copy.root, &none));
+    // A file system that never flushes a folder is no reason to try for ever.
+    for kind in [io::ErrorKind::InvalidInput, io::ErrorKind::Unsupported] {
+        hooks::on("left-out-mark-flush", move || Err(kind.into()));
+        assert!(!left_out::protect(&copy.root, &none));
+    }
     hooks::clear();
     assert!(!left_out::protect(&copy.root, &none));
 

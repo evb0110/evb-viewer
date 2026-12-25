@@ -468,8 +468,22 @@ pub(super) fn mark<'a>(root: &Path, ids: impl IntoIterator<Item = &'a String>) -
                 options.open(place.join(MANIFEST_NAME))
             })
             .and_then(|file| fsio::sync_file(&file))
-            .and_then(|()| drill::point("left-out-mark-flush"))
-            .and_then(|()| fsio::sync_dir(&place));
+            .and_then(|()| {
+                let flushed =
+                    drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(&place));
+                match flushed {
+                    // Some file systems never flush a folder. The mark is as safe there as any file.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                        ) =>
+                    {
+                        Ok(())
+                    }
+                    flushed => flushed,
+                }
+            });
         if let Err(error) = marked {
             stderr_line!("evb-viewer-next: document {id} is open to an older version: {error}");
             exposed.push(place);
