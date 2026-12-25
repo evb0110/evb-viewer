@@ -1,0 +1,35 @@
+.github/workflows/drill-mac-linux.yml
+  s_5324c16b6c698e::t_392023357732ef 14,66-70,72,77-126
+drill/facts.mjs
+  ai_agent 7-16,18-28,34-46
+  s_5324c16b6c698e::t_6e8017f4cb0d7e 1-6,17,29-33,47-49
+drill/run.env
+  s_5324c16b6c698e::t_392023357732ef 1-3
+drill/content.sh
+  s_5324c16b6c698e::t_4f45bd6db50c46 14-15
+  s_5324c16b6c698e::t_ea94281cbeffe5 1-13
+drill/mac.sh
+  s_5324c16b6c698e::t_6e8017f4cb0d7e 20,22,37-39
+drill/old.ts
+  s_5324c16b6c698e::t_392023357732ef 263,272-290
+drill/linux.sh
+  s_5324c16b6c698e::t_392023357732ef 35
+  s_5324c16b6c698e::t_6e963b9df55a1e 14
+  s_5324c16b6c698e::t_0e89c0bea7504b 1-13,15-34,36-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "40a9d6162e3b9c3aa1aaeb0130f0688d68d2c438",
+  "prompts": {},
+  "sessions": {
+    "s_5324c16b6c698e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8de0e67c-b964-40b5-8a2e-417914360269",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
