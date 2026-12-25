@@ -14,7 +14,7 @@ import {
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
-const HARNESS_ENTRY = join(REPO_ROOT, 'tests', 'integration', 'native', 'optimizePdfRasterCutoverHarness.ts');
+const HARNESS_ENTRY = join(import.meta.dirname, 'optimizePdfRasterCutoverHarness.ts');
 
 interface IRunStats {
     outcome: string;
