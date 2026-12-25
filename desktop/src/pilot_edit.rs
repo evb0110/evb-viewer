@@ -1051,6 +1051,12 @@ impl NoteDraft {
             || Self::editing(&self.base).is_none_or(|original| original.text != self.text)
     }
 
+    /// Whether a crash must not lose this editor: also an emptied label, for its style. A label that
+    /// was only placed holds nothing of the reader's.
+    pub(crate) fn worth_recovering(&self) -> bool {
+        self.has_local_changes() || !self.style.is_empty() || (self.existing && self.touched())
+    }
+
     /// Whether this draft has uncommitted local edits relative to its own
     /// `base` snapshot (text, style, or place), independent of external changes
     /// made to the shared document elsewhere.
