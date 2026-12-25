@@ -563,7 +563,10 @@ fn validate_note_geometry_document_postconditions_with_index(
                 expected_rect,
                 "Note geometry Popup Rect",
             )?;
-            if annotation_related_ref(popup_dict, b"Parent") != Some(target.annotation_id) {
+            // A popup may leave out its parent, but must not name another one.
+            if annotation_related_ref(popup_dict, b"Parent")
+                .is_some_and(|parent_id| parent_id != target.annotation_id)
+            {
                 return Err("Note geometry Popup Parent did not reference its target".into());
             }
             if popup_dict
@@ -1672,7 +1675,10 @@ fn validate_markup_contents(
     if let Ok(Object::Dictionary(popup_dict)) = dict.get(b"Popup") {
         validate_contents(popup_dict, "embedded popup")?;
     }
-    if let Some(popup_id) = annotation_related_ref(dict, b"Popup") {
+    // A reference to an object that is not in the file reads as `null` and names no popup.
+    if let Some(popup_id) = annotation_related_ref(dict, b"Popup")
+        .filter(|id| !matches!(document.stored_object(*id), Some(Object::Null)))
+    {
         let popup_dict = document.dictionary(popup_id)?;
         validate_contents(popup_dict, "popup annotation")?;
     }

@@ -133,6 +133,56 @@ fn create_note_geometry_document() -> (Document, ObjectId, ObjectId, ObjectId) {
 }
 
 #[test]
+fn saves_a_changed_note_whose_popup_names_no_parent_but_not_a_foreign_one() {
+    let save = |parent: Option<ObjectId>| {
+        let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
+        let popup = document.get_dictionary_mut(popup_id).unwrap();
+        match parent {
+            Some(id) => popup.set("Parent", Object::Reference(id)),
+            None => drop(popup.remove(b"Parent")),
+        }
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let mutations = NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                text: "changed".to_string(),
+            }],
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.6,
+                    top: 0.25,
+                    width: 0.15,
+                    height: 0.12,
+                },
+                color: None,
+                open: None,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        append_native_mutations_to_bytes(&bytes, &mutations, "D:20260831124500Z")
+            .map(|saved| (Document::load_mem(&saved.data).unwrap(), target_id, popup_id))
+            .map_err(|error| error.to_string())
+    };
+
+    let (saved, target_id, popup_id) = save(None).unwrap();
+    let note = saved.get_dictionary(target_id).unwrap();
+    assert_eq!(
+        pdf_string_to_text(note.get(b"Contents").unwrap()),
+        Some("changed".to_string())
+    );
+    assert_eq!(
+        note.get(b"Rect").unwrap(),
+        saved.get_dictionary(popup_id).unwrap().get(b"Rect").unwrap()
+    );
+    assert!(save(Some((1, 0))).is_err());
+}
+
+#[test]
 fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
     let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
     let modified_at = "D:20260831124500Z";

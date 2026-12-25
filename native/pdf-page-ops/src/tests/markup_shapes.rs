@@ -1412,6 +1412,31 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
     }
 }
 
+#[test]
+fn saves_a_changed_markup_comment_whose_popup_is_not_in_the_file() {
+    let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
+    document
+        .get_dictionary_mut(markup_id)
+        .unwrap()
+        .set("Popup", Object::Reference((999, 0)));
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+
+    let saved = append_native_mutations_to_bytes(
+        &bytes,
+        &imported_markup_note_mutation(markup_id),
+        "D:20260829120500+04'00'",
+    )
+    .unwrap();
+
+    let saved = Document::load_mem(&saved.data).unwrap();
+    let markup = saved.get_dictionary(markup_id).unwrap();
+    assert_eq!(
+        markup.get(b"Contents").ok().and_then(pdf_string_to_text).as_deref(),
+        Some("edited imported markup note"),
+    );
+}
+
 fn assert_markup_note_and_popup(
     document: &Document,
     markup_id: ObjectId,
