@@ -260,13 +260,11 @@ impl<'a> Layout<'a> {
             });
             i = end;
         }
-        if let Some(g) = self
-            .analysis
-            .column_gutters
-            .iter()
-            .filter(|g| g.confidence >= 0.55)
-            .min_by(|a, b| b.confidence.total_cmp(&a.confidence))
-        {
+        let sure = || {
+            let gutters = self.analysis.column_gutters.iter();
+            gutters.filter(|g| g.confidence >= 0.55)
+        };
+        if let Some(g) = sure().min_by(|a, b| b.confidence.total_cmp(&a.confidence)) {
             let x = g.x as f64 * self.width;
             let slack = 0.04 * self.width;
             let side = |b: Rect| match (b[2] <= x + slack, b[0] >= x - slack) {
@@ -306,9 +304,27 @@ impl<'a> Layout<'a> {
             let (below, mut columns): (Vec<_>, Vec<_>) =
                 rest.into_iter().partition(|(b, _)| b[1] >= bottom);
             columns.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
-            // Spanning blocks interrupt the two columns. Stable partition each band.
+            // Every sure gutter beside this text parts it, not only the surest one. The edge
+            // where reading begins tells the column, also of a heading over two of them.
+            let gutters: Vec<f64> = sure()
+                .filter(|g| {
+                    (g.y_top as f64) * self.height < bottom && g.y_bottom as f64 * self.height > top
+                })
+                .map(|g| g.x as f64 * self.width)
+                .collect();
+            let column = |b: Rect| {
+                let passed = |&&x: &&f64| {
+                    if balance > 0 {
+                        x >= b[2] - slack
+                    } else {
+                        x <= b[0] + slack
+                    }
+                };
+                gutters.iter().filter(passed).count()
+            };
+            // Spanning blocks interrupt the columns. Stable partition each band.
             for band in columns.split_mut(|(b, _)| side(*b).is_none()) {
-                band.sort_by_key(|(b, _)| side(*b) != Some(balance > 0))
+                band.sort_by_key(|(b, _)| column(*b))
             }
             main = above;
             main.append(&mut columns);
