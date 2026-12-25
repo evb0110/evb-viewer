@@ -9,10 +9,7 @@ mod settings_assistant;
 #[path = "settings_providers.rs"]
 mod settings_providers;
 
-use super::{
-    super::editor::{SWATCHES, color_name},
-    Viewer,
-};
+use super::{super::editor::SWATCHES, Viewer};
 use crate::{
     application::update,
     field::{self, Field},
@@ -1641,7 +1638,8 @@ impl Viewer {
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
                 let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
-                let name = color_name(swatch).map_or_else(|| swatch.to_owned(), t);
+                let name =
+                    super::super::editor::color_name(swatch).map_or_else(|| swatch.to_owned(), t);
                 let aria = t("settings.annotationColorLabel").replace("{color}", &name);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
