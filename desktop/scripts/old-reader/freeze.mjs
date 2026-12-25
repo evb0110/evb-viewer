@@ -19,6 +19,7 @@ if (!ref || !['app', 'older'].includes(name)) {
 }
 // What `start.mjs` needs beside the store to read a whole profile.
 const PROFILE_READERS = `
+    export { initializeAppTempNamespace } from '@electron/utils/appTempDir';
     export * as keptOriginals from '@electron/file-access/keptOriginalNotices';
     export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
     export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';

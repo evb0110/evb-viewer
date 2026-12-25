@@ -13,6 +13,7 @@ import {
     createScanCleanupSettingsStore,
     ensureSecurePersistentLocalMcpToken,
     getAssistantInstanceConfigs,
+    initializeAppTempNamespace,
     keptOriginals,
     recentFiles,
     settings,
@@ -23,6 +24,8 @@ const profile = process.env.EVB_OLD_READER_USER_DATA;
 if (!profile || !process.env.EVB_APP_STATE_DIR) {
     throw new Error('a profile and a state folder are required');
 }
+// As the app does first: the profile's path names its folder in the state folder.
+initializeAppTempNamespace(profile);
 const place = (name) => path.join(profile, ...name.split('/'));
 const json = (name) => (existsSync(place(name)) ? JSON.parse(readFileSync(place(name), 'utf8')) : null);
 const isContainer = (value) => typeof value === 'object' && value !== null;

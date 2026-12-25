@@ -98,9 +98,12 @@ fn work_without_a_manifest_outlives_the_way_back() {
     let places = told(&copy);
     assert_eq!(places.len(), 2, "{places:?}");
 
-    if go_back(&copy).is_none() {
+    let Some(report) = go_back(&copy) else {
         return;
-    }
+    };
+    // It cleaned this store: the empty directory went.
+    assert_eq!(report["collected"], 1);
+    assert!(!copy.root.join("documents/bare").exists());
     for (id, name) in [("draft", "drafts-abc.json"), ("work", "r2.pdf")] {
         let place = places.iter().find(|place| place.ends_with(id)).unwrap();
         let bytes = fs::read(place.join(name)).unwrap_or_default();
@@ -398,16 +401,26 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         eprintln!("round {round}: {report}");
         assert_eq!(report["settingsNotice"], Value::Null);
         assert_eq!(report["scanRepaired"], false);
-        for file in [
-            "settings.json",
-            "recentFiles.json",
-            "scan-cleanup-settings.json",
-        ] {
+        // Without a name both apps take the one of the account.
+        let named = |fields: &[&str]| {
+            let mut fields = fields.to_vec();
+            fields.extend((!odd).then_some("authorName"));
+            fields
+        };
+        assert_eq!(lost(&report, "read", "settings.json"), named(&[]));
+        for file in ["scan-cleanup-settings.json", "assistant/providers.json"] {
             assert_eq!(lost(&report, "read", file), [""; 0], "{file}");
         }
+        // Electron does not know these two parts of a position. Page and point stay.
+        let mut recent = lost(&report, "read", "recentFiles.json");
+        recent.retain(|field| !field.ends_with(".rowGapFraction") && !field.ends_with(".pointerY"));
+        assert_eq!(recent, [""; 0]);
         assert_eq!(report["kept"][&*book.to_string_lossy()], json!(copies[0]));
         assert_eq!(report["tokenKept"], true);
-        assert_eq!(lost(&report, "rewritten", "settings.json"), ["theme"]);
+        assert_eq!(
+            lost(&report, "rewritten", "settings.json"),
+            named(&["theme"])
+        );
         assert_eq!(
             lost(&report, "rewritten", "scan-cleanup-settings.json"),
             ["settings.crop"]
