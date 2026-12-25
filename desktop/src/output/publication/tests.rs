@@ -741,12 +741,20 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
             .select("book.docx")
             .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
         testing::clear();
-        assert_eq!(fs::read(&path).unwrap(), b"complete");
         let copy = b.path("book (original).docx");
         if changes {
-            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
-            assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+            // Where the volume moves the time too, the change shows before the export is in its place.
+            let other = if matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported) {
+                assert_eq!(fs::read(&path).unwrap(), b"complete");
+                &copy
+            } else {
+                assert!(result.is_err());
+                assert!(!copy.exists());
+                &path
+            };
+            assert_eq!(fs::read(other).unwrap(), b"other's!");
         } else {
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
             result.unwrap();
             assert!(!copy.exists());
         }

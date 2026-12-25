@@ -121,8 +121,16 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 /// clock of such a volume can miss a write during the first.
 pub fn read_unchanged<T: PartialEq>(
     path: &Path,
-    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+    read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
+    Ok(read_approved(path, read)?.map(|(found, _)| found))
+}
+
+/// As `read_unchanged`, with the `approval` of the file that was read.
+pub fn read_approved<T: PartialEq>(
+    path: &Path,
+    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<(T, String)>> {
     let mut first = None;
     for _ in 0..3 {
         let mut file = File::open(path)?;
@@ -133,7 +141,7 @@ pub fn read_unchanged<T: PartialEq>(
         let now = approval(path)?;
         if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
             if tells_last_change(&approved) || first.as_ref() == Some(&found) {
-                return Ok(Some(found));
+                return Ok(Some((found, approved)));
             }
             first = Some(found);
         }

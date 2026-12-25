@@ -62,28 +62,21 @@ impl Installed {
         self.compare().ok().flatten()
     }
 
-    /// The fact of the file if it holds the bytes of the revision, compared through one handle. The answer
-    /// counts only for a file nothing changed meanwhile, so it is read a second time if something did.
+    /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
-        for _ in 0..2 {
+        let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
-            let mut file = fs::File::open(&self.destination)?;
-            let before = witness::approval_of_file(&file)?;
-            let fact = witness::approved_fact(&before).map(str::to_owned);
-            if !witness::same_length(fact.as_deref(), Some(&self.staged))
-                || !witness::same_as_file(&self.revision, &mut file, self.length)?
-            {
-                return Ok(None);
-            }
+            let is_same =
+                length == self.length && witness::same_as_file(&self.revision, file, length)?;
             drill::point("installed-compared")?;
-            if witness::approval_of_file(&file)? == before
-                && witness::approval(&self.destination)?.as_ref() == Some(&before)
-            {
-                self.compared = Some(before);
-                return Ok(fact);
-            }
-        }
-        Ok(None)
+            Ok(is_same)
+        })?;
+        let Some((true, approval)) = compared else {
+            return Ok(None);
+        };
+        let fact = witness::approved_fact(&approval).map(str::to_owned);
+        self.compared = Some(approval);
+        Ok(fact)
     }
 }
 
@@ -408,7 +401,7 @@ pub struct Settled {
 /// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
 pub fn settle(
     record: &PendingPublish,
-    mut expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
+    mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
@@ -433,7 +426,7 @@ pub fn settle(
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,
                 None => witness::same(Some(found), published),
-                Some((_, expected)) => {
+                Some(expected) => {
                     witness::same_version(Some(found), published)
                         && expected()
                             .and_then(|known| witness::holds(temp, &known))
@@ -462,15 +455,14 @@ pub fn settle(
     }
     let after = witness::path_fact(destination)?;
     let mut installed_content = None;
-    if let (Some(found), Some((length, expected))) = (&after, expected)
+    if let (Some(found), Some(expected)) = (&after, expected)
         && witness::same_length(Some(found), published)
+        && let Some((content, approval)) =
+            witness::read_approved(destination, witness::content_of_file)?
+        && witness::approved_fact(&approval) == Some(found)
+        && expected().is_ok_and(|expected| expected == content)
     {
-        let content = witness::content_of_path(destination, length)?;
-        if expected().is_ok_and(|expected| expected == content)
-            && witness::path_fact(destination)?.as_ref() == Some(found)
-        {
-            installed_content = Some(content);
-        }
+        installed_content = Some(content);
     }
     kept_originals.extend(keep_displaced(destination)?);
     let last = witness::path_fact(destination)?;

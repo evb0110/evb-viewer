@@ -1971,9 +1971,9 @@ impl DocumentDirectory {
         let mut kept_originals = Vec::new();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             let mut expected = expected_content;
-            let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
+            let expected: Option<&mut dyn FnMut() -> io::Result<String>> =
                 match (&expected_source, is_pending) {
-                    (Some((_, length)), true) => Some((*length, &mut expected)),
+                    (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
             let settled = publication::settle(record, expected).ok()?;

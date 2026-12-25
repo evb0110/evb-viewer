@@ -376,6 +376,8 @@ fn a_replaced_version_written_during_its_comparison_is_kept() {
                 return Ok(());
             }
             is_written = true;
+            // The change time moves in steps: right after the rename it can stay.
+            std::thread::sleep(Duration::from_millis(50));
             if longer {
                 fs::write(&displaced, concat(&[old, EDIT_B]))
             } else {
@@ -684,6 +686,76 @@ fn a_change_while_the_new_file_is_compared_is_no_save() {
         let edited = concat(&[ORIGINAL, EDIT_A]);
         let expected = if writes { changed(&edited) } else { edited };
         assert_eq!(fs::read(&book).unwrap(), expected);
+    }
+}
+
+/// Another program writes the new file while its bytes are compared, and the volume tells no change time. Before
+/// the replaced version is removed, and once more before the document counts as saved.
+#[test]
+fn a_change_no_metadata_shows_while_the_new_file_is_compared_is_no_save() {
+    for reading in [1, 3] {
+        let fixture = Fixture::new("unseen-in-comparison");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        let written = book.clone();
+        let mut readings = 0;
+        hooks::on("installed-compared", move || {
+            readings += 1;
+            if readings == reading {
+                change_in_place(&written)?;
+            }
+            Ok(())
+        });
+        let result = save(&mut doc);
+        hooks::clear();
+        let SaveResult::Conflict { kept_original, .. } = result else {
+            panic!("{reading}: {result:?}");
+        };
+        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        assert_eq!(kept, (reading == 1).then(|| ORIGINAL.to_vec()), "{reading}");
+        assert!(doc.state().dirty, "{reading}");
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), changed(&edited), "{reading}");
+        assert_eq!(current_bytes(&doc), edited, "{reading}");
+    }
+}
+
+/// The app ended before it wrote the Save down. At the next start another program writes the file while it is read.
+#[test]
+fn a_change_while_a_start_reads_the_new_file_is_no_save() {
+    for has_change_time in [true, false] {
+        let fixture = Fixture::new("changed-at-start");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("s5-before-acknowledge", || {
+            Err(io::Error::from_raw_os_error(28))
+        });
+        save(&mut doc);
+        hooks::clear();
+        assert!(doc.snapshot().pending_publish.is_some());
+        drop(doc);
+        if !has_change_time {
+            hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        let written = book.clone();
+        let mut is_written = false;
+        hooks::on("content-read", move || {
+            if !std::mem::replace(&mut is_written, true) {
+                std::thread::sleep(Duration::from_millis(50));
+                change_in_place(&written)?;
+            }
+            Ok(())
+        });
+        let doc = fixture.reopen();
+        hooks::clear();
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), changed(&edited));
+        assert!(doc.state().dirty, "{has_change_time}");
+        assert_eq!(current_bytes(&doc), edited);
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
     }
 }
 
