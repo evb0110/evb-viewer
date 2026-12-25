@@ -1744,6 +1744,16 @@ mod tests {
     }
 
     #[test]
+    fn otsu_never_averages_across_an_inferior_gap() {
+        let image = GrayImage::from_vec(6, 1, 6, vec![0, 106, 106, 149, 149, 255]).unwrap();
+        let threshold = otsu_threshold(&image);
+        // Both optimal plateaus are disjoint. Prefer the darker-pixel
+        // preserving (higher threshold) optimum, not the inferior gap.
+        assert_eq!(threshold, 202);
+        assert_eq!(threshold_global(&image, threshold).count_black(), 5);
+    }
+
+    #[test]
     fn mokji_uses_edge_midpoints_and_falls_back_without_edges() {
         let flat = GrayImage::new(31, 21, 190);
         assert_eq!(
