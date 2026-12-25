@@ -2065,11 +2065,9 @@ mod tests {
         ) {
             loop {
                 let scan_first = random.below(2) == 0;
-                let more = if scan_first {
-                    scan(review) || page(pages, review)
-                } else {
-                    page(pages, review) || scan(review)
-                };
+                let more = (scan_first && scan(review))
+                    || page(pages, review)
+                    || (!scan_first && scan(review));
                 if !more {
                     break;
                 }
