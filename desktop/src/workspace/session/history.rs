@@ -1,9 +1,7 @@
 //! The history file has one writer. Preserve request order across opens, settled
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
-use crate::workspace::recent::{
-    self, Availability, Entry, LIMIT, Version, availability as look_up, is_missing,
-};
+use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, is_missing};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{
     collections::{HashMap, HashSet},
@@ -16,8 +14,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(3);
 
 enum Request {
     Opened(PathBuf),
-    /// Where the reader left the version of a file with this size and time.
-    Position(PathBuf, Version, ReadingView),
+    /// Where the reader left the version of a file this store witness names.
+    Position(PathBuf, String, ReadingView),
     /// A recent file was chosen and is gone.
     Missing(PathBuf),
     Remove(PathBuf),
@@ -114,7 +112,7 @@ impl History {
                             }
                         },
                         Request::Position(path, left, view) => {
-                            match recent.remember(&path, left, view) {
+                            match recent.remember(&path, &left, view) {
                                 Ok(false) => continue,
                                 Ok(true) => {}
                                 Err(error) => {
@@ -418,8 +416,10 @@ pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
         .global::<crate::shell::settings::Settings>()
         .active
         .remember_view
-        && let Some(left) = recent::version_of(witness)
     {
-        enqueue(Request::Position(path.to_owned(), left, view), cx);
+        enqueue(
+            Request::Position(path.to_owned(), witness.to_owned(), view),
+            cx,
+        );
     }
 }
