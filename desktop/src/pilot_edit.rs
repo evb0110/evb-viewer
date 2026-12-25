@@ -12,6 +12,7 @@ use crate::{
         annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
         document::{DocumentHistory, PendingSave, Settled},
     },
+    jobs::Stop,
     layout::PageBox,
     store::{
         self, Store, StoreError,
@@ -2945,7 +2946,7 @@ fn publish(
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot)) {
+        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -3144,6 +3145,19 @@ fn publish(
     }
 }
 
+/// Runs one engine job of a write. A copy for output can be stopped, a Save cannot.
+fn run_engine(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stop: Option<&Stop>,
+) -> Result<engine::Outcome, Error> {
+    match stop {
+        Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
+        None => engine::run(inputs, scratch, job),
+    }
+}
+
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
 fn write(
     input: &Path,
@@ -3152,8 +3166,9 @@ fn write(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
+    stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let targets = resolve_targets(input, deletes)?;
+    let targets = resolve_targets(input, deletes, stop)?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
         .next()
@@ -3163,7 +3178,7 @@ fn write(
         map.extend(first.metadata);
     }
     let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot)?;
+        write_batch(input, first.written, payload, pages, slot, stop)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
@@ -3171,7 +3186,8 @@ fn write(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot)?;
+        let (next, path, created) =
+            write_batch(&output, batch.written, payload, pages, slot, stop)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -3185,6 +3201,7 @@ fn write_batch(
     mut payload: Value,
     pages: &[PageBox],
     slot: Option<&Slot>,
+    stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
     let source = match (
@@ -3206,7 +3223,7 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = engine::run(&inputs, &scratch, job)?;
+    let result = run_engine(&inputs, &scratch, job, stop)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
@@ -3336,7 +3353,11 @@ fn store_error(error: StoreError) -> Error {
 
 // Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
 // object its identity is bound to, which must still be an annotation of its page there.
-fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, Error> {
+fn resolve_targets(
+    source: &Path,
+    removals: &[Removal],
+    stop: Option<&Stop>,
+) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
     }
@@ -3354,7 +3375,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
-    let result = engine::run(&[source], &scratch, job)?;
+    let result = run_engine(&[source], &scratch, job, stop)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;

@@ -248,6 +248,20 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     );
 }
 
+/// A Quit gives a hung export little time, so its stop must reach the copy with the edits too.
+#[test]
+fn a_stopped_output_does_not_write_the_edits_into_its_copy() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
+    edits.highlight(0, page(), &quad).unwrap();
+    let output = edits.output_edits([page()].into());
+    let stop = crate::jobs::Stop::default();
+    stop.stop();
+    let error = output.apply(Path::new("source.pdf"), &stop).unwrap_err();
+    assert_eq!(error.code, "cancelled");
+    assert!(edits.dirty());
+}
+
 #[test]
 fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);

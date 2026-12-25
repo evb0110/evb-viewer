@@ -6354,7 +6354,12 @@ fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext
     assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
     cx.update(|cx| extraction_ended(job, cx));
     cx.run_until_parked();
-    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_none()));
+    assert!(cx.read(quit_ended));
+    // The Dock is clicked while the app shuts down: a new window would close with it.
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(workspaces).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -6379,10 +6384,8 @@ fn a_quit_without_windows_ends_an_extraction_that_hangs(cx: &mut gpui::TestAppCo
     assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
     cx.executor().advance_clock(EXTRACTION_STOP);
     cx.run_until_parked();
-    assert!(cx.read(|cx| {
-        let session = cx.global::<Session>();
-        session.quitting.is_none() && session.extracting.is_empty()
-    }));
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(|cx| cx.global::<Session>().extracting.is_empty()));
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -1429,6 +1429,10 @@ fn continue_quit(cx: &mut App) {
             }
             return;
         }
+        // Nothing takes this quit back: a window that opened now would close with the app.
+        quitting.windowless = false;
+        quitting.ended = true;
+        cx.global_mut::<Session>().quitting = Some(quitting);
         crate::application::shutdown::quit(cx);
         return;
     }
