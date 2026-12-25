@@ -2432,7 +2432,7 @@ export default {
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
         installSuppressed:
-            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
+            'Several attempts to install this version failed, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',

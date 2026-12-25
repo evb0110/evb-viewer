@@ -18,7 +18,7 @@ export default {
                 layoutMode: 'Layout: {value}',
                 binarization: 'Binarisierung: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
-                readingOrder: 'Leserichtung: {value}',
+                readingOrder: 'Lesereihenfolge: {value}',
                 thickness: 'S/W-Schwelle: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
@@ -58,7 +58,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „oben mittig“ aus.',
+                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -574,7 +574,7 @@ export default {
             }),
         },
         sourceTextOmitted:
-            'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für die bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
+            'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für das bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',
@@ -2214,7 +2214,7 @@ export default {
     },
     pageOps: {
         deletePages: 'Seiten löschen',
-        extractPages: 'In neue PDF extrahieren',
+        extractPages: 'In neues PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
@@ -2435,7 +2435,7 @@ export default {
         noNewerVersionDescription: 'Es ist keine neuere Version verfügbar.',
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update fehlgeschlagen',
-        errorDescription: 'Updates konnten nicht geprüft werden: {message}',
+        errorDescription: 'Das Update konnte nicht abgeschlossen werden: {message}',
         checkFailed:
             'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',
@@ -2552,7 +2552,7 @@ export default {
         recent: {
             load: 'Zuletzt verwendete Dateien konnten nicht geladen werden',
             remove: 'Datei konnte nicht aus der Liste entfernt werden',
-            clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
+            clear: 'Die Liste der zuletzt verwendeten Dateien konnte nicht geleert werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
             restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
@@ -2640,7 +2640,7 @@ export default {
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden.',
             savedWithoutRecovered:
-                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Dieses PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedWithoutLeftOut:
                 'Gespeichert, außer wiederhergestellten Änderungen, die nicht gelesen werden konnten. Eine vollständige Kopie liegt in {path}.',
             savedLostRights:
@@ -2673,7 +2673,7 @@ export default {
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
-            tooLarge: 'Diese PDF ist zu groß, als dass EVB Viewer sie schreiben könnte.',
+            tooLarge: 'Dieses PDF ist zu groß, als dass EVB Viewer es schreiben könnte.',
             fileChanged:
                 'Die Datei auf dem Datenträger wurde seit dem Öffnen geändert. Verwenden Sie „Speichern unter“, um beide Versionen zu behalten.',
             workingCopyGone:
@@ -2683,7 +2683,7 @@ export default {
                 'Die Kennung einer importierten Anmerkung überschreitet das UTF-8-Limit von {limit} Byte. Entfernen Sie die Anmerkung oder erstellen Sie sie in einem anderen PDF-Editor neu. Öffnen Sie das PDF danach erneut. Ihre Änderungen bleiben hier geöffnet.',
             nativeFailure: 'Ihre Änderungen konnten nicht in das PDF geschrieben werden. Sie bleiben hier geöffnet.',
             tooLargeForEdit:
-                'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
+                'Dieses PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
             unencryptedTitle: 'Ohne das Passwort speichern?',
             unencryptedDescription:
                 'Dieses PDF ist geschützt. Die App kann diesen Schutz nicht beibehalten. Jeder kann die gespeicherte Datei öffnen, drucken und kopieren.',
@@ -2773,7 +2773,7 @@ export default {
         pageOps: {
             unchanged: 'Das Dokument ist unverändert.',
             uncertain:
-                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neue PDF extrahieren“. Beenden Sie danach EVB Viewer, starten Sie es erneut und prüfen Sie die Seiten: Ist die Änderung erhalten, erscheint sie wieder als nicht gespeicherte Arbeit.',
+                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neues PDF extrahieren“. Beenden Sie danach EVB Viewer, starten Sie es erneut und prüfen Sie die Seiten: Ist die Änderung erhalten, erscheint sie wieder als nicht gespeicherte Arbeit.',
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Mindestens eine Seite muss im Dokument bleiben',
             changed: 'Die Seiten haben sich seit der Auswahl geändert. Es wurde nichts ausgeführt. Wählen Sie die Seiten erneut aus.',
