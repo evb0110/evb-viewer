@@ -1362,7 +1362,8 @@ impl Field {
         if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let item = evb_pointer::clipboard::Wanted::Text.read(|| cx.read_from_clipboard());
+        if let Some(text) = item.and_then(|item| item.text()) {
             let text = self.sanitize_paste(&text);
             self.typing = false;
             self.edit(self.selection(), &text, window, cx);
@@ -1391,7 +1392,8 @@ impl Field {
             self.goal_x = None;
             self.set_caret(offset, self.affinity, false, window, cx);
         }
-        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+        let item = evb_pointer::clipboard::Wanted::Text.read(|| cx.read_from_primary());
+        if let Some(text) = item.and_then(|item| item.text()) {
             let text = self.sanitize_paste(&text);
             if !text.is_empty() {
                 self.typing = false;

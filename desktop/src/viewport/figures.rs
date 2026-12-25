@@ -787,7 +787,8 @@ impl Viewer {
         if self.editor.busy() || !self.can_annotate() {
             return false;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        let wanted = evb_pointer::clipboard::Wanted::Picture;
+        let Some(item) = wanted.read(|| cx.read_from_clipboard()) else {
             return false;
         };
         let image = item.entries().iter().find_map(|entry| match entry {
