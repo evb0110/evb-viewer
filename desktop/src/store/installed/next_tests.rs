@@ -26,7 +26,6 @@ use std::{
 const CHILD_ENV: &str = "EVB_TEST_NEXT_ROOT";
 const BOARD: &str = "Whiteboard 2026-12-20 10.00.pdf";
 const BOARD_2: &str = "Whiteboard 2026-12-20 10.00 (2).pdf";
-const DAY: u64 = 24 * 60 * 60;
 
 /// Next's profile and EVB Viewer's, each with its own store.
 struct Pair {
@@ -419,8 +418,6 @@ fn a_disk_without_links_gets_copies_that_the_drafts_still_match() {
     let kept = pair.asides()[0].join("Whiteboards").join(BOARD);
     assert!(!fsio::same_file(&kept, &pair.board()));
     pair.assert_moved(&before);
-    let proven = witness::file_witness(&kept, true).unwrap().unwrap();
-    assert_eq!(pair.records()[0]["files"][0]["witness"], proven);
 }
 
 #[test]
@@ -680,8 +677,7 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
         .map(|name| name.as_str().unwrap())
         .collect();
     assert_eq!(left, named.into_iter().collect());
-    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-    tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
+    take_models_from(&pair.next, &pair.profile).unwrap();
     assert_eq!(files(&aside), before);
 }
 
@@ -867,34 +863,33 @@ fn an_empty_profile_moves_without_a_word() {
     assert_eq!(pair.asides().len(), 1);
 }
 
+/// A backup brings back the profile and the old folder, but not the store, which lies elsewhere.
 #[test]
-fn the_renamed_profile_goes_after_thirty_days() {
+fn the_old_folder_outlives_a_store_that_was_lost() {
     let pair = Pair::filled();
+    let before = files(&pair.next);
     assert!(pair.run().unwrap());
     let aside = pair.asides()[0].clone();
-    let later = |days| SystemTime::now() + Duration::from_secs(days * DAY);
-    tidy_at(&pair.next, &pair.profile, &pair.root, later(29), || {
-        Ok(true)
-    })
-    .unwrap();
-    assert!(aside.exists());
-    // A clock that went back is no reason either.
-    tidy_at(
-        &pair.next,
-        &pair.profile,
-        &pair.root,
-        SystemTime::UNIX_EPOCH,
-        || Ok(true),
-    )
-    .unwrap();
-    assert!(aside.exists());
-    tidy_at(&pair.next, &pair.profile, &pair.root, later(31), || {
-        Ok(true)
-    })
-    .unwrap();
-    assert!(!aside.exists());
-    assert_eq!(pair.records()[0]["cleared"], true);
-    assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn by hand");
+    take_models_from(&pair.next, &pair.profile).unwrap();
+    fs::remove_dir_all(pair.root.parent().unwrap()).unwrap();
+    // The move was years ago.
+    let mut record = pair.records().remove(0);
+    record["movedAt"] = json!(0);
+    record["models"] = json!(false);
+    let name = format!("next-{}.json", record["id"].as_str().unwrap());
+    let path = pair.profile.join("native-migration").join(name);
+    fs::write(path, record.to_string()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(pair.run_with(space::available).unwrap(), None);
+        take_models_from(&pair.next, &pair.profile).unwrap();
+        assert_eq!(files(&aside), before);
+    }
+    // Under its old name the folder moves again, with everything in it.
+    fs::rename(&aside, &pair.next).unwrap();
+    assert!(pair.run().unwrap());
+    let book = pair.root.join("documents/book/r2.pdf");
+    assert_eq!(fs::read(book).unwrap(), b"first bytes + interrupted append");
+    assert!(pair.root.join("documents/board").is_dir());
     assert!(pair.refused().is_empty());
 }
 
@@ -905,7 +900,7 @@ fn the_next_app_goes_once_at_a_later_start() {
     let removals = std::cell::Cell::new(0);
     let tidy = |minutes, answer: Result<bool, &str>| {
         let now = SystemTime::now() + Duration::from_secs(minutes * 60);
-        tidy_at(&pair.next, &pair.profile, &pair.root, now, || {
+        retire_app_at(&pair.next, &pair.profile, now, || {
             removals.set(removals.get() + 1);
             answer.map_err(io::Error::other)
         })
@@ -930,7 +925,7 @@ fn the_next_app_goes_once_at_a_later_start() {
 }
 
 #[test]
-fn what_could_not_move_keeps_the_renamed_profile_for_good() {
+fn what_could_not_move_is_named() {
     let pair = Pair::filled();
     let store = pair.next.join("document-store");
     write(
@@ -948,10 +943,8 @@ fn what_could_not_move_keeps_the_renamed_profile_for_good() {
     assert_eq!(pair.refused(), ["book"]);
     let unknown = pair.root.join("documents/book/later-format.bin");
     assert_eq!(fs::read(unknown).unwrap(), b"unknown");
-    let aside = pair.asides()[0].clone();
-    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-    tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-    assert_eq!(fs::read(aside.join("diary.txt")).unwrap(), b"mine");
+    let diary = pair.asides()[0].join("diary.txt");
+    assert_eq!(fs::read(diary).unwrap(), b"mine");
 }
 
 #[test]
@@ -1102,135 +1095,6 @@ fn a_file_in_one_folder_under_two_paths_is_not_carried() {
     assert_eq!(carried.len(), 3);
     left.sort();
     assert_eq!(left, ["Whiteboards/once.pdf", "Whiteboards/sub/deep.pdf"]);
-    // The folder itself is shared, so even the file with a second name must not go.
-    fs::remove_file(boards.join("once.pdf")).unwrap();
-    fs::remove_dir_all(boards.join("sub")).unwrap();
-    assert!(
-        only_here(&pair.next, &pair.profile, &pair.root, &carried)
-            .unwrap()
-            .is_some()
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_renamed_profile_that_a_link_here_leads_into_is_not_deleted() {
-    let pair = Pair::filled();
-    assert!(pair.run().unwrap());
-    let aside = pair.asides()[0].clone();
-    let link = pair.profile.join("tessdata");
-    std::os::unix::fs::symlink(aside.join("Whiteboards"), &link).unwrap();
-    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-    tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-    assert!(aside.join("Whiteboards").join(BOARD).exists());
-    fs::remove_file(link).unwrap();
-    tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-    assert!(!aside.exists());
-}
-
-/// As a record that never proved anything.
-fn forget_witnesses(pair: &Pair) {
-    let mut record = pair.records().remove(0);
-    for file in record["files"].as_array_mut().unwrap() {
-        file.as_object_mut().unwrap().remove("witness").unwrap();
-    }
-    let name = format!("next-{}.json", record["id"].as_str().unwrap());
-    let path = pair.profile.join("native-migration").join(name);
-    fs::write(path, record.to_string()).unwrap();
-}
-
-#[test]
-fn the_renamed_profile_goes_only_when_every_whiteboard_is_there_twice() {
-    // What happens to `sub/deep.pdf` in the renamed profile or here, and whether that one goes.
-    type Change = fn(&Pair, &Path, &Path);
-    fn replace(path: &Path, bytes: &[u8]) {
-        fs::remove_file(path).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-    let changes: &[(&str, bool, Change)] = &[
-        ("hard link", true, |_, _, _| {}),
-        ("copy", true, |_, _, ours| replace(ours, b"deep")),
-        ("edited", true, |_, _, ours| replace(ours, b"drawn on")),
-        ("deleted", true, |_, _, ours| fs::remove_file(ours).unwrap()),
-        ("old file changed", false, |_, theirs, _| {
-            replace(theirs, b"DEEP");
-        }),
-        (
-            "old file changed, new one deleted",
-            false,
-            |_, theirs, ours| {
-                replace(theirs, b"DEEP");
-                fs::remove_file(ours).unwrap();
-            },
-        ),
-        ("edited without a record", false, |pair, _, ours| {
-            replace(ours, b"drawn on");
-            forget_witnesses(pair);
-        }),
-        ("deleted without a record", false, |pair, _, ours| {
-            fs::remove_file(ours).unwrap();
-            forget_witnesses(pair);
-        }),
-        ("copy without a record", true, |pair, _, ours| {
-            replace(ours, b"deep");
-            forget_witnesses(pair);
-        }),
-        ("added later", false, |_, theirs, _| {
-            fs::write(theirs.with_file_name("new.pdf"), b"new").unwrap();
-        }),
-        #[cfg(unix)]
-        ("one folder under two paths", false, |_, theirs, ours| {
-            let (theirs, ours) = (theirs.parent().unwrap(), ours.parent().unwrap());
-            fs::remove_dir_all(ours).unwrap();
-            std::os::unix::fs::symlink(theirs, ours).unwrap();
-        }),
-        #[cfg(unix)]
-        ("edited, and a deep link", false, |pair, theirs, ours| {
-            replace(ours, b"drawn on");
-            let link = pair.profile.join("notes/old");
-            fs::create_dir(link.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(theirs.parent().unwrap(), link).unwrap();
-        }),
-    ];
-    for (name, goes, change) in changes {
-        let pair = Pair::filled();
-        let deep = Path::new("Whiteboards/sub/deep.pdf");
-        write(&pair.next.join(deep), b"deep");
-        assert!(pair.run().unwrap());
-        let aside = pair.asides()[0].clone();
-        change(&pair, &aside.join(deep), &pair.profile.join(deep));
-        let before = files(&aside);
-        let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-        tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-        assert_eq!(aside.exists(), !goes, "{name}");
-        assert_eq!(pair.records()[0]["cleared"], *goes, "{name}");
-        if !goes {
-            assert_eq!(files(&aside), before, "{name}");
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_renamed_profile_that_cannot_be_read_stays() {
-    use std::os::unix::fs::PermissionsExt;
-    let pair = Pair::filled();
-    write(&pair.next.join("preview-cache/page.png"), b"cached");
-    assert!(pair.run().unwrap());
-    let aside = pair.asides()[0].clone();
-    let closed = aside.join("preview-cache");
-    let mode = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o000);
-    // An administrator reads it all the same.
-    let unreadable = fs::read_dir(&closed).is_err();
-    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-    tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-    if unreadable {
-        assert!(aside.join("Whiteboards").join(BOARD).exists());
-        mode(0o700);
-        tidy_at(&pair.next, &pair.profile, &pair.root, later, || Ok(true)).unwrap();
-    }
-    assert!(!aside.exists());
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //!
 //! Everything is copied and checked beside this profile's own store first. Renaming Next's
 //! profile aside is the one commit point: before it Next still owns its work and the import
-//! starts over, after it the staged copies only have to be put in place. The renamed profile
-//! stays for thirty days, and for good when anything in it was not taken over.
+//! starts over, after it the staged copies only have to be put in place. This app never
+//! deletes the renamed profile: a backup can bring that folder and this record back without the
+//! store that took the work in.
 use super::{inspection, private, resolve, space};
 use crate::{
     assistant::secrets,
@@ -21,7 +22,7 @@ use evb_desktop::updates::HANDOVER_FILE;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -35,7 +36,6 @@ const HANDOVER_WAIT: Duration = Duration::from_secs(30);
 const TOKEN: &str = "moved-to-evb-viewer";
 const STAGING: &str = "next-import";
 const CHOICES: &str = "profile";
-const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Longer than the start that moved the work: only a later one removes the Next app.
 const SETTLED: Duration = Duration::from_secs(10 * 60);
 /// What a copy must leave free on the disk.
@@ -84,26 +84,17 @@ struct Receipt {
     moved_at: u64,
     documents: usize,
     windows: usize,
-    files: Vec<Carried>,
+    /// The name of each file in Next's Whiteboards and its name here.
+    files: Vec<(String, String)>,
     choices: bool,
-    /// What only the renamed profile holds. It is never deleted while this names anything.
+    /// What only the renamed profile holds. The notice names its folder then.
     left: Vec<String>,
     placed: bool,
-    /// The renamed profile is gone.
-    cleared: bool,
+    /// The OCR models were taken over. A model the user deletes later does not come back.
+    models: bool,
     /// The Next app is gone, or was not there or not ours to remove. Another
     /// installation later is the user's own wish.
     app_removed: bool,
-}
-
-/// A file of Next's Whiteboards, with its names below that folder and below this profile's.
-#[derive(Serialize, Deserialize)]
-pub(super) struct Carried {
-    from: String,
-    to: String,
-    /// Identity and content of Next's file, once this profile was proven to hold it as well.
-    #[serde(default)]
-    witness: Option<String>,
 }
 
 impl Receipt {
@@ -123,8 +114,8 @@ impl Receipt {
             || !self.left.is_empty()
     }
 
-    /// Says that the user saw the notice. A file of its own, because `tidy` writes the receipt at
-    /// the same time.
+    /// Says that the user saw the notice. A file of its own, because `take_models` writes the
+    /// receipt at the same time.
     fn told(&self, profile: &Path) -> PathBuf {
         self.path(profile).with_extension("told")
     }
@@ -416,7 +407,7 @@ fn prepare(
         choices: merged.any,
         left,
         placed: false,
-        cleared: false,
+        models: false,
         app_removed: false,
     };
     receipt.write(profile)?;
@@ -508,21 +499,23 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
     Ok(())
 }
 
-/// After the start: takes the OCR models over, removes the Next app and drops a renamed
-/// profile after its time.
-pub(crate) fn tidy(profile: &Path) {
+/// After the start, because it can take long: moves the OCR models that are missing here.
+pub(crate) fn take_models(profile: &Path) {
     let next = profile.with_file_name(crate::version::NEXT_NAME);
-    let tidied = guard::installed_state(&guard::Environment::current())
-        .ok_or_else(|| fsio::invalid("no local application state folder"))
-        .and_then(|state| resolve(profile, &state))
-        .and_then(|root| {
-            tidy_at(&next, profile, &root, SystemTime::now(), || {
-                remove_app(profile)
-            })
-        });
-    if let Err(error) = tidied {
-        log::warn!("cleaning up after EVB Viewer Next waits for the next start: {error}");
+    if let Err(error) = take_models_from(&next, profile) {
+        log::warn!("the OCR models of EVB Viewer Next wait for the next start: {error}");
     }
+}
+
+pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
+    for mut receipt in receipts(profile)? {
+        if receipt.placed && !receipt.models {
+            stable_import::move_ocr_models(&aside(next, &receipt.id), profile)?;
+            receipt.models = true;
+            receipt.write(profile)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the Next app is gone.
@@ -540,47 +533,26 @@ fn remove_app(profile: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-pub(super) fn tidy_at(
+/// After the start and `take_models`, which writes the same record.
+pub(crate) fn retire_app(profile: &Path) {
+    let next = profile.with_file_name(crate::version::NEXT_NAME);
+    if let Err(error) = retire_app_at(&next, profile, SystemTime::now(), || remove_app(profile)) {
+        log::warn!("the EVB Viewer Next app stays until the next start: {error}");
+    }
+}
+
+pub(super) fn retire_app_at(
     next: &Path,
     profile: &Path,
-    root: &Path,
     now: SystemTime,
     remove_app: impl Fn() -> io::Result<bool>,
 ) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
-        if !receipt.placed || (receipt.cleared && receipt.app_removed) {
-            continue;
-        }
         let moved = UNIX_EPOCH + Duration::from_secs(receipt.moved_at);
-        let after = |wait| now.duration_since(moved).is_ok_and(|age| age >= wait);
-        let aside = aside(next, &receipt.id);
-        if !receipt.cleared && aside.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            stable_import::move_ocr_models(&aside, profile)?;
-            if after(KEEP) && receipt.left.is_empty() {
-                // Whoever linked a folder here since then uses it.
-                if let Some(path) = reaches(profile, &aside)? {
-                    log::warn!("{} leads into {}", path.display(), aside.display());
-                } else {
-                    match only_here(&aside, profile, root, &receipt.files) {
-                        Ok(None) => {
-                            fsio::remove(&aside)?;
-                            receipt.cleared = true;
-                            receipt.write(profile)?;
-                        }
-                        Ok(Some(path)) => {
-                            log::warn!("{} may be the only copy, so it stays", path.display());
-                        }
-                        Err(error) => log::warn!("{} stays unread: {error}", aside.display()),
-                    }
-                }
-            }
-        } else if !receipt.cleared {
-            receipt.cleared = true;
-            receipt.write(profile)?;
-        }
         // A Next that has a profile again was used again. Its work moves first.
-        if !receipt.app_removed
-            && after(SETTLED)
+        if receipt.placed
+            && !receipt.app_removed
+            && now.duration_since(moved).is_ok_and(|age| age >= SETTLED)
             && next.symlink_metadata().is_err()
             && remove_app()?
         {
@@ -589,115 +561,6 @@ pub(super) fn tidy_at(
         }
     }
     Ok(())
-}
-
-/// The first thing in the renamed profile that EVB Viewer may not hold a second time.
-///
-/// Paths do not tell this: a bind mount or a network name shows one folder in two places. So a
-/// whiteboard counts only as another file with the same bytes, as a file that keeps a name
-/// elsewhere, or as one whose second copy the import proved and that did not change since. Settings and documents were rewritten on the way and differ here; they only must
-/// not be the very files that EVB Viewer uses.
-pub(super) fn only_here(
-    aside: &Path,
-    profile: &Path,
-    root: &Path,
-    files: &[Carried],
-) -> io::Result<Option<PathBuf>> {
-    let theirs = aside.join(WHITEBOARD_DIRECTORY_NAME);
-    let ours = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
-    let namespace = root.parent().expect("namespace contains document-store");
-    let used: HashSet<_> = physical(&[profile, namespace, &ours], true)?
-        .iter()
-        .map(|found| identity(&found.stat))
-        .collect();
-    let copies: HashMap<_, _> = files
-        .iter()
-        .map(|file| (theirs.join(&file.from), file))
-        .collect();
-    let held = physical(&[aside], false)?;
-    let mut names = HashMap::<_, u64>::new();
-    for found in &held {
-        *names.entry(identity(&found.stat)).or_default() += 1;
-    }
-    let mut to_compare = Vec::new();
-    for Physical { path, stat, is_dir } in held {
-        let id = identity(&stat);
-        if !is_dir && stat.nlink > names[&id] {
-            continue;
-        }
-        if used.contains(&id) {
-            return Ok(Some(path));
-        }
-        let own = is_journal(&path) || path.file_name().is_some_and(|name| name == ".DS_Store");
-        if !is_dir && !own && path.starts_with(&theirs) {
-            to_compare.push((path, stat));
-        }
-    }
-    for (path, stat) in to_compare {
-        let Some(file) = copies.get(&path) else {
-            return Ok(Some(path));
-        };
-        let copy = ours.join(&file.to);
-        let other = witness::path_stat(&copy)?;
-        let is_shared = other.is_some_and(|other| {
-            names.contains_key(&identity(&other)) || !are_separate(&stat, &other)
-        });
-        // What the user did to a proven copy since the import is no reason to keep the old file.
-        if is_shared
-            || !(other.is_some() && same_content(&path, &copy)?
-                || is_as_proven(&path, stat.size, file)?)
-        {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
-
-struct Physical {
-    path: PathBuf,
-    stat: witness::Stat,
-    is_dir: bool,
-}
-
-/// The files and folders at and below `dirs`, and with `targets` also what links there lead to,
-/// but nothing below that. Something that cannot be read or identified is an error.
-fn physical(dirs: &[&Path], targets: bool) -> io::Result<Vec<Physical>> {
-    let mut found = Vec::new();
-    let mut rest: Vec<_> = dirs.iter().map(|dir| (dir.to_path_buf(), true)).collect();
-    while let Some((path, is_dir)) = rest.pop() {
-        // The running app removes files of its own meanwhile.
-        let Some(stat) = witness::path_stat(&path)? else {
-            continue;
-        };
-        if stat.ino == 0 || stat.nlink == 0 {
-            return Err(fsio::invalid(format!("{} has no identity", path.display())));
-        }
-        if is_dir {
-            let listing = match fs::read_dir(&path) {
-                Ok(listing) => listing,
-                Err(error) if fsio::is_missing(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            for entry in listing {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                let path = entry.path();
-                if kind.is_file() || kind.is_dir() {
-                    rest.push((path, kind.is_dir()));
-                } else if targets && kind.is_symlink() {
-                    match fs::metadata(&path) {
-                        Ok(meta) if meta.is_file() || meta.is_dir() => rest.push((path, false)),
-                        // Opening a socket or a pipe could fail or wait.
-                        Ok(_) => {}
-                        Err(error) if fsio::is_missing(&error) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
-            }
-        }
-        found.push(Physical { path, stat, is_dir });
-    }
-    Ok(found)
 }
 
 fn identity(stat: &witness::Stat) -> (u64, u64) {
@@ -723,34 +586,6 @@ fn is_there_twice(from: &Path, to: &Path) -> io::Result<bool> {
     } else {
         are_separate(&one, &two)
     })
-}
-
-/// The witness of `from` once `to` holds the same bytes under another entry on the disk.
-fn proof(from: &Path, to: &Path) -> io::Result<Option<String>> {
-    let (Some(one), Some(two)) = (witness::path_stat(from)?, witness::path_stat(to)?) else {
-        return Ok(None);
-    };
-    let is_proven = if identity(&one) == identity(&two) {
-        // Two names in one folder that is only reached twice would go together.
-        let folders = [from, to].map(|path| path.parent().expect("a file has a folder"));
-        one.ino != 0 && one.nlink >= 2 && !fsio::same_file(folders[0], folders[1])
-    } else {
-        are_separate(&one, &two) && same_content(from, to)?
-    };
-    if is_proven {
-        witness::file_witness(from, true)
-    } else {
-        Ok(None)
-    }
-}
-
-/// Whether the file still has the content whose second copy the import proved.
-fn is_as_proven(path: &Path, size: u64, file: &Carried) -> io::Result<bool> {
-    let Some(witness) = &file.witness else {
-        return Ok(false);
-    };
-    let content = witness::content_of_path(path, size)?;
-    Ok(witness.split(' ').any(|fact| fact == content))
 }
 
 // ---- Files of the user in Next's profile.
@@ -807,7 +642,7 @@ fn leave_unknown_in(next: &Path, dir: &str, left: &mut Vec<String>) -> io::Resul
 fn is_known(next: &Path, path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     if let Some(model) = path.strip_prefix("tessdata/") {
-        // `tidy` moves the models this version knows. A part of a download is worth nothing.
+        // `take_models` moves the models this version knows. A part of a download is worth nothing.
         let code = model.split_once(".traineddata").map(|(code, _)| code);
         return is_leftover(name) || code.is_some_and(|code| registry::model(code).is_some());
     }
@@ -1045,7 +880,7 @@ pub(super) fn carry_files(
     names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
     left: &mut Vec<String>,
-) -> io::Result<Vec<Carried>> {
+) -> io::Result<Vec<(String, String)>> {
     let from = next.join(WHITEBOARD_DIRECTORY_NAME);
     let mut carried = Vec::new();
     match from.symlink_metadata() {
@@ -1089,11 +924,7 @@ pub(super) fn carry_files(
                 if !is_there_twice(&old, &new)? {
                     left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{source}{member}"));
                 }
-                carried.push(Carried {
-                    witness: proof(&old, &new)?,
-                    from: format!("{source}{member}"),
-                    to: format!("{target}{name}"),
-                });
+                carried.push((format!("{source}{member}"), format!("{target}{name}")));
             }
         }
         for name in inner {

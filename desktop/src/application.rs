@@ -690,7 +690,10 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some(profile) = session::profile(cx) {
             cx.background_executor()
-                .spawn(async move { crate::store::installed::next::tidy(&profile) })
+                .spawn(async move {
+                    crate::store::installed::next::take_models(&profile);
+                    crate::store::installed::next::retire_app(&profile);
+                })
                 .detach();
         }
         // The first use sweeps what a session that crashed left in job scratch.
