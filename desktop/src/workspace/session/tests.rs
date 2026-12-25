@@ -12337,3 +12337,31 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     let _ = handle.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// A settings file that cannot be read has its own message. It is no unsaved document.
+#[gpui::test]
+fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::create_dir(profile.path().join("settings.json")).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let settings = cx.global::<Settings>();
+        assert!(settings.error.is_some());
+        assert!(settings.settled());
+    });
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    let answer = ready.clone();
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.run_until_parked();
+    assert_eq!(ready.get(), Some(true));
+    cx.update(clear_update_restart);
+    let quit = cx.update(preserve);
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(quit), "a quit goes on");
+}
