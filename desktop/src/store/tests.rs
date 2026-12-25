@@ -2280,9 +2280,8 @@ fn unsaved_work_counts_in_the_file_this_process_wrote_without_reading_it() {
     hooks::clear();
 }
 
-#[test]
-fn a_touched_file_with_unsaved_work_proves_itself_by_its_noted_content() {
-    let fixture = Fixture::new("held-content");
+/// A document with drafts on a private copy whose content the store noted.
+fn imported(fixture: &Fixture) -> DocumentDirectory {
     let mut doc = DocumentDirectory::create(
         &fixture.store,
         Name::Ext("pdf"),
@@ -2297,16 +2296,47 @@ fn a_touched_file_with_unsaved_work_proves_itself_by_its_noted_content() {
     .unwrap();
     doc.set_drafts(Some(1), Some(json!({"note": 1})), DraftGuard::default())
         .unwrap();
+    doc
+}
+
+#[test]
+fn a_touched_file_with_unsaved_work_proves_itself_by_its_noted_content() {
+    let fixture = Fixture::new("held-content");
+    let doc = imported(&fixture);
     let file = doc.path(&doc.state().current.unwrap().file);
     let reads = whole_reads();
     assert!(doc.holds_unsaved_work());
     assert_eq!(reads(), 0);
     put_back(&file, ORIGINAL);
     assert!(doc.holds_unsaved_work());
-    assert_eq!(reads(), 1);
+    assert_eq!(reads(), 2, "only two undisturbed reads prove it");
     put_back(&file, &vec![b' '; ORIGINAL.len()]);
     assert!(!doc.holds_unsaved_work());
     hooks::clear();
+}
+
+/// The next start opens the name, not the file that was read.
+#[test]
+fn unsaved_work_does_not_count_when_another_file_takes_its_name_during_the_check() {
+    for (point, touched) in [("change-time", false), ("whole-read", true)] {
+        let fixture = Fixture::new(&format!("held-replaced-{point}"));
+        let doc = imported(&fixture);
+        let file = doc.path(&doc.state().current.unwrap().file);
+        if touched {
+            put_back(&file, ORIGINAL);
+        }
+        let other = fixture.file("other.pdf", &vec![b' '; ORIGINAL.len()]);
+        let (from, to) = (other.clone(), file.clone());
+        hooks::on(point, move || {
+            if from.exists() {
+                fs::rename(&from, &to)?;
+            }
+            Ok(())
+        });
+        assert!(!doc.holds_unsaved_work(), "{point}");
+        assert!(!other.exists(), "{point}: nothing was replaced");
+        hooks::clear();
+    }
 }
 
 #[test]

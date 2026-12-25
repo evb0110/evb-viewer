@@ -576,8 +576,10 @@ impl DocumentDirectory {
 
     /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
     /// changed is not read. One that was touched proves itself by its content, where the store noted that.
+    /// The next start opens the name, so another file may not have taken it meanwhile.
     fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
-        let mut file = fsio::retry_windows(|| File::open(self.dir.join(&revision.file)))?;
+        let path = self.dir.join(&revision.file);
+        let file = fsio::retry_windows(|| File::open(&path))?;
         if file.metadata()?.len() < revision.length {
             return Ok(false);
         }
@@ -586,21 +588,25 @@ impl DocumentDirectory {
             .files_seen
             .get(&revision.file)
             .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+            && witness::approval(&path)?.as_ref() == Some(&found)
         {
             return Ok(true);
         }
         let noted = revision.witness.as_deref();
-        let content = noted
+        let Some(content) = noted
             .and_then(witness::content_fact)
             .or_else(|| revision.taken_content())
             .or_else(|| {
                 self.known_content()
                     .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
-            });
-        Ok(match content {
-            Some(content) => witness::content_of_file(&mut file, revision.length)? == content,
-            None => false,
-        })
+            })
+        else {
+            return Ok(false);
+        };
+        let read = witness::read_unchanged(&path, |file, _| {
+            witness::content_of_file(file, revision.length)
+        })?;
+        Ok(read.is_some_and(|read| read == content))
     }
 
     /// Notes the revision files the manifest names now and did not name before. One it named before keeps
