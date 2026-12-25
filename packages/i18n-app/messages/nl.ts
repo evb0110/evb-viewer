@@ -2482,6 +2482,8 @@ export default {
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            savedWithoutRecovered:
+                'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',

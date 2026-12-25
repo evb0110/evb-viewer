@@ -518,6 +518,102 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Bookmarks recovered after a crash, on a PDF whose own cannot be read: Save says that they are not in the
+/// file, and a close that follows leaves them stored without asking again.
+#[gpui::test]
+fn a_close_after_a_save_keeps_recovered_bookmarks_it_could_not_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered", false);
+}
+
+/// With newer work the close asks, and the answer counts for the bookmarks too.
+#[gpui::test]
+fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-newer", true);
+}
+
+fn close_after_a_save_that_left_bookmarks(cx: &mut gpui::TestAppContext, name: &str, newer: bool) {
+    use crate::{
+        history::metadata::Recovered,
+        workspace::{
+            checkpoint::holds_unsaved_work,
+            close::{Confirmations, Decision, Scope},
+        },
+    };
+    let (views, cx) = linked(cx, name);
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source, Some(store.clone()));
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.recover_metadata_for_test(Recovered {
+        bookmarks: Some(vec![serde_json::json!({"title": "Mine", "items": []})]),
+        ..Recovered::default()
+    });
+    edits.import_metadata(Default::default());
+    edits.set_fake_publish_for_test();
+    let permit = std::sync::Arc::new(());
+    let id = edits
+        .clone()
+        .store_drafts(
+            &revision,
+            &Default::default(),
+            &std::sync::Arc::downgrade(&permit),
+        )
+        .unwrap()
+        .unwrap();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(Scope::Tab, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            })
+        })
+    };
+    // Before any Save the reader is asked.
+    assert_eq!(ask(cx), Decision::Prompted);
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| a.read(cx).editor.feedback_state().map(|n| n.key())),
+        Some("errors.save.savedWithoutRecovered")
+    );
+    assert_eq!(ask(cx), Decision::Ready);
+    if newer {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits.accept_sticky(sticky("Newer")).unwrap();
+            });
+        });
+        assert_eq!(ask(cx), Decision::Prompted);
+    }
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 0);
+    assert_eq!(holds_unsaved_work(store.root(), &id), !newer);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn sticky(text: &str) -> NoteDraft {
     let mut draft = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     draft.text = text.into();

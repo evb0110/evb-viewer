@@ -589,9 +589,47 @@ pub(super) fn encode(
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
-    let unsaved = edits.history.metadata().unsaved();
+    let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
+    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        return Ok(None);
+    }
+    let payload = json!({
+        "version": 3, "annotationReadRevision": token,
+        "annotationMutationGeneration": edits.generation, "changedFields": changes,
+        "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
+    });
+    Ok(Some(envelope(payload, edits.generation, id, &token)))
+}
+
+/// The record of recovered metadata a Save cannot write, for the revision it commits.
+pub(super) fn encode_waiting(
+    parts: crate::history::metadata::Recovered,
+    generation: u64,
+    id: &str,
+    revision: u64,
+) -> Value {
+    let token = revision.to_string();
+    let payload = json!({
+        "version": 3, "annotationReadRevision": token,
+        "annotationMutationGeneration": generation, "changedFields": {},
+        "heldFields": {}, "metadata": metadata_parts(parts, generation), "entities": [], "drafts": []
+    });
+    envelope(payload, generation, id, &token)
+}
+
+fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {
+    json!({"annotationRecovery": {
+        "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
+        "workingByteRevision": token, "annotationMutationGeneration": generation,
+        "payload": payload
+    }})
+}
+
+fn metadata_parts(
+    unsaved: crate::history::metadata::Recovered,
+    generation: u64,
+) -> Map<String, Value> {
     let mut metadata = Map::new();
-    let generation = edits.generation;
     if let Some(items) = unsaved.bookmarks {
         metadata.insert(
             "bookmarks".into(),
@@ -610,18 +648,7 @@ pub(super) fn encode(
             json!({"revision": generation, "dirty": true, "page": index.map(|index| index + 1)}),
         );
     }
-    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(json!({"annotationRecovery": {
-        "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
-        "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
-        "payload": {
-            "version": 3, "annotationReadRevision": token,
-            "annotationMutationGeneration": edits.generation, "changedFields": changes,
-            "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
-        }
-    }})))
+    metadata
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {

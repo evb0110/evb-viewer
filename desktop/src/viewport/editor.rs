@@ -1927,6 +1927,13 @@ impl Viewer {
                             "repair": repair,
                         }));
                         match saved {
+                            Saved::Done if shared.read(cx).leaves_waiting() => {
+                                viewer.editor.feedback_notice(
+                                    NoticeText::Key("errors.save.savedWithoutRecovered"),
+                                    None,
+                                    true,
+                                )
+                            }
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
                             Saved::LostRights => viewer.editor.feedback_notice(

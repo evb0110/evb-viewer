@@ -2471,6 +2471,8 @@ export default {
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
+            savedWithoutRecovered:
+                'Guardado, salvo los cambios recuperados en los marcadores, las etiquetas de página o la página inicial. No se pudo leer por completo este PDF. Esos cambios se conservan y se volverán a intentar en el próximo inicio.',
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',

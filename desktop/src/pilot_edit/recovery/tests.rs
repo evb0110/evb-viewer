@@ -874,6 +874,11 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
+    // What a Save leaves of parts it could not write, for the revision it commits.
+    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    assert!(replayed.entities.is_empty() && replayed.notes.is_empty());
     // Native versions up to 25 December 2026 wrote it beside the envelope.
     let mut beside = output;
     beside["metadata"] = beside["annotationRecovery"]["payload"]["metadata"].take();

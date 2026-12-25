@@ -2483,6 +2483,8 @@ export default {
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            savedWithoutRecovered:
+                'O arquivo foi salvo, exceto as alterações recuperadas nos marcadores, rótulos de página ou página inicial. Não foi possível ler este PDF por completo. Essas alterações foram mantidas e haverá uma nova tentativa na próxima inicialização.',
             savedLostRights:
                 'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:

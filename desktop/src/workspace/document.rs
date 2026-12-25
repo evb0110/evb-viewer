@@ -68,6 +68,9 @@ pub struct SharedDocument {
     working: Option<std::sync::Arc<ReadLease>>,
     pub saving: bool,
     saving_intent: Option<FailedSave>,
+    /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
+    /// was told so.
+    saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -158,6 +161,7 @@ impl SharedDocument {
             generation: 0,
             saving: false,
             saving_intent: None,
+            saved_without_waiting: false,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -453,6 +457,7 @@ impl SharedDocument {
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
             return;
         }
+        let discarded = discarded && !self.leaves_waiting();
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
             return;
         }
@@ -470,9 +475,22 @@ impl SharedDocument {
         session::forget(cx.entity_id(), cx);
     }
 
+    /// Whether all that is unsaved is recovered metadata the last Save could not write. A close asks
+    /// nothing more about it and leaves it for the next start.
+    pub fn leaves_waiting(&self) -> bool {
+        self.saved_without_waiting
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(PilotEdit::only_metadata_waits)
+    }
+
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
+        if self.leaves_waiting() {
+            return;
+        }
         self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
@@ -938,6 +956,7 @@ impl SharedDocument {
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
+        self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         self.failed_save = if result.is_err() {
             intent.or(Some(FailedSave::Save))
         } else {

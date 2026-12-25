@@ -2807,3 +2807,72 @@ fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
     assert!(edits.can_undo() && !edits.can_redo());
     assert_eq!((edits.bytes(), edits.generation()), (bytes, generation));
 }
+
+/// A crash leaves changed bookmarks, and the next start cannot read the catalog: they stay stored, are not
+/// shown or written, and come back once a start can read it.
+#[test]
+fn recovered_metadata_waits_until_the_catalog_can_be_read() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let root = store::testing::scratch("metadata-waits");
+    let source = root.join("open.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = |index: u32| (index < 4).then(page);
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    };
+    let persist = |edits: &PilotEdit| {
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+    };
+
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    edits.import_metadata(read.clone());
+    let changed = Metadata {
+        bookmarks: Some(cr2_tree(1)),
+        opening: Some(Opening(Some(2))),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(changed.clone()).unwrap());
+    persist(&edits);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+
+    let recover = |read: Metadata| {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        edits.import_metadata(read);
+        edits
+    };
+    for _ in 0..2 {
+        let mut edits = recover(Metadata::default());
+        assert!(edits.dirty() && edits.metadata_waits());
+        assert_eq!(edits.metadata(), &Metadata::default());
+        let turn = PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        };
+        let four: Arc<[PageBox]> = vec![page(); 4].into();
+        assert!(edits.begin_pages(turn, &revision, four.clone()).is_err());
+        // The Save has nothing it could write.
+        edits.save(None, &revision, &four).unwrap();
+        assert!(edits.dirty() && edits.only_metadata_waits());
+        persist(&edits);
+    }
+    let edits = recover(read);
+    assert!(edits.dirty() && !edits.metadata_waits());
+    assert_eq!(edits.metadata().opening, changed.opening);
+    let shown = edits.metadata().bookmarks.as_ref().unwrap();
+    assert_eq!(shown[0]["title"], "Level 0");
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
+}
