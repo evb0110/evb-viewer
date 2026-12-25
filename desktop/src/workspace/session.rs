@@ -1180,6 +1180,24 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     }
 }
 
+/// ED-24: persists kept-original notices and surfaces them until dismissed.
+pub fn remember_kept_originals(
+    notices: Vec<crate::store::kept_notices::KeptOriginal>,
+    cx: &mut App,
+) {
+    for notice in notices {
+        if let Some(profile) = profile(cx)
+            && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
+        {
+            stderr_line!(
+                "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                notice.original.display()
+            );
+        }
+        add_kept_notice(notice, cx);
+    }
+}
+
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
 pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {

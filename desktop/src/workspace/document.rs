@@ -461,10 +461,11 @@ impl SharedDocument {
         self.settle_flushes();
         if let Some(edits) = &self.edits {
             self.working = None;
-            if let Err(error) = edits.retire(discarded) {
-                stderr_line!(
+            match edits.retire(discarded) {
+                Ok(kept) => session::remember_kept_originals(kept, cx),
+                Err(error) => stderr_line!(
                     "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
-                );
+                ),
             }
         }
         session::forget(cx.entity_id(), cx);
@@ -482,10 +483,11 @@ impl SharedDocument {
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
-            if let Err(error) = edits.retire(true) {
-                stderr_line!(
+            match edits.retire(true) {
+                Ok(kept) => session::remember_kept_originals(kept, cx),
+                Err(error) => stderr_line!(
                     "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
-                );
+                ),
             }
         }
         cx.notify();
@@ -969,18 +971,7 @@ impl SharedDocument {
         if !changed_bytes {
             self.refresh_previews(cx);
         }
-        // ED-24: persist kept-original notices and surface them until dismissed.
-        for notice in kept_originals {
-            if let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
-            {
-                stderr_line!(
-                    "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                    notice.original.display()
-                );
-            }
-            session::add_kept_notice(notice, cx);
-        }
+        session::remember_kept_originals(kept_originals, cx);
         cx.notify();
         result
     }
