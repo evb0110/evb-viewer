@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -123,39 +123,152 @@ impl Receipt {
     }
 }
 
-/// What one import brought into the store.
+/// What one import brought into the store: each name in Next's profile and the one here.
 #[derive(Serialize, Deserialize)]
 struct Adopted {
     /// `work` of the profile it came from.
     work: String,
-    /// As in `Receipt`.
-    files: Vec<(String, String)>,
+    /// As in `Receipt`, with what an earlier import of the same work had brought.
+    files: BTreeMap<String, String>,
+    /// Only those with a manifest: without one nothing tells a whole document from half of it.
+    documents: BTreeMap<String, String>,
+    windows: BTreeMap<String, String>,
+    /// Each file fact a whiteboard had in Next, and its name there. A backup restores the bytes of
+    /// the file but not its fact, and the drafts on it name that one.
+    facts: BTreeMap<String, String>,
 }
 
-/// The files that came with this very work, if the store has taken it in before. A backup can
-/// bring Next's old profile back while the store still holds what moved, or has already closed it.
-fn adopted(root: &Path, work: &str) -> io::Result<Option<BTreeMap<String, String>>> {
+/// The records of the imports into this store. One that cannot be read counts as none: work that
+/// comes twice is better than work that does not come.
+fn records(root: &Path) -> io::Result<Vec<Adopted>> {
     let dir = root.join(ADOPTED);
+    let mut records = Vec::new();
     for name in fsio::list(&dir)? {
-        let record = fs::read(dir.join(&name))
-            .and_then(|bytes| Ok(serde_json::from_slice::<Adopted>(&bytes)?));
-        match record {
-            Ok(record) if record.work == work => {
-                return Ok(Some(record.files.into_iter().collect()));
-            }
-            Ok(_) => {}
-            // Work that comes twice is better than work that does not come.
+        if !name.ends_with(".json") {
+            continue;
+        }
+        match fs::read(dir.join(&name)).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)) {
+            Ok(record) => records.push(record),
             Err(error) => {
                 log::warn!("the record {name} of an earlier import is unreadable: {error}")
             }
         }
     }
-    Ok(None)
+    Ok(records)
+}
+
+/// Says that the user let go of this document or window, so that it is not missing here.
+fn closed(root: &Path, dir: &str, name: &str) -> PathBuf {
+    root.join(ADOPTED).join("closed").join(dir).join(name)
+}
+
+/// The store is about to remove a document or a window, because the user closed or discarded it.
+/// If it came from Next, a backup of Next must not bring it back.
+pub(crate) fn let_go(root: &Path, dir: &str, name: &str) {
+    let recorded = records(root).and_then(|records| {
+        let came = records.iter().any(|record| {
+            let names = if dir == DOCUMENTS_DIR {
+                &record.documents
+            } else {
+                &record.windows
+            };
+            names.values().any(|here| here == name)
+        });
+        if came {
+            fsio::write_atomic(&closed(root, dir, name), b"")?;
+        }
+        Ok(())
+    });
+    if let Err(error) = recorded {
+        log::warn!("a backup of EVB Viewer Next may bring {dir}/{name} back: {error}");
+    }
+}
+
+/// Whether the store holds this very document or window in a state that opens.
+fn is_present(root: &Path, dir: &str, name: &str) -> bool {
+    let path = root.join(dir).join(name);
+    if dir == DOCUMENTS_DIR {
+        is_file(&path.join(manifest::MANIFEST_NAME)) && inspection::document(&path).is_ok()
+    } else {
+        inspection::window(&path).is_ok()
+    }
+}
+
+/// Whether there is a regular file. Neither a folder nor a link is one.
+fn is_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+}
+
+/// Where earlier imports of the very same work put it. A backup can bring Next's old profile back
+/// while the store still holds what moved, or only a part of it.
+#[derive(Default)]
+pub(super) struct Earlier {
+    files: BTreeMap<String, String>,
+    documents: BTreeMap<String, String>,
+    windows: BTreeMap<String, String>,
+    facts: BTreeMap<String, String>,
+    /// The documents and windows, as `<folder>/<name in Next>`, that the store holds or that the
+    /// user let go of. Any other one is imported again.
+    held: BTreeSet<String>,
+}
+
+impl Earlier {
+    fn new(root: &Path, work: &str) -> io::Result<Self> {
+        let mut earlier = Self::default();
+        for record in records(root)? {
+            if record.work != work {
+                continue;
+            }
+            earlier.files.extend(record.files);
+            earlier.facts.extend(record.facts);
+            for (dir, names, all) in [
+                (DOCUMENTS_DIR, record.documents, &mut earlier.documents),
+                (WORKSPACES_DIR, record.windows, &mut earlier.windows),
+            ] {
+                for (name, here) in names {
+                    let key = format!("{dir}/{name}");
+                    if earlier.held.contains(&key) {
+                        continue;
+                    }
+                    if is_present(root, dir, &here) || is_file(&closed(root, dir, &here)) {
+                        earlier.held.insert(key);
+                    }
+                    all.insert(name, here);
+                }
+            }
+        }
+        Ok(earlier)
+    }
+
+    fn is_known(&self) -> bool {
+        !(self.files.is_empty() && self.documents.is_empty() && self.windows.is_empty())
+    }
+
+    fn is_held(&self, dir: &str, name: &str) -> bool {
+        self.held.contains(&format!("{dir}/{name}"))
+    }
+
+    /// A record that knows this whiteboard by a fact it had before a backup knows it as `to` now.
+    /// The work is the same, so the bytes are too.
+    fn rebind(&self, name: &str, to: &Path, names: &mut Names) -> io::Result<()> {
+        for (old, _) in self.facts.iter().filter(|(_, of)| *of == name) {
+            if let Some(new) = witness::path_fact(to)? {
+                names.entry(quoted(old)).or_insert_with(|| quoted(&new));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether no document or window has to come again.
+    fn is_whole(&self) -> bool {
+        self.held.len() == self.documents.len() + self.windows.len()
+    }
 }
 
 /// Tells the documents, windows and whiteboards of this profile from any others, also from the
 /// same ones after Next was used again. A backup does not change it, unlike an id of the import,
-/// which no backup from before the move holds.
+/// which no backup from before the move holds. It reads every byte: not every revision has a
+/// record of its content, and one of the same length can differ.
 fn work(next: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut add = |text: &str| {
@@ -168,8 +281,11 @@ fn work(next: &Path) -> io::Result<String> {
     ];
     while let Some(dir) = dirs.pop() {
         let real = below(next, &dir);
-        if !real.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            continue;
+        match real.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if fsio::is_missing(&error) => continue,
+            Err(error) => return Err(error),
         }
         let mut odd = Vec::new();
         for (name, kind) in entries(&real, &mut odd)? {
@@ -183,11 +299,7 @@ fn work(next: &Path) -> io::Result<String> {
                 dirs.push(path);
             } else if kind.is_file() {
                 let length = file.symlink_metadata()?.len();
-                add(&length.to_string());
-                // The records name the content of the large files beside them.
-                if name.ends_with(".json") || path.starts_with(WHITEBOARD_DIRECTORY_NAME) {
-                    add(&witness::content_of_path(&file, length)?);
-                }
+                add(&witness::content_of_path(&file, length)?);
             }
         }
         odd.sort();
@@ -419,29 +531,36 @@ fn prepare(
     let mut made = Vec::new();
     let copied = (|| -> io::Result<_> {
         let work = work(next)?;
-        let known = adopted(root, &work)?;
+        let known = Earlier::new(root, &work)?;
         let files = carry_files(
-            next,
-            profile,
+            next, profile, &mut names, free, &mut left, &known, &mut made,
+        )?;
+        drill::point("next-files")?;
+        let (documents, windows) = copy_store(
+            &next.join("document-store"),
+            root,
+            staged,
             &mut names,
             free,
             &mut left,
-            known.as_ref(),
-            &mut made,
+            &known,
         )?;
-        drill::point("next-files")?;
-        if known.is_none() {
-            copy_store(
-                &next.join("document-store"),
-                root,
-                staged,
-                &mut names,
-                free,
-                &mut left,
-            )?;
+        if !(known.is_known() && known.is_whole() && files.is_empty()) {
+            let mut all = known.files;
+            all.extend(files.iter().cloned());
+            let mut facts = known.facts;
+            for name in all.keys() {
+                let board = below(&next.join(WHITEBOARD_DIRECTORY_NAME), name);
+                if let Some(fact) = witness::path_fact(&board)? {
+                    facts.insert(fact, name.clone());
+                }
+            }
             let record = serde_json::to_vec(&Adopted {
                 work,
-                files: files.clone(),
+                files: all,
+                documents,
+                windows,
+                facts,
             })?;
             fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
         }
@@ -944,7 +1063,7 @@ pub(super) fn carry_files(
     names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
     left: &mut Vec<String>,
-    known: Option<&BTreeMap<String, String>>,
+    known: &Earlier,
     made: &mut Vec<(PathBuf, String)>,
 ) -> io::Result<Vec<(String, String)>> {
     let from = next.join(WHITEBOARD_DIRECTORY_NAME);
@@ -982,37 +1101,60 @@ pub(super) fn carry_files(
         if groups.is_empty() && inner.is_empty() && source.is_empty() {
             continue;
         }
-        if known.is_none() {
+        if !known.is_known() {
             fsio::ensure_dir(&outside)?;
         }
         for (subject, members) in groups {
-            let earlier: Option<Vec<_>> = known.and_then(|known| {
+            let to_places = |places: &[String]| -> Vec<_> {
                 members
                     .iter()
-                    .map(|member| known.get(&format!("{source}{member}")).cloned())
+                    .zip(places)
+                    .map(|(member, place)| (inside.join(member), below(&to, place)))
                     .collect()
-            });
-            let again = earlier.is_some();
-            let places = match earlier {
-                Some(places) => places,
-                None => free_names(&inside, &outside, &subject, &members)?
-                    .into_iter()
-                    .map(|name| format!("{target}{name}"))
-                    .collect(),
             };
-            let group: Vec<_> = members
+            let earlier: Option<Vec<_>> = members
                 .iter()
-                .zip(&places)
-                .map(|(member, place)| (inside.join(member), below(&to, place)))
+                .map(|member| known.files.get(&format!("{source}{member}")).cloned())
                 .collect();
-            // What the user did with it here since then counts, not what the backup says.
-            if again && is_here(&group) {
-                for (from, to) in &group {
-                    spellings(from, to, names)?;
+            if let Some(places) = &earlier {
+                let group = to_places(places);
+                if let Some((from, to)) = here(&group) {
+                    // What the user did with it here since then counts, not what the backup says.
+                    // But a document that comes again needs the bytes it was made for.
+                    let same = !known.is_whole() && is_file(&from) && same_content(&from, &to)?;
+                    if known.is_whole() || same {
+                        for (from, to) in &group {
+                            spellings(from, to, names)?;
+                        }
+                        if same {
+                            rebind(&from, &to, names)?;
+                            known.rebind(&format!("{source}{subject}"), &to, names)?;
+                        }
+                        continue;
+                    }
                 }
-                continue;
             }
+            let vacant = |places: &Vec<String>| {
+                to_places(places).iter().all(|(_, to)| {
+                    to.symlink_metadata()
+                        .is_err_and(|error| fsio::is_missing(&error))
+                })
+            };
+            let places = match earlier.filter(vacant) {
+                Some(places) => places,
+                None => {
+                    fsio::ensure_dir(&outside)?;
+                    free_names(&inside, &outside, &subject, &members)?
+                        .into_iter()
+                        .map(|name| format!("{target}{name}"))
+                        .collect()
+                }
+            };
+            let group = to_places(&places);
             carry_group(&group, names, free, made)?;
+            for (member, (_, to)) in members.iter().zip(&group) {
+                known.rebind(&format!("{source}{member}"), to, names)?;
+            }
             let members = members.iter().map(|member| format!("{source}{member}"));
             carried.extend(members.zip(places));
         }
@@ -1065,12 +1207,25 @@ fn free_names(
     }
 }
 
-/// Whether the whiteboard of this group is in its place. Its save may have been settled since.
-fn is_here(group: &[(PathBuf, PathBuf)]) -> bool {
-    group.first().is_some_and(|(_, to)| {
-        let name = to.file_name().unwrap_or_default().to_string_lossy();
-        to.with_file_name(subject(&name)).symlink_metadata().is_ok()
-    })
+/// The whiteboard of this group, if it is in its place. Its save may have been settled since.
+fn here(group: &[(PathBuf, PathBuf)]) -> Option<(PathBuf, PathBuf)> {
+    let (from, to) = group.first()?;
+    let place = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        path.with_file_name(subject(&name))
+    };
+    let (from, to) = (place(from), place(to));
+    is_file(&to).then_some((from, to))
+}
+
+/// A record that knows the file as `from` knows it as `to` from now on.
+fn rebind(from: &Path, to: &Path, names: &mut Names) -> io::Result<Option<String>> {
+    let (old, new) = (witness::path_fact(from)?, witness::path_fact(to)?);
+    if let (Some(old), Some(new)) = (&old, &new) {
+        // The file itself comes before a backup that is another name of it.
+        names.entry(quoted(old)).or_insert_with(|| quoted(new));
+    }
+    Ok(old.and(new))
 }
 
 /// Copies what is not there yet. A journal comes after the files it describes.
@@ -1102,12 +1257,10 @@ fn carry_group(
                     let _ = fsio::remove(&part);
                 })?;
         }
-        if let (Some(old), Some(fact)) = (witness::path_fact(from)?, witness::path_fact(to)?) {
-            // The file itself comes before a backup that is another name of it.
-            names.entry(quoted(&old)).or_insert_with(|| quoted(&fact));
-            if new {
-                made.push((to.clone(), fact));
-            }
+        if let Some(fact) = rebind(from, to, names)?
+            && new
+        {
+            made.push((to.clone(), fact));
         }
         drill::point("next-file")?;
     }
@@ -1141,8 +1294,9 @@ fn write_new(to: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Copies documents, protected originals and windows. An id this store already has gets a new
-/// one, in every record that names it.
+/// Copies documents, protected originals and windows, but not those that `known` holds. An id
+/// this store already has gets a new one, in every record that names it. Returns each name in Next
+/// and the one here, of the documents with a manifest and of the windows.
 fn copy_store(
     from: &Path,
     root: &Path,
@@ -1150,8 +1304,13 @@ fn copy_store(
     names: &mut Names,
     free: fn(&Path) -> io::Result<u64>,
     left: &mut Vec<String>,
-) -> io::Result<()> {
+    known: &Earlier,
+) -> io::Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
     let taken = |dir: &str, name: &str| {
+        // The name of something the user let go of would say the same of what comes now.
+        if is_file(&closed(root, dir, name)) {
+            return Ok(true);
+        }
         root.join(dir)
             .join(name)
             .symlink_metadata()
@@ -1177,18 +1336,25 @@ fn copy_store(
         }
     }
 
-    let mut documents = BTreeMap::new();
+    // Those that come now, and those that are here and only lend their id to the records.
+    let (mut documents, mut held) = (BTreeMap::new(), BTreeMap::new());
     for (id, kind) in entries(&from.join(DOCUMENTS_DIR), left)? {
         if kind.is_dir() && manifest::is_store_id(&id) {
-            let target = if taken(DOCUMENTS_DIR, &id)? || taken(signed::DIR, &format!("{id}.json"))?
+            let earlier = known.documents.get(&id).unwrap_or(&id);
+            let is_held = known.is_held(DOCUMENTS_DIR, &id);
+            let target = if !is_held
+                && (taken(DOCUMENTS_DIR, earlier)?
+                    || taken(signed::DIR, &format!("{earlier}.json"))?)
             {
-                let target = fsio::random_uuid();
-                names.insert(quoted(&id), quoted(&target));
-                target
+                fsio::random_uuid()
             } else {
-                id.clone()
+                earlier.clone()
             };
-            documents.insert(id, target);
+            if target != id {
+                names.insert(quoted(&id), quoted(&target));
+            }
+            let ids = if is_held { &mut held } else { &mut documents };
+            ids.insert(id, target);
         } else if !is_leftover(&id) {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
@@ -1229,7 +1395,18 @@ fn copy_store(
             continue;
         };
         // A record without its document protects nothing.
-        let Some(target) = documents.get(&id) else {
+        let target = documents.get(&id).or_else(|| {
+            held.get(&id).filter(|target| {
+                // The document is here, but nothing protects its original any more.
+                is_present(root, DOCUMENTS_DIR, target)
+                    && root
+                        .join(signed::DIR)
+                        .join(format!("{target}.json"))
+                        .symlink_metadata()
+                        .is_err_and(|error| fsio::is_missing(&error))
+            })
+        });
+        let Some(target) = target else {
             continue;
         };
         let path = staged.join(signed::DIR).join(format!("{target}.json"));
@@ -1248,6 +1425,7 @@ fn copy_store(
     }
     fsio::sync_dir(&staged.join(signed::DIR))?;
 
+    let mut windows = BTreeMap::new();
     for (name, kind) in entries(&from.join(WORKSPACES_DIR), left)? {
         if record(&name).is_none() || !kind.is_file() {
             if !is_leftover(&name) {
@@ -1255,16 +1433,32 @@ fn copy_store(
             }
             continue;
         }
-        let target = if taken(WORKSPACES_DIR, &name)? {
+        let earlier = known.windows.get(&name).unwrap_or(&name);
+        if known.is_held(WORKSPACES_DIR, &name) {
+            windows.insert(name.clone(), earlier.clone());
+            continue;
+        }
+        let target = if taken(WORKSPACES_DIR, earlier)? {
             format!("{}.json", fsio::random_uuid())
         } else {
-            name.clone()
+            earlier.clone()
         };
         let bytes = fs::read(from.join(WORKSPACES_DIR).join(&name))?;
         write_new(
-            &staged.join(WORKSPACES_DIR).join(target),
+            &staged.join(WORKSPACES_DIR).join(&target),
             &rewritten(&bytes, names, WINDOW),
         )?;
+        windows.insert(name, target);
     }
-    fsio::sync_dir(&staged.join(WORKSPACES_DIR))
+    fsio::sync_dir(&staged.join(WORKSPACES_DIR))?;
+    documents.append(&mut held);
+    documents.retain(|id, _| {
+        is_file(
+            &from
+                .join(DOCUMENTS_DIR)
+                .join(id)
+                .join(manifest::MANIFEST_NAME),
+        )
+    });
+    Ok((documents, windows))
 }

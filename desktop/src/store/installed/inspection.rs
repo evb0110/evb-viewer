@@ -58,7 +58,7 @@ fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-fn window(path: &Path) -> io::Result<(Stored, u64)> {
+pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
     let bytes = read(path)?;
     let stored = Stored::decode(&bytes)
         .map_err(fsio::invalid)?
@@ -137,7 +137,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-fn document(dir: &Path) -> io::Result<()> {
+pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
         let base = interrupted_write(name).unwrap_or(name);

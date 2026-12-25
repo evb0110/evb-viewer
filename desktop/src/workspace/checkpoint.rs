@@ -23,6 +23,7 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         fsio,
+        installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
@@ -237,7 +238,9 @@ impl Checkpoints {
     }
 
     pub fn remove(&self, window: &str) -> io::Result<()> {
-        match fs::remove_file(self.path(window)?) {
+        let path = self.path(window)?;
+        next::let_go(self.store.root(), WORKSPACES_DIR, &format!("{window}.json"));
+        match fs::remove_file(path) {
             Err(error) if !fsio::is_missing(&error) => Err(error),
             _ => Ok(()),
         }

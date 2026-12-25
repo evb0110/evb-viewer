@@ -12,7 +12,10 @@ use crate::{
         testing::scratch,
         witness,
     },
-    workspace::recent::{self, ReadingView, Recent},
+    workspace::{
+        checkpoint::Checkpoints,
+        recent::{self, ReadingView, Recent},
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -976,10 +979,12 @@ fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
         copy_tree(&pair.next, &backup.join("next"));
         copy_tree(&pair.profile, &backup.join("profile"));
         assert!(pair.run().unwrap());
-        // The user goes on: one board changes, one document is closed.
-        fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
-        fs::remove_dir_all(pair.root.join("documents/book")).unwrap();
-        fs::remove_file(pair.root.join("signed-originals/book.json")).unwrap();
+        // The user goes on: one board changes, one document and the window are closed.
+        let plan = pair.profile.join("Whiteboards/plan (2).pdf");
+        fs::write(plan, b"%PDF-1.7 drawn further").unwrap();
+        let session = Store::open(&pair.root).unwrap();
+        DocumentDirectory::remove_leftover(&session, "book").unwrap();
+        Checkpoints::new(session).remove("w-next").unwrap();
         let store = files(&pair.root);
         let boards = files(&pair.profile.join("Whiteboards"));
         copy_tree(&backup.join("next"), &pair.next);
@@ -987,22 +992,145 @@ fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
             fs::remove_dir_all(&pair.profile).unwrap();
             copy_tree(&backup.join("profile"), &pair.profile);
         }
-        let told = pair.run().unwrap();
-        assert_eq!(told, profile_too);
-        assert_eq!(files(&pair.root), store);
+        assert_eq!(pair.run().unwrap(), profile_too);
         assert!(!pair.next.exists());
         assert_eq!(pair.asides().len(), 2);
+        assert!(!pair.root.join("documents/book").exists());
+        assert!(!pair.root.join("workspaces/w-next.json").exists());
         let now = files(&pair.profile.join("Whiteboards"));
         if profile_too {
             // The boards came back where the documents in the store look for them.
             assert_eq!(now.len(), 3);
             assert_eq!(now[Path::new("plan (2).pdf")], b"%PDF-1.7 theirs");
             assert_eq!(now[Path::new(BOARD)], b"%PDF-1.7 drawn by hand");
+            // The board is a new file, which the draft in the store does not fit. So the draft
+            // came again, for this one.
+            let ids = fsio::list(&pair.root.join("documents")).unwrap();
+            assert_eq!(ids.len(), 3);
+            assert_eq!(pair.refused(), ["board"]);
         } else {
             assert_eq!(now, boards);
+            assert_eq!(files(&pair.root), store);
         }
         assert!(!pair.run().unwrap());
     }
+}
+
+/// A store that came back from a backup of its own can hold the record of the import but not all
+/// it brought.
+#[test]
+fn what_the_store_lost_comes_again_from_a_backup_of_next() {
+    for lost in [
+        "documents/book",
+        "documents/board",
+        "documents/board/manifest.json",
+        "documents/book/r2.pdf",
+        "workspaces/w-next.json",
+        "signed-originals/book.json",
+    ] {
+        let pair = Pair::filled();
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        pair.run().unwrap();
+        let before = files(&pair.root);
+        fsio::remove(&pair.root.join(lost)).unwrap();
+        copy_tree(&backup, &pair.next);
+        assert_eq!(pair.run().unwrap(), !lost.starts_with("signed"), "{lost}");
+        let after = files(&pair.root);
+        let ids = fsio::list(&pair.root.join("documents")).unwrap();
+        if ["documents/board/manifest.json", "documents/book/r2.pdf"].contains(&lost) {
+            // Half of it is still there, so the whole one comes beside it.
+            assert_eq!(ids.len(), 4, "{lost}");
+        } else {
+            assert_eq!(ids.len(), 3, "{lost}");
+            // The original of the lost book is still protected here, so the book gets a new id.
+            let kept = |name: &&PathBuf| {
+                !name.starts_with("next-imports")
+                    && !(lost == "documents/book" && name.starts_with(lost))
+            };
+            for name in before.keys().filter(kept) {
+                assert_eq!(after.get(name), before.get(name), "{lost}: {name:?}");
+            }
+        }
+        let fine = ids.len() - pair.refused().len();
+        assert!(fine >= 3 || lost.ends_with("manifest.json"), "{lost}");
+        assert!(!pair.run().unwrap(), "{lost}");
+        // All of it is there now, so the next backup brings nothing.
+        copy_tree(&backup, &pair.next);
+        assert!(!pair.run().unwrap(), "{lost}");
+        assert_eq!(files(&pair.root), after, "{lost}");
+    }
+}
+
+#[test]
+fn a_draft_that_comes_again_gets_the_whiteboard_it_was_made_for() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
+    fs::remove_dir_all(pair.root.join("documents/board")).unwrap();
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn further");
+    let again = pair.board().with_file_name(BOARD_2);
+    assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 drawn by hand");
+    assert!(pair.refused().is_empty());
+    assert_eq!(pair.manifest("board").destination, Some(text(&again)));
+}
+
+#[test]
+fn only_a_file_counts_as_a_whiteboard_that_is_here() {
+    let folder = |board: &Path| write(&board.join("inner.txt"), b"theirs");
+    #[cfg(unix)]
+    let link = |board: &Path| std::os::unix::fs::symlink("nothing", board).unwrap();
+    let cases: &[&dyn Fn(&Path)] = &[
+        &folder,
+        #[cfg(unix)]
+        &link,
+    ];
+    for replace in cases {
+        let pair = Pair::new();
+        write(&pair.next.join("Whiteboards").join(BOARD), b"%PDF-1.7 mine");
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        pair.run().unwrap();
+        fs::remove_file(pair.board()).unwrap();
+        replace(&pair.board());
+        copy_tree(&backup, &pair.next);
+        assert!(pair.run().unwrap());
+        let again = pair.board().with_file_name(BOARD_2);
+        assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 mine");
+        assert!(!pair.board().is_file());
+    }
+}
+
+/// Nothing records the content of this revision, and its length is the same.
+#[test]
+fn a_revision_that_only_differs_in_its_bytes_is_other_work() {
+    let pair = Pair::new();
+    let store = pair.next.join("document-store");
+    working_copy(&store, "book", &pair.base.join("book.pdf"));
+    let path = store.join("documents/book/manifest.json");
+    let mut manifest = json(&path);
+    manifest["current"]
+        .as_object_mut()
+        .unwrap()
+        .remove("witness");
+    write(&path, manifest.to_string().as_bytes());
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    copy_tree(&backup, &pair.next);
+    let revision = pair.next.join("document-store/documents/book/r2.pdf");
+    fs::write(&revision, b"other bytes + interrupted append").unwrap();
+    assert!(pair.run().unwrap());
+    let contents: BTreeSet<_> = files(&pair.root.join("documents"))
+        .into_iter()
+        .filter(|(name, _)| name.ends_with("r2.pdf"))
+        .map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(contents.len(), 2);
 }
 
 /// Skipping is only for the very same work: after one more change in Next all of it moves.
@@ -1242,7 +1370,7 @@ fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
         &mut names,
         space::available,
         &mut left,
-        None,
+        &Earlier::default(),
         &mut Vec::new(),
     )
     .unwrap();
