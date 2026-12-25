@@ -1968,6 +1968,8 @@ jobs:
           EVB_RELEASE_HAS_MAC_SIGNING: ${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}
           EVB_RELEASE_REQUIRE_ANDROID: ${{ needs.gate.outputs.android }}
           EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          # The recovery of a public release does not say which app it carries.
+          EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop || '' }}
         run: |
           if [ -f scripts/wasm-transfer.mjs ]; then
             test -s artifacts/release-shared-build.tar
@@ -2136,7 +2138,7 @@ jobs:
           fi
           if release_state="$(gh release view "$TAG" --json isDraft,isPrerelease 2>/dev/null)"; then
             if ! jq -e --argjson prerelease "$prerelease" '.isDraft == true and .isPrerelease == $prerelease' <<< "$release_state" >/dev/null; then
-              echo '::error::Refusing to edit a published release or a draft with the wrong prerelease policy.'
+              echo "::error::Refusing to edit a published release or a draft with the wrong prerelease policy. If $TAG is already public, dispatch release.yml with tag=$TAG to repeat the mirror and the checks."
               exit 1
             fi
           else
@@ -2267,6 +2269,25 @@ jobs:
             certificate: process.env.EVB_ANDROID_SIGNING_CERT_SHA256,
           });
           NODE
+      - name: Check the complete release before users can get it
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -q -- '--verify-only' scripts/release/ensure-github-release-assets.mjs 2>/dev/null; then
+            node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/* --verify-only
+          fi
+          if [[ "$EVB_RELEASE_CHANNEL" == stable ]]; then
+            if [[ ! -f scripts/release/verify-update-delivery.mjs ]]; then
+              echo '::error::This candidate cannot check what installed apps will download. Nothing was published. Cut the release from a newer commit.'
+              exit 1
+            fi
+            node scripts/release/verify-update-delivery.mjs before "$TAG" artifacts
+          fi
       - name: Promote real release draft
         id: promote
         if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
@@ -2274,10 +2295,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
-          if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            gh release edit "$TAG" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$TAG" --draft=false
+          args=(--draft=false)
+          if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then args+=(--prerelease --latest=false); fi
+          if ! gh release edit "$TAG" "${args[@]}"; then
+            echo "::error::GitHub did not confirm the promotion of $TAG. Look at the release. If it is still a draft, or a Nightly, run the failed job again. If it is a public Stable, dispatch release.yml with tag=$TAG."
+            exit 1
           fi
       - name: Activate mirror transaction
         id: mirror_stage
@@ -2326,6 +2348,18 @@ jobs:
           if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
           if [ "$DRILL" = true ]; then args+=(--drill "${{ github.run_id }}"); fi
           "${runner[@]}" scripts/release/verifyReleaseMirror.mjs "${args[@]}"
+      - name: Check what installed apps get now
+        if: ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.drill != 'true' && (steps.promote.outcome == 'success' || needs.gate.outputs.public_release == 'true') }}
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/release/verify-update-delivery.mjs ]]; then
+            echo '::notice::This older release has no check of what installed apps download.'
+            exit 0
+          fi
+          node scripts/release/verify-update-delivery.mjs after "$TAG" artifacts
       - name: Verify stable channel is untouched and clean up isolated drills
         if: ${{ always() && (needs.gate.outputs.drill == 'true' || needs.gate.outputs.channel == 'nightly') }}
         env:

@@ -2816,8 +2816,10 @@ export default {
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas caso a cópia de trabalho seja encontrada num arranque posterior.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto a aplicação estava fechada e as suas alterações não guardadas não correspondem às páginas, por isso não são mostradas. São mantidas. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
+                '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
         settings: {
             load: 'Não foi possível carregar as definições',
