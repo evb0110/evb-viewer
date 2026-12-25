@@ -3018,14 +3018,146 @@ fn removes_stale_appearances_when_updating_imported_shapes() {
     .unwrap();
 
     let loaded = Document::load(&pdf_path).unwrap();
-    for (stable_key, _, _) in shape_specs {
-        assert!(
-            shape_dict(&loaded, stable_key).get(b"AP").is_err(),
-            "updated shape {stable_key} still has a stale appearance"
-        );
+    for (stable_key, subtype, _) in shape_specs {
+        // Rectangles and ellipses are drawn from their fields; lines are not
+        // drawn by every reader, so they get a new picture.
+        if matches!(subtype, "Square" | "Circle") {
+            assert!(
+                shape_dict(&loaded, stable_key).get(b"AP").is_err(),
+                "updated shape {stable_key} still has a stale appearance"
+            );
+        } else {
+            let (picture, _) = shape_picture(&loaded, stable_key);
+            assert!(!picture.contains("OLD_AP"), "{stable_key}: {picture}");
+            assert!(picture.contains("0.0667 0.1333 0.2 RG"), "{stable_key}: {picture}");
+        }
     }
 
     let _ = remove_file(pdf_path);
+}
+
+/// The content of a saved shape's normal appearance, and its stroke opacity.
+fn shape_picture(document: &Document, stable_key: &str) -> (String, f64) {
+    let dict = shape_dict(document, stable_key);
+    let appearance = dict.get(b"AP").unwrap_or_else(|_| panic!("{stable_key} has no picture"));
+    let id = appearance.as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+    let stream = document.get_object(id).unwrap().as_stream().unwrap();
+    assert_eq!(
+        stream.dict.get(b"BBox").unwrap(),
+        dict.get(b"Rect").unwrap(),
+        "{stable_key}: a reader would stretch the picture"
+    );
+    let opacity = stream
+        .dict
+        .get(b"Resources")
+        .and_then(Object::as_dict)
+        .and_then(|value| value.get(b"ExtGState"))
+        .and_then(Object::as_dict)
+        .and_then(|value| value.get(b"GS0"))
+        .and_then(Object::as_dict)
+        .and_then(|value| value.get(b"CA"))
+        .and_then(Object::as_float)
+        .unwrap();
+    (String::from_utf8(stream.content.clone()).unwrap(), f64::from(opacity))
+}
+
+#[test]
+fn saves_lines_and_polygons_with_a_picture_for_readers_that_need_one() {
+    let mut open_arrow = ordinary_shape("arrow", "evb-shape:open-arrow");
+    open_arrow.line_end_style = Some("openArrow".to_string());
+    // A level line: only the arms of its head leave the padded line itself.
+    open_arrow.y2 = Some(open_arrow.y);
+    let mut both_heads = ordinary_shape("arrow", "evb-shape:both-heads");
+    both_heads.line_start_style = Some("openArrow".to_string());
+    both_heads.line_end_style = Some("closedArrow".to_string());
+    let mut outline = ordinary_shape("polygon", "evb-shape:outline");
+    outline.fill_color = None;
+    let mut invisible = ordinary_shape("line", "evb-shape:invisible");
+    invisible.color = "transparent".to_string();
+    let shapes = vec![
+        ordinary_shape("line", "evb-shape:line"),
+        open_arrow,
+        both_heads,
+        ordinary_shape("polyline", "evb-shape:polyline"),
+        ordinary_shape("polygon", "evb-shape:polygon"),
+        outline,
+        invisible,
+    ];
+    let (mut document, _) = create_test_document();
+    apply_shape_annotations(
+        &mut document,
+        &ShapesMutation {
+            total_pages: 1,
+            rewrite_shape_state: true,
+            shapes,
+            deleted_annotation_ids: Vec::new(),
+            deleted_stable_keys: Vec::new(),
+        },
+        "D:20260609123456+03'00'",
+        &mut None,
+    )
+    .unwrap();
+
+    for (key, strokes, last_paint) in [
+        ("evb-shape:line", 1, "S\nQ\n"),
+        ("evb-shape:open-arrow", 2, "S\nQ\n"),
+        ("evb-shape:both-heads", 2, "h\nf\nQ\n"),
+        ("evb-shape:polyline", 1, "S\nQ\n"),
+        ("evb-shape:polygon", 0, "b\nQ\n"),
+        ("evb-shape:outline", 0, "s\nQ\n"),
+    ] {
+        let (picture, opacity) = shape_picture(&document, key);
+        assert_eq!(picture.matches("\nS\n").count(), strokes, "{key}: {picture}");
+        assert!(picture.ends_with(last_paint), "{key}: {picture}");
+        assert!(picture.starts_with("q\n/GS0 gs\n"), "{key}: {picture}");
+        assert_approximately(opacity, 0.5);
+    }
+    let rect = shape_rect_values(&document, "evb-shape:open-arrow");
+    assert!(rect[3] - rect[1] > 12.0, "the arms are cut off: {rect:?}");
+    assert!(shape_dict(&document, "evb-shape:invisible").get(b"AP").is_err());
+}
+
+#[test]
+fn redraws_a_foreign_line_only_when_the_user_changed_it() {
+    let (mut document, _) = embedded_shape_pdf_with_indirect_appearances(&[(
+        "evb-shape:foreign-line",
+        shape_with_stale_appearance("Line"),
+    )]);
+    let mut shape = rectangle_shape("evb-shape:foreign-line", "#ff0000");
+    shape.shape_type = "line".to_string();
+    shape.fill_color = None;
+    shape.opacity = 1.0;
+    shape.stroke_width = 2.0;
+    // /L [20 20 100 60] on the 200x100 page.
+    (shape.x, shape.y, shape.x2, shape.y2) = (0.1, 0.8, Some(0.5), Some(0.4));
+    let save = |document: &mut Document, shape: &ShapeAnnotation| {
+        apply_shape_annotations(
+            document,
+            &ShapesMutation {
+                total_pages: 1,
+                rewrite_shape_state: true,
+                shapes: vec![shape.clone()],
+                deleted_annotation_ids: Vec::new(),
+                deleted_stable_keys: Vec::new(),
+            },
+            "D:20260609123456+03'00'",
+            &mut None,
+        )
+        .unwrap();
+    };
+    let picture = |document: &Document| {
+        shape_dict(document, "evb-shape:foreign-line").get(b"AP").unwrap().clone()
+    };
+
+    let original = picture(&document);
+    save(&mut document, &shape);
+    assert_eq!(picture(&document), original, "an unchanged line keeps its own picture");
+
+    shape.color = "#0000ff".to_string();
+    save(&mut document, &shape);
+    let (content, _) = shape_picture(&document, "evb-shape:foreign-line");
+    assert!(content.contains("0 0 1 RG"), "{content}");
+    assert!(!content.contains("OLD_AP"), "{content}");
 }
 
 fn regression_appearance(document: &mut Document, dict: &mut Dictionary) -> (ObjectId, ObjectId) {

@@ -515,13 +515,13 @@ fn has_closed_line_ending(shape: &ShapeAnnotation) -> bool {
         || shape.line_end_style.as_deref() == Some("closedArrow")
 }
 
+/// Lines whose picture is rewritten on every save, changed or not.
 fn uses_closed_line_appearance(subtype: &str, shape: &ShapeAnnotation) -> bool {
-    matches!(subtype, "line" | "polyline" | "Line" | "PolyLine")
-        && has_closed_line_ending(shape)
-        && !is_transparent_shape_color(&shape.color)
+    matches!(subtype, "line" | "polyline") && has_closed_line_ending(shape)
 }
 
-fn line_ending_points(points: &[(f64, f64)], shape: &ShapeAnnotation) -> Vec<Vec<(f64, f64)>> {
+/// The arrowheads of a line: whether each is filled, and its corners.
+fn line_heads(points: &[(f64, f64)], shape: &ShapeAnnotation) -> Vec<(bool, [(f64, f64); 3])> {
     let Some((first, last)) = points.first().zip(points.last()) else {
         return Vec::new();
     };
@@ -530,10 +530,14 @@ fn line_ending_points(points: &[(f64, f64)], shape: &ShapeAnnotation) -> Vec<Vec
         (shape.line_end_style.as_deref(), *last, *first),
     ]
     .into_iter()
-    .filter(|(style, _, _)| *style == Some("closedArrow"))
-    .filter_map(|(_, tip, other)| {
+    .filter_map(|(style, tip, other)| {
+        let closed = match style? {
+            "closedArrow" => true,
+            "openArrow" => false,
+            _ => return None,
+        };
         let [left, right] = arrow_head_arms(tip, other, shape.stroke_width)?;
-        Some(vec![left, tip, right])
+        Some((closed, [left, tip, right]))
     })
     .collect()
 }
@@ -569,17 +573,30 @@ pub(crate) fn arrow_head_arms(
 
 fn line_shape_bounds(points: &[(f64, f64)], shape: &ShapeAnnotation) -> Result<PdfRect> {
     let mut bounds_points = points.to_vec();
-    bounds_points.extend(line_ending_points(points, shape).into_iter().flatten());
+    bounds_points.extend(
+        line_heads(points, shape)
+            .into_iter()
+            .flat_map(|(_, head)| head),
+    );
     pdf_points_bounds(&bounds_points, shape.stroke_width)
 }
 
-pub(crate) fn build_closed_line_shape_appearance_stream(
+/// The picture of a line, polyline or polygon, for readers that draw nothing
+/// without one (PDFium in Chrome and Edge). `None` when nothing is visible.
+fn build_line_shape_appearance_stream(
+    subtype: &str,
     shape: &ShapeAnnotation,
     page_view: PdfRect,
     page_rotation: i64,
-) -> Result<Stream> {
-    let color = parse_pdf_color(Some(&shape.color)).ok_or("Invalid line appearance color")?;
-    let points = if shape.shape_type == "line" || shape.shape_type == "arrow" {
+) -> Result<Option<Stream>> {
+    let is_polygon = subtype == "polygon";
+    let stroke = parse_pdf_color(Some(&shape.color));
+    let fill = if is_polygon {
+        parse_pdf_color(shape.fill_color.as_deref())
+    } else {
+        stroke
+    };
+    let points = if subtype == "line" {
         vec![
             pdf_point_from_marker_point(shape.x, shape.y, page_view, page_rotation),
             shape_pdf_point(
@@ -594,50 +611,43 @@ pub(crate) fn build_closed_line_shape_appearance_stream(
     } else {
         shape_points_to_pdf_points(&shape.points, page_view, page_rotation)
     };
-    let heads = line_ending_points(&points, shape);
-    if heads.is_empty() {
-        return Err("Closed line appearance has no arrowhead".into());
+    let Some(path) = pdf_polyline_path(&points) else {
+        return Ok(None);
+    };
+    let (heads, rect) = if is_polygon {
+        (Vec::new(), pdf_points_bounds(&points, shape.stroke_width)?)
+    } else {
+        (
+            line_heads(&points, shape),
+            line_shape_bounds(&points, shape)?,
+        )
+    };
+    let color = |rgb: [f64; 3], operator: &str| {
+        let [r, g, b] = rgb.map(number_to_content);
+        format!("{r} {g} {b} {operator}\n")
+    };
+    let mut content = String::from("q\n/GS0 gs\n");
+    if let Some(stroke) = stroke {
+        content.push_str(&color(stroke, "RG"));
     }
-    let rect = line_shape_bounds(&points, shape)?;
-    let mut content = format!(
-        "q\n/GS0 gs\n{} {} {} RG\n{} {} {} rg\n{} w\n1 J\n1 j\n",
-        number_to_content(color[0]),
-        number_to_content(color[1]),
-        number_to_content(color[2]),
-        number_to_content(color[0]),
-        number_to_content(color[1]),
-        number_to_content(color[2]),
-        number_to_content(shape.stroke_width),
-    );
-    if let Some(first) = points.first() {
-        content.push_str(&format!(
-            "{} {} m\n",
-            number_to_content(first.0),
-            number_to_content(first.1)
-        ));
-        for point in points.iter().skip(1) {
-            content.push_str(&format!(
-                "{} {} l\n",
-                number_to_content(point.0),
-                number_to_content(point.1)
-            ));
-        }
-        content.push_str("S\n");
+    if let Some(fill) = fill {
+        content.push_str(&color(fill, "rg"));
     }
-    for triangle in heads {
-        content.push_str(&format!(
-            "{} {} m\n",
-            number_to_content(triangle[0].0),
-            number_to_content(triangle[0].1)
-        ));
-        for point in triangle.iter().skip(1) {
-            content.push_str(&format!(
-                "{} {} l\n",
-                number_to_content(point.0),
-                number_to_content(point.1)
-            ));
-        }
-        content.push_str("h\nf\n");
+    content.push_str(&format!(
+        "{} w\n1 J\n1 j\n",
+        number_to_content(shape.stroke_width)
+    ));
+    content.push_str(&path);
+    content.push_str(match (is_polygon, stroke.is_some(), fill.is_some()) {
+        (true, true, true) => "b\n",
+        (true, true, false) => "s\n",
+        (true, false, true) => "f\n",
+        (false, true, _) => "S\n",
+        (_, false, _) => return Ok(None),
+    });
+    for (closed, head) in heads {
+        content.push_str(&pdf_polyline_path(&head).unwrap_or_default());
+        content.push_str(if closed { "h\nf\n" } else { "S\n" });
     }
     content.push_str("Q\n");
     let mut graphics_state = Dictionary::new();
@@ -664,7 +674,7 @@ pub(crate) fn build_closed_line_shape_appearance_stream(
         ]),
     );
     dict.set("Resources", Object::Dictionary(resources));
-    Ok(Stream::new(dict, content.into_bytes()))
+    Ok(Some(Stream::new(dict, content.into_bytes())))
 }
 
 pub(crate) fn attach_shape_appearance(dict: &mut Dictionary, appearance_ref: ObjectId) {
@@ -903,8 +913,6 @@ fn update_shape_in_document(
     modified_at: &str,
 ) -> Result<bool> {
     let shape = state.shapes[index].clone();
-    let appearance_ref = shape_appearance_stream(subtype, &shape, page)?
-        .map(|appearance| document.add_object(appearance));
     // A `/Rect` or `/F` reference resolves through the store, against the
     // base revision when the object was not rewritten.
     let existing_rect = document
@@ -920,6 +928,14 @@ fn update_shape_in_document(
             page.page_rotation,
             existing_rect,
         )?;
+    // An unchanged plain line keeps the picture its author gave it.
+    let always_redrawn = subtype == "ink" || uses_closed_line_appearance(subtype, &shape);
+    let appearance_ref = if always_redrawn || remove_appearance {
+        shape_appearance_stream(subtype, &shape, page)?
+            .map(|appearance| document.add_object(appearance))
+    } else {
+        None
+    };
     let print_flags = annotation_print_flags(&*document, document.dictionary(object_id)?);
     let dict = document.dictionary_mut(object_id)?;
     let mut modified = update_shape_annotation_dict(
@@ -935,7 +951,9 @@ fn update_shape_in_document(
     dict.set("P", Object::Reference(page.page_id));
     if let Some(appearance_ref) = appearance_ref {
         attach_shape_appearance(dict, appearance_ref);
-        set_print_flag(dict, print_flags);
+        if always_redrawn {
+            set_print_flag(dict, print_flags);
+        }
         modified = true;
     }
     state.consume(index);
@@ -991,27 +1009,21 @@ fn build_ink_appearance_for_shape(
     }
 }
 
-/// The appearance stream an ink or closed-arrow line needs. The other
-/// supported subtypes are drawn from their fields and need none.
+/// The picture an ink or line-based shape needs, by lower-case subtype. Stock
+/// readers draw rectangles and ellipses from their fields.
 fn shape_appearance_stream(
     subtype: &str,
     shape: &ShapeAnnotation,
     page: ShapePageContext,
 ) -> Result<Option<Stream>> {
-    if subtype == "ink" {
-        Ok(Some(build_ink_appearance_for_shape(
-            shape,
-            page.page_view,
-            page.page_rotation,
-        )?))
-    } else if uses_closed_line_appearance(subtype, shape) {
-        Ok(Some(build_closed_line_shape_appearance_stream(
-            shape,
-            page.page_view,
-            page.page_rotation,
-        )?))
-    } else {
-        Ok(None)
+    match subtype {
+        "ink" => {
+            build_ink_appearance_for_shape(shape, page.page_view, page.page_rotation).map(Some)
+        }
+        "line" | "polyline" | "polygon" => {
+            build_line_shape_appearance_stream(subtype, shape, page.page_view, page.page_rotation)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1132,16 +1144,13 @@ pub(crate) fn append_remaining_shape_annotations(
         };
         let mut dict = create_shape_annotation_dict(&shape, page_view, page_rotation, modified_at)?;
         dict.set("P", Object::Reference(page_id));
-        if shape_annotation_subtype_for_create(&shape) == Some("Ink") {
-            let appearance = build_ink_appearance_for_shape(&shape, page_view, page_rotation)?;
-            let appearance_ref = document.add_object(appearance);
-            attach_shape_appearance(&mut dict, appearance_ref);
-        } else if uses_closed_line_appearance(
-            shape_annotation_subtype_for_create(&shape).unwrap_or_default(),
-            &shape,
-        ) {
-            let appearance =
-                build_closed_line_shape_appearance_stream(&shape, page_view, page_rotation)?;
+        let page = ShapePageContext {
+            page_id,
+            page_view,
+            page_rotation,
+        };
+        if let Some(appearance) = shape_appearance_stream(&annotation_subtype(&dict), &shape, page)?
+        {
             let appearance_ref = document.add_object(appearance);
             attach_shape_appearance(&mut dict, appearance_ref);
         }
