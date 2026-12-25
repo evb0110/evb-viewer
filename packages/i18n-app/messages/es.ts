@@ -2823,8 +2823,10 @@ export default {
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan por si la copia de trabajo se encuentra en un inicio posterior.',
             changedWhileClosedDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa «Guardar como».',
+            earlierVersionShownDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
             changesDoNotFitDescription:
-                '{fileName} cambió mientras la aplicación estaba cerrada y tus cambios sin guardar no encajan en sus páginas, así que no se muestran. Se conservan. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
+                '{fileName} cambió mientras la aplicación estaba cerrada y no se pudo determinar a qué páginas corresponden tus cambios sin guardar, así que no se muestran. Se conservan en {path}. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },
         settings: {
             load: 'No se pudieron cargar los ajustes',

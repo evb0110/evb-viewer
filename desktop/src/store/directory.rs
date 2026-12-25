@@ -327,18 +327,19 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let baseline = publication::witness(destination, false)?.ok_or_else(|| {
+                let look = witness::Seen::at_path(destination)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
                     destination: Some(destination.to_string_lossy().into_owned()),
-                    baseline: Some(baseline),
+                    baseline: Some(look.fact().into()),
                     destination_text_identity: Some(manifest::mint_text_identity()),
                     ..base
                 };
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
+                initial.note_approval(look.lasting());
                 doc.commit_with(initial, true)
             }
             Init::Source {
@@ -1056,7 +1057,16 @@ impl DocumentDirectory {
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
     /// those bytes keep naming them, and a baseline that names its content keeps that.
-    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
+    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+        self.rebaseline_seen(fact, None)
+    }
+
+    /// As `rebaseline`, with the `witness::Seen::lasting` of the file whose bytes were compared.
+    pub fn rebaseline_seen(
+        &mut self,
+        mut fact: String,
+        lasting: Option<String>,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if witness::content_fact(&fact).is_none()
             && let Some(content) = self
@@ -1086,6 +1096,7 @@ impl DocumentDirectory {
                 *witness = fact.clone();
             }
         }
+        next.note_approval(lasting);
         self.commit(next)
     }
 
@@ -1094,10 +1105,11 @@ impl DocumentDirectory {
         &mut self,
         content: &str,
         pages: Option<&str>,
+        marks: Option<&str>,
     ) -> Result<(), StoreError> {
         self.admit()?;
         let mut next = self.manifest.clone();
-        next.describe_opened(content, pages);
+        next.describe_opened(content, pages, marks);
         self.commit(next)
     }
 
@@ -1180,6 +1192,28 @@ impl DocumentDirectory {
             return Ok(publication::Destination::Missing);
         };
         publication::judge(Path::new(path), baseline, self.original())
+    }
+
+    /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
+    /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
+    /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
+    /// replace the file: a Save compares the bytes itself.
+    pub fn judge_destination_to_show(
+        &self,
+    ) -> io::Result<(publication::Destination, Option<String>)> {
+        let manifest = &self.manifest;
+        let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
+            return Ok((publication::Destination::Missing, None));
+        };
+        let path = Path::new(path);
+        if let Some(noted) = manifest.baseline_approval()
+            && let Some(found) = witness::approval(path)?
+            && witness::proves_unchanged(&found, noted)
+            && let Some(fact) = witness::approved_fact(&found)
+        {
+            return Ok((publication::Destination::Same(fact.into()), None));
+        }
+        publication::judge_to_show(path, baseline, self.original())
     }
 
     fn is_destination(&self, path: &Path) -> bool {

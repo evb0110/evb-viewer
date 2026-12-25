@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
 const READ_BYTES: usize = 64 * BLOCK_BYTES;
@@ -106,6 +106,8 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
                 format!("content ended at {} of {length} bytes", length - left),
             ));
         }
+        #[cfg(test)]
+        super::drill::testing::count_read(read as u64);
         each(&buffer[..read]);
         left -= read as u64;
     }
@@ -133,7 +135,7 @@ pub fn read_unchanged<T: PartialEq>(
 /// What one undisturbed read found, and which version of the file it read.
 pub struct Look<T> {
     found: T,
-    approval: String,
+    seen: Seen,
     at: Instant,
 }
 
@@ -145,7 +147,7 @@ impl<T> Look<T> {
 
     /// Waits until the volume's clock has left the step in which this look saw the file.
     fn wait(&self) {
-        let left = clock_step(&self.approval).saturating_sub(self.at.elapsed());
+        let left = clock_step(&self.seen.approval).saturating_sub(self.at.elapsed());
         if !left.is_zero() {
             let _ = super::drill::point("clock-wait");
             std::thread::sleep(left);
@@ -177,17 +179,14 @@ fn look<T>(
     let mut file = File::open(path)?;
     let before = stat(&file)?;
     let at = Instant::now();
-    let approval = approval_of(&file, &before);
+    let seen = Seen::at(&file, &before);
+    let approval = &seen.approval;
     let found = read(&mut file, before.size)?;
     super::drill::point("content-read")?;
     let now = self::approval(path)?;
-    let keeps_length = same_length(now.as_deref(), Some(&approval));
-    let is_steady = approval_of_file(&file)? == approval && now.as_ref() == Some(&approval);
-    let look = is_steady.then_some(Look {
-        found,
-        approval,
-        at,
-    });
+    let keeps_length = same_length(now.as_deref(), Some(approval));
+    let is_steady = approval_of_file(&file)? == *approval && now.as_ref() == Some(approval);
+    let look = is_steady.then_some(Look { found, seen, at });
     Ok((look, keeps_length))
 }
 
@@ -205,6 +204,24 @@ pub fn read_approved<T: PartialEq>(
     read_approved_after(None, path, read)
 }
 
+/// As `read_unchanged`, by a single undisturbed read. A write during that read can stay unseen, so no file
+/// may be replaced or deleted on this alone. With the `Seen::lasting` of the file before the read.
+pub fn read_once<T>(
+    path: &Path,
+    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<(T, Option<String>)>> {
+    for _ in 0..3 {
+        let (now, keeps_length) = look(path, &mut read)?;
+        if let Some(now) = now {
+            return Ok(Some((now.found, now.seen.lasting())));
+        }
+        if !keeps_length {
+            break;
+        }
+    }
+    Ok(None)
+}
+
 fn read_approved_after<T: PartialEq>(
     first: Option<&Look<T>>,
     path: &Path,
@@ -219,10 +236,10 @@ fn read_approved_after<T: PartialEq>(
         let (now, keeps_length) = look(path, &mut read)?;
         // A mark set since the last look can be in the present step of the clock again.
         let is_same = before.zip(now.as_ref()).is_some_and(|(before, now)| {
-            before.found == now.found && before.approval == now.approval
+            before.found == now.found && before.seen.approval == now.seen.approval
         });
         if is_same {
-            return Ok(now.map(|now| (now.found, now.approval)));
+            return Ok(now.map(|now| (now.found, now.seen.approval)));
         }
         if !keeps_length {
             break;
@@ -276,6 +293,8 @@ fn compare(
         let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
         left.read_exact(&mut buffers.0[..count])?;
         right.read_exact(&mut buffers.1[..count])?;
+        #[cfg(test)]
+        super::drill::testing::count_read(count as u64);
         if buffers.0[..count] != buffers.1[..count] {
             return Ok(false);
         }
@@ -300,10 +319,11 @@ pub struct Stat {
 impl Stat {
     /// `metadataFact`: size, modification time in nanoseconds, device and file id.
     pub fn fact(&self) -> String {
-        format!(
-            "file-v2:{}:{}:{}:{}",
-            self.size, self.mtime_ns, self.dev, self.ino
-        )
+        #[cfg(not(test))]
+        let ino = self.ino;
+        #[cfg(test)]
+        let ino = super::drill::testing::file_id(self.ino);
+        format!("file-v2:{}:{}:{}:{ino}", self.size, self.mtime_ns, self.dev)
     }
 }
 
@@ -425,14 +445,115 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 
 /// The `approval` of an open file whose `stat` was just read.
 pub fn approval_of(file: &File, stat: &Stat) -> String {
-    let changed = super::drill::point("change-time")
-        .and_then(|()| change_time(file, stat))
-        .ok()
-        .flatten();
-    #[cfg(test)]
-    let changed = changed.map(super::drill::testing::clock);
-    let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
-    format!("{}{CHANGED}{changed}", stat.fact())
+    Seen::at(file, stat).approval
+}
+
+/// Longer than a step of any clock that times files: 2 s on the coarsest. No `clock_step`, as nobody waits here.
+const LONGEST_STEP: Duration = Duration::from_secs(2);
+
+/// What the system told of a file at one moment.
+pub struct Seen {
+    approval: String,
+    is_lasting: bool,
+}
+
+impl Seen {
+    /// `None` when nothing is at `path`.
+    pub fn at_path(path: &Path) -> io::Result<Option<Self>> {
+        match open_for_metadata(path) {
+            Ok(file) => Ok(Some(Self::at(&file, &stat(&file)?))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn at(file: &File, stat: &Stat) -> Self {
+        let changed = super::drill::point("change-time")
+            .and_then(|()| change_time(file, stat))
+            .ok()
+            .flatten();
+        #[cfg(test)]
+        let changed = changed.map(super::drill::testing::clock);
+        let is_past = changed.is_some_and(|changed| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            #[cfg(test)]
+            let now = now.map(|now| now + super::drill::testing::later());
+            now.ok()
+                .and_then(|now| i128::try_from(now.saturating_sub(LONGEST_STEP).as_nanos()).ok())
+                .is_some_and(|now| since_epoch(changed) < now)
+        });
+        let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
+        let fact = stat.fact();
+        Self {
+            is_lasting: is_past && file_id(&fact).is_some() && keeps_our_time(file),
+            approval: format!("{fact}{CHANGED}{changed}"),
+        }
+    }
+
+    pub fn fact(&self) -> &str {
+        approved_fact(&self.approval).unwrap_or(&self.approval)
+    }
+
+    /// The approval, if a file that still has it later has not changed since this look. That takes a real file
+    /// id, and a last change so long before the look that every later one shows another time. The clock that
+    /// times the file must be the one of this computer to tell.
+    pub fn lasting(self) -> Option<String> {
+        self.is_lasting.then_some(self.approval)
+    }
+}
+
+/// The nanoseconds from 1970 to a `change_time`, which Windows counts in 100 ns from 1601.
+fn since_epoch(changed: i128) -> i128 {
+    if cfg!(windows) {
+        (changed - 116_444_736_000_000_000) * 100
+    } else {
+        changed
+    }
+}
+
+/// Whether this computer times the changes of the file, not a server or another program. `false` where unsure.
+#[cfg(target_os = "linux")]
+fn keeps_our_time(file: &File) -> bool {
+    // The ext family, XFS, Btrfs, F2FS, ZFS, tmpfs and overlayfs.
+    volume_type(file).is_ok_and(|kind| {
+        [
+            0xef53,
+            0x5846_5342,
+            0x9123_683e,
+            0xf2f5_2010,
+            0x2fc1_2fc1,
+            0x0102_1994,
+            0x794c_7630,
+        ]
+        .contains(&kind)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn keeps_our_time(file: &File) -> bool {
+    matches!(volume(file), Ok(Volume::Native))
+}
+
+/// Only a local volume has a name with a GUID.
+#[cfg(windows)]
+fn keeps_our_time(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_GUID};
+    // SAFETY: the handle stays open for the call, and a length of zero lets nothing be written.
+    let needed = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            VOLUME_NAME_GUID,
+        )
+    };
+    needed != 0
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn keeps_our_time(_file: &File) -> bool {
+    false
 }
 
 /// Whether two approvals prove that nothing changed the file between them.
@@ -489,7 +610,7 @@ enum Volume {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn volume(file: &File) -> io::Result<Volume> {
+fn volume_info(file: &File) -> io::Result<libc::statfs> {
     use std::os::fd::AsRawFd;
     // SAFETY: an all-zero statfs is a valid value of this plain C struct.
     let mut info: libc::statfs = unsafe { std::mem::zeroed() };
@@ -497,8 +618,18 @@ fn volume(file: &File) -> io::Result<Volume> {
     if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+#[cfg(target_os = "linux")]
+fn volume_type(file: &File) -> io::Result<u32> {
+    Ok(volume_info(file)?.f_type as u32)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn volume(file: &File) -> io::Result<Volume> {
     #[cfg(target_os = "linux")]
-    return Ok(match info.f_type as u32 {
+    return Ok(match volume_type(file)? {
         // MSDOS_SUPER_MAGIC and EXFAT_SUPER_MAGIC.
         0x4d44 | 0x2011_bab0 => Volume::Fat,
         // SMB, CIFS, SMB2 and FUSE.
@@ -507,7 +638,7 @@ fn volume(file: &File) -> io::Result<Volume> {
     });
     #[cfg(target_os = "macos")]
     {
-        let name: Vec<u8> = info
+        let name: Vec<u8> = volume_info(file)?
             .f_fstypename
             .iter()
             .map(|&byte| byte as u8)

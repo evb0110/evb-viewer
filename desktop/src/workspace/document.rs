@@ -151,6 +151,8 @@ struct Drafts {
     writing: bool,
     again: bool,
     failure: Option<Error>,
+    /// Tries a failed write again, so that protection comes back without another edit.
+    retry: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
@@ -160,6 +162,9 @@ struct Drafts {
     /// Shutdown waits for the drafts to reach the directory (W42).
     flushes: Vec<futures::channel::oneshot::Sender<bool>>,
 }
+
+/// How long a refused draft write waits: a full disk may have room again.
+const DRAFTS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Drafts {
     /// A fresh state for a new owner of the directory, keeping the waiting flushes.
@@ -1050,6 +1055,7 @@ impl SharedDocument {
                 self.directory = directory;
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
+                self.drafts.retry = None;
                 if let Some(edits) = self.edits.clone() {
                     cx.background_executor()
                         .spawn(async move { edits.keep_copy() })
@@ -1057,12 +1063,23 @@ impl SharedDocument {
                 }
             }
             Err(error) => {
-                session::log(
-                    serde_json::json!({"event": "drafts-refused", "code": error.code}),
-                    cx,
-                );
+                // Not once more for each try of the same failure.
+                if self.drafts.failure.as_ref().map(|last| &last.code) != Some(&error.code) {
+                    session::log(
+                        serde_json::json!({"event": "drafts-refused", "code": error.code}),
+                        cx,
+                    );
+                }
                 self.drafts.stored = None;
                 self.drafts.failure = Some(error);
+                self.drafts.retry = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DRAFTS_RETRY).await;
+                    let _ = this.update(cx, |document, cx| {
+                        if document.drafts.failure.is_some() {
+                            document.persist_drafts(cx);
+                        }
+                    });
+                }));
             }
         }
         if std::mem::take(&mut self.drafts.again) {
