@@ -3,6 +3,7 @@
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod software;
 
 use std::sync::{
     Arc,
@@ -14,7 +15,9 @@ use anyhow::{Context, Result};
 use windows::Win32::Foundation::HWND;
 
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+use software::driver_failed;
 pub use directx_renderer::D3D11Renderer;
+pub use software::{Drill, draw_in_software, draws_in_software, on_driver_failure, simulate};
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
 #[derive(Clone, Copy)]
@@ -54,19 +57,40 @@ impl D3D11Session {
         hwnd: HWND,
         font_params: FontRenderingParams,
     ) -> Result<D3D11Renderer> {
-        D3D11Renderer::new(
-            hwnd,
-            &self.devices,
-            self.disable_direct_composition,
-            font_params,
-            self.invalidate_devices.clone(),
-        )
-        .context("Creating DirectX renderer")
+        let create = |devices: &DirectXDevices| {
+            software::check_drill()?;
+            D3D11Renderer::new(
+                hwnd,
+                devices,
+                self.disable_direct_composition,
+                font_params,
+                self.invalidate_devices.clone(),
+            )
+            .context("Creating DirectX renderer")
+        };
+        create(&self.devices).or_else(|error| {
+            if !driver_failed(&error) {
+                return Err(error);
+            }
+            // This window starts on its own software device. The frame thread
+            // then moves every window to one shared software device.
+            let renderer = create(&DirectXDevices::new()?)?;
+            self.invalidate_devices.store(true, Ordering::Release);
+            Ok(renderer)
+        })
     }
 
     /// Rebuilds one window's resources using the recovered session's devices.
     pub fn recover_renderer(&self, renderer: &mut D3D11Renderer) -> Result<()> {
-        renderer.handle_device_lost(&self.devices)
+        let recovered = software::check_drill().and_then(|()| renderer.handle_device_lost(&self.devices));
+        match recovered {
+            // The frame thread calls again with a software device.
+            Err(error) if driver_failed(&error) => {
+                self.invalidate_devices.store(true, Ordering::Release);
+                Ok(())
+            }
+            recovered => recovered,
+        }
     }
 
     /// True for snapshots of the same session, including after device replacement.
@@ -81,10 +105,16 @@ impl D3D11Session {
         on_recovered: impl Fn(&D3D11Session) + Send + 'static,
     ) -> impl FnMut() -> Result<()> + Send + 'static {
         let mut graphics = self.clone();
+        let mut losses = software::Losses::default();
         move || {
-            let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() };
+            let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() }
+                .map_err(anyhow::Error::from)
+                .and_then(|()| software::check_loss_drill());
             if let Err(error) = device_lost {
                 log::error!("DirectX device lost detected: {error:?}");
+                if losses.repeated(std::time::Instant::now()) {
+                    driver_failed(&error);
+                }
             } else if !graphics.invalidate_devices.swap(false, Ordering::Acquire) {
                 return Ok(());
             }

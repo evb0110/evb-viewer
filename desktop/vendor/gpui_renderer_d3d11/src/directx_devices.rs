@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+#[cfg(debug_assertions)]
 use gpui_util::ResultExt;
 use itertools::Itertools;
 use windows::Win32::{
@@ -112,8 +113,20 @@ fn get_adapter(
     ID3D11DeviceContext,
     D3D_FEATURE_LEVEL,
 )> {
+    // Windows lists its software adapter last, so this ends there when no
+    // driver works. Ask for it by name after a driver that did create a device
+    // has failed, or if it is missing from the list.
     for adapter_index in 0.. {
-        let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
+        let listed = if crate::draws_in_software() {
+            None
+        } else {
+            unsafe { dxgi_factory.EnumAdapters(adapter_index) }.ok()
+        };
+        let last = listed.is_none();
+        let adapter: IDXGIAdapter1 = match listed {
+            Some(adapter) => adapter.cast()?,
+            None => unsafe { dxgi_factory.EnumWarpAdapter()? },
+        };
         if let Ok(desc) = unsafe { adapter.GetDesc1() } {
             let gpu_name = String::from_utf16_lossy(&desc.Description)
                 .trim_matches(char::from(0))
@@ -124,15 +137,15 @@ fn get_adapter(
         // the device if it does.
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut feature_level = D3D_FEATURE_LEVEL::default();
-        if let Some(device) = get_device(
+        match get_device(
             &adapter,
             Some(&mut context),
             Some(&mut feature_level),
             debug_layer_available,
-        )
-        .log_err()
-        {
-            return Ok((adapter, device, context.unwrap(), feature_level));
+        ) {
+            Ok(device) => return Ok((adapter, device, context.unwrap(), feature_level)),
+            Err(error) if last => return Err(error),
+            Err(error) => log::error!("{error:#}"),
         }
     }
 
