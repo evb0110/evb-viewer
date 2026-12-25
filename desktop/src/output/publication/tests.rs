@@ -657,6 +657,41 @@ impl Cut {
             .collect()
     }
 
+    /// The text of the file that the only notice in `notices` names beside its folder and its name.
+    pub fn named(&self, notices: &[String]) -> String {
+        let [notice] = notices else {
+            panic!("{notices:?}")
+        };
+        assert!(notice.contains("old.tif") && !notice.contains("new.tif"));
+        let folder = self.folder.canonicalize().unwrap();
+        let folder = fsio::resolve_destination(&folder.join("old.tif")).unwrap();
+        let folder = folder.parent().unwrap().display().to_string();
+        assert!(notice.contains(&folder), "{notice}");
+        let files = self.files();
+        let mut named = files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".tmp") && notice.contains(name.as_str()));
+        let text = named.next().unwrap().1.clone();
+        assert!(named.next().is_none());
+        text
+    }
+
+    /// FAT keeps every second second, and in local time: with another time zone all times move by hours.
+    pub fn round_times(&self, hours: i64) {
+        use std::time::{Duration, UNIX_EPOCH};
+        for name in self.files().keys() {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(self.folder.join(name))
+                .unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            let seconds = modified.duration_since(UNIX_EPOCH).unwrap().as_secs();
+            let seconds = (seconds / 2 * 2).checked_add_signed(hours * 3600).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+    }
+
     /// The files once the record is settled: both exports after the commit, none before it.
     pub fn settled(&self) -> BTreeMap<String, String> {
         let is_committed = self.at == "export-committed";
@@ -769,10 +804,12 @@ fn a_waiting_export_is_told_once_for_each_reason() {
     }
     cut.plug();
     testing::on("export-restore", || Err(io::Error::other(drill::Forced)));
-    let recovered = start();
-    assert_eq!(recovered.notices(&strings), waits);
-    recovered.told();
-    assert!(start().notices(&strings).is_empty());
+    // The replaced file is there, but only under its hidden name.
+    for _ in 0..3 {
+        let recovered = start();
+        assert_eq!(cut.named(&recovered.notices(&strings)), "old");
+        recovered.told();
+    }
     testing::clear();
     assert_eq!(
         start().notices(&strings),
@@ -869,34 +906,108 @@ fn a_record_waits_while_another_drive_has_the_name_of_its_own() {
     }
 }
 
-/// The same drive gets another number when it is connected again. The contents tell the files then. Without
-/// them a record that they cannot settle waits, and the replaced file is always still there.
+/// The same drive is connected again: it can have another number, FAT rounds the times, and with another time
+/// zone or in summer they move by hours. The contents tell the files then. A record of an older version that
+/// cannot be settled without them waits, and every start names the replaced file.
 #[test]
-fn a_drive_with_another_number_is_known_by_its_files() {
+fn a_drive_with_another_number_or_other_times_is_known_by_its_files() {
+    let strings = crate::shell::catalog::Strings::default();
+    for at in Cut::POINTS {
+        for (is_renumbered, hours) in [
+            (true, None),
+            (false, Some(0)),
+            (false, Some(1)),
+            (true, Some(-9)),
+        ] {
+            for is_older in [false, true] {
+                let b = Batch::new();
+                let cut = Cut::new(b.path("out"), &b.store, at);
+                if is_renumbered {
+                    cut.renumber(&b.store);
+                }
+                if let Some(hours) = hours {
+                    cut.round_times(hours);
+                }
+                if !is_older {
+                    settled(&b.store);
+                    assert_eq!(cut.files(), cut.settled(), "{at} {hours:?}");
+                    assert_eq!(Cut::record(&b.store), None);
+                    continue;
+                }
+                cut.forget_contents(&b.store);
+                for _ in 0..3 {
+                    let recovered = recover([b.store.as_path()]);
+                    let notices = recovered.notices(&strings);
+                    recovered.told();
+                    let files = cut.files();
+                    let is_visible =
+                        |(name, text): (&String, &String)| !name.ends_with(".tmp") && text == "old";
+                    if !files.iter().any(is_visible) {
+                        assert!(Cut::record(&b.store).is_some(), "{at} {hours:?}");
+                        assert_eq!(cut.named(&notices), "old", "{at} {hours:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The reader takes the replaced file back by the name in the notice. Then no start names it any more.
+#[test]
+fn a_hidden_file_that_the_reader_took_back_is_named_no_more() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let cut = Cut::new(b.path("out"), &b.store, "s4-displaced");
+    cut.renumber(&b.store);
+    cut.forget_contents(&b.store);
+    let recovered = recover([b.store.as_path()]);
+    recovered.told();
+    assert_eq!(cut.named(&recovered.notices(&strings)), "old");
+    let (target, hidden) = &recovered.problems[0].hidden[0];
+    fs::rename(hidden, target).unwrap();
+    for _ in 0..2 {
+        let recovered = recover([b.store.as_path()]);
+        recovered.told();
+        assert!(recovered.notices(&strings).is_empty());
+        assert_eq!(cut.files()["old.tif"], "old");
+    }
+}
+
+/// The drive goes away after the first of its files is settled. Nothing is there for the next one, which looks
+/// settled then.
+#[test]
+fn a_drive_that_goes_away_while_its_record_is_settled_keeps_the_record() {
     for at in Cut::POINTS {
         for is_older in [false, true] {
             let b = Batch::new();
             let cut = Cut::new(b.path("out"), &b.store, at);
-            cut.renumber(&b.store);
             if is_older {
                 cut.forget_contents(&b.store);
             }
-            for _ in 0..2 {
-                let recovered = recover([b.store.as_path()]);
-                assert!(cut.files().values().any(|text| text == "old") || at == "export-committed");
-                let is_waiting = Cut::record(&b.store).is_some();
-                assert_eq!(recovered.problems.len(), usize::from(is_waiting), "{at}");
-                if is_waiting {
-                    assert!(is_older, "{at}");
-                } else if is_older {
-                    // Nothing is left under a hidden name of ours.
-                    let hidden = |name: &&String| name.ends_with(".tmp");
-                    assert_eq!(cut.files().keys().filter(hidden).count(), 1, "{at}");
-                    assert!(cut.files().values().any(|text| text == "old"));
-                } else {
-                    assert_eq!(cut.files(), cut.settled(), "{at}");
+            let (folder, away) = (b.path("out"), b.path("out").with_extension("away"));
+            let mut seen = 0;
+            testing::on("export-settle", move || {
+                seen += 1;
+                if seen == 2 {
+                    fs::rename(&folder, &away)?;
                 }
-            }
+                Ok(())
+            });
+            let recovered = recover([b.store.as_path()]);
+            testing::clear();
+            assert_eq!(recovered.problems.len(), 1, "{at}");
+            assert!(recovered.problems[0].hidden.is_empty());
+            assert!(recovered.kept.is_empty());
+            assert!(Cut::record(&b.store).unwrap().is_file(), "{at}");
+            cut.plug();
+            settled(&b.store);
+            let expected = if is_older {
+                cut.settled_without_contents()
+            } else {
+                cut.settled()
+            };
+            assert_eq!(cut.files(), expected, "{at}");
+            assert_eq!(Cut::record(&b.store), None);
         }
     }
 }

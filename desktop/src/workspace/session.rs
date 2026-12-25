@@ -2486,6 +2486,13 @@ pub async fn start(
             record.display(),
             problem.error
         );
+        for (file, hidden) in &problem.hidden {
+            stderr_line!(
+                "evb-viewer-next: the earlier version of {} is {}",
+                file.display(),
+                hidden.display()
+            );
+        }
     }
     startup_notices.extend(cx.update(|cx| {
         let settings = cx.global::<crate::shell::settings::Settings>();

@@ -2628,6 +2628,8 @@ export default {
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',
+            stillHidden:
+                'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert ze bij elke start terug te zetten.',
             settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
         },
         browser: {

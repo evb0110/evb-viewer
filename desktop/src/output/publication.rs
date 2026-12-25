@@ -417,6 +417,29 @@ impl Entry {
         Ok(())
     }
 
+    /// The replaced file, while it is only under a hidden name.
+    fn hidden_original(&self) -> Option<(PathBuf, PathBuf)> {
+        self.staged.as_ref()?;
+        self.before.as_ref()?;
+        let there = |path: &Path| matches!(path.try_exists(), Ok(true));
+        let is_original = |path: &Path| {
+            let found = witness::path_fact(path).ok().flatten();
+            witness::same_length(found.as_deref(), self.before.as_deref())
+        };
+        let (before, approved) = (self.before.as_deref(), self.approved.as_deref());
+        let hidden = if there(&self.backup) {
+            &self.backup
+        } else if is_original(&self.temp)
+            && !self.is_export(&self.temp).unwrap_or(false)
+            && !is_moved(&self.target, before, approved).unwrap_or(false)
+        {
+            &self.temp
+        } else {
+            return None;
+        };
+        Some((self.target.clone(), hidden.clone()))
+    }
+
     /// Answers whether the export is at its target.
     fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
@@ -605,6 +628,33 @@ pub(crate) struct Problem {
     pub record: Option<PathBuf>,
     /// The reader knows it already.
     is_told: bool,
+    /// The replaced files that are still under a hidden name, each with the name it had.
+    pub hidden: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Problem {
+    /// Where the reader finds the first of the replaced files. The log names all.
+    fn notice(&self, strings: &crate::shell::catalog::Strings) -> Option<String> {
+        const NAMED: usize = 3;
+        let folder = self.hidden.first()?.0.parent()?;
+        let name = |path: &Path| path.file_name().unwrap_or_default().display().to_string();
+        let mut files: Vec<_> = self
+            .hidden
+            .iter()
+            .take(NAMED)
+            .map(|(target, hidden)| format!("{} ({})", name(target), name(hidden)))
+            .collect();
+        if self.hidden.len() > NAMED {
+            files.push("…".to_owned());
+        }
+        Some(crate::ocr::session::fill(
+            strings.text("errors.export.stillHidden"),
+            &[
+                ("folder", folder.display().to_string()),
+                ("files", files.join(", ")),
+            ],
+        ))
+    }
 }
 
 impl From<io::Error> for Problem {
@@ -613,6 +663,7 @@ impl From<io::Error> for Problem {
             error,
             record: None,
             is_told: false,
+            hidden: Vec::new(),
         }
     }
 }
@@ -620,7 +671,11 @@ impl From<io::Error> for Problem {
 impl Recovered {
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
-        if self.problems.iter().any(|problem| !problem.is_told) {
+        // The reader's own file is out of sight, so this one comes at every start.
+        let hidden = self.problems.iter().filter_map(|it| it.notice(strings));
+        notices.extend(hidden);
+        let is_new = |problem: &Problem| !problem.is_told && problem.hidden.is_empty();
+        if self.problems.iter().any(is_new) {
             notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
         }
         if self.is_wait_over {
@@ -701,17 +756,17 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
                 recovered.is_wait_over |=
                     told.is_some() && !folder.try_exists()? && recovered.kept.len() == kept;
             }
-            Err(error) => recovered.problems.push(Problem {
-                is_told: told.is_some_and(|told| told == error.to_string().as_bytes()),
-                error,
+            Err(problem) => recovered.problems.push(Problem {
+                is_told: told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
                 record: Some(folder),
+                ..problem
             }),
         }
     }
     Ok(())
 }
 
-fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
+fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
     for path in [&owner, &plan, &folder.join(COMMIT)] {
@@ -725,18 +780,17 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
     };
     let input = File::open(&plan)?;
     if input.metadata()?.len() > MAX_PLAN_BYTES {
-        return Err(fsio::invalid("Export recovery record is too large"));
+        return Err(fsio::invalid("Export recovery record is too large").into());
     }
-    let files: Vec<Entry> =
-        serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))?;
+    let files: Vec<Entry> = serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))
+        .map_err(io::Error::from)?;
     let mut names = BTreeSet::new();
     if files.is_empty() || files.len() > 100_000 {
-        return Err(fsio::invalid("Invalid export file count"));
+        return Err(fsio::invalid("Invalid export file count").into());
     }
     // Validate the whole record before acting on any path. An output can only have two
     // distinct, app-generated sibling names. A reservation cannot authorize removing a target.
     for file in &files {
-        check_target(&file.target, store)?;
         if !names.insert(lease::lookup_key(&file.target))
             || file.staged.as_deref().is_some_and(|fact| {
                 !fact.starts_with("file-v2:")
@@ -748,7 +802,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
                 .any(|c| c == std::path::Component::ParentDir)
             || file.target.parent() != files[0].target.parent()
         {
-            return Err(fsio::invalid("Invalid export destination record"));
+            return Err(fsio::invalid("Invalid export destination record").into());
         }
         for sibling in [&file.temp, &file.backup] {
             if sibling.parent() != file.target.parent()
@@ -758,7 +812,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
                     .is_some_and(replace::is_sibling_temp_name)
                 || !names.insert(lease::lookup_key(sibling))
             {
-                return Err(fsio::invalid("Invalid export staging record"));
+                return Err(fsio::invalid("Invalid export staging record").into());
             }
         }
     }
@@ -766,26 +820,37 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
         Ok(mut marker) => {
             let mut mark = [0; 2];
             if marker.read(&mut mark)? != 1 || mark[0] != b'1' {
-                return Err(fsio::invalid("Invalid export commit record"));
+                return Err(fsio::invalid("Invalid export commit record").into());
             }
             true
         }
         Err(error) if fsio::is_missing(&error) => false,
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
+    };
+    let waits = |error: io::Error| Problem {
+        hidden: files.iter().filter_map(Entry::hidden_original).collect(),
+        ..error.into()
     };
     let absent = || {
         let error = format!(
             "no file of the export to {} is there",
             files[0].target.display()
         );
-        io::Error::new(io::ErrorKind::NotFound, error)
+        waits(io::Error::new(io::ErrorKind::NotFound, error))
     };
-    let proven = proven_volume(&files)?.ok_or_else(absent)?;
-    for file in files.iter().rev() {
-        file.settle(committed, kept)?;
+    for file in &files {
+        check_target(&file.target, store).map_err(waits)?;
     }
+    let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
+    // One file that waits does not hold up the others.
+    let mut settled = Ok(());
+    for file in files.iter().rev() {
+        let result = drill::point("export-settle").and_then(|()| file.settle(committed, kept));
+        settled = settled.and(result.map(drop));
+    }
+    settled.map_err(waits)?;
     // A drive that went away meanwhile looks settled too.
-    if volume(&files)? != Some(proven) {
+    if volume(&files).map_err(waits)? != Some(proven) {
         return Err(absent());
     }
     fsio::remove(&folder.join(TOLD))?;
@@ -795,7 +860,8 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
     }
     scratch::release(lock);
     fs::remove_file(owner)?;
-    fs::remove_dir(folder)
+    fs::remove_dir(folder)?;
+    Ok(())
 }
 
 #[cfg(test)]
