@@ -15,7 +15,7 @@ set -eu
 if [ "$1" = upgrade ] && [ -f '${folder}/resources/app.asar' ]; then
     for process in /proc/[0-9]*; do
         if [ "$process/exe" -ef '${folder}/${executable}' ]; then
-            echo '${productName} is open. Save your work, close ${productName}, then install this package again. If no window is open, an AI assistant such as Claude or Codex still uses ${productName}: close the assistant first. Nothing was changed.' >&2
+            echo '${productName} is open. Save your work, close ${productName}, then install this package again. If no window is open, an AI assistant such as Claude or Codex still uses ${productName}: close the assistant first. ${productName} was not changed.' >&2
             exit 1
         fi
     done
