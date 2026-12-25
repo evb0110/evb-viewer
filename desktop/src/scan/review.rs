@@ -1214,6 +1214,7 @@ mod tests {
             input: PathBuf::from("/home/example/scan.pdf"),
             generation,
             file_revision: None,
+            copy_of: None,
         }
     }
 
