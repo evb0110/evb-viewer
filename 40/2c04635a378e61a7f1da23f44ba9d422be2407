@@ -1,0 +1,47 @@
+native/evb-ocr/src/arabic_numbers/numbers.rs
+  s_11d535c4810d16::t_3b47f0290d93d1 1-89,103-110,123-125,129-429
+  s_11d535c4810d16::t_c83550ca22d760 90-102,111-122,126-128
+native/evb-ml/models/arabic_digits_v1.md
+  s_11d535c4810d16::t_a5917fefb1ac76 3
+  s_11d535c4810d16::t_53a3d9ee9d8986 1-2,4-78
+  ai_agent 79-83
+native/evb-ml/src/lib.rs
+  s_11d535c4810d16::t_3b47f0290d93d1 10
+native/evb-ml/src/arabic_digits.rs
+  s_11d535c4810d16::t_c83550ca22d760 8,36-47
+  s_11d535c4810d16::t_3b47f0290d93d1 1-7,9-35,48-67
+native/evb-ocr/src/arabic_numbers/mod.rs
+  s_11d535c4810d16::t_2fbc1b0a721f7c 439-478,506-549,559-627
+  s_11d535c4810d16::t_6e0e3d59b55759 479-500,502-505
+  s_11d535c4810d16::t_60be8f5be6c7d3 317-318
+  s_11d535c4810d16::t_d24fbbcd225020 501
+  s_11d535c4810d16::t_58c3b241175ea3 186-190,194-197,550-558
+  s_11d535c4810d16::t_3b47f0290d93d1 1-185,198-316,319-438
+  s_11d535c4810d16::t_535caceb39202d 191-193
+native/Cargo.lock
+  ai_agent 510
+native/evb-ocr/Cargo.toml
+  s_11d535c4810d16::t_3b47f0290d93d1 16
+native/evb-ocr/src/lib.rs
+  s_11d535c4810d16::t_3b47f0290d93d1 4,120-131,192-193,224-228,242,255,304-319,321,328-330,336-350
+  ai_agent 204
+native/evb-ocr/src/arabic_numbers/shapes.rs
+  s_11d535c4810d16::t_3b47f0290d93d1 1-122,134-149,151-258
+  s_11d535c4810d16::t_c83550ca22d760 123-133,150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "402c04635a378e61a7f1da23f44ba9d422be2407",
+  "prompts": {},
+  "sessions": {
+    "s_11d535c4810d16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "da9e28ce-89ee-423b-9aa8-2668d1704d0c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
