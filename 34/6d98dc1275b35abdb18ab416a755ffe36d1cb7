@@ -1,0 +1,32 @@
+desktop/scripts/windows/stable.nsh
+  s_e99045235de072::t_24a826e30ee785 33-40
+build/shipped-names.nsh
+  s_e99045235de072::t_24a826e30ee785 1-135
+.github/workflows/offload.yml
+  s_e99045235de072::t_9b6a53194accd8 541-547
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_9b6a53194accd8 1-186
+desktop/scripts/package.test.mjs
+  s_e99045235de072::t_3be20af9125d52 155,184,186-188,190,192-217,224-277,284
+build/installer.nsh
+  s_e99045235de072::t_24a826e30ee785 35-36,39-44,49-51,53,91-93,95,98-99,103-108,114-116,163-191,193-198,205-206,208,218-221,227,234-239,241-273,282,284-297,299-312,315-316,320,385-390,394-409,435,507-509,517-520,543,643,646,652-654,669-692,694
+  s_e99045235de072::t_3be20af9125d52 94,96-97,134-162,192,199-204,207,209-217,222-226,228-233,240,274-281,283,298,658-668
+desktop/scripts/package-windows.mjs
+  s_e99045235de072::t_3be20af9125d52 1,30-49,51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "346d98dc1275b35abdb18ab416a755ffe36d1cb7",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
