@@ -701,8 +701,7 @@ fn the_restart_asks_when_a_picture_being_placed_cannot_be_kept(cx: &mut gpui::Te
                 picture.revision = 1;
             }
             let placing = shared.update(cx, |document, cx| {
-                let generation = document.edits.as_ref().unwrap().generation();
-                let lease = document.reserve_picture(generation, cx).unwrap();
+                let lease = document.reserve_picture(document.generation, cx).unwrap();
                 document.set_picture(&lease, Some(picture), cx);
                 lease
             });
