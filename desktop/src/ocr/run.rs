@@ -25,11 +25,7 @@ use crate::{
     store::drill,
 };
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread,
-};
+use std::{path::Path, sync::Arc, thread};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -449,6 +445,7 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
+    use std::path::PathBuf;
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.

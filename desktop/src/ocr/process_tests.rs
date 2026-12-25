@@ -310,6 +310,7 @@ fn describe(finish: &Finish) -> String {
         Finish::Written(..) => "written".into(),
         Finish::NothingToDo(outline) => format!("nothing to do {outline:?}"),
         Finish::Failed { code, outline } => format!("failed {code} {outline:?}"),
+        Finish::Changed => "changed".into(),
         Finish::Cancelled => "cancelled".into(),
     }
 }
