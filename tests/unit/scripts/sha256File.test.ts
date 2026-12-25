@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -14,12 +14,15 @@ function createTempDir() {
     return dir;
 }
 
-function runSha256WithPath(pathValue: string, filePath: string) {
-    return execFileSync('/bin/bash', ['-lc', 'source "$1"; sha256_file "$2"', 'bash', helperPath, filePath], {
+function runSha256WithPath(pathValue: string, filePath: string, markerPath: string) {
+    return execFileSync('/bin/bash', ['--noprofile', '--norc', '-c', 'source "$1"; sha256_file "$2"', 'bash', helperPath, filePath], {
         encoding: 'utf8',
         env: {
             ...process.env,
             PATH: pathValue,
+            BASH_ENV: '',
+            ENV: '',
+            EVB_SHA256_STUB_MARKER: markerPath,
         },
     }).trim();
 }
@@ -46,10 +49,16 @@ describe('sha256_file shell helper', () => {
 
         const binDir = join(dir, 'bin');
         const sha256sumPath = join(binDir, 'sha256sum');
+        const markerPath = join(dir, 'sha256sum-invocation');
         mkdirSync(binDir);
         addRequiredUnixTools(binDir);
-        writeFileSync(sha256sumPath, `#!/bin/sh\nprintf '\\\\%s  %s\\n' '${expectedSha256}' "$1"\n`, { mode: 0o755 });
+        writeFileSync(
+            sha256sumPath,
+            `#!/bin/sh\nprintf '%s' "$1" > "$EVB_SHA256_STUB_MARKER"\nprintf '\\\\%s  %s\\n' '${expectedSha256}' "$1"\n`,
+            { mode: 0o755 },
+        );
 
-        expect(runSha256WithPath(binDir, filePath)).toBe(expectedSha256);
+        expect(runSha256WithPath(binDir, filePath, markerPath)).toBe(expectedSha256);
+        expect(readFileSync(markerPath, 'utf8')).toBe(filePath);
     });
 });

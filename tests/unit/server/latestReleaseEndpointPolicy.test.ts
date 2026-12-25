@@ -649,6 +649,7 @@ describe('latest release endpoint policy', () => {
     });
 
     it('bounds GitHub fetch attempts and mirror probes via AbortSignal.any so a retry fits inside the server budget', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
         const anySpy = vi.spyOn(AbortSignal, 'any');
         const fetch = vi
@@ -682,7 +683,9 @@ describe('latest release endpoint policy', () => {
             const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
             const { default: handler } = await import(endpointPath);
 
-            const response = await handler(eventStub);
+            // The first mocked attempt fails immediately; advance through its
+            // jittered retry delay while preserving the actual total budget.
+            const [response] = await Promise.all([handler(eventStub), vi.advanceTimersByTimeAsync(1_000)]);
 
             expect(response.release.tag).toBe('v2.0.0');
             expect(fetch).toHaveBeenCalledTimes(2);
@@ -697,6 +700,7 @@ describe('latest release endpoint policy', () => {
         } finally {
             anySpy.mockRestore();
             timeoutSpy.mockRestore();
+            vi.useRealTimers();
         }
     });
 });

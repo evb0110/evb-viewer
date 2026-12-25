@@ -442,11 +442,13 @@ describe('evb-pdf-rs standalone package (evb-pdf-reader.wasm + evb-pdf-tile.wasm
                 }),
             ];
 
-            for (const attempt of attempts) {
-                await expect(attempt).rejects.toSatisfy(
-                    (error: unknown) => error instanceof PdfEngineError && error.code === 'needs-password',
-                );
-            }
+            await Promise.all(
+                attempts.map((attempt) =>
+                    expect(attempt).rejects.toSatisfy(
+                        (error: unknown) => error instanceof PdfEngineError && error.code === 'needs-password',
+                    ),
+                ),
+            );
         }
 
         // 2. Correct password unlocks, extracts text, renders identical RGBA pixels, and survives cleanup().
