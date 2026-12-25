@@ -30,6 +30,7 @@ mod find;
 mod health;
 mod input;
 mod marked_words;
+mod page_entry;
 mod page_raster;
 mod pages;
 mod quiet;
@@ -768,7 +769,7 @@ pub struct Viewer {
     zoom_timer: Option<Task<()>>,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
-    entry: String,
+    entry: page_entry::PageEntry,
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
@@ -962,7 +963,7 @@ impl Viewer {
             zoom_settles: None,
             zoom_timer: None,
             page_hitbox: None,
-            entry: String::new(),
+            entry: Default::default(),
             log,
             last_input: Instant::now(),
             rested: false,
@@ -2920,6 +2921,10 @@ impl Viewer {
                 return;
             }
         }
+        if self.page_entry_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.cancel_annotation() {
             cx.notify();
             return;
@@ -2928,14 +2933,6 @@ impl Viewer {
             return;
         }
         match key {
-            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
-                if self.entry.len() < 6 {
-                    self.entry.push_str(digit);
-                }
-            }
-            "backspace" => {
-                self.entry.pop();
-            }
             "escape" => {
                 if self.search_visible() && self.cancel_search_run(cx) {
                     cx.stop_propagation();
@@ -2945,15 +2942,12 @@ impl Viewer {
                 self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
                 self.drag = None;
-                self.entry.clear();
                 if let Some(document) = &mut self.document {
                     document.text.clear();
                 }
             }
             "enter" => {
-                if let Ok(page) = self.entry.parse::<usize>() {
-                    self.jump(page);
-                } else if matches!(
+                if matches!(
                     self.editor.tool,
                     Some(editor::Tool::Note | editor::Tool::Text)
                 ) {
@@ -2966,7 +2960,6 @@ impl Viewer {
                     self.note_pointer(centre, false, window, cx);
                     self.finish_label(centre, window, cx);
                 }
-                self.entry.clear();
             }
             "pagedown" if !modifiers.shift => self.turn(true),
             "pageup" => self.turn(false),
@@ -5400,6 +5393,7 @@ impl Render for Viewer {
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
+            .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
         div()
