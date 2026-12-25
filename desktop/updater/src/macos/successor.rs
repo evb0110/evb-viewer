@@ -1,26 +1,37 @@
 //! Puts `EVB Viewer.app` in place from EVB Viewer Next, and removes
 //! `EVB Viewer Next.app` from EVB Viewer. Both move whole bundles in one step
-//! on one volume, so an interruption leaves an app that works.
+//! on one volume, so an interruption leaves an app that works. An EVB Viewer
+//! that is replaced goes through the same helper as in any update, which keeps
+//! it until the new one has drawn a page.
 
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use super::bundle::{self, EXTRACTED_DIR};
-use super::handoff::staging_beside;
-use super::install::{LaunchServices, Launcher, bundle_idle, check_target};
+use super::handoff::{
+    HandoffChannel, HandoffManifest, HelperHandle, MOVE_FLAG, place_helper, spawn_with,
+    staging_beside, staging_name,
+};
+use super::install::{
+    LaunchServices, Launcher, Recovery, bundle_idle, check_target, own_policy, recover_move,
+};
+use super::journal::{Journal, Phase};
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange, write_durable};
-use super::{Error, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
-use crate::successor::{Native, NextApp, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use super::{Error, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
+use crate::successor::{Native, NextApp, Open, Place};
+use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater, VerifiedStage};
 
 const APPLICATIONS: &str = "/Applications";
+/// How long the helper may take from the go-ahead to the start of the new app.
+/// It checks both bundles before the exchange and the new one after it.
+const EXCHANGE: Duration = Duration::from_secs(5 * 60);
 
 fn app_name(identity: Identity) -> String {
     format!("{}.app", identity.product_name())
@@ -31,7 +42,9 @@ fn exists(path: &Path) -> bool {
 }
 
 pub(crate) struct Successor {
+    next: PathBuf,
     target: PathBuf,
+    /// The one of EVB Viewer itself, where it looks for an update to confirm.
     staging: PathBuf,
     verifier: MacVerifier,
 }
@@ -51,16 +64,84 @@ impl Successor {
         } else {
             sibling
         };
-        let staging = staging_beside(
-            &target,
-            &format!("{}.successor", Identity::Next.bundle_id()),
-        )
-        .map_err(|error| Error::io("finding a staging directory", error))?;
+        let staging = staging_beside(&target, &staging_name(Identity::Stable))
+            .map_err(|error| Error::io("finding a staging directory", error))?;
         Ok(Self {
+            next: next.to_owned(),
             verifier: MacVerifier::new(target.clone()),
             target,
             staging,
         })
+    }
+
+    /// The helper of Next does it, from its own check of the staged release to
+    /// the exchange, and stays until the new app has drawn a page. Until it is
+    /// told to go on it changes nothing, and it stops when it is dropped.
+    fn replace(
+        &self,
+        stage: VerifiedStage,
+        cohort: Option<&str>,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, Error> {
+        let manifest = HandoffManifest {
+            schema: HANDOFF_SCHEMA,
+            target: self.target.clone(),
+            version: stage.tag().version().to_owned(),
+            channel: HandoffChannel::Stable,
+            cohort: cohort.map(str::to_owned),
+        };
+        let next = MacVerifier::new(self.next.clone());
+        place_helper(&self.staging, &manifest, &next, &own_policy()?)?;
+        // The helper takes the lock on the directory.
+        drop(stage);
+        let mut helper = spawn_with(&self.staging, MOVE_FLAG)?;
+        if helper.wait_ready()? != manifest.version {
+            return Err(Error::new(
+                Reason::Version,
+                "the helper prepared a different release",
+            ));
+        }
+        if !proceed() {
+            return Err(cancelled());
+        }
+        let staging = self.staging.clone();
+        Ok(Box::new(move || {
+            helper.commit().map_err(|error| error.to_string())?;
+            wait_for_launch(&staging, &mut helper).map_err(|error| error.to_string())
+        }))
+    }
+}
+
+fn cancelled() -> Error {
+    Error::new(Reason::Cancelled, "the move was cancelled")
+}
+
+/// Returns once the helper has started the new app. Then only that app can say
+/// whether it runs.
+fn wait_for_launch(dir: &Path, helper: &mut HelperHandle) -> Result<(), Error> {
+    let start = Instant::now();
+    loop {
+        // Before the journal, so that the last word of a helper is not missed.
+        let ended = helper.ended();
+        if let Some(journal) = Journal::load(dir)? {
+            match journal.phase {
+                Phase::Launched | Phase::Installed => return Ok(()),
+                Phase::RolledBack | Phase::NotApplied => {
+                    return Err(Error::new(
+                        journal.reason.unwrap_or(Reason::Interrupted),
+                        journal.detail.unwrap_or_default(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if ended || start.elapsed() >= EXCHANGE {
+            return Err(Error::new(
+                Reason::Interrupted,
+                "the update helper did not finish",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -98,26 +179,58 @@ impl Place for Successor {
         Ok(installing || !bundle_idle(&self.target))
     }
 
-    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
+    fn recover(&self) -> Result<bool, String> {
+        recover_move(&self.staging)
+            .map(|recovery| matches!(recovery, Recovery::Idle | Recovery::Resolved(_)))
+            .map_err(|error| error.to_string())
+    }
+
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        cohort: Option<&str>,
+        _: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, String> {
+        // The same version again is only a repair of an app that does not run.
+        let repairs = self
+            .native()
+            .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
+        if exists(&self.target) && !repairs {
+            return self
+                .replace(stage, cohort, proceed)
+                .map_err(|error| error.to_string());
+        }
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
         let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
+        if !proceed() {
+            return Err(cancelled().to_string());
+        }
         bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR))
             .and_then(|staged| {
                 put_in_place(&staged, &self.target, staging, Identity::Stable.bundle_id())
             })
             .map_err(|error| error.to_string())?;
-        Ok(self.target.clone())
+        drop(stage);
+        let _ = Updater::discard(&self.staging);
+        let target = self.target.clone();
+        Ok(Box::new(move || start(&target)))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
-        LaunchServices
-            .launch(app)
-            .map_err(|error| error.to_string())
+        start(app)
     }
 }
 
-/// Moves `staged` to `target`, or exchanges it with the `bundle_id` app there.
+fn start(app: &Path) -> Result<(), String> {
+    LaunchServices
+        .launch(app)
+        .map_err(|error| error.to_string())
+}
+
+/// Moves `staged` to `target`, or exchanges it with the `bundle_id` app there,
+/// which is the same version and does not run, so it is not kept.
 fn put_in_place(
     staged: &Path,
     target: &Path,
@@ -138,7 +251,7 @@ fn put_in_place(
         return Err(Error::new(Reason::AppStillRunning, "EVB Viewer is running"));
     }
     exchange(staged, target)?;
-    // The new app is in place now, and its predecessor is only a leftover.
+    // The new app is in place now, and the broken one is only a leftover.
     let synced = sync_exchange(staged, target);
     let _ = fs::remove_dir_all(staged);
     synced
@@ -343,12 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_app_moves_in_and_an_older_one_is_exchanged() {
-        for older in [false, true] {
+    fn a_new_app_moves_in_and_a_broken_one_is_exchanged() {
+        for broken in [false, true] {
             let case = case();
             let target = case.apps.join("EVB Viewer.app");
-            if older {
-                app(&target, "com.evb.viewer", "electron");
+            if broken {
+                app(&target, "com.evb.viewer", "broken");
             }
             put_in_place(&case.staged, &target, &case.staging, "com.evb.viewer").unwrap();
             assert_eq!(mark(&target), "native");
