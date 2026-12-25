@@ -96,6 +96,8 @@ pub struct DjvuReport {
     #[cfg_attr(test, ts(type = "'direct' | 'compact-djvu-aware'"))]
     pub strategy: evb_djvu::PdfStrategy,
     pub source_text_not_preserved: bool,
+    /// The DjVu's own page numbers.
+    pub source_text_lost_pages: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]

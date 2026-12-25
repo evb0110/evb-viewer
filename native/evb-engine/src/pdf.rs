@@ -120,9 +120,10 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             continue;
         }
         if is_djvu(&names[at]) {
-            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
-                host.progress(at as u32, names.len() as u32).is_ok()
-            })?;
+            source_text_not_preserved |=
+                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
+                    host.progress(at as u32, names.len() as u32).is_ok()
+                })?;
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {

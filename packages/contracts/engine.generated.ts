@@ -38,7 +38,7 @@ export type DjvuRenderMode = "color" | "black" | "mask" | "background" | "foregr
 
 export type DjvuRenderPageReport = { width: number, height: number, present: boolean, };
 
-export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
+export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, sourceTextLostPages: Array<number>, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
