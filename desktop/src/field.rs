@@ -12,7 +12,7 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WindowTextSystem, actions, div, fill, font, point,
     prelude::*, px, rgba, size,
 };
-use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -1234,7 +1234,7 @@ impl Field {
     /// Moves by words to the side the arrow points to, as the plain arrow does: on screen, so that a
     /// word of the other direction inside a line is crossed the way it is read there.
     fn by_word(&mut self, right: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout.clone() else {
+        let Some(layout) = self.current_layout(window) else {
             return;
         };
         let (mut offset, mut affinity) = (self.head, self.affinity);
@@ -1243,9 +1243,11 @@ impl Field {
             offset = if right { self.text.len() } else { 0 };
         } else {
             let words: Vec<_> = self.words().collect();
+            // Lines of opposite directions can lead into each other for ever.
+            let mut seen = HashSet::from([(offset, affinity)]);
             loop {
                 let next = layout.move_visually(offset, affinity, right);
-                if next == (offset, affinity) {
+                if !seen.insert(next) {
                     break;
                 }
                 let crossed = offset.min(next.0)..offset.max(next.0);
@@ -3608,6 +3610,49 @@ mod tests {
         assert_eq!(press("right", cx).1, if mac { 7 } else { 4 });
         cx.simulate_keystrokes("home");
         assert_eq!(press("left", cx).1, 0);
+
+        // Two lines of opposite directions without a word lead into each other. The step ends
+        // before it comes to a place again.
+        for (lines, name, stop) in [("-\n؟", "right", 2), ("؟\n-", "left", 3)] {
+            for (name, anchor) in [(name.to_owned(), stop), (format!("shift-{name}"), 0)] {
+                fill(lines, cx);
+                cx.update(|window, cx| {
+                    field.update(cx, |field, cx| {
+                        field.set_caret(0, Affinity::Downstream, false, window, cx);
+                    });
+                });
+                assert_eq!(press(&name, cx), (anchor, stop), "{lines:?} {name}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_word_step_right_after_a_change_uses_the_changed_text(cx: &mut TestAppContext) {
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                field.set_text("a long selection", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        // All in one update: nothing is painted between the change and the step.
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("one two".into()));
+            field.update(cx, |field, cx| {
+                field.select_all(&SelectAll, window, cx);
+                field.paste_from_clipboard(window, cx);
+                assert_eq!(field.text, "one two");
+                field.by_word(true, false, window, cx);
+                assert_eq!(field.caret(), (7, 7));
+                field.by_word(false, false, window, cx);
+                assert_eq!(field.caret(), (4, 4));
+                field.replace_and_mark_text_in_range(Some(0..7), "語", None, window, cx);
+                field.by_word(true, false, window, cx);
+                assert_eq!(field.caret(), (3, 3));
+            });
+        });
     }
 
     #[gpui::test]
