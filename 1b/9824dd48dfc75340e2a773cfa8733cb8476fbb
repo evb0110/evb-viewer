@@ -1,0 +1,9 @@
+desktop/src/workspace/session/tests/recovery.rs
+  ai_agent 318
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1b9824dd48dfc75340e2a773cfa8733cb8476fbb",
+  "prompts": {}
+}
