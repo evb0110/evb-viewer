@@ -403,9 +403,10 @@ impl MetadataStore {
         };
     }
 
-    /// Whether the views show what the destination lacks.
+    /// Whether the document has what the destination lacks. Recovered parts count before the first read
+    /// too, or a document closed until then would lose them without a question.
     pub fn dirty(&self) -> bool {
-        self.current != self.saved
+        self.recovered.is_some() || self.current != self.saved
     }
 
     pub fn labels_dirty(&self) -> bool {
@@ -561,6 +562,29 @@ mod tests {
         let store = MetadataStore::default();
         compares_by_pointer(&store.current);
         assert!(!store.dirty());
+    }
+
+    #[test]
+    fn recovered_parts_are_unsaved_from_the_start_until_a_read_holds_them() {
+        let opening = Some(Opening(Some(2)));
+        for (read, unsaved) in [(Some(Opening(None)), true), (opening, false)] {
+            let mut store = MetadataStore::default();
+            store.recover(Recovered::default());
+            assert!(!store.dirty(), "nothing was recovered");
+            store.recover(Recovered {
+                opening,
+                ..Recovered::default()
+            });
+            assert!(store.dirty());
+            store.read(
+                Metadata {
+                    opening: read,
+                    ..Metadata::default()
+                },
+                false,
+            );
+            assert_eq!(store.dirty(), unsaved);
+        }
     }
 
     #[test]
