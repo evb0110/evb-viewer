@@ -647,15 +647,7 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
     }
 }
 
-/// Writes other bytes of the same length into `path` and puts the modification time back.
-fn change_unseen(path: &Path) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).open(path)?;
-    let modified = file.metadata()?.modified()?;
-    file.write_all(b"other's!")?;
-    file.set_modified(modified)
-}
-
-/// The same, but the program puts every time back that Windows lets it set, the last change too.
+/// Writes over the file as `change_unseen` does, but puts every time back that Windows lets it set, the last change too.
 #[cfg(windows)]
 fn change_and_restore_all_times(path: &Path) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -718,7 +710,7 @@ fn review_change_time_on_volumes() {
             after != before
         };
         let write = seen("write, modification time put back", &|| {
-            change_unseen(&path)
+            change_unseen(&path, b"other's!")
         });
         // The program still has the file open when the export looks.
         fs::write(&path, b"approved").unwrap();
@@ -758,7 +750,7 @@ fn review_change_time_on_volumes() {
             wait();
             let result = chosen.write(store.path(), &|| Ok(()), |out| {
                 if changed {
-                    change_unseen(&path)?;
+                    change_unseen(&path, b"other's!")?;
                 }
                 out.write_all(b"complete")
             });
@@ -883,4 +875,22 @@ fn a_replaced_file_changed_before_its_removal_is_kept() {
         fs::read(b.path("book (original).docx")).unwrap(),
         b"other's!"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
+    let batch = Batch::new();
+    let first = batch.path("out-001.png");
+    fs::write(&first, b"old").unwrap();
+    testing::full_sync_answers(testing::EIO);
+    assert!(batch.publish(&|| Ok(())).is_err());
+    assert_eq!(fs::read(&first).unwrap(), b"old");
+    assert!(!batch.path("out-002.png").exists());
+    fs::remove_file(&first).unwrap();
+
+    testing::full_sync_answers(testing::ENOTSUP);
+    let written = batch.publish(&|| Ok(())).unwrap();
+    assert_eq!(fs::read(&written[0]).unwrap(), b"first");
+    assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }

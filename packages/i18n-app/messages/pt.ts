@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20 000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não foi possível lê-la.',
             unsupportedFilter: 'Este PDF utiliza um filtro de imagem não suportado.',
             invalidRequest: 'O pedido de limpeza da digitalização é inválido. Verifique o documento e as definições e tente novamente.',
             io: 'Não foi possível ler o PDF ou escrever o resultado limpo.',
@@ -1348,8 +1349,11 @@ export default {
         logsCopyFailed: 'Falha ao copiar os registos',
     },
     djvu: {
-        sourceTextOmitted:
-            'O texto de origem não foi incluído. O PDF convertido contém apenas imagens das páginas. Execute OCR para adicionar texto para pesquisa e cópia.',
+        sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
+        textLostPages: plural({
+            one: 'O texto não foi mantido em {count} página: {pages}.',
+            other: 'O texto não foi mantido em {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este ficheiro DjVu é apenas de leitura — converta-o para PDF para editar',
         convertToPdf: 'Converter para PDF...',
         overlayConverting: 'A converter DjVu para PDF...',
@@ -1404,6 +1408,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {
@@ -2374,6 +2379,8 @@ export default {
         availableTitle: 'Atualização disponível',
         availableDescription: 'A versão {version} está disponível. Transferir em segundo plano?',
         offerDescription: 'A versão {version} está disponível.',
+        byHandDescription:
+            'A versão {version} está disponível. Esta cópia do EVB Viewer não consegue atualizar-se sozinha: transfira a nova versão e instale-a.',
         toolbarAvailableTooltip: 'A atualização {version} está disponível. Clique para transferir.',
         toolbarDownloadFailedTooltip: 'Falha ao transferir {version}. Clique para tentar novamente.',
         toolbarReadyTooltip: 'A versão {version} está pronta. Clique para instalar e reiniciar.',
@@ -2403,6 +2410,15 @@ export default {
             'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:
             'Não tem permissão para atualizar esta aplicação. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicações.',
+        installPasswordReason: 'É necessária a palavra-passe de administrador para atualizar o {name}.',
+        installNotAuthorized:
+            'A atualização não foi instalada porque a palavra-passe não foi aceite ou a respetiva janela foi fechada. A sua versão atual continua a funcionar: tente novamente ou transfira a versão e instale-a manualmente.',
+        noPasswordDialog:
+            'Este sistema não tem uma janela que possa pedir a palavra-passe de administrador, mas a sua versão atual continua a funcionar: transfira a nova versão e instale-a manualmente.',
+        packagesBusy:
+            'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
+        dependenciesMissing:
+            'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas a sua versão atual continua a funcionar: atualize o sistema e tente novamente, ou transfira a versão e instale-a manualmente.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão da aplicação empacotada e assinada.',
@@ -2419,6 +2435,7 @@ export default {
         systemInstalling: 'A instalar a atualização…',
         installAction: 'Instalar e reiniciar',
         downloadAction: 'Transferir',
+        downloadPageAction: 'Abrir a página de transferência',
         deferAction: 'Mais tarde',
         skipAction: 'Ignorar esta versão',
         checkingAction: 'A verificar...',
@@ -2673,8 +2690,9 @@ export default {
             inkTooShort: 'Desenhe um traço mais longo.',
             inkTooComplex: 'Este desenho é demasiado complexo. Divida-o em vários traços.',
             markupFragments: 'Este realce abrange demasiados fragmentos de texto (máximo {limit}). Divida-o em realces mais pequenos.',
-            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Esta imagem é demasiado grande para ser inserida.',
+            imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem já não estão disponíveis. A imagem continua por guardar.',
             finishNote: 'Termine ou cancele primeiro a nota que está a escrever.',
             finishPicture: 'Termine ou cancele primeiro a colocação da imagem.',

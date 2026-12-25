@@ -199,7 +199,8 @@ pub struct Export {
 pub enum Outcome {
     Saved {
         paths: Vec<PathBuf>,
-        omitted: bool,
+        /// The pages of a converted DjVu whose text the PDF does not hold in full.
+        text_lost: Vec<u32>,
         dpi_clamped: Option<(u32, u32, u32)>,
     },
     Cancelled,
@@ -398,7 +399,7 @@ impl Export {
                 progress,
             )?;
             snapshot::check(stop)?;
-            let mut omitted = false;
+            let mut text_lost = Vec::new();
             if format == Format::Pdf {
                 let count = self.pages.len() as u32;
                 if report["pageCount"].as_u64() != Some(u64::from(count))
@@ -406,9 +407,8 @@ impl Export {
                 {
                     return Err(Error::new("output", "Invalid converted PDF"));
                 }
-                omitted = report["sourceTextNotPreserved"]
-                    .as_bool()
-                    .ok_or_else(|| Error::new("output", "Missing source text status"))?;
+                text_lost = serde_json::from_value(report["sourceTextLostPages"].clone())
+                    .map_err(|_| Error::new("output", "Missing source text status"))?;
                 output = optimize(source.owner, output, count, stop)?;
             }
             let dpi_clamped = report.get("dpiClamped").and_then(|limit| {
@@ -420,9 +420,9 @@ impl Export {
             });
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((destination, output, parts, omitted, dpi_clamped))
+            Ok((destination, output, parts, text_lost, dpi_clamped))
         })();
-        let (destination, output, parts, omitted, dpi_clamped) = match prepared {
+        let (destination, output, parts, text_lost, dpi_clamped) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
             Err(error) => {
@@ -447,7 +447,7 @@ impl Export {
         }) {
             Ok(paths) => Outcome::Saved {
                 paths,
-                omitted,
+                text_lost,
                 dpi_clamped,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,

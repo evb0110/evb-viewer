@@ -2097,3 +2097,51 @@ fn cr2_drafts_roundtrip_sixty_four_levels() {
     drop(doc);
     assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
+    let fixture = Fixture::new("full-sync");
+    let path = fixture.file("book.pdf", ORIGINAL);
+    let copy = fixture.files.join("copy.pdf");
+    let mut doc = fixture.open_from(&path);
+    append(&mut doc, EDIT_A);
+
+    hooks::full_sync_answers(hooks::EIO);
+    let state = doc.state();
+    let failed = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), ORIGINAL);
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::EIO);
+    let failed = save_as(&mut doc, &copy);
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert!(!copy.exists());
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::ENOTSUP);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&path).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    append(&mut doc, EDIT_B);
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    hooks::clear();
+}
