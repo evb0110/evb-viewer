@@ -110,13 +110,9 @@ fn handler_url_for_content_type(uti: &str) -> Option<Retained<NSURL>> {
     NSWorkspace::sharedWorkspace().URLForApplicationToOpenContentType(&ut)
 }
 
+/// Another copy with our identifier is another app: files opened in it do not
+/// come here.
 fn is_own_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> bool {
-    if let Some(bundle) = NSBundle::bundleWithURL(handler_url)
-        && let Some(id) = bundle.bundleIdentifier()
-        && id.to_string().eq_ignore_ascii_case(BUNDLE_ID)
-    {
-        return true;
-    }
     if let (Some(running), Some(handler_path)) = (running_bundle_path, url_to_path(handler_url)) {
         return paths_match(running, &handler_path);
     }
@@ -223,6 +219,22 @@ fn is_in_applications_dir(bundle_path: &Path, home_dir: Option<&Path>) -> bool {
     false
 }
 
+/// Where updaters keep bundles of the app installed at `current_bundle`: ours,
+/// with the previous version until the new one has drawn a page, and Electron's.
+fn updater_dirs(current_bundle: &Path) -> Vec<PathBuf> {
+    let ours = evb_updater::macos::staging_dir(current_bundle).ok();
+    let electron = dirs::cache_dir().map(|caches| caches.join(format!("{BUNDLE_ID}.ShipIt")));
+    ours.into_iter().chain(electron).collect()
+}
+
+/// Nobody installs an app in the directory of an updater, so only a copy there
+/// is certainly not the user's choice.
+fn kept_by_updater(copy: &Path, updater_dirs: &[PathBuf]) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let copy = real(copy);
+    updater_dirs.iter().any(|dir| copy.starts_with(real(dir)))
+}
+
 fn other_registered_copies(current_bundle: &Path, registered: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut others = Vec::new();
@@ -238,10 +250,11 @@ fn other_registered_copies(current_bundle: &Path, registered: Vec<PathBuf>) -> V
     others
 }
 
-/// Unregisters other copies of this app from LaunchServices so backups and
-/// unpacked downloads do not duplicate Open With entries. Operates strictly on its own
-/// bundle ID, only when running from `/Applications` or
-/// `~/Applications`, and never touches any files on disk.
+/// Unregisters the copies of this app that an updater keeps, so that they are not
+/// offered for opening files. A copy anywhere else can be one the user installed
+/// on purpose and stays registered. Operates strictly on its own bundle ID, only
+/// when running from `/Applications` or `~/Applications`, and never touches any
+/// files on disk: a kept version is put back by its path, not by its registration.
 pub(super) fn unregister_other_copies() {
     autoreleasepool(|_| {
         let Some(bundle_url) = running_bundle() else {
@@ -256,7 +269,11 @@ pub(super) fn unregister_other_copies() {
         let urls = NSWorkspace::sharedWorkspace()
             .URLsForApplicationsWithBundleIdentifier(&NSString::from_str(BUNDLE_ID));
         let registered: Vec<PathBuf> = urls.iter().filter_map(|url| url_to_path(&url)).collect();
+        let updater_dirs = updater_dirs(&current_path);
         for other in other_registered_copies(&current_path, registered) {
+            if !kept_by_updater(&other, &updater_dirs) {
+                continue;
+            }
             let mut cmd = Command::new(LSREGISTER);
             cmd.arg("-u").arg(&other);
             match run_command_with_timeout(&mut cmd, LSREGISTER_TIMEOUT) {
@@ -328,6 +345,47 @@ mod tests {
             Path::new("/Applications/EVB Viewer Next"),
             Some(home)
         ));
+    }
+
+    #[test]
+    fn only_the_running_bundle_counts_as_the_default() {
+        let root = tempfile::tempdir().unwrap();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string></dict></plist>"#
+        );
+        let [running, kept] = ["running/EVB.app", "kept/swap.app"].map(|name| {
+            let app = root.path().join(name);
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            fs::write(app.join("Contents/Info.plist"), &plist).unwrap();
+            app
+        });
+        let link = root.path().join("link.app");
+        std::os::unix::fs::symlink(&running, &link).unwrap();
+        let is_own = |handler: &Path| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(handler.to_str().unwrap()));
+            is_own_handler(&url, Some(&running))
+        };
+        assert!(is_own(&running));
+        assert!(is_own(&link));
+        assert!(!is_own(&kept));
+    }
+
+    #[test]
+    fn only_a_copy_in_the_directory_of_an_updater_is_unregistered() {
+        let current = Path::new("/Applications/EVB Viewer Next.app");
+        let dirs = updater_dirs(current);
+        assert_eq!(dirs.len(), 2);
+        for dir in &dirs {
+            assert!(kept_by_updater(&dir.join("swap.app"), &dirs));
+        }
+        for own in [
+            "/Applications/Older/EVB Viewer Next.app",
+            "/Users/tester/Downloads/EVB Viewer Next.app",
+            "/Volumes/Backup/EVB Viewer Next.app",
+        ] {
+            assert!(!kept_by_updater(Path::new(own), &dirs), "{own}");
+        }
     }
 
     #[test]
