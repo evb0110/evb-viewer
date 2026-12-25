@@ -1133,6 +1133,24 @@ impl Settings {
         }
     }
 
+    /// Whether the user refused something that the file would allow again at the next start.
+    pub fn refusal_unsaved(&self) -> bool {
+        if !self.writable {
+            return self.refused.usage_count || self.refused.error_reports;
+        }
+        if self.path.is_none() || (!self.pending && !self.saving) {
+            return false;
+        }
+        let saved = self.saved.as_deref();
+        let on_disk = saved
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
+        (!self.active.usage_count && counts)
+            || (self.active.error_reports == Consent::Denied
+                && Consent::from_settings(&on_disk) != Consent::Denied)
+    }
+
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
     /// A file that cannot be read allows nothing, so there the refusal waits.
     fn keep_refused(&mut self, refused: Refused) {

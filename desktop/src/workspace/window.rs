@@ -3705,6 +3705,11 @@ impl WorkspaceWindow {
         if session::is_quitting(cx) {
             return false;
         }
+        // Closing the last window is a quit too, and only a quit asks about a lost refusal.
+        if session::ends_app(Scope::Window, cx) && cx.global::<Settings>().refusal_unsaved() {
+            cx.defer(session::quit);
+            return false;
+        }
         let answers = session::take_close_answers(window, cx);
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {

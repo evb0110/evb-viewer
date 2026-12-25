@@ -2853,6 +2853,10 @@ export default {
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',
             save: 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
+            refusalNotKeptTitle: 'Eine Datenschutzauswahl ist nicht gespeichert',
+            refusalNotKept:
+                'Sie haben Fehlerberichte oder die Nutzungszählung ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann beides wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
+            quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',
             recovered:

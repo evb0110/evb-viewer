@@ -2829,6 +2829,10 @@ export default {
         settings: {
             load: 'Impossible de charger les paramètres',
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
+            refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
+            refusalNotKept:
+                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+            quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
             recovered:
