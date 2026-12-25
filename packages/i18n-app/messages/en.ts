@@ -2548,6 +2548,7 @@ export default {
             incompleteOriginal:
                 'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
+            signatureUnknown: 'It cannot be told whether this file is signed. Choose another name, and the original stays as it is.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',

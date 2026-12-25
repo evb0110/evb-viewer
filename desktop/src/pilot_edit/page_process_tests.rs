@@ -4758,6 +4758,112 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
+/// A signed file is never replaced by a plain Save, whatever was edited: a signature holds for the bytes it
+/// was made on. The edits go to another file, also when the page with the signature is gone from them.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_plain_save_keeps_a_signed_original() {
+    use crate::engine::UserReason;
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>";
+    let mut kept = Vec::new();
+    for case in [
+        "mark",
+        "rotate",
+        "delete signature",
+        "move",
+        "repair",
+        "unsigned",
+    ] {
+        let mut check = check_pdf(&format!("signed-{case}"), |path| {
+            let value = if case == "unsigned" { "" } else { " /V 7 0 R" };
+            write_pdf(
+                path,
+                vec![
+                    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /SigFlags 3 >> >>"
+                        .into(),
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+                    page.replace(" >>", " /Annots [6 0 R] >>"),
+                    page.into(),
+                    page.into(),
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R{value} >>"
+                    ),
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                     /ByteRange [0 10 20 30] /Contents <00112233> >>"
+                        .into(),
+                ],
+            );
+            if case == "unsigned" {
+                // Its dictionary alone would count as a signature.
+                let text = String::from_utf8(fs::read(path).unwrap()).unwrap();
+                fs::write(
+                    path,
+                    text.replace("/Type /Sig /Filter", "/Type /Xxx /Filxer")
+                        .replace("/ByteRange", "/ByteXxxxx"),
+                )
+                .unwrap();
+            }
+        });
+        match case {
+            "rotate" => run(
+                &mut check,
+                PageOp::Rotate {
+                    pages: vec![1],
+                    angle: 90,
+                },
+            )
+            .map(drop),
+            "delete signature" => run(&mut check, PageOp::Delete { pages: vec![0] }).map(drop),
+            "move" => run(
+                &mut check,
+                PageOp::Move {
+                    pages: vec![2],
+                    insert_at: 1,
+                },
+            )
+            .map(drop),
+            _ => {
+                highlight(&mut check, 1);
+                Ok(())
+            }
+        }
+        .unwrap();
+        let pages = boxes(&check);
+        let ticket = check
+            .edits
+            .begin_save(None, &check.revision, pages.clone(), case == "repair")
+            .unwrap();
+        let saved = check.edits.finish_save(ticket.run());
+        let same = fs::read(&check.source).unwrap() == check.original;
+        println!("SIGNED {case}: {saved:?}, original kept {same}");
+        if case == "unsigned" {
+            assert_eq!(saved.unwrap(), super::Saved::Done);
+            continue;
+        }
+        let refused = saved.err().filter(|error| {
+            error.code == "save-as" && error.user_reason == Some(UserReason::SignedOriginal)
+        });
+        kept.push((case, same && refused.is_some() && check.edits.dirty()));
+        if refused.is_none() {
+            continue;
+        }
+        let onto = check
+            .edits
+            .save(Some(&check.source.clone()), &check.revision, &pages);
+        assert_eq!(onto.unwrap_err().code, "signed-original");
+        let copy = check
+            .source
+            .with_file_name(format!("signed-{case} copy.pdf"));
+        check
+            .edits
+            .save(Some(&copy), &check.revision, &pages)
+            .unwrap();
+        assert!(copy.exists() && !check.edits.dirty());
+        assert!(fs::read(&check.source).unwrap() == check.original);
+    }
+    assert!(kept.iter().all(|(_, kept)| *kept), "{kept:?}");
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]

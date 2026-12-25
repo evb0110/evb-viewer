@@ -82,17 +82,19 @@ impl Drop for Secret {
     }
 }
 
-/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-pub(super) fn signed_or_inconclusive(path: &Path) -> bool {
-    let Ok(scratch) = Scratch::create() else {
-        return true;
-    };
+/// Whether the PDF at `path` is signed; `None` where that cannot be told.
+pub(super) fn signed(path: &Path) -> Option<bool> {
+    let scratch = Scratch::create().ok()?;
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
     engine::run(&[path], &scratch, job)
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
-        .unwrap_or(true)
+}
+
+/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
+fn signed_or_inconclusive(path: &Path) -> bool {
+    signed(path).unwrap_or(true)
 }
 
 /// What one attempt to open a protected PDF found.
