@@ -13,6 +13,7 @@ use crate::shell::{
     status::{Message as _, Voice},
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::ControlStates as _;
 use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
@@ -1212,14 +1213,14 @@ impl Render for ToastHost {
                                     .hover(move |s| s.opacity(0.9)),
                                 ToastActionStyle::Soft => btn
                                     .border_color(gpui::transparent_black())
-                                    .bg(primary_bg.opacity(0.10))
+                                    .bg(theme.raised.on)
                                     .text_color(primary_bg)
-                                    .hover(move |s| s.bg(primary_bg.opacity(0.15))),
+                                    .control_states(theme.raised, true),
                                 ToastActionStyle::Outline => btn
                                     .border_color(border_default)
                                     .bg(popover_bg)
                                     .text_color(popover_fg)
-                                    .hover(move |s| s.bg(theme.hover)),
+                                    .control_states(theme.raised, false),
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
@@ -1264,7 +1265,7 @@ impl Render for ToastHost {
                             .bg(popover_bg)
                             .text_xs()
                             .text_color(popover_fg)
-                            .hover(move |s| s.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1308,7 +1309,7 @@ impl Render for ToastHost {
                             .bg(popover_bg)
                             .text_xs()
                             .text_color(popover_fg)
-                            .hover(move |s| s.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1393,7 +1394,7 @@ impl Render for ToastHost {
                         .size(px(tokens::CONTROL_HEIGHT_XS))
                         .rounded(px(tokens::RADIUS_XS))
                         .text_color(muted_fg)
-                        .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                        .control_states(theme.raised.lifting(popover_fg), false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                             window.prevent_default();
                         })
@@ -1543,7 +1544,7 @@ impl Render for ToastHost {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(muted_fg)
                     .shadow(shadows.clone())
-                    .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                    .control_states(theme.raised.lifting(popover_fg), false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })

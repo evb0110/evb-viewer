@@ -10,6 +10,7 @@
 use super::tooltip::TooltipExt as _;
 use super::{Heading as _, swatch};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
     shell::{settings::Settings, theme::Theme as Colors},
@@ -579,15 +580,12 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .justify_center()
                     .size(px(CONTROL_HEIGHT_MD * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(highlighted, |el| el.bg(colors.hover))
+                    .when(highlighted, |el| el.bg(colors.raised.hover))
                     .when(disabled, |el| {
                         el.opacity(OPACITY_DISABLED)
                             .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                     })
-                    .when(!disabled, |el| {
-                        let hover_bg = colors.hover;
-                        el.hover(move |s| s.bg(hover_bg))
-                    })
+                    .when(!disabled, |el| el.control_states(colors.raised, false))
                     .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                         if *entered && !disabled {
                             this.mark(spot, cx);
@@ -674,15 +672,12 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .rounded(px(CONTROL_RADIUS - 1.))
                         .text_size(px(FONT_SIZE_SM * scale))
                         .text_color(text_color)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
-                        .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |s| s.bg(hover_bg))
-                        })
+                        .when(!disabled, |el| el.control_states(colors.raised, false))
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             if *entered && !disabled {
                                 this.mark(spot, cx);
@@ -1294,8 +1289,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
-        let active_bg: gpui::Hsla = rgba(palette.control_active_bg).into();
-        let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
 
         let entries = self.active_entries();
@@ -1554,13 +1547,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Off => accesskit::Toggled::False,
                             MenuStyleFlagState::Mixed => accesskit::Toggled::Mixed,
                         };
-                        let bg_color = match state {
-                            MenuStyleFlagState::On => active_bg,
-                            MenuStyleFlagState::Mixed => colors.hover,
-                            MenuStyleFlagState::Off => base_bg,
-                        };
+                        let on = state == MenuStyleFlagState::On;
                         let fg_color = match state {
-                            MenuStyleFlagState::On => highlighted_text,
+                            MenuStyleFlagState::On => colors.raised.on_ink,
                             MenuStyleFlagState::Mixed => colors.text,
                             MenuStyleFlagState::Off => colors.muted,
                         };
@@ -1592,21 +1581,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 colors.border
                             })
-                            .bg(bg_color)
+                            .bg(base_bg)
+                            .when(on && disabled, |el| colors.raised.mark_on(el))
+                            .when(!disabled, |el| el.control_states(colors.raised, on))
                             .when(show_ring, |el| {
                                 el.shadow(vec![focus_ring_shadow(colors.primary, scale)])
                             })
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
-                            })
-                            .when(!disabled, |el| {
-                                let hover_bg = if state == MenuStyleFlagState::On {
-                                    active_bg
-                                } else {
-                                    colors.hover
-                                };
-                                el.hover(move |st| st.bg(hover_bg))
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
@@ -1741,15 +1724,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(text_color)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
-                        .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |st| st.bg(hover_bg))
-                        })
+                        .when(!disabled, |el| el.control_states(colors.raised, false))
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
                                 this.point_at(RichFocus::Row(ix), window, cx);
@@ -1844,15 +1824,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(colors.text)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
-                        .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |st| st.bg(hover_bg))
-                        })
+                        .when(!disabled, |el| el.control_states(colors.raised, false))
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
                                 this.highlighted = Some(RichFocus::Row(ix));

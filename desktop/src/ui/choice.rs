@@ -7,6 +7,7 @@
 
 use super::tokens;
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -430,12 +431,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
-        let selected_bg: Hsla = rgba(palette.choice_selected_bg).into();
-        let selected_border: Hsla = rgba(palette.choice_selected_border).into();
-        let hover_bg: Hsla = match self.variant {
-            RadioCardVariant::Table => rgba(palette.toolbar_control_hover_bg).into(),
-            RadioCardVariant::Card => Hsla::from(rgba(palette.bg_elevated)).opacity(0.5),
-        };
         let group_disabled = self.disabled;
         let selected_ix = self
             .selected
@@ -507,11 +502,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
             let (bg, border) = if is_selected {
                 (
-                    selected_bg,
+                    theme.raised.on,
                     if is_table {
                         field_border
                     } else {
-                        selected_border
+                        theme.primary
                     },
                 )
             } else {
@@ -584,13 +579,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
                 .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                .when(!item_disabled && !is_selected, |el| {
-                    let hover_border = if is_table {
-                        field_border
-                    } else {
-                        theme.strong_border
-                    };
-                    el.hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                // Its own ink: the card holds more than its title.
+                .when(!item_disabled, |el| {
+                    el.control_states(theme.raised, is_selected)
+                        .text_color(theme.text)
                 })
                 .when(focused && !item_disabled, |el| {
                     el.shadow(vec![
@@ -889,7 +881,7 @@ impl RenderOnce for ChoiceRow {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
-        let colors = crate::ui::contrast::palette(theme.is_dark());
+        let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
         let selected = self.selected;
         let focused = self.keyboard_focus && window.last_input_was_keyboard();
@@ -901,17 +893,8 @@ impl RenderOnce for ChoiceRow {
             .line_height(relative(tokens::LINE_HEIGHT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
-            .when_else(
-                selected,
-                |row| {
-                    row.bg(rgba(colors.control_active_bg))
-                        .text_color(theme.primary)
-                        .border_l(pad(tokens::DROP_INDICATOR_HEIGHT))
-                        .border_color(theme.primary)
-                        .pl(pad(tokens::SPACE_6XL - tokens::DROP_INDICATOR_HEIGHT))
-                },
-                |row| row.hover(move |s| s.bg(rgba(colors.chrome_hover))),
-            )
+            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .control_states(states, selected)
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
                 row.aria_active_descendant()

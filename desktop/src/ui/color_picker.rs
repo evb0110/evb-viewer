@@ -10,6 +10,7 @@
 
 use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
+use crate::ui::ControlStates as _;
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider_over_track};
 use crate::ui::tokens::{
     ANNOTATION_COLOR_CONTROL_SIZE, CONTROL_RADIUS, RADIUS_SM, SPACE_2XL, SPACE_3XS, SPACE_SM,
@@ -513,8 +514,6 @@ pub fn color_picker(
     let muted = theme.muted_foreground;
     let border = theme.border;
     let danger = theme.danger;
-    let hover_bg = theme.accent;
-    let selected_bg = theme.list_active;
     let popover_bg = theme.popover;
 
     let read = picker.read(cx);
@@ -671,7 +670,7 @@ pub fn color_picker(
                         .rounded(px(CONTROL_RADIUS))
                         .px(px(SPACE_XL))
                         .py(px(SPACE_SM))
-                        .hover(move |s| s.bg(hover_bg))
+                        .control_states(swatch_theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default();
                         })
@@ -688,8 +687,9 @@ pub fn color_picker(
                         .rounded(px(CONTROL_RADIUS))
                         .px(px(SPACE_XL))
                         .py(px(SPACE_SM))
-                        .bg(selected_bg)
-                        .hover(move |s| s.bg(hover_bg))
+                        .border_1()
+                        .border_color(border)
+                        .control_states(swatch_theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default();
                         })
