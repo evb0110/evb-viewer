@@ -1061,8 +1061,7 @@ impl SharedDocument {
                 // The file it wrote has no protection to lose.
                 self.protected = false;
                 // The reader has kept the cleanup's result, so its notice has done its work.
-                self.scan.made = None;
-                self.scan.made_partial = false;
+                self.scan.close_notice();
             }
         }
         if changed_bytes {

@@ -542,6 +542,13 @@ pub struct Review {
 }
 
 impl Review {
+    /// The reader has closed the notice of the cleanup that made this document, or kept its result.
+    pub fn close_notice(&mut self) {
+        self.made = None;
+        self.made_partial = false;
+        self.ocr_offer = None;
+    }
+
     /// The review of a document whose pages `on_disk` holds, `None` when no file does.
     pub fn of_file(on_disk: Option<OnDisk>) -> Self {
         Self {

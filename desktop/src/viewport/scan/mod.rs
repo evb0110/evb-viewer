@@ -1761,15 +1761,13 @@ impl Viewer {
         item = item
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             });
@@ -4896,7 +4894,12 @@ mod tests {
                 toast.actions.len()
             };
             assert_eq!(
-                buttons(&|document, cx| document.end_ocr(Finish::Cancelled, 1, cx)),
+                buttons(&|document, cx| document.end_ocr(
+                    Finish::Cancelled,
+                    1,
+                    &Pages::All { count: 8 },
+                    cx
+                )),
                 2
             );
             let mut applied = |first, last, errors: &[&str]| {
@@ -4906,7 +4909,7 @@ mod tests {
                         ..Outline::default()
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
-                    document.ocr_committed(Adopted { after: 2 }, pages, outline, cx);
+                    document.ocr_committed(Adopted { after: 2 }, &pages, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
@@ -4931,6 +4934,7 @@ mod tests {
                         accessibility_tags_removed: Some(true),
                         ..Summary::default()
                     });
+                    document.scan.ocr_offer = Some(OcrOffer::new(1));
                     if let Some(saved) = saved {
                         let edits = document.edits.as_mut().unwrap();
                         edits.fake_publish_as_for_test(saved);
@@ -4953,6 +4957,7 @@ mod tests {
             "the tab still holds the unsaved result"
         );
         assert!(save(Some(|| Saved::Done)).is_none());
+        assert!(cx.read(|cx| shared.read(cx).scan.ocr_offer.is_none()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

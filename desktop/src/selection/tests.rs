@@ -776,6 +776,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, 1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
@@ -788,6 +789,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
