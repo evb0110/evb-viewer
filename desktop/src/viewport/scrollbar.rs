@@ -1,5 +1,6 @@
 //! Scrollbars overlay the pane without changing page layout.
 use super::{Drag, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     layout::{AxisRange, Geometry, Scroll},
     shell::{settings::Settings, theme::Theme},
@@ -7,7 +8,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Role, StatefulInteractiveElement, Styled, Window, div, fill, point, px, rgba, size,
+    Point, Styled, Window, div, fill, point, px, rgba, size,
 };
 
 const WIDTH: f32 = 14.0;
@@ -292,8 +293,7 @@ impl Viewer {
         Some(
             div()
                 .id("scrollbar-page-bubble")
-                .role(Role::Status)
-                .aria_label(label.clone())
+                .message(Voice::Quiet, label.clone())
                 .absolute()
                 .right(px(WIDTH + BUBBLE_GAP * scale))
                 .top(px(top))

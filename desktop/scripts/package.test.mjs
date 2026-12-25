@@ -277,6 +277,38 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
     assert.throws(() => rehearsal('win32', 'x64', { unsigned: true }));
 });
 
+test('a private feed drill never shares a version or a build with a release', () => {
+    const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
+    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    for (const [platform, arch] of targets) {
+        const plan = stable({ ...drill, platform, arch });
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.expected.distribution, 'stable');
+        // A drill binary does not fit into a release package, nor the reverse.
+        const release = stable({ version: '0.1.638', unsigned: true, platform, arch });
+        const info = { ...release.expected, version: plan.version, binary: 'evb-viewer-next', fixture: false, debug: false };
+        assert.throws(() => verifyBuild(plan, 'evb-viewer-next', info), /compiled rehearsal/u);
+    }
+    for (const patch of [
+        { ...drill, drill: false },
+        { ...drill, unsigned: false },
+        { ...drill, version: '0.1.638' },
+        { ...drill, version: '0.1.65536' },
+        { ...drill, identity: 'next' },
+    ]) {
+        assert.throws(() => stable(patch));
+    }
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_VERSION: drill.version,
+    };
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'stable', drill.version));
+});
+
 test('compiled identity is checked independently for viewer and helper', () => {
     for (const [platform, arch] of targets) {
         const plan = rehearsal(platform, arch);

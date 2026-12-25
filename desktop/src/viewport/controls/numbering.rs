@@ -6,6 +6,7 @@
 //! Lives inline inside the Pages sidebar's collapsible `# Number Pages` footer (matching Stable's
 //! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
@@ -731,8 +732,7 @@ impl Viewer {
                     .child(
                         div()
                             .id("numbering-summary")
-                            .role(Role::Status)
-                            .aria_label(SharedString::from(summary.clone()))
+                            .message(Voice::Status, summary.clone())
                             .flex_1()
                             .min_w_0()
                             .text_xs()
