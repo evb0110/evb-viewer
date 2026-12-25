@@ -11799,6 +11799,58 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
     }
 }
 
+/// The app dies during a Save As, and the disk of the profile is full at the next start. What was written of
+/// the note during the Save is its only copy, so it stays for a start that has room.
+#[test]
+fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path, Some(store));
+    edits.import(vec![], &revision).unwrap();
+    let ticket = edits
+        .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+        .unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+    note.text = "Typed while it saved".into();
+    let notes: crate::pilot_edit::NoteDrafts = [("tab".to_owned(), note)].into_iter().collect();
+    let (during, typed) = (ticket.during(), edits.clone());
+    testing::on("s3-copied", move || {
+        let _ = during.update(typed.clone(), notes.clone());
+        assert!(during.write());
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err());
+    drop(edits);
+
+    let start = || {
+        claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap()
+        .recovered
+    };
+    testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let full = start();
+    testing::clear();
+    assert!(full.into_values().all(|recovered| recovered.is_err()));
+    let recovered = start().into_values().next().expect("the note comes back");
+    let notes = recovered.unwrap().notes;
+    let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+    assert_eq!(texts, ["Typed while it saved"]);
+}
+
 #[test]
 fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
     use crate::scan::completed::{self, testing};
