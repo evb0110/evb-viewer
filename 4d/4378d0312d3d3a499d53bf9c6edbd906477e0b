@@ -1,0 +1,45 @@
+tests/unit/scripts/releaseStatus.test.ts
+  s_dd2d4ad2f18bf9::t_f101a4742aeba4 244-245
+  s_dd2d4ad2f18bf9::t_bef47310b5be2a 22-26,36,40,48-56,91-112,129-131,232
+scripts/release/release.mjs
+  s_dd2d4ad2f18bf9::t_6ff239a19fb963 18-21,65-74,83,88-90,289-346,350-374,421-431,522-526
+  s_dd2d4ad2f18bf9::t_f101a4742aeba4 25-26,347-349
+tests/unit/scripts/releaseOrchestrator.test.ts
+  s_dd2d4ad2f18bf9::t_bef47310b5be2a 334-342,344-382,392-404
+  s_dd2d4ad2f18bf9::t_f101a4742aeba4 343,383-391
+desktop/src/engine.rs
+  s_46c21a6026d8e9::t_148cfccbc6d523 1242-1246
+tests/unit/scripts/publishWebAndExtension.test.ts
+  s_dd2d4ad2f18bf9::t_bef47310b5be2a 3,122,126-127,160-174,181,207,219
+scripts/release/publish-web-and-extension.mjs
+  s_dd2d4ad2f18bf9::t_6ff239a19fb963 34-36,71-83,369-373
+scripts/release/release-status.mjs
+  s_dd2d4ad2f18bf9::t_d6526226665294 21-32,35-36,53-62
+  s_dd2d4ad2f18bf9::t_6ff239a19fb963 10,14-15,33-34
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_bef47310b5be2a 129-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4d4378d0312d3d3a499d53bf9c6edbd906477e0b",
+  "prompts": {},
+  "sessions": {
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
