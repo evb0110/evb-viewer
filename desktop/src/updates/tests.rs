@@ -1898,6 +1898,16 @@ fn the_move_waits_fourteen_days_for_a_silent_feed_and_no_longer() {
     moving.server.set(LATEST, Response::status(503));
     silent_for(14);
     moving.ready();
+    // An answer right before the move counts as well, also if the move then stops.
+    publish(&moving.server, VERSION);
+    moving.server.set(stable, Response::status(503));
+    assert!(matches!(moving.install(), Event::Refused(_)));
+    assert!(!record.exists());
+    publish_evb_viewer(&moving.server, true);
+    moving.server.set(LATEST, Response::status(503));
+    assert!(matches!(moving.install(), Event::Refused(_)));
+    moving.stays();
+    silent_for(14);
     assert_eq!(moving.install(), Event::Exit);
 }
 
