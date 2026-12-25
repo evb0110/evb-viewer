@@ -1,0 +1,13 @@
+desktop/src/app_log.rs
+  ai_agent 6,883,895,898-905,919,1115-1133
+desktop/src/preview_cache.rs
+  ai_agent 131,222,224,245,283,752-770
+desktop/src/store/fsio.rs
+  ai_agent 107-144,147-155,162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "90474db6db0de1847a05003e8bcb642ee1ed5970",
+  "prompts": {}
+}
