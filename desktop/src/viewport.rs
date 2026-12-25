@@ -806,6 +806,8 @@ pub struct Viewer {
     )>,
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
+    /// The press that is down began on a form field, with nothing else there to use it.
+    form_press: bool,
     capture: capture::Capture,
     rail: thumbnails::Rail,
     /// The text review beside the pages (A25).
@@ -988,6 +990,7 @@ impl Viewer {
             drag: None,
             link_tab_press: None,
             area_armed: false,
+            form_press: false,
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
             review: Default::default(),
@@ -2724,6 +2727,7 @@ impl Viewer {
         if self.editor.pen_down() && sample.source != self.editor.pointer {
             return;
         }
+        let on_field = std::mem::take(&mut self.form_press);
         if let Some(eraser) = &self.editor.eraser {
             if event.button == eraser.button {
                 self.erase_to(event.position, &sample);
@@ -2746,6 +2750,9 @@ impl Viewer {
                 && f32::from(moved.x).hypot(f32::from(moved.y)) < annotations::DRAG_START
             {
                 self.editor.select(None);
+                if on_field {
+                    self.tell_form(cx);
+                }
             }
             cx.notify();
             return;
@@ -2775,6 +2782,27 @@ impl Viewer {
             return;
         }
         self.release_text(event.position, cx);
+        if on_field
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.text.has_selection())
+        {
+            self.tell_form(cx);
+        }
+    }
+
+    /// The reader clicked a form field, which nothing here fills in. Said once per document.
+    fn tell_form(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        if !shared.update(cx, |shared, _| {
+            std::mem::replace(&mut shared.form_told, true)
+        }) {
+            self.controls.form_notice = true;
+            cx.notify();
+        }
     }
 
     pub(super) fn on_key(

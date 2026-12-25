@@ -89,6 +89,8 @@ pub struct SharedDocument {
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
+    /// The reader was told that this form cannot be filled in here.
+    pub form_told: bool,
     views: usize,
     notes: NoteDrafts,
     pictures: Vec<std::sync::Weak<()>>,
@@ -187,6 +189,7 @@ impl SharedDocument {
             version: projection.version,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
+            form_told: false,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,

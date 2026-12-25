@@ -313,6 +313,14 @@ impl Viewer {
                         .and_then(|doc| doc.note_entity_at(event.position))
                         .is_some();
                 let placing = viewer.editor.image.is_some();
+                viewer.form_press = tool.is_none()
+                    && !placing
+                    && !viewer.area_armed
+                    && !modifier
+                    && viewer.document.as_ref().is_some_and(|doc| {
+                        doc.text.form_field_at(event.position)
+                            && doc.text.target_at(event.position).is_none()
+                    });
                 // The wheel's zoom modifier drags out an area (#2510).
                 if !viewer.area_armed
                     && (placing || (!draw && !viewer.hand))
@@ -679,6 +687,74 @@ mod pointer_tests {
                 [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             })
         })
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_form_field_says_once_that_it_cannot_be_filled_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::editor::Tool;
+        for hand in [false, true] {
+            let (dir, view, cx) = editable_tab("form-field", cx);
+            let [on_field, _] = mount(&view, cx, false);
+            // A page of `fields`, and whether a click on the first of them is answered.
+            let click = |fields: serde_json::Value, cx: &mut VisualTestContext| {
+                view.update(cx, |viewer, cx| {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let place = doc.text.placement(1).unwrap();
+                    doc.text = linked_page(fields);
+                    doc.text.place(std::iter::once(place));
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.simulate_click(on_field, Modifiers::none());
+                cx.run_until_parked();
+                cx.read(|cx| view.read(cx).controls.form_notice)
+            };
+            let field = |kind: &str, more: serde_json::Value| {
+                let mut field = json!({"subtype":"Widget","id":"f","rect":[100,680,150,720],
+                    "fieldType":kind});
+                field
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                json!([field])
+            };
+            view.update(cx, |viewer, _| viewer.hand = hand);
+            assert!(!click(json!([]), cx), "the empty page");
+            for (kind, more) in [
+                ("Tx", json!({"readOnly": true})),
+                ("Btn", json!({"pushButton": true})),
+                ("Sig", json!({})),
+            ] {
+                assert!(!click(field(kind, more), cx), "{kind} is not filled in");
+            }
+            // With a tool on, the click is the tool's.
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+            assert!(!click(field("Tx", json!({})), cx));
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+
+            assert!(click(field("Tx", json!({})), cx), "hand: {hand}");
+            let id = "viewer-form-tab";
+            let shown = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| {
+                    let items = view.read(cx).collect_toasts("tab", &view, cx);
+                    items.into_iter().find(|item| item.id == id)
+                })
+            };
+            let notice = shown(cx).expect("the notice");
+            // Its button turns the text box on and puts the notice away.
+            let action = notice.actions.first().expect("a button").on_click.clone();
+            cx.update(|window, cx| action(window, cx));
+            cx.run_until_parked();
+            assert!(shown(cx).is_none());
+            view.update_in(cx, |viewer, _, cx| {
+                assert_eq!(viewer.editor.tool, Some(Tool::Text));
+                viewer.arm(Tool::Text, cx);
+            });
+            assert!(!click(field("Ch", json!({})), cx), "once per document");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]

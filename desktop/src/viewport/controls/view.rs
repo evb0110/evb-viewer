@@ -2338,6 +2338,51 @@ impl Viewer {
             );
         }
 
+        if self.controls.form_notice {
+            let close = |viewer: &gpui::WeakEntity<Viewer>, cx: &mut App| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.controls.form_notice = false;
+                    cx.notify();
+                });
+            };
+            let (dismissed, expired) = (weak.clone(), weak.clone());
+            let mut item = ToastItem::new(
+                format!("viewer-form-{tab_id}"),
+                ToastTone::Info,
+                text(cx, "annotations.formFieldTitle"),
+            )
+            // Long enough to reach the button.
+            .lifetime(ToastLifetime::Failure)
+            .on_dismiss(move |_, cx| close(&dismissed, cx))
+            .on_expire(move |cx| close(&expired, cx));
+            if self.can_annotate() {
+                let place = weak.clone();
+                item = item
+                    .description(text(cx, "annotations.formFieldDescription"))
+                    .action(ToastAction::new(
+                        "form-text-box",
+                        text(cx, "annotations.formFieldAction"),
+                        move |window, cx| {
+                            close(&place, cx);
+                            let _ = place.update(cx, |viewer, cx| {
+                                if viewer.tool_in_hand(cx)
+                                    != Some(crate::viewport::editor::Tool::Text)
+                                {
+                                    viewer.dispatch(
+                                        Action::TextBox,
+                                        Origin::Toolbar,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        },
+                    ));
+            }
+            items.push(item);
+        }
+
         if let Some((reason, detail)) = self.controls.copy_notice.clone() {
             let dismiss_viewer = weak.clone();
             let expire_viewer = weak.clone();
