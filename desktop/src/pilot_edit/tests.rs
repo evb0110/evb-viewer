@@ -1873,6 +1873,16 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         Baseline,
         Copy,
     }
+    let save_is_refused = |directory: &mut DocumentDirectory, case: &str| {
+        let saved = directory
+            .save(SaveOptions {
+                expected: directory.state().current.map(|current| current.id),
+                commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
+    };
     let page = |index: u32| {
         (index < 3).then_some(PageBox {
             view_box: [0., 0., if index == 1 { 612. } else { 500. }, 792.],
@@ -1942,8 +1952,17 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         for start in 1..=2 {
             let case = format!("{case}, start {start}");
             let directory = DocumentDirectory::open(&store, &id).unwrap();
-            let (edits, _) =
-                PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+            let recovered = PilotEdit::recover(source.clone(), &store, directory, "tab", page);
+            if known == Known::Baseline && !same {
+                // Other bytes, and nothing tells the pages: the edits stay stored.
+                assert_eq!(recovered.map(drop), Err(Unrecovered::OtherPages), "{case}");
+                let mut directory = DocumentDirectory::open(&store, &id).unwrap();
+                assert!(directory.snapshot().drafts.is_some(), "{case}");
+                save_is_refused(&mut directory, &case);
+                assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+                continue;
+            }
+            let (edits, _) = recovered.unwrap();
             assert!(edits.dirty(), "{case}");
             // As the session does once the document is open and edited.
             edits.remember_content(u64::MAX);
@@ -1966,18 +1985,10 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                 known == Known::Baseline,
                 "{case}"
             );
-            let expected = directory.state().current.map(|current| current.id);
             if proven || start == 1 {
                 continue;
             }
-            let saved = directory
-                .save(SaveOptions {
-                    expected,
-                    commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
-                    ..SaveOptions::default()
-                })
-                .unwrap();
-            assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
+            save_is_refused(directory, &case);
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
     }
