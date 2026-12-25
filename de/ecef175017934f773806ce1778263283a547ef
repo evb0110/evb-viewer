@@ -1,0 +1,139 @@
+.github/workflows/ci.yml
+  s_82d9e1180e1f86::t_c57ca220bef617 343,1084-1085,1335-1353,1852-1862,1883-2032,2738,2835
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1304-1306,1313-1315,1394,1399,1786-1791,1895-1903,2099,2756
+scripts/release/rehearsal/frozenClient.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-126
+tests/unit/scripts/cutRelease.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 45-46,502
+tests/unit/scripts/finalReleaseAssets.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 5-17,19-20,22-23,25-42,44-49,51-90,93-105,108-146,149-169,171,173-178,181-185,188-196
+scripts/release/verify-update-delivery.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 2-10,12-16,18-29,32-34,36-51,53,56-66,68,70-76,78-80,82-93,95-101,103-105,107-111,114-126,128-142,144-147
+tests/unit/scripts/releasePublicationOrder.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-115
+tests/unit/scripts/verifyUpdateDelivery.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-170
+scripts/ci/lanes.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 254-263,804
+scripts/release/desktopReleaseFiles.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 1-140
+desktop/src/output/publication.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 12,16,268-318,364-367,374,506,536,552,651-657,938-944
+desktop/updater/src/version.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 62,69-71,228,230-231,234
+scripts/release/desktopReleaseFiles.d.mts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-20
+tests/unit/scripts/ensureGithubReleaseAssets.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 10-77
+scripts/ci/run-desktop-engine-tests.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 1-126
+scripts/release/assert-final-release-assets.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 3,5,7-15,21-27,32-50,52-56
+desktop/updater/tests/selector/build.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 35
+desktop/src/store/witness.rs
+  ai_agent 12,123-126,134-197,203,207-208,210,212-221,224-225,228-241,243,246,253-259,447,450-451,454,459,481,879-889
+.github/workflows/release.yml
+  s_82d9e1180e1f86::t_c57ca220bef617 1971-1972,2141,2272-2290,2298-2302,2351-2362
+scripts/release/release-status.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 9,35
+tests/unit/contracts/androidBridge.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 13-15,33
+desktop/src/store/directory.rs
+  s_82d9e1180e1f86::t_d4976b6a8c30f4 315,950,1085
+tests/unit/packages/releaseChannels.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 5,70-89,97,99-101
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 43-50,676,925-943,1205,1276,1447-1459,3622
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 130-132,620,635-636,661-682,1339-1346,1486,1509,1720
+scripts/release/rehearsal/frozenClientProcess.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 1-146
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 23,90-91,292-295,817-821,877-878,922-941,1406-1407,2214-2299,2312-2327
+desktop/scripts/package-plan.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 11-12,86
+desktop/src/store/publication.rs
+  s_82d9e1180e1f86::t_d4976b6a8c30f4 145,195
+desktop/src/viewport/annotations_panel.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 1568-1631
+scripts/release/rehearsal/predecessorFeedConfig.d.mts
+  s_82d9e1180e1f86::t_c57ca220bef617 9-21
+scripts/ci/apt-install.sh
+  s_82d9e1180e1f86::t_c57ca220bef617 22
+scripts/release/rehearsal/stableSwitchRehearsal.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-206
+desktop/src/store/manifest.rs
+  s_82d9e1180e1f86::t_d4976b6a8c30f4 22,276
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 37-41
+tests/unit/scripts/releaseStatus.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 75-81
+scripts/ci/classify-changed-areas.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 939-940,977-981,989-992,1494-1497
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-82
+desktop/src/viewport/tab.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 45-50,2328-2435,2471-2482
+scripts/release/nativeFeed.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 9-10
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 32,963,967,977-985,991-993,1000,1003,1021-1028
+scripts/release/release-hash.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 4-6,10
+scripts/release/publish-release-mirror.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 294-306,1841-1850,1863,1866-1875
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 1-160
+scripts/release/ensure-github-release-assets.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 23,93-119,272-274,285,306-307,314-316,346,369-370,372
+tests/unit/scripts/publishReleaseMirror.test.ts
+  s_82d9e1180e1f86::t_c57ca220bef617 882-885,925-927
+desktop/updater/tests/selector/check-builds.sh
+  s_82d9e1180e1f86::t_c57ca220bef617 26,30
+desktop/src/pilot_edit/tests.rs
+  s_82d9e1180e1f86::t_d4976b6a8c30f4 2263
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 44-47
+scripts/release/cut-release.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 24,424
+desktop/src/store/drill.rs
+  ai_agent 91,160-164,166-168,170-174,184
+desktop/src/viewport/controls/more_tools.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 32-33,1377-1379,1760-1766
+packages/contracts/releaseChannels.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 45-47,53-54
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 75-77
+desktop/src/shell/placement.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 9-10
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1638
+desktop/scripts/package.test.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 622,636
+desktop/src/output/publication/tests.rs
+  s_82d9e1180e1f86::t_c57ca220bef617 279-283,1272,1534-1544,1546,1557,1583-1586,1593-1650,1679-1683,1766-1770
+scripts/release/verify-native-stable.mjs
+  s_82d9e1180e1f86::t_c57ca220bef617 7,17
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 39-60,329,433-435,437-440,445-446
+docs/release-channels.md
+  s_82d9e1180e1f86::t_c57ca220bef617 125-128,136-141,148-194,198-200,206,210,217-218,308-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "deecef175017934f773806ce1778263283a547ef",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
