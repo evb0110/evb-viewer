@@ -211,8 +211,88 @@ fn direct_object<'s>(
         .ok_or_else(|| "Unexpected object serialization".into())
 }
 
+/// The most decoded bytes of an object stream. Readers decode one whole, and
+/// this crate's own refuses one above `MAX_DECOMPRESSED_PDF_STREAM_BYTES`.
+const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
+/// The most bytes a member adds besides its own: its number and offset in the
+/// header, and a line end.
+const MAX_PACK_ENTRY_BYTES: usize = 24;
+/// Decoded bytes of the object streams that are held to be compressed together.
+const PACK_BATCH_BYTES: usize = 32 * 1024 * 1024;
+
+/// An object stream being filled.
+#[derive(Default)]
+struct Pack {
+    ids: Vec<ObjectId>,
+    header: Vec<u8>,
+    members: Vec<u8>,
+}
+
+impl Pack {
+    fn len(&self) -> usize {
+        self.header.len() + self.members.len()
+    }
+
+    fn add(&mut self, id: ObjectId, member: &[u8]) -> Result<()> {
+        write!(self.header, "{} {} ", id.0, self.members.len())?;
+        self.members.extend(member);
+        self.members.push(b'\n');
+        self.ids.push(id);
+        Ok(())
+    }
+
+    fn compressed(mut self) -> lopdf::Result<Stream> {
+        let dictionary = dictionary! {
+            "Type" => "ObjStm",
+            "N" => self.ids.len() as i64,
+            "First" => self.header.len() as i64,
+        };
+        self.header.append(&mut self.members);
+        let mut stream = Stream::new(dictionary, self.header);
+        stream.compress()?;
+        Ok(stream)
+    }
+}
+
+/// Compresses and writes `packs`, and leaves it empty.
+fn write_packs(
+    packs: &mut Vec<Pack>,
+    last: &mut u32,
+    entries: &mut Vec<XrefRow>,
+    out: &mut Count<impl Write>,
+) -> Result<()> {
+    let mut numbers = Vec::with_capacity(packs.len());
+    for pack in packs.iter() {
+        *last = last.checked_add(1).ok_or("PDF object id overflow")?;
+        numbers.push(*last);
+        for (index, &id) in pack.ids.iter().enumerate() {
+            entries.push((id, (2, u64::from(*last), u16::try_from(index)?)));
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let streams = {
+        use rayon::prelude::*;
+
+        packs
+            .par_drain(..)
+            .map(Pack::compressed)
+            .collect::<lopdf::Result<Vec<_>>>()?
+    };
+    #[cfg(target_family = "wasm")]
+    let streams = packs
+        .drain(..)
+        .map(Pack::compressed)
+        .collect::<lopdf::Result<Vec<_>>>()?;
+    for (number, stream) in numbers.into_iter().zip(streams) {
+        entries.push(((number, 0), (1, out.offset, 0)));
+        crate::write_indirect_object(out, (number, 0), &stream.into())?;
+    }
+    Ok(())
+}
+
 /// Writes `document` as `write_document` does, but with every object that may
 /// go there packed into compressed object streams.
+/// An object too large for one stays loose.
 pub(crate) fn write_packed_document<'a, 's, S: ByteSource + 'a, W: Write>(
     document: &Document,
     raw: impl Fn(ObjectId) -> Option<(&'a S, u64, u64)>,
@@ -251,43 +331,34 @@ pub(crate) fn write_packed_document<'a, 's, S: ByteSource + 'a, W: Write>(
         .keys()
         .next_back()
         .map_or(document.max_id, |id| id.0.max(document.max_id));
+    let max_members = ObjectStream::builder().get_max_objects();
     let mut packs = Vec::new();
-    for chunk in packed.chunks(ObjectStream::builder().get_max_objects()) {
-        last = last.checked_add(1).ok_or("PDF object id overflow")?;
-        let mut header = Vec::new();
-        let mut members = Vec::new();
-        for (index, &(id, object)) in chunk.iter().enumerate() {
-            entries.push((id, (2, u64::from(last), u16::try_from(index)?)));
-            write!(header, "{} {} ", id.0, members.len())?;
-            members.extend(direct_object(id, object, |path, value| {
-                spelling(id, path, value)
-            })?);
-            members.push(b'\n');
+    let mut waiting = 0;
+    let mut pack = Pack::default();
+    for (id, object) in packed {
+        let spelling = |path: &[u8], value| spelling(id, path, value);
+        let member = direct_object(id, object, spelling)?;
+        if member.len() + MAX_PACK_ENTRY_BYTES > MAX_PACK_BYTES {
+            entries.push((id, (1, out.offset, id.1)));
+            write_indirect_object_with_spelling(&mut out, id, object, spelling)?;
+            continue;
         }
-        let dictionary = dictionary! {
-            "Type" => "ObjStm",
-            "N" => i64::try_from(chunk.len())?,
-            "First" => i64::try_from(header.len())?,
-        };
-        header.extend(members);
-        packs.push((last, Stream::new(dictionary, header)));
+        if pack.ids.len() == max_members
+            || pack.len() + member.len() + MAX_PACK_ENTRY_BYTES > MAX_PACK_BYTES
+        {
+            waiting += pack.len();
+            packs.push(std::mem::take(&mut pack));
+            if waiting >= PACK_BATCH_BYTES {
+                write_packs(&mut packs, &mut last, &mut entries, &mut out)?;
+                waiting = 0;
+            }
+        }
+        pack.add(id, &member)?;
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        use rayon::prelude::*;
-
-        packs
-            .par_iter_mut()
-            .try_for_each(|(_, pack)| pack.compress())?;
+    if !pack.ids.is_empty() {
+        packs.push(pack);
     }
-    #[cfg(target_family = "wasm")]
-    for (_, pack) in &mut packs {
-        pack.compress()?;
-    }
-    for (number, pack) in packs {
-        entries.push(((number, 0), (1, out.offset, 0)));
-        crate::write_indirect_object(&mut out, (number, 0), &pack.into())?;
-    }
+    write_packs(&mut packs, &mut last, &mut entries, &mut out)?;
     write_xref(document, entries, last, out.offset, &mut out)?;
     Ok(out.sink)
 }

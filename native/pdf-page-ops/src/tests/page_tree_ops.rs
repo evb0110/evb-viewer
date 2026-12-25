@@ -2113,20 +2113,73 @@ fn packed_page_edit_verification_catches_writer_faults() {
     }
 }
 
-/// The text of every object stream of `pdf`.
-fn unpacked_objects(pdf: &[u8]) -> Vec<u8> {
+/// The text of each object stream of `pdf`.
+fn unpacked_objects(pdf: &[u8]) -> Vec<Vec<u8>> {
     let position = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).position(|w| w == name);
-    let mut text = Vec::new();
+    let mut texts = Vec::new();
     let mut rest = pdf;
     while let Some(at) = position(rest, b"/ObjStm") {
         rest = &rest[at..];
         let start = position(rest, b"stream\n").unwrap() + 7;
         let end = position(rest, b"\nendstream").unwrap();
         let stream = Stream::new(dictionary! { "Filter" => "FlateDecode" }, rest[start..end].to_vec());
-        text.extend(stream.decompressed_content().unwrap());
+        texts.push(stream.decompressed_content().unwrap());
         rest = &rest[end..];
     }
-    text
+    texts
+}
+
+#[test]
+fn page_edits_split_large_objects_over_object_streams() {
+    const MIB: usize = 1024 * 1024;
+
+    // 70 notes would fit into one object stream by number, but fill more than
+    // the 64 MiB that a reader decodes of it.
+    let mut document = Document::with_version("1.5");
+    let tree = document.new_object_id();
+    let mut sizes = vec![MIB; 70];
+    sizes.push(5 * MIB);
+    let notes = sizes
+        .iter()
+        .map(|size| {
+            document
+                .add_object(dictionary! {
+                    "Type" => "Annot", "Subtype" => "Text",
+                    "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+                    "Contents" => Object::string_literal(vec![b'n'; *size]),
+                })
+                .into()
+        })
+        .collect::<Vec<Object>>();
+    let page = document.add_object(dictionary! {
+        "Type" => "Page", "Parent" => tree, "Annots" => notes, "Resources" => dictionary! {},
+        "MediaBox" => vec![0.into(), 0.into(), 99.into(), 99.into()],
+    });
+    document.set_object(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    document.trailer.set("Root", catalog);
+    let mut input = Vec::new();
+    document.save_to(&mut input).unwrap();
+
+    let output = extract_browser_pdf_pages(&input, &[1]);
+    assert!(output.is_ok(), "{:?}", output.err().map(|error| error.to_string()));
+    let output = output.unwrap().data;
+    let packs = unpacked_objects(&output);
+    assert!(packs.len() > 17, "{} object streams", packs.len());
+    assert!(packs.iter().all(|pack| pack.len() <= 4 * MIB));
+    assert!(output.len() > 5 * MIB, "the largest note is not loose");
+    let after = Document::load_mem(&output).unwrap();
+    let page = after.get_pages()[&1];
+    let kept = after
+        .get_page_annotations(page)
+        .unwrap()
+        .iter()
+        .map(|note| note.get(b"Contents").unwrap().as_str().unwrap().len())
+        .collect::<Vec<_>>();
+    assert_eq!(kept, sizes);
 }
 
 /// The real tokens of `bytes` that an `f32` does not print back exactly.
@@ -2233,7 +2286,7 @@ fn page_structure_edits_keep_compressed_and_inherited_reals_as_spelled() {
     let output = extract_browser_pdf_pages(&input, &[1]).unwrap();
     assert_eq!(output.page_count, 1);
     assert_eq!(
-        long_reals(&unpacked_objects(&output.data)),
+        long_reals(&unpacked_objects(&output.data).concat()),
         ["10.123456789", "40.987654321", "660.0762001524", "792.123456789", "860.09906019812"]
     );
 }
