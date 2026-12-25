@@ -6,7 +6,7 @@ use super::{
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::shell::catalog::Strings;
+use crate::{jobs::eta::Estimate, shell::catalog::Strings};
 use gpui::{App, Global};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -41,6 +41,8 @@ pub enum Status {
 pub struct Session {
     pub settings: Settings,
     pub status: Status,
+    /// How long the pages of the run still take.
+    pub estimate: Estimate,
     pub handle: Option<Handle>,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,

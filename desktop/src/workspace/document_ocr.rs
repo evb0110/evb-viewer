@@ -49,6 +49,7 @@ impl SharedDocument {
         self.ocr.stopping = false;
         self.ocr.unseen = false;
         self.ocr.status = Status::Running(run::Phase::Preparing);
+        self.ocr.estimate = Default::default();
         session::log(
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
             cx,
@@ -72,6 +73,9 @@ impl SharedDocument {
                                     )
                                 {
                                     ocr_session::models_changed(cx);
+                                }
+                                if let run::Phase::Processing { done, total } = phase {
+                                    document.ocr.estimate.observe(done, total);
                                 }
                                 document.ocr.status = Status::Running(phase);
                                 cx.notify();

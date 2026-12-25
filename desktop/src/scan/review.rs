@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     history::pages::{PageMap, Slot},
-    jobs::Stop,
+    jobs::{Stop, eta::Estimate},
 };
 use futures::channel::oneshot;
 use std::{
@@ -42,6 +42,7 @@ pub struct Detecting {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
 }
 
 /// Why no records fit, when detection ended without them.
@@ -58,6 +59,7 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
     /// Analysis has its own counts and does not convert a page.
@@ -523,6 +525,7 @@ impl Review {
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
         })
     }
 
@@ -531,6 +534,7 @@ impl Review {
         match &mut self.detecting {
             Some(d) if d.serial == serial => {
                 (d.done, d.total) = (done, total);
+                d.estimate.observe(done, total);
                 true
             }
             _ => false,
@@ -702,6 +706,7 @@ impl Review {
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
             pages,
             converting: !options.preserve_original_quality,
             hide_receipts: false,
@@ -718,7 +723,13 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        run.converting = progress.phase.as_deref() == Some("converting");
+        let converting = progress.phase.as_deref() == Some("converting");
+        if run.converting != converting {
+            // Measuring and converting a page do not take the same time.
+            run.estimate = Default::default();
+        }
+        run.converting = converting;
+        run.estimate.observe(run.done, run.total);
         if run.converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()

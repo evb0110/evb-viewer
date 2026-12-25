@@ -1256,6 +1256,16 @@ impl Viewer {
                                 .child(between.to_owned())
                                 .child(div().font_family(tokens::FONT_MONO[0]).child(total_str))
                                 .child(after_t.to_owned())
+                                .when_some(session.estimate.left(), |caption, left| {
+                                    let time = crate::jobs::eta::phrase(left, &strings);
+                                    // Beside the panel's label, which a screen reader hears.
+                                    caption.child(
+                                        div()
+                                            .id("ocr-time-left")
+                                            .debug_selector(|| "ocr-time-left".into())
+                                            .child(format!("\u{a0}· {time}")),
+                                    )
+                                })
                                 .into_any_element()
                         } else {
                             div()
@@ -2124,13 +2134,16 @@ impl Viewer {
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => session::fill(
-                        strings.text("activity.count"),
-                        &[
-                            ("completed", strings.format_uint(u64::from(*done))),
-                            ("total", strings.format_uint(u64::from(*total))),
-                        ],
-                    ),
+                    Status::Running(Phase::Processing { done, total }) => {
+                        let count = session::fill(
+                            strings.text("activity.count"),
+                            &[
+                                ("completed", strings.format_uint(u64::from(*done))),
+                                ("total", strings.format_uint(u64::from(*total))),
+                            ],
+                        );
+                        session.estimate.after(count, strings)
+                    }
                     status => session::progress(status, strings).0,
                 };
                 let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
