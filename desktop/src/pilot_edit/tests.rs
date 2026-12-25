@@ -2417,7 +2417,8 @@ fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
     let root = crate::store::testing::scratch("renumbered");
     let page = |index: u32| {
         (index < 3).then_some(PageBox {
-            view_box: [0., 0., 612., 792.],
+            // Each page has its own size, so that the pages are known in changed bytes too.
+            view_box: [0., 0., 612., 792. + f64::from(index)],
             rotation: 0,
             user_unit: 1.,
         })
