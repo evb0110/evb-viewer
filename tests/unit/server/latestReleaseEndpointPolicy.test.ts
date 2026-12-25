@@ -121,14 +121,14 @@ function mirrorFixture(url: string, tag: string) {
     return new Response(null, { status: 200 });
 }
 
-async function channelHandler(config: Record<string, string> = {}) {
+async function channelHandler(config: Record<string, string> = {}, setHeader = vi.fn()) {
     vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
     vi.stubGlobal('useRuntimeConfig', () => ({
         releaseMirrorBaseUrl: 'https://mirror.example.test/releases',
         releaseNightlyMirrorBaseUrl: 'https://mirror.example.test/nightly/releases',
         ...config,
     }));
-    vi.stubGlobal('setHeader', vi.fn());
+    vi.stubGlobal('setHeader', setHeader);
     vi.stubGlobal('createError', (details: { statusCode: number; statusMessage: string }) =>
         Object.assign(new Error(details.statusMessage), details),
     );
@@ -467,6 +467,64 @@ describe('latest release endpoint policy', () => {
         expect(fetchGithub.mock.calls[2]?.[1].query).toMatchObject({ page: 2, per_page: 100 });
     });
 
+    it('relays GitHub digests of update files, so an installed app can update while GitHub is blocked', async () => {
+        const sha256 = 'a'.repeat(64);
+        const asset = (name: string, digest: string | null = `sha256:${sha256}`) => ({ ...release.assets[0], name, digest });
+        vi.stubGlobal('getCookie', vi.fn());
+        vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(null)),
+        );
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => [
+                {
+                    ...release,
+                    assets: [
+                        asset('latest-win-x64.yml'),
+                        asset('EVB-Viewer-2.0.0-x64-setup.exe'),
+                        asset('EVB-Viewer-2.0.0-arm64.zip'),
+                        asset('EVB-Viewer-2.0.0-amd64.deb'),
+                        asset('latest-mac.yml', null),
+                        asset('EVB-Viewer-2.0.0-x64-setup.exe.blockmap'),
+                        asset('EVB-Viewer-2.0.0-arm64.dmg'),
+                    ],
+                },
+            ]),
+        );
+        const handler = await channelHandler();
+        const response = await handler(eventStub);
+        expect(response.updateFiles).toEqual(
+            ['latest-win-x64.yml', 'EVB-Viewer-2.0.0-x64-setup.exe', 'EVB-Viewer-2.0.0-arm64.zip', 'EVB-Viewer-2.0.0-amd64.deb'].map(
+                (name) => ({
+                    name,
+                    size: 1_024,
+                    sha256,
+                }),
+            ),
+        );
+    });
+
+    it.each([
+        { name: 'a withdrawal', withdrawn: release.tag_name, catalog: async () => [release], header: 'none-eligible' },
+        {
+            name: 'an outage',
+            withdrawn: '',
+            catalog: async () => Promise.reject(Object.assign(new Error('blocked'), { statusCode: 404 })),
+            header: undefined,
+        },
+    ])('tells an installed app whether a 503 is $name', async ({ withdrawn, catalog, header }) => {
+        vi.stubGlobal('getCookie', vi.fn());
+        vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal('$fetch', vi.fn(catalog));
+        const setHeader = vi.fn();
+        const handler = await channelHandler({ releaseWithdrawnTags: withdrawn }, setHeader);
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        const sent = setHeader.mock.calls.find(([, name]) => name === 'x-evb-release-catalog');
+        expect(sent?.[2]).toBe(header);
+    });
+
     it('sets a private response and an opaque cohort cookie without freezing a device recommendation', async () => {
         vi.stubEnv('NODE_ENV', 'production');
         const setHeader = vi.fn();
@@ -574,7 +632,7 @@ describe('latest release endpoint policy', () => {
         });
         vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
         vi.stubGlobal('useRuntimeConfig', () => ({ releaseMirrorBaseUrl: 'https://mirror.example.test/releases' }));
-        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal('setHeader', setHeader);
         vi.stubGlobal('getCookie', vi.fn());
         vi.stubGlobal('setCookie', vi.fn());
         vi.stubGlobal(
@@ -613,7 +671,7 @@ describe('latest release endpoint policy', () => {
             releaseCanaryTag: '',
             releaseCanaryPercent: '0',
         }));
-        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal('setHeader', setHeader);
         vi.stubGlobal(
             'getCookie',
             vi.fn(() => undefined),
@@ -669,7 +727,7 @@ describe('latest release endpoint policy', () => {
             releaseCanaryTag: '',
             releaseCanaryPercent: '0',
         }));
-        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal('setHeader', setHeader);
         vi.stubGlobal(
             'getCookie',
             vi.fn(() => undefined),
