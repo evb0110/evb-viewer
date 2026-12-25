@@ -86,6 +86,63 @@ fn a_save_keeps_a_change_no_metadata_shows() {
 }
 
 /// The version to compare with is then the last saved one, however many changes followed it.
+/// A baseline from the predecessor names its content. Save compares the file with it before replacing, so
+/// another version stays in its place, even under the same size, time and file number.
+#[test]
+fn a_save_never_replaces_other_bytes_than_a_baseline_names() {
+    for (case, other, same_numbers) in [
+        ("unchanged", false, true),
+        ("same numbers", true, true),
+        ("other time", true, false),
+    ] {
+        let fixture = Fixture::new("foreign-named-content");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&path);
+        let named = witness::file_witness(&path, true).unwrap().unwrap();
+        doc.rebaseline(named).unwrap();
+        if other {
+            change_in_place(&path).unwrap();
+        }
+        if !same_numbers {
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            let later = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(60);
+            file.set_modified(later).unwrap();
+        }
+        let present = fs::read(&path).unwrap();
+        assert_eq!(present != ORIGINAL, other, "{case}");
+        // The app commits a whole new version, which does not read the destination.
+        rewrite(&mut doc, EXTERNAL);
+        if !other {
+            assert_saved(&save(&mut doc));
+            assert_eq!(fs::read(&path).unwrap(), EXTERNAL, "{case}");
+            continue;
+        }
+        for _ in 0..2 {
+            let refused = save(&mut doc);
+            assert!(
+                matches!(
+                    refused,
+                    SaveResult::Conflict {
+                        kept_original: None,
+                        ..
+                    }
+                ),
+                "{case}: {refused:?}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), present, "{case}");
+            assert_eq!(fixture.beside(), ["a.pdf"], "{case}");
+            assert_eq!(current_bytes(&doc), EXTERNAL, "{case}: the edit stays");
+        }
+        // Save As gives the document a file of its own, and Save works again.
+        let copy = fixture.files.join("b.pdf");
+        assert_saved(&save_as(&mut doc, &copy).unwrap());
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(&copy).unwrap(), concat(&[EXTERNAL, EDIT_A]));
+        assert_eq!(fs::read(&path).unwrap(), present, "{case}");
+    }
+}
+
 #[test]
 fn a_later_save_compares_with_the_last_saved_version() {
     for foreign in [true, false] {
