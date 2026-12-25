@@ -201,6 +201,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Rename "$INSTDIR" "$evbGone"',
             'Rename "$evbStage" "$INSTDIR"',
             'IfErrors 0 evbMoved',
+            'Push "$evbGone"\n    Push "$evbGone"\n    Call evbRunsIn\n    Pop $R0\n    ${if} $R0 != "true"',
             'Rename "$evbGone" "$INSTDIR"',
             'evbStop:\n  !insertmacro evbEndSetup\n',
             'evbMoved:',

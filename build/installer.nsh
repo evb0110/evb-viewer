@@ -2353,7 +2353,15 @@
     ClearErrors
     Rename "$evbStage" "$INSTDIR"
     IfErrors 0 evbMoved
-    Rename "$evbGone" "$INSTDIR"
+    ; A shortcut can have opened the old version where it is now. Then it stays there:
+    ; the next try goes on from here, and else the record names it for the next setup.
+    Push "$evbGone"
+    Push "$evbGone"
+    Call evbRunsIn
+    Pop $R0
+    ${if} $R0 != "true"
+      Rename "$evbGone" "$INSTDIR"
+    ${endIf}
   ${endIf}
   evbHeld:
   ; A virus scanner can hold a file for a while.
