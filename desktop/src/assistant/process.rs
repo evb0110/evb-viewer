@@ -12,7 +12,11 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, Weak, mpsc},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -63,26 +67,34 @@ pub struct Spec<'a> {
 /// The children of runs that end with their owner, such as a catalog check.
 /// Whoever drives a child still waits for it; `end` only kills.
 #[derive(Clone, Default)]
-pub struct Children(Arc<Mutex<Roster>>);
+pub struct Children(Arc<Roster>);
 
 #[derive(Default)]
 struct Roster {
-    ended: bool,
-    trees: Vec<Weak<Tree>>,
+    ended: AtomicBool,
+    /// Held for moments only, never while a child starts: the window thread takes it.
+    trees: Mutex<Vec<Weak<Tree>>>,
 }
 
 impl Children {
-    /// Kills every running tree without waiting and refuses later children.
+    /// Kills every running tree without waiting and refuses later children. One that is starting now
+    /// is ended by the thread that starts it (`spawn_with`).
     pub fn end(&self) {
-        let mut roster = self.0.lock().unwrap();
-        roster.ended = true;
-        for tree in roster.trees.drain(..).filter_map(|tree| tree.upgrade()) {
+        self.0.ended.store(true, Ordering::SeqCst);
+        let trees = std::mem::take(&mut *self.0.trees.lock().unwrap());
+        for tree in trees.into_iter().filter_map(|tree| tree.upgrade()) {
             tree.kill();
         }
     }
 
     pub fn ended(&self) -> bool {
-        self.0.lock().unwrap().ended
+        self.0.ended.load(Ordering::SeqCst)
+    }
+
+    fn add(&self, tree: &Arc<Tree>) {
+        let mut trees = self.0.trees.lock().unwrap();
+        trees.retain(|tree| tree.strong_count() > 0);
+        trees.push(Arc::downgrade(tree));
     }
 }
 
@@ -97,14 +109,16 @@ type Root = std::fs::File;
 impl Tree {
     /// Asks for the end of the tree; never waits for it.
     fn kill(&self) {
-        let root = self.0.lock().unwrap();
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut root = self.0.lock().unwrap();
         #[cfg(unix)]
         if let Some(group) = *root {
             // SAFETY: the child leads its own group; this reaches what it started.
             unsafe { libc::killpg(group, libc::SIGKILL) };
         }
         #[cfg(windows)]
-        if let Some(mut job) = root.as_ref() {
+        if let Some(mut job) = root.take() {
+            // The end of the pipe says the same to a launcher that has not opened it yet.
             let _ = job.write_all(b"q");
         }
     }
@@ -128,10 +142,18 @@ pub struct Finished {
 
 impl Provider {
     pub fn spawn(spec: Spec, lines: mpsc::Sender<Line>) -> io::Result<Self> {
-        // Held until the child is listed, so `end` never misses one that starts.
-        let mut roster = spec.within.map(|children| children.0.lock().unwrap());
-        if roster.as_ref().is_some_and(|roster| roster.ended) {
-            return Err(io::Error::other("the assistant is closing"));
+        Self::spawn_with(spec, lines, Command::spawn)
+    }
+
+    /// `start` can take as long as the program's drive takes to answer.
+    fn spawn_with(
+        spec: Spec,
+        lines: mpsc::Sender<Line>,
+        start: impl FnOnce(&mut Command) -> io::Result<Child>,
+    ) -> io::Result<Self> {
+        let closing = || io::Error::other("the assistant is closing");
+        if spec.within.is_some_and(Children::ended) {
+            return Err(closing());
         }
         let (mut command, _job) = command(spec.program, &spec.args)?;
         command
@@ -141,17 +163,23 @@ impl Provider {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
+        let mut child = start(&mut command)?;
         #[cfg(unix)]
         let root = Some(child.id() as libc::pid_t);
         #[cfg(windows)]
         let root = _job;
         let tree = Arc::new(Tree(Mutex::new(root)));
-        if let Some(roster) = &mut roster {
-            roster.trees.retain(|tree| tree.strong_count() > 0);
-            roster.trees.push(Arc::downgrade(&tree));
+        if let Some(children) = spec.within {
+            children.add(&tree);
+            // `end` came while the child started. Listed first, checked then: one of the two sees it.
+            if children.ended() {
+                tree.kill();
+                let _ = child.kill();
+                let _ = child.wait();
+                *tree.0.lock().unwrap() = None;
+                return Err(closing());
+            }
         }
-        drop(roster);
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::Builder::new()
@@ -285,6 +313,23 @@ impl Provider {
     }
 }
 
+/// `Provider::diagnostic` once stdout has closed. The other pipe can still hold the reason then, so
+/// this waits for its end, but not long: something the CLI started can keep it open.
+pub fn last_words(provider: &Weak<Mutex<Provider>>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let Some(provider) = provider.upgrade() else {
+            return String::new();
+        };
+        let provider = provider.lock().unwrap();
+        if provider.stderr_reader.is_finished() || Instant::now() >= deadline {
+            return provider.diagnostic();
+        }
+        drop(provider);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Drop for Provider {
     fn drop(&mut self) {
         self.stdin = None;
@@ -367,6 +412,84 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
     assert_eq!(argv[5], args[1].as_os_str());
 }
 
+/// Needs the job launcher beside the test program on Windows, so
+/// `scripts/ci/run-desktop-engine-tests.mjs` runs it there.
+#[cfg(test)]
+mod tree_process_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: &str) -> bool {
+        let listed = std::process::Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// What a provider starts for its own tools ends with it, and the pipes close.
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "requires evb-windows-job-launcher beside the test executable"
+    )]
+    fn ending_a_run_ends_what_its_child_started_too() {
+        #[cfg(unix)]
+        let (program, args) = ("/bin/sh", ["-c", "sleep 300 & echo $!; wait"].as_slice());
+        #[cfg(windows)]
+        let (program, args) = (
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = Start-Process ping.exe -ArgumentList '-n','300','127.0.0.1' -PassThru -WindowStyle Hidden; [Console]::Out.WriteLine($p.Id); $p.WaitForExit()",
+            ]
+            .as_slice(),
+        );
+        let (send, lines) = mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let mut provider = Provider::spawn(
+            Spec {
+                program: Path::new(program),
+                args: args.iter().map(Into::into).collect(),
+                env: std::env::vars_os().collect(),
+                cwd: dir.path(),
+                within: Some(&children),
+            },
+            send,
+        )
+        .unwrap();
+        let Line::Text(grandchild) = lines.recv_timeout(Duration::from_secs(60)).unwrap() else {
+            panic!("no process id: {}", provider.diagnostic());
+        };
+        let grandchild = grandchild.trim();
+        assert!(alive(grandchild));
+        children.end();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while (provider.exited().is_none() || alive(grandchild)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(provider.exited().is_some(), "the child outlived its run");
+        assert!(
+            !alive(grandchild),
+            "what the child started outlived the run"
+        );
+        assert!(matches!(
+            lines.recv_timeout(Duration::from_secs(20)),
+            Ok(Line::Closed)
+        ));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -402,6 +525,47 @@ mod tests {
         assert!(inside.exited().is_some());
         assert!(outside.exited().is_none());
         assert!(sleeper(dir.path(), Some(&children)).is_err());
+    }
+
+    /// A program on a drive that does not answer blocks its start. `end` does not wait for that, and
+    /// the child that comes late is ended by the thread that started it.
+    #[test]
+    fn ending_a_run_does_not_wait_for_a_start_that_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let (blocked, starting) = mpsc::channel();
+        let (answer, answered) = mpsc::channel::<()>();
+        let (pid, started) = mpsc::channel();
+        let starter = thread::spawn({
+            let (dir, children) = (dir.path().to_owned(), children.clone());
+            move || {
+                let spec = Spec {
+                    program: Path::new("/bin/sleep"),
+                    args: vec!["300".into()],
+                    env: Vec::new(),
+                    cwd: &dir,
+                    within: Some(&children),
+                };
+                Provider::spawn_with(spec, mpsc::channel().0, |command| {
+                    blocked.send(()).unwrap();
+                    answered.recv().unwrap();
+                    let child = command.spawn()?;
+                    pid.send(child.id() as i32).unwrap();
+                    Ok(child)
+                })
+                .is_err()
+            }
+        });
+        starting.recv().unwrap();
+        let before = Instant::now();
+        children.end();
+        let took = before.elapsed();
+        assert!(took < Duration::from_millis(500), "waited {took:?}");
+        assert!(!starter.is_finished());
+
+        answer.send(()).unwrap();
+        assert!(starter.join().unwrap(), "a late child was handed out");
+        assert!(!alive(started.recv().unwrap()), "a late child survived");
     }
 
     #[test]

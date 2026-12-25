@@ -11,7 +11,7 @@
 //! that exposes anything else is refused. Stop is the CLI's interrupt
 //! control request; resume is `--resume` with the session id.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Children, Line, Provider, Spec, receive_before};
+use crate::assistant::process::{Children, Line, Provider, Spec, last_words, receive_before};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -204,6 +204,20 @@ fn text_blocks(message: &Value) -> String {
         .join("")
 }
 
+/// Whether the CLI ended because the session to resume is not there: its files were removed, or the
+/// instance has another folder now. Older versions say it on stderr only.
+fn session_lost(message: &Value) -> bool {
+    let named = |text: &Value| text.as_str().is_some_and(names_lost_session);
+    message["startup_failure_reason"] == "resume_target_not_found"
+        || message["errors"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(named))
+}
+
+fn names_lost_session(text: &str) -> bool {
+    text.contains("No conversation found with session ID")
+}
+
 fn retry(message: &Value) -> super::Retry {
     super::Retry {
         attempt: message["attempt"].as_u64().unwrap_or(1).max(1),
@@ -234,10 +248,11 @@ fn pump(
             Ok(Line::Text(line)) => line,
             Ok(Line::Oversized) => break kill("Claude sent an oversized message.".into()),
             Ok(Line::Closed) | Err(_) => {
-                let detail = provider
-                    .upgrade()
-                    .map(|p| p.lock().unwrap().diagnostic())
-                    .unwrap_or_default();
+                let detail = last_words(&provider);
+                if !checked && names_lost_session(&detail) {
+                    let _ = events.send(Event::SessionLost);
+                    return;
+                }
                 break if detail.is_empty() {
                     "Claude exited.".into()
                 } else {
@@ -281,6 +296,13 @@ fn pump(
                     Some(id) => Event::Resumable(id.to_owned()),
                     None => continue,
                 }
+            }
+            "result"
+                if !checked
+                    && (session_lost(&message) || names_lost_session(&last_words(&provider))) =>
+            {
+                let _ = events.send(Event::SessionLost);
+                return;
             }
             _ if !checked => {
                 break kill(
@@ -406,11 +428,16 @@ impl Session for Claude {
         }
         self.state.lock().unwrap().busy = true;
         let message = json!({"type": "user", "message": {"role": "user", "content": content}});
-        self.provider
+        let written = self
+            .provider
             .lock()
             .unwrap()
-            .write_line(&message.to_string())
-            .map_err(|e| format!("Claude stopped reading: {e}"))
+            .write_line(&message.to_string());
+        match written {
+            // The CLI has ended, and its last output says why (`pump`).
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(|e| format!("Claude stopped reading: {e}")),
+        }
     }
 
     fn interrupt(&mut self) -> Result<(), String> {
