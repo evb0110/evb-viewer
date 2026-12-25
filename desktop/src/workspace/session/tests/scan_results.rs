@@ -146,8 +146,8 @@ impl Old {
         let recovered = restore.recovered.values().next().unwrap().as_ref();
         let recovered = recovered.unwrap_or_else(|_| panic!("{case}: the result must reopen"));
         assert!(recovered.edits.needs_save_as(), "{case}");
-        let working = recovered.edits.working().unwrap().path;
-        assert_eq!(std::fs::read(working).unwrap(), self.bytes, "{case}");
+        let working = recovered.edits.working().unwrap();
+        assert_eq!(std::fs::read(&working.path).unwrap(), self.bytes, "{case}");
     }
 }
 
@@ -192,6 +192,76 @@ fn a_start_that_failed_while_taking_a_result_over_loses_and_doubles_nothing() {
             bring_in_from(&old.profile, &old.temp, &old.checkpoints);
             hooks::clear();
             old.assert_unsaved(&old.start(), 1, &format!("{case} {failing}"));
+        }
+    }
+}
+
+/// A partial restore of the profile brings records back without the bytes they name. The records alone do
+/// not count: the document is made again of the old file, and the old app's record of it stays until then.
+#[test]
+fn a_document_that_lost_its_bytes_is_made_again_of_the_old_file() {
+    let made = format!("scan-cleanup-{UUID}");
+    for case in ["quit", "open", "edit"] {
+        for damage in ["missing", "short", "other bytes"] {
+            if (case, damage) == ("edit", "other bytes") {
+                // 0.1.637 notes nothing that tells an edited copy's bytes from others of that length.
+                continue;
+            }
+            let name = format!("{case}, {damage}");
+            let old = old(case, false);
+            let original = std::fs::read(&old.file).unwrap();
+            if case != "edit" {
+                old.start();
+            }
+            let broken = if case == "quit" { made.as_str() } else { DIRECTORY };
+            let folder = old.checkpoints.store.root().join("documents");
+            let manifest = std::fs::read(folder.join(broken).join("manifest.json")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+            let revision = folder
+                .join(broken)
+                .join(manifest["current"]["file"].as_str().unwrap());
+            let mut bytes = std::fs::read(&revision).unwrap();
+            match damage {
+                "missing" => std::fs::remove_file(&revision).unwrap(),
+                "short" => std::fs::write(&revision, &bytes[..bytes.len() / 2]).unwrap(),
+                _ => {
+                    bytes[20] ^= 1;
+                    std::fs::write(&revision, &bytes).unwrap();
+                }
+            }
+            let entry = json!({"version": 1, "outputPdfPath": old.file, "completedAtMs": 1});
+            let entries = json!([entry]).to_string();
+            std::fs::write(testing::journal(&old.profile), &entries).unwrap();
+
+            // While it cannot be made again, the old app's record stays.
+            hooks::on("commit", || Err(std::io::Error::other("the disk is full")));
+            bring_in_from(&old.profile, &old.temp, &old.checkpoints);
+            hooks::clear();
+            assert_eq!(
+                std::fs::read_to_string(testing::journal(&old.profile)).unwrap(),
+                entries,
+                "{name}"
+            );
+
+            let mut shown = None;
+            for start in 1..=3 {
+                let name = format!("{name}, start {start}");
+                let restore = old.start();
+                assert!(!testing::journal(&old.profile).exists(), "{name}");
+                let id = restore.claim.windows[0].directories[TAB].clone();
+                assert_ne!(id, broken, "{name}");
+                assert_eq!(*shown.get_or_insert(id.clone()), id, "{name}");
+                let Some(Ok(recovered)) = restore.recovered.get(&id) else {
+                    panic!("{name}: the result must reopen");
+                };
+                assert!(recovered.edits.needs_save_as(), "{name}");
+                let working = recovered.edits.working().unwrap();
+                assert_eq!(std::fs::read(&working.path).unwrap(), original, "{name}");
+                assert!(folder.join(broken).join("manifest.json").exists(), "{name}");
+                if start == 2 {
+                    std::fs::remove_file(&old.file).unwrap();
+                }
+            }
         }
     }
 }

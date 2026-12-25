@@ -8,7 +8,9 @@
 //! all results of this app.
 use crate::{
     store::{
-        DocumentDirectory, Store, StoreError, fsio,
+        Store, StoreError,
+        directory::DocumentDirectory,
+        fsio,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
     },
@@ -74,27 +76,6 @@ fn manifest_of(store: &Store, id: &str) -> Option<Manifest> {
     manifest::decode_bytes(&fs::read(path).ok()?).ok()
 }
 
-/// The directory of a new document of the result at `path`. Its name comes from the result's folder, so
-/// a start that ended before it recorded the document finds it again.
-fn create(store: &Store, path: &Path) -> Result<String, StoreError> {
-    let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy();
-    let file = text(path.file_name());
-    let id = format!(
-        "scan-cleanup-{}",
-        text(path.parent().and_then(Path::file_name))
-    );
-    let id = if !store.root().join(DOCUMENTS_DIR).join(&id).exists() {
-        Some(id)
-    } else if manifest_of(store, &id)
-        .is_some_and(|found| found.destination.is_none() && found.name.as_deref() == Some(&*file))
-    {
-        return Ok(id);
-    } else {
-        None
-    };
-    DocumentDirectory::generated(store, &file, id, path).map(|made| made.id().to_owned())
-}
-
 fn stays(what: &str, error: &dyn std::fmt::Display) {
     stderr_line!("evb-viewer-next: {what} stays for the next start: {error}");
 }
@@ -115,142 +96,230 @@ pub(crate) fn bring_in_from(
     temp: &Path,
     checkpoints: &Checkpoints,
 ) -> Vec<KeptOriginal> {
-    let roots = [profile, temp].map(|base| base.join("scan-cleanup").join("output"));
-    let store = &checkpoints.store;
-    // The copies the old app opened of a result.
-    let mut copies = BTreeMap::<PathBuf, Vec<String>>::new();
-    for id in fsio::list(&store.root().join(DOCUMENTS_DIR)).unwrap_or_default() {
-        let destination = manifest_of(store, &id).and_then(|manifest| manifest.destination);
-        if let Some(path) = destination.and_then(|path| result(Path::new(&path), &roots)) {
-            copies.entry(path).or_default().push(id);
-        }
-    }
-    let mut brought = BTreeSet::new();
-    for (window, stored) in checkpoints.read_all().unwrap_or_default() {
-        let Ok(Some(stored)) = stored else { continue };
-        if let Err(error) =
-            name_results(&window, stored, &roots, &copies, &mut brought, checkpoints)
-        {
-            stays("a tab with a scan cleanup result", &error);
-        }
-    }
-    // The checkpoints name their directories now: only then may a copy forget which file it was of.
-    let mut kept = Vec::new();
-    for (path, ids) in copies {
-        for id in ids {
-            let left = DocumentDirectory::open(store, &id).and_then(|mut document| {
-                kept.extend(document.take_kept_originals());
-                // Settling a Save As can have given the document a place of its own.
-                let place = document.snapshot().destination.clone();
-                if place.is_some_and(|place| result(Path::new(&place), &roots).is_some()) {
-                    document.leave_destination()?;
-                }
-                Ok(())
-            });
-            match left {
-                Ok(()) => {
-                    brought.insert(path.clone());
-                }
-                Err(error) => stays("an open scan cleanup result", &error),
-            }
-        }
-    }
-    if let Err(error) = take_journal(&roots[0], store, &brought) {
-        stderr_line!("evb-viewer-next: finished scan cleanup results cannot be read: {error}");
-    }
-    kept
+    let mut takeover = Takeover {
+        store: &checkpoints.store,
+        roots: [profile, temp].map(|base| base.join("scan-cleanup").join("output")),
+        copies: BTreeMap::new(),
+        brought: BTreeSet::new(),
+        kept: Vec::new(),
+    };
+    takeover.run(checkpoints);
+    takeover.kept
 }
 
-/// Gives every tab that shows a result without a copy of its own a document of the store. After a normal
-/// quit the old app leaves only such tabs. `brought` gains the results that some tab shows as a document.
-fn name_results(
-    window: &str,
-    mut stored: Stored,
-    roots: &[PathBuf],
-    copies: &BTreeMap<PathBuf, Vec<String>>,
-    brought: &mut BTreeSet<PathBuf>,
-    checkpoints: &Checkpoints,
-) -> io::Result<()> {
-    let store = &checkpoints.store;
-    let named = |source: &Option<String>| result(Path::new(source.as_ref()?), roots);
-    // The views of one result are tabs of one document: another window's come here by its name.
-    let directory = |path: &Path| match copies.get(path).and_then(|ids| ids.first()) {
-        Some(id) => Ok(id.clone()),
-        None => create(store, path),
-    };
-    let mut changed = false;
-    for tab in &stored.workspace.tabs {
-        let Some(path) = named(&tab.source_ref) else {
-            continue;
+/// What a document of the store is to a result.
+#[derive(PartialEq)]
+enum Held {
+    /// It has no destination, and its own bytes were read and are the result's.
+    Taken,
+    /// It still has a destination.
+    Placed,
+    /// It cannot be opened, or its bytes are missing or not the result's.
+    Broken,
+}
+
+struct Takeover<'a> {
+    store: &'a Store,
+    roots: [PathBuf; 2],
+    /// The copies the old app opened of a result, and that open.
+    copies: BTreeMap<PathBuf, Vec<String>>,
+    /// The results whose bytes a document of the store was seen to hold. Only for these does the record of
+    /// the old app go.
+    brought: BTreeSet<PathBuf>,
+    /// What settling an interrupted Save kept.
+    kept: Vec<KeptOriginal>,
+}
+
+impl Takeover<'_> {
+    fn run(&mut self, checkpoints: &Checkpoints) {
+        for id in fsio::list(&self.store.root().join(DOCUMENTS_DIR)).unwrap_or_default() {
+            let destination = manifest_of(self.store, &id).and_then(|found| found.destination);
+            if let Some(path) = destination.and_then(|path| result(Path::new(&path), &self.roots))
+                && self.held(&id, &path) == Held::Placed
+            {
+                self.copies.entry(path).or_default().push(id);
+            }
+        }
+        for (window, stored) in checkpoints.read_all().unwrap_or_default() {
+            let Ok(Some(stored)) = stored else { continue };
+            if let Err(error) = self.name_results(&window, stored, checkpoints) {
+                stays("a tab with a scan cleanup result", &error);
+            }
+        }
+        // The checkpoints name their directories now: only then may a copy forget which file it was of.
+        for (path, ids) in self.copies.clone() {
+            for id in ids {
+                match self.leave(&id, &path) {
+                    Ok(true) => {
+                        self.brought.insert(path.clone());
+                    }
+                    Ok(false) => {}
+                    Err(error) => stays("an open scan cleanup result", &error),
+                }
+            }
+        }
+        if let Err(error) = self.take_journal() {
+            stderr_line!("evb-viewer-next: finished scan cleanup results cannot be read: {error}");
+        }
+    }
+
+    fn held(&mut self, id: &str, path: &Path) -> Held {
+        let Ok(mut document) = DocumentDirectory::open(self.store, id) else {
+            return Held::Broken;
         };
-        let has_copy = stored.directories.get(&tab.tab_id).is_some_and(|id| {
-            store
-                .root()
-                .join(DOCUMENTS_DIR)
-                .join(id)
-                .join(MANIFEST_NAME)
-                .exists()
-        });
-        if !has_copy {
-            match directory(&path) {
+        self.kept.extend(document.take_kept_originals());
+        if document.state().damaged {
+            Held::Broken
+        } else if document.snapshot().destination.is_some() {
+            Held::Placed
+        } else if document.holds_bytes_of(path).unwrap_or_default() {
+            Held::Taken
+        } else {
+            Held::Broken
+        }
+    }
+
+    /// Whether the copy `id` holds the result's bytes on its own now.
+    fn leave(&mut self, id: &str, path: &Path) -> Result<bool, StoreError> {
+        let mut document = DocumentDirectory::open(self.store, id)?;
+        self.kept.extend(document.take_kept_originals());
+        // Settling a Save As can have given the document a place of its own.
+        let place = document.snapshot().destination.clone();
+        if place.is_some_and(|place| result(Path::new(&place), &self.roots).is_some()) {
+            document.leave_destination()?;
+        }
+        Ok(document.holds_bytes_of(path)?)
+    }
+
+    /// The directory of a document made of the result at `path`. Its name comes from the result's folder,
+    /// so a start that ended before it recorded the document finds it again. One whose bytes are not
+    /// the result's stays as it is, and the document is made anew under the next name.
+    fn create(&mut self, path: &Path) -> Result<String, StoreError> {
+        let text = |part: Option<&std::ffi::OsStr>| {
+            part.unwrap_or_default().to_string_lossy().into_owned()
+        };
+        let file = text(path.file_name());
+        let first = format!(
+            "scan-cleanup-{}",
+            text(path.parent().and_then(Path::file_name))
+        );
+        let documents = self.store.root().join(DOCUMENTS_DIR);
+        let mut id = first.clone();
+        for next in 2.. {
+            if !documents.join(&id).exists() {
+                break;
+            }
+            if self.held(&id, path) == Held::Taken {
+                return Ok(id);
+            }
+            id = format!("{first}-{next}");
+        }
+        DocumentDirectory::generated(self.store, &file, Some(id.clone()), path)?;
+        if self.held(&id, path) == Held::Taken {
+            Ok(id)
+        } else {
+            Err(StoreError::Invalid(
+                "its copy does not hold the same bytes".into(),
+            ))
+        }
+    }
+
+    /// The document that shows the result at `path`. The views of one result are tabs of one document:
+    /// another window's come here by its name.
+    fn directory(&mut self, path: &Path) -> Result<String, StoreError> {
+        if let Some(id) = self.copies.get(path).and_then(|ids| ids.first()) {
+            // It counts once it has left its destination.
+            return Ok(id.clone());
+        }
+        let id = self.create(path)?;
+        self.brought.insert(path.to_path_buf());
+        Ok(id)
+    }
+
+    /// Gives every tab that shows a result without a sound copy of its own a document of the store. After a
+    /// normal quit the old app leaves only tabs without one.
+    fn name_results(
+        &mut self,
+        window: &str,
+        mut stored: Stored,
+        checkpoints: &Checkpoints,
+    ) -> io::Result<()> {
+        let mut changed = false;
+        for tab in &stored.workspace.tabs {
+            let Some(path) = self.named(&tab.source_ref) else {
+                continue;
+            };
+            let own = stored.directories.get(&tab.tab_id).filter(|id| {
+                let manifest = self.store.root().join(DOCUMENTS_DIR).join(id);
+                manifest.join(MANIFEST_NAME).exists()
+            });
+            if let Some(id) = own {
+                let held = self.held(id, &path);
+                if held == Held::Taken {
+                    self.brought.insert(path.clone());
+                }
+                // Without the old file a broken copy is all there is.
+                if held != Held::Broken || !path.is_file() {
+                    continue;
+                }
+            }
+            match self.directory(&path) {
                 Ok(id) => {
                     stored.directories.insert(tab.tab_id.clone(), id);
                     changed = true;
                 }
-                Err(error) => {
-                    stays("a scan cleanup result", &error);
-                    continue;
-                }
+                Err(error) => stays("a scan cleanup result", &error),
             }
         }
-        // A copy that still has its destination counts once it has left it.
-        if !copies.contains_key(&path) {
-            brought.insert(path);
+        if let Some(entries) = &mut stored.workspace.not_reopened {
+            // Its document comes back in a tab of its own.
+            entries.retain(|entry| {
+                let Some(path) = self.named(&entry.source_ref) else {
+                    return true;
+                };
+                let made = self.directory(&path);
+                changed |= made.is_ok();
+                made.inspect_err(|error| stays("a scan cleanup result", error))
+                    .is_err()
+            });
         }
+        if changed {
+            checkpoints.write(window, &stored)?;
+        }
+        Ok(())
     }
-    if let Some(entries) = &mut stored.workspace.not_reopened {
-        // Its document comes back in a tab of its own.
-        entries.retain(|entry| {
-            let Some(path) = named(&entry.source_ref) else {
-                return true;
-            };
-            let made = directory(&path);
-            changed |= made.is_ok();
-            made.inspect_err(|error| stays("a scan cleanup result", error))
-                .is_err()
-        });
-    }
-    if changed {
-        checkpoints.write(window, &stored)?;
-    }
-    Ok(())
-}
 
-/// An entry goes only once the store holds its document. `brought`: results that came in another way.
-fn take_journal(root: &Path, store: &Store, brought: &BTreeSet<PathBuf>) -> io::Result<()> {
-    let journal = root.join(JOURNAL);
-    let mut entries: Vec<Value> = match fs::read(&journal) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if fsio::is_missing(&error) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let mut index = 0;
-    while index < entries.len() {
-        let Some(path) = output(&entries[index], root) else {
-            index += 1;
-            continue;
-        };
-        if !brought.contains(&path)
-            && let Err(error) = create(store, &path)
-        {
-            stays("a finished scan cleanup result", &error);
-            index += 1;
-            continue;
-        }
-        entries.remove(index);
-        save(&journal, &entries)?;
+    fn named(&self, source: &Option<String>) -> Option<PathBuf> {
+        result(Path::new(source.as_ref()?), &self.roots)
     }
-    Ok(())
+
+    /// An entry goes only once a document of the store was seen to hold its bytes.
+    fn take_journal(&mut self) -> io::Result<()> {
+        let root = self.roots[0].clone();
+        let journal = root.join(JOURNAL);
+        let mut entries: Vec<Value> = match fs::read(&journal) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if fsio::is_missing(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut index = 0;
+        while index < entries.len() {
+            let Some(path) = output(&entries[index], &root) else {
+                index += 1;
+                continue;
+            };
+            if !self.brought.contains(&path)
+                && let Err(error) = self.create(&path)
+            {
+                stays("a finished scan cleanup result", &error);
+                index += 1;
+                continue;
+            }
+            entries.remove(index);
+            save(&journal, &entries)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

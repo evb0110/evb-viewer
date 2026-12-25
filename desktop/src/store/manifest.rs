@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 const OPENED_CONTENT: &str = "evbOpenedContent";
+const TAKEN_CONTENT: &str = "evbTakenContent";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
 #[derive(Clone, Copy)]
@@ -103,6 +104,11 @@ impl Revision {
             ocr_applied: false,
             extra: Map::new(),
         }
+    }
+
+    /// The content of these bytes, when `without_destination` made this revision.
+    pub(super) fn taken_content(&self) -> Option<&str> {
+        self.extra.get(TAKEN_CONTENT)?.as_str()
     }
 }
 
@@ -279,7 +285,14 @@ impl Manifest {
 
     /// The document of a file the reader never chose: every byte of it is unsaved and only a Save As, to be
     /// offered `name`, gives it a place. `current` holds those bytes.
-    pub(super) fn without_destination(&self, name: String, current: Revision) -> Self {
+    /// Its `content-v2` fact stays with it, to tell damaged bytes from them.
+    pub(super) fn without_destination(
+        &self,
+        name: String,
+        mut current: Revision,
+        content: String,
+    ) -> Self {
+        current.extra.insert(TAKEN_CONTENT.into(), content.into());
         let mut next = Self {
             name: Some(name),
             current: Some(Revision {

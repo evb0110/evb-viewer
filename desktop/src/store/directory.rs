@@ -1519,7 +1519,27 @@ impl DocumentDirectory {
         let current = self.ensure_current(true)?.ok_or_else(|| {
             StoreError::Invalid("the destination changed while it was copied".into())
         })?;
-        self.commit_change(self.manifest.without_destination(name, current))
+        let content = witness::content_of_path(&self.dir.join(&current.file), current.length)?;
+        self.commit_change(self.manifest.without_destination(name, current, content))
+    }
+
+    /// Whether this document without a destination holds all of what the file at `source` gave it: the
+    /// bytes noted when it left that destination, or else the file's own. Reads whole files.
+    pub fn holds_bytes_of(&self, source: &Path) -> io::Result<bool> {
+        let manifest = &self.manifest;
+        let Some(current) = manifest
+            .current
+            .as_ref()
+            .filter(|_| !self.damaged && manifest.destination.is_none())
+        else {
+            return Ok(false);
+        };
+        let path = self.dir.join(&current.file);
+        if let Some(content) = current.taken_content() {
+            return Ok(witness::content_of_path(&path, current.length)? == content);
+        }
+        Ok(file_len(source)? == current.length
+            && witness::same_bytes(&path, source, current.length)?)
     }
 
     /// Gives revision 1, kept without a file while the destination holds it, a file of its own before a
