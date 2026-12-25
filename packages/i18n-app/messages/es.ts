@@ -2416,7 +2416,8 @@ export default {
             'No se pudo descargar la actualización, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         downloadStorageFailed:
             'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: libera espacio en el disco e inténtalo de nuevo.',
-        installFailed: 'No se pudo instalar la actualización. Descarga la versión manualmente.',
+        installFailed:
+            'No se pudo instalar la actualización, pero tu versión actual sigue funcionando. Busca actualizaciones e inténtalo de nuevo. Si vuelve a fallar, instala tú mismo la versión desde el sitio web.',
         installNotConfirmed:
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intenta actualizar de nuevo o descarga la versión manualmente.',
         installPermissionDenied:
@@ -2426,6 +2427,10 @@ export default {
             'La actualización no se instaló porque no se aceptó la contraseña o se cerró su ventana. Tu versión actual sigue funcionando: inténtalo de nuevo o descarga la versión e instálala manualmente.',
         noPasswordDialog:
             'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero tu versión actual sigue funcionando: descarga la nueva versión e instálala manualmente.',
+        stillInstalling:
+            'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
+        installIncomplete:
+            'La actualización se detuvo a medias, así que puede que la aplicación ya no se abra. Si el disco está lleno, libera espacio. Después abre un terminal y ejecuta «sudo dpkg --configure -a». Si la aplicación sigue sin abrirse, instálala de nuevo desde el sitio web.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:

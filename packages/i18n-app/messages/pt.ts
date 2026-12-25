@@ -2435,7 +2435,8 @@ export default {
             'Não foi possível transferir a atualização, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
         downloadStorageFailed:
             'Não foi possível guardar a atualização, mas a sua versão atual continua a funcionar: liberte espaço no disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Transfira a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas a sua versão atual continua a funcionar. Procure atualizações e tente novamente. Se voltar a falhar, instale a versão a partir do site.',
         installNotConfirmed:
             'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:
@@ -2445,6 +2446,10 @@ export default {
             'A atualização não foi instalada porque a palavra-passe não foi aceite ou a respetiva janela foi fechada. A sua versão atual continua a funcionar: tente novamente ou transfira a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a palavra-passe de administrador, mas a sua versão atual continua a funcionar: transfira a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
+        installIncomplete:
+            'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
         packagesBusy:
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:

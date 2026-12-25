@@ -2439,7 +2439,8 @@ export default {
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
-        installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installFailed:
+            'La mise à jour n’a pas pu être installée, mais votre version actuelle continue de fonctionner. Recherchez les mises à jour et réessayez. En cas de nouvel échec, installez vous-même la version depuis le site web.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
@@ -2449,6 +2450,10 @@ export default {
             'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
         noPasswordDialog:
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        stillInstalling:
+            'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
+        installIncomplete:
+            'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:

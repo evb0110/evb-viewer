@@ -39,6 +39,9 @@ pub enum Problem {
     Interrupted,
     /// The new version is only complete after a restart of the computer.
     RestartComputer,
+    /// The package manager was cut off before it had finished with the new
+    /// version.
+    Incomplete,
     Other,
 }
 
@@ -63,6 +66,7 @@ impl Problem {
             | Self::DidNotStart
             | Self::Interrupted
             | Self::RestartComputer
+            | Self::Incomplete
             | Self::Other => false,
         }
     }
