@@ -76,9 +76,10 @@ pub fn follow_system(cx: &mut App) {
         return;
     }
     #[cfg(windows)]
-    set(windows::colors(), cx);
+    let colors = windows::colors();
     #[cfg(not(windows))]
-    let _ = cx;
+    let colors = None;
+    set(colors, cx);
 }
 
 fn channels(color: u32) -> [f32; 3] {
