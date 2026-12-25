@@ -11,6 +11,9 @@ const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 /// The working copy may lack pages of the damaged destination.
 const PAGES_MISSING: &str = "evbPagesMissing";
+/// The repair found every page of the damaged destination, or the destination is this app's own file since.
+/// Drafts of versions that did not check have neither key.
+const PAGES_COMPLETE: &str = "evbPagesComplete";
 const OPENED_CONTENT: &str = "evbOpenedContent";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
@@ -255,17 +258,24 @@ impl Manifest {
                 self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
             }
             PreparedOpen::Incomplete => self.mark_pages_missing(),
-            PreparedOpen::Repaired => {}
+            PreparedOpen::Repaired => self.mark_pages_complete(),
         }
+    }
+
+    fn mark_pages_complete(&mut self) {
+        self.extra.insert(PAGES_COMPLETE.into(), Value::Bool(true));
     }
 
     pub(super) fn mark_pages_missing(&mut self) {
         self.extra.insert(PAGES_MISSING.into(), Value::Bool(true));
     }
 
-    /// Whether the damaged destination may hold pages the working copy lacks.
+    /// Whether the damaged destination may hold pages the working copy lacks. So may that of a repaired
+    /// copy without a record that it is complete.
     pub fn pages_missing(&self) -> bool {
-        self.extra.get(PAGES_MISSING) == Some(&Value::Bool(true))
+        let is_set = |key| self.extra.get(key) == Some(&Value::Bool(true));
+        is_set(PAGES_MISSING)
+            || (is_set(PREPARED_OPEN) && !is_set(DECRYPTED_OPEN) && !is_set(PAGES_COMPLETE))
     }
 
     /// Only a decrypted copy needs the warning. Consent belongs to the current open session.
@@ -279,6 +289,7 @@ impl Manifest {
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
         self.extra.remove(PAGES_MISSING);
+        self.mark_pages_complete();
         self.forget_opened();
     }
 

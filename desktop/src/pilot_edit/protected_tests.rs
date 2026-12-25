@@ -4,7 +4,7 @@ use crate::store::{
     Store, StoreError,
     directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source},
     drill::testing as hooks,
-    manifest::{DOCUMENTS_DIR, PreparedOpen},
+    manifest::{DOCUMENTS_DIR, MANIFEST_NAME, PreparedOpen},
 };
 use std::fs;
 
@@ -125,6 +125,99 @@ fn recovery_keeps_an_incomplete_original_from_every_save() {
     assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 cut off");
     assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7 working copy and edit");
     published.retire(false).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A version before the check left no word on missing pages in a repaired draft: that is no proof that
+/// it has them all. A draft that says so, a decrypted one and an ordinary one save as before.
+#[test]
+fn a_recovered_repair_without_a_completeness_record_needs_save_as() {
+    let root = crate::store::testing::scratch("prepared-unrecorded");
+    let store = Store::open(&root.join("store")).unwrap();
+    let source = root.join("book.pdf");
+    let copy = root.join("copy.pdf");
+    let damaged = b"%PDF-1.7 damaged";
+    // A draft with an edit, as a crash leaves it.
+    let crashed = |prepared, recorded: bool| {
+        fs::write(&source, damaged).unwrap();
+        let edits = document(&store, &source, true, prepared);
+        let id = edits.directory_id().unwrap();
+        {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let doc = slot.as_mut().unwrap();
+            let expected = doc.state().current.map(|revision| revision.id);
+            doc.mutate(expected, Mutation::new(Change::Append(b" and edit")))
+                .unwrap();
+        }
+        drop(edits);
+        if !recorded {
+            let path = root.join("store").join(DOCUMENTS_DIR).join(&id);
+            let path = path.join(MANIFEST_NAME);
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            manifest.as_object_mut().unwrap().remove("evbPagesComplete");
+            fs::write(&path, manifest.to_string()).unwrap();
+        }
+        id
+    };
+    let recover = |id: &str| {
+        let doc = DocumentDirectory::open(&store, id).unwrap();
+        let path = doc.state().destination.unwrap().into();
+        PilotEdit::recover(path, &store, doc, "tab", |_| None)
+            .unwrap()
+            .0
+    };
+    let save = |edits: &PilotEdit, save_as| {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        doc.save(SaveOptions {
+            expected,
+            save_as,
+            ..SaveOptions::default()
+        })
+    };
+
+    let id = crashed(Some(PreparedOpen::Repaired), false);
+    // Again after a second start.
+    for _ in 0..2 {
+        let old = recover(&id);
+        assert!(old.dirty() && old.needs_save_as() && old.projection().pages_missing);
+        assert!(matches!(save(&old, None), Ok(SaveResult::NeedsSaveAs)));
+        assert!(matches!(
+            save(&old, Some(&source)),
+            Err(StoreError::IncompleteOriginal)
+        ));
+        assert_eq!(fs::read(&source).unwrap(), damaged);
+    }
+    let old = recover(&id);
+    assert!(matches!(
+        save(&old, Some(&copy)),
+        Ok(SaveResult::Saved { .. })
+    ));
+    assert!(!old.needs_save_as() && !old.projection().pages_missing);
+    drop(old);
+    let old = recover(&id);
+    assert!(!old.needs_save_as() && !old.projection().pages_missing);
+    old.retire(false).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), damaged);
+
+    for (prepared, recorded) in [
+        (Some(PreparedOpen::Repaired), true),
+        (Some(PreparedOpen::Decrypted), false),
+        (None, false),
+    ] {
+        let edits = recover(&crashed(prepared, recorded));
+        assert!(!edits.needs_save_as() && !edits.projection().pages_missing);
+        assert!(matches!(save(&edits, None), Ok(SaveResult::Saved { .. })));
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"%PDF-1.7 working copy and edit"
+        );
+        // The file is this app's own now, whatever came before.
+        assert!(!edits.needs_save_as() && !edits.projection().pages_missing);
+        edits.retire(false).unwrap();
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

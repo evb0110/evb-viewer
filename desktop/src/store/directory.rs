@@ -396,6 +396,13 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        // A draft of a version that did not check its repair has no record of the original to protect.
+        if doc.protected.is_none()
+            && doc.manifest.pages_missing()
+            && let Some(destination) = &doc.manifest.destination
+        {
+            doc.protected = Some(signed::capture(Path::new(destination)));
+        }
         Ok(doc)
     }
 
