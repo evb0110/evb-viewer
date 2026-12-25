@@ -345,6 +345,9 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
 const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
+const DESKTOP_SCRIPT_TESTS = readdirSync(resolve(process.cwd(), 'desktop/scripts'), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.test.mjs'))
+    .map((file) => `desktop/scripts/${file.replaceAll('\\', '/')}`);
 const REQUIRED_LANES = listRequiredElectronE2ELanes();
 const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
@@ -1461,11 +1464,14 @@ describe('changed-area classifier', () => {
                 'patches/app-builder-lib@26.15.3.patch',
                 'scripts/release/nativeArtifacts.ts',
                 'desktop/updater/src/windows.rs',
+                'desktop/build.rs',
+                'desktop/Cargo.lock',
+                'THIRD_PARTY_NOTICES.md',
                 '.github/workflows/ci.yml',
             ]) {
                 expect(selectsPackagingScripts(['docs/gpui-migration.md', file], 'pull_request'), file).toBe(true);
             }
-            expect(selectsPackagingScripts(['desktop/src/main.rs', 'app/app.vue'], 'pull_request')).toBe(false);
+            expect(selectsPackagingScripts(['native/pdf-page-ops/src/lib.rs', 'app/app.vue'], 'pull_request')).toBe(false);
             expect(selectsPackagingScripts(null, 'pull_request')).toBe(true);
             for (const event of ['push', 'schedule', 'workflow_dispatch']) {
                 expect(selectsPackagingScripts(['docs/gpui-migration.md'], event), event).toBe(true);
@@ -1475,7 +1481,9 @@ describe('changed-area classifier', () => {
             expect(job.needs).toBe('changed_areas');
             expect(job.if).toBe("${{ needs.changed_areas.outputs.packaging_scripts == 'true' }}");
             expect(jobs.changed_areas?.outputs?.packaging_scripts).toBe('${{ steps.classify.outputs.packaging_scripts }}');
-            expect(job.steps.at(-1)?.run).toBe('node --test desktop/scripts/package.test.mjs');
+            const runs = [...job.steps, ...jobs.desktop_engine_tests!.steps].map(({ run }) => run ?? '').join('\n');
+            const tests = DESKTOP_SCRIPT_TESTS.filter((file) => !runs.includes(file));
+            expect(tests, 'no CI job runs these tests').toEqual([]);
         });
 
         it('accepts no gate without the packaging script tests where they are due', () => {
@@ -1498,7 +1506,7 @@ describe('changed-area classifier', () => {
 
         it('watches every file that the packaging script tests load', () => {
             const seen = new Set<string>();
-            const queue = ['desktop/scripts/package.test.mjs'];
+            const queue = [...DESKTOP_SCRIPT_TESTS];
             for (let file = queue.pop(); file; file = queue.pop()) {
                 if (seen.has(file)) {
                     continue;

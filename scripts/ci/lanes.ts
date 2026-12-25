@@ -77,12 +77,15 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
 
 export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_NATIVE_EXTERNAL_INPUTS] as const satisfies readonly string[];
 
-/** What desktop/scripts/package.test.mjs loads, and the packages it checks. */
+/** What the tests of desktop/scripts load, and the packages they check. The notices test reads all of desktop/. */
 export const PACKAGING_SCRIPT_INPUTS = [
-    'desktop/scripts/**',
-    'desktop/assets/next/**',
-    'desktop/Cargo.toml',
-    'desktop/updater/src/**',
+    'desktop/**',
+    'desktop-shell-inputs.ts',
+    'public/fonts/annotation/**',
+    'resources/third-party-notices/**',
+    'LICENSE',
+    'NOTICE',
+    'THIRD_PARTY_NOTICES.md',
     'build/**',
     'electron-builder.yml',
     'package.json',
@@ -93,6 +96,7 @@ export const PACKAGING_SCRIPT_INPUTS = [
     'packages/i18n-app/**',
     'packages/i18n-core/**',
     'scripts/ci/**',
+    'scripts/electron-e2e-lanes.mjs',
     'scripts/lib/**',
     'scripts/release/**',
     'scripts/win-system-dll-pattern.sh',
@@ -289,7 +293,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: PACKAGING_SCRIPT_INPUTS,
         platform: 'linux-x64',
-        reason: 'Setup order, names, signing rules and update files of the desktop packages; on every main push',
+        reason: 'Setup order, names, signing rules, update files, notices and build inputs of the desktop packages; on every main push',
     },
 
     // --- platform-breakpoint.yml orchestration & unsigned package dry-runs ---
