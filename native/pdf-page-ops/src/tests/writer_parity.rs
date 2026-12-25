@@ -982,7 +982,10 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
         .unwrap();
         let content = first_page_content(&overlaid.data);
         let content = String::from_utf8_lossy(&content);
-        assert!(!content.contains("Words") && !content.contains("BI "), "{content}");
+        assert!(
+            !content.contains("Words") && !content.contains("BI "),
+            "{content}"
+        );
     }
 }
 

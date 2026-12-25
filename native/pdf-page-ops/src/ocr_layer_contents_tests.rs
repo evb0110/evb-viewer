@@ -336,7 +336,11 @@ fn a_page_whose_annotation_list_is_null_or_missing_takes_new_text() {
         let mut doc = Document::with_version("1.7");
         let pages_id = doc.new_object_id();
         let missing = doc.new_object_id();
-        let list = if dangling { Object::Reference(missing) } else { Object::Null };
+        let list = if dangling {
+            Object::Reference(missing)
+        } else {
+            Object::Null
+        };
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,

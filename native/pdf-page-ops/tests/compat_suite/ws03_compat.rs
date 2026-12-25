@@ -148,7 +148,11 @@ fn l52_flags_fixture_shows_locked_notes_read_only_and_refuses_mutations() {
             .find(|item| item["name"] == expected_name)
             .unwrap_or_else(|| panic!("missing entry {expected_name}"));
         assert_eq!(entry["kind"], expected_kind, "entry {expected_name}");
-        assert_eq!(entry["readOnly"] == true, read_only, "entry {expected_name}");
+        assert_eq!(
+            entry["readOnly"] == true,
+            read_only,
+            "entry {expected_name}"
+        );
     }
 
     let work = temp_path("flags-work", "pdf");

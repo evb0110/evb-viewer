@@ -693,38 +693,36 @@ where
             Err("Annotation is the primary of an annotation group".to_string())
         } else {
             match kind {
-                _ if is_note => {
-                    (|| {
-                        if annotation_is_hidden(document, dict)? {
-                            return Err("Note is hidden".to_string());
-                        }
-                        let read_only = grouped || annotation_is_restricted(document, dict)?;
-                        let rect = read_annotation_rect(document, dict)?;
-                        let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
-                            .map_err(|error| error.to_string())?;
-                        let contents = read_optional_annotation_text(document, dict, b"Contents")?
-                            .unwrap_or_default();
-                        let color = read_annotation_color(document, dict);
-                        let open = read_optional(document, dict, b"Open", Object::as_bool)?
-                            .unwrap_or(false);
-                        Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
-                            recovery_data: None,
-                            page_index,
-                            object_number: u64::from(object_id.0),
-                            generation_number: u64::from(object_id.1),
-                            name: name.clone(),
-                            author: read_optional_annotation_author(document, dict)?,
-                            created_at: read_annotation_date(document, dict, b"CreationDate"),
-                            modified_at: read_annotation_date(document, dict, b"M"),
-                            position,
-                            contents,
-                            color,
-                            open,
-                            read_only,
-                            replies: Vec::new(),
-                        }))
-                    })()
-                }
+                _ if is_note => (|| {
+                    if annotation_is_hidden(document, dict)? {
+                        return Err("Note is hidden".to_string());
+                    }
+                    let read_only = grouped || annotation_is_restricted(document, dict)?;
+                    let rect = read_annotation_rect(document, dict)?;
+                    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
+                        .map_err(|error| error.to_string())?;
+                    let contents = read_optional_annotation_text(document, dict, b"Contents")?
+                        .unwrap_or_default();
+                    let color = read_annotation_color(document, dict);
+                    let open =
+                        read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
+                    Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
+                        recovery_data: None,
+                        page_index,
+                        object_number: u64::from(object_id.0),
+                        generation_number: u64::from(object_id.1),
+                        name: name.clone(),
+                        author: read_optional_annotation_author(document, dict)?,
+                        created_at: read_annotation_date(document, dict, b"CreationDate"),
+                        modified_at: read_annotation_date(document, dict, b"M"),
+                        position,
+                        contents,
+                        color,
+                        open,
+                        read_only,
+                        replies: Vec::new(),
+                    }))
+                })(),
                 "FreeText" => (|| {
                     if annotation_is_restricted(document, dict)? {
                         return Err("FreeText has visibility or edit restrictions".to_string());
@@ -3677,10 +3675,10 @@ mod tests {
         answer.set("IRT", first);
         let member = document.add_object(Object::Dictionary(member));
         let answer = document.add_object(Object::Dictionary(answer));
-        document
-            .get_dictionary_mut(page_id)
-            .unwrap()
-            .set("Annots", vec![first.into(), member.into(), Object::Reference(answer)]);
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![first.into(), member.into(), Object::Reference(answer)],
+        );
 
         let entries = collect_parsed_annotations(&document, "").unwrap();
         let notes: Vec<_> = entries

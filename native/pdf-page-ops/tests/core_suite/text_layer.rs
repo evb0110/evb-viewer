@@ -6073,7 +6073,11 @@ fn a_whole_page_with_unbalanced_marked_content_goes_on_without_its_text() {
             dictionary! { "Font" => dictionary! { "F1" => measurable_helvetica_font() } },
         );
         save_single_page(&input, b"0 0 20 20 re f".to_vec(), Dictionary::new());
-        write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#).unwrap();
+        write(
+            &instructions,
+            r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#,
+        )
+        .unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
         assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
         let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();

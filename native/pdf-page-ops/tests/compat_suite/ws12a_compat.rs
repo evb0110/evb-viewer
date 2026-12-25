@@ -1284,7 +1284,11 @@ fn comments_written_in_the_page_list_survive_save_page_moves_and_extract() {
     assert_kept(&saved, &["On page one", "On page two"]);
 
     for (operation, pages, expected) in [
-        (Op::ReorderPages, vec![2, 1], vec!["On page two", "On page one"]),
+        (
+            Op::ReorderPages,
+            vec![2, 1],
+            vec!["On page two", "On page one"],
+        ),
         (Op::ExtractPages, vec![2], vec!["On page two"]),
         (Op::DeletePages, vec![1], vec!["On page two"]),
     ] {

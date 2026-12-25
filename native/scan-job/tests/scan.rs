@@ -3222,7 +3222,10 @@ fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
         write_pdf_objects(
             &[
                 (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-                (2, b"<< /Type /Pages /Kids [7 0 R 8 0 R 9 0 R] /Count 3 >>".to_vec()),
+                (
+                    2,
+                    b"<< /Type /Pages /Kids [7 0 R 8 0 R 9 0 R] /Count 3 >>".to_vec(),
+                ),
                 (
                     4,
                     stream(
@@ -3239,13 +3242,22 @@ fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
                         hidden("Second").as_bytes(),
                     ),
                 ),
-                (6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+                (
+                    6,
+                    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+                ),
                 (7, page(10)),
                 (8, page(11)),
                 (9, page(12)),
-                (10, stream("", format!("{image}{}", hidden("First")).as_bytes())),
+                (
+                    10,
+                    stream("", format!("{image}{}", hidden("First")).as_bytes()),
+                ),
                 (11, stream("", format!("{image}/Fm0 Do").as_bytes())),
-                (12, stream("", format!("{image}{}", hidden("Third")).as_bytes())),
+                (
+                    12,
+                    stream("", format!("{image}{}", hidden("Third")).as_bytes()),
+                ),
             ],
             1,
         ),
