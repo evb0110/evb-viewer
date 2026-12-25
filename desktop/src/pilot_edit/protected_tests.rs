@@ -179,8 +179,18 @@ fn a_recovered_repair_without_a_completeness_record_needs_save_as() {
     };
 
     let id = crashed(Some(PreparedOpen::Repaired), false);
+    let record = |id: &str| crate::store::signed::read(store.root(), id);
+    assert_eq!(record(&id), None);
     // Again after a second start.
     for _ in 0..2 {
+        let opened = DocumentDirectory::open(&store, &id).unwrap();
+        let original = opened.state().destination.unwrap();
+        drop(opened);
+        assert_eq!(
+            record(&id),
+            Some(crate::store::signed::capture(original.as_ref())),
+            "on disk before the draft is shown, for the old app after a crash"
+        );
         let old = recover(&id);
         assert!(old.dirty() && old.needs_save_as() && old.projection().pages_missing);
         assert!(matches!(save(&old, None), Ok(SaveResult::NeedsSaveAs)));
@@ -199,7 +209,48 @@ fn a_recovered_repair_without_a_completeness_record_needs_save_as() {
     drop(old);
     let old = recover(&id);
     assert!(!old.needs_save_as() && !old.projection().pages_missing);
+    assert_eq!(record(&id), None);
     old.retire(false).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), damaged);
+
+    // The original has another name since, and its old name is free or another file's.
+    let renamed = root.join("renamed.pdf");
+    for replaced in [false, true] {
+        let id = crashed(Some(PreparedOpen::Repaired), false);
+        fs::rename(&source, &renamed).unwrap();
+        if replaced {
+            fs::write(&source, b"%PDF-1.7 another").unwrap();
+        }
+        for _ in 0..2 {
+            let old = recover(&id);
+            assert!(old.needs_save_as());
+            for original in [&renamed, &source] {
+                assert!(matches!(
+                    save(&old, Some(original)),
+                    Err(StoreError::IncompleteOriginal)
+                ));
+            }
+            assert_eq!(fs::read(&renamed).unwrap(), damaged);
+        }
+        recover(&id).retire(true).unwrap();
+    }
+
+    // The record cannot be written: the draft is protected all the same.
+    let id = crashed(Some(PreparedOpen::Repaired), false);
+    let records = store.root().join(crate::store::signed::DIR);
+    let _ = fs::remove_dir_all(&records);
+    fs::write(&records, b"").unwrap();
+    let old = recover(&id);
+    assert_eq!(record(&id), None);
+    assert!(old.needs_save_as());
+    assert!(matches!(save(&old, None), Ok(SaveResult::NeedsSaveAs)));
+    assert!(matches!(
+        save(&old, Some(&source)),
+        Err(StoreError::IncompleteOriginal)
+    ));
+    drop(old);
+    fs::remove_file(&records).unwrap();
+    recover(&id).retire(true).unwrap();
     assert_eq!(fs::read(&source).unwrap(), damaged);
 
     for (prepared, recorded) in [

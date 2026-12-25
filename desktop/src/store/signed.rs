@@ -49,6 +49,20 @@ pub fn capture(path: &Path) -> Protected {
     }
 }
 
+/// `capture` for a document opened earlier, whose file may have been renamed or replaced since.
+/// `baseline` is the witness of the file that was opened: its file id names that file under any name.
+pub fn capture_opened(path: &Path, baseline: Option<&str>) -> Protected {
+    let mut protected = capture(path);
+    if let Some((dev, ino)) = baseline.and_then(witness::file_id)
+        // The same id on another device is the same file after its volume was mounted again.
+        && protected.ino != Some(ino)
+    {
+        protected.dev = Some(dev);
+        protected.ino = Some(ino);
+    }
+    protected
+}
+
 /// `isSameProtectedSignedOriginalPath`.
 pub fn is_same(target: &Path, protected: &Protected) -> bool {
     let lookup = lease::lookup_key(target);

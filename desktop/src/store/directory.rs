@@ -401,7 +401,15 @@ impl DocumentDirectory {
             && doc.manifest.pages_missing()
             && let Some(destination) = &doc.manifest.destination
         {
-            doc.protected = Some(signed::capture(Path::new(destination)));
+            let protected =
+                signed::capture_opened(Path::new(destination), doc.manifest.baseline.as_deref());
+            // On disk before anyone sees the draft: the old app, started after a crash, goes by this record.
+            if let Err(error) = signed::write(&doc.root, &doc.id, &protected) {
+                stderr_line!(
+                    "evb-viewer-next: document {id}: its protection is not recorded: {error}"
+                );
+            }
+            doc.protected = Some(protected);
         }
         Ok(doc)
     }
