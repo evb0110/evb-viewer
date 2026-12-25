@@ -636,10 +636,20 @@ pub enum Event {
         call: Option<String>,
         failed: Option<bool>,
     },
+    /// The provider waits to repeat a request; `None` once the request goes through.
+    Retrying(Option<Retry>),
     Done,
     Interrupted,
     Failed(String),
     Exited(String),
+}
+
+/// Which repeat of a request a provider is at, and the HTTP status that caused it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retry {
+    pub attempt: u64,
+    pub max: u64,
+    pub status: Option<u64>,
 }
 
 pub struct Start<'a> {
