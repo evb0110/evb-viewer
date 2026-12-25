@@ -1,0 +1,43 @@
+desktop/updater/src/macos/signature.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 14,106-119,189-190,219-222,233,379-403,508-523
+desktop/updater/tests/macos_handoff.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 6,8-9,12,19,38-84,97,101-144,152-154,159-162,169-178,182,198-199,206-208,226,262-291,331-540,663-873
+desktop/updater/src/macos/bundle.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 64-76
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 491-503,750-751,758,784-811,2554-2562
+desktop/src/updates/macos.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 2-3,11-28,44,73-89,91,93-94,96-97
+desktop/updater/src/macos.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 19-25,65
+docs/release-channels.md
+  ai_agent 131-137
+desktop/updater/tests/windows_handoff.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 130-131,151,251-253,441-461
+desktop/src/updates.rs
+  ai_agent 82-83,94-100,145-148,175,177-180,303-307,399,404-405,413,428-433,441,460,467,501-502,584-586,595-607,997-1002
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_819d0ab952cef2 96
+desktop/updater/src/macos/install.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 17,32-33,35-37,39-40,49-50,52,120-121,142,146,159-166,187-221,226-234,236-268,418,483,492-500,583-588,591-596,604,611-615,619-620,622-630,637,686,698,727-807,811,813,833-855,857-860,871,880-897,925-928,937-945,947-949,951,963-989,993-1015,1021-1030,1034-1043,1050,1055,1073,1088-1093,1097-1100,1148-1150,1152-1162,1171-1178,1186,1188,1192-1204
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 140-141,159-160,223-231,950-1043,1073,1086,1100-1125,1137,1140,1143,1158
+desktop/updater/src/bin/evb-update-helper.rs
+  s_fb7e263c258a8e::t_819d0ab952cef2 101-106,197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "cd9de1808fe5b02848dc448f6c454dbff6b98b65",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
