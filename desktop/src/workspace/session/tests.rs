@@ -895,6 +895,43 @@ fn a_second_close_request_keeps_the_answers(cx: &mut gpui::TestAppContext) {
     discarded_note_stays_private(false, false, false, cx);
 }
 
+/// Whoever opens a file from outside looks at another program. The window that will open it, or say
+/// why it cannot, is the one they used last.
+#[gpui::test]
+fn files_from_outside_bring_the_window_last_in_front_forward(cx: &mut gpui::TestAppContext) {
+    use crate::application::{Activation, activated};
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let mut left_behind = Vec::new();
+    for (index, last) in cx.read(workspaces).into_iter().enumerate() {
+        for (name, event) in [
+            (
+                "a file",
+                Activation::Urls(vec!["file:///tmp/evb-not-a-document.xyz".into()]),
+            ),
+            ("too many", Activation::OverLimit { attempted: 300 }),
+            ("no file", Activation::Reopen),
+        ] {
+            let mut view = gpui::VisualTestContext::from_window(last.window(), cx);
+            view.update(|window, _| window.activate_window());
+            view.run_until_parked();
+            view.deactivate_window();
+            view.run_until_parked();
+            assert!(cx.read(|cx| cx.active_window()).is_none());
+            cx.update(|cx| activated(event, cx));
+            cx.run_until_parked();
+            if cx.read(|cx| cx.active_window()) != Some(last.window()) {
+                left_behind.push((index, name));
+            }
+        }
+    }
+    assert_eq!(left_behind, []);
+}
+
 /// A quit asks window after window. A press on a page in another window goes back to work there.
 #[gpui::test]
 fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
