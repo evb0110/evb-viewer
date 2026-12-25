@@ -2674,6 +2674,11 @@ export default {
             unencryptedDontShowAgain: 'Ne plus demander',
             unencryptedContinue: 'Enregistrer sans mot de passe',
             unencryptedSaveCopy: 'Enregistrer une copie…',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',

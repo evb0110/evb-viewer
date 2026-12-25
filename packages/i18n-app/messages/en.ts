@@ -2615,6 +2615,11 @@ export default {
             unencryptedDontShowAgain: 'Do not ask again',
             unencryptedContinue: 'Save Without Password',
             unencryptedSaveCopy: 'Save a Copy…',
+            assistantRemovedTitle: 'Save without the removed pages?',
+            assistantRemovedDescription: plural({
+                one: 'The Assistant removed {count} page from this document since the last Save. If you save now, that page is gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+                other: 'The Assistant removed {count} pages from this document since the last Save. If you save now, those pages are gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+            }),
         },
         export: {
             documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
