@@ -99,7 +99,11 @@ pub(super) fn is_aside(name: &str) -> bool {
 fn read_to_change(file: &Path) -> io::Result<BTreeMap<String, String>> {
     match read_map(file) {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            crate::shell::settings::quarantine_corrupt_file(file)?;
+            let aside = crate::shell::settings::quarantine_corrupt_file(file)?;
+            log::warn!(
+                "The list of kept originals is damaged and set aside as {}: {error}",
+                aside.display()
+            );
             Ok(BTreeMap::new())
         }
         read => read,
