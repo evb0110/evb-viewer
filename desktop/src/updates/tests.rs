@@ -1116,6 +1116,7 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
     fs::create_dir(&probe.dir).unwrap();
     let mac = macos::Mac {
         dir: probe.dir.clone(),
+        own_copy: None,
         verifier: MacVerifier::new(probe.root.path().join("unused")),
         settled: Mutex::default(),
     };
@@ -1174,6 +1175,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
     let dir = probe.dir.canonicalize().unwrap();
     let mac = Arc::new(macos::Mac {
         dir: dir.clone(),
+        own_copy: None,
         verifier: MacVerifier::new(target.clone()),
         settled: Mutex::default(),
     });
@@ -1246,6 +1248,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     fs::create_dir(&probe.dir).unwrap();
     let mac = Arc::new(macos::Mac {
         dir: probe.dir.clone(),
+        own_copy: None,
         verifier: MacVerifier::new(probe.root.path().join("unused")),
         settled: Mutex::default(),
     });
