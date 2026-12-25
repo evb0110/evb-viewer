@@ -244,13 +244,8 @@ pub fn error(message: &str) {
 
 /// Flushes buffered log lines to disk with a bounded wait so exit never stalls.
 pub fn flush() {
-    flush_within(FLUSH_TIMEOUT);
-}
-
-/// As `flush`, waiting at most `bound`.
-pub fn flush_within(bound: Duration) {
     if let Some(sink) = SINK.get() {
-        let _ = sink.flush(bound.min(FLUSH_TIMEOUT));
+        let _ = sink.flush(FLUSH_TIMEOUT);
     }
 }
 

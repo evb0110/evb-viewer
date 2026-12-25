@@ -74,8 +74,12 @@ enum Request {
     Quit,
     /// An ordinary quit was held because preservation failed or timed out.
     QuitHeld { attempt: u64 },
-    /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI.
-    Exit { finish_quit: Option<bool> },
+    /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI. The process
+    /// ends at `until` in any case.
+    Exit {
+        finish_quit: Option<bool>,
+        until: Instant,
+    },
 }
 
 #[derive(Default)]
@@ -230,7 +234,7 @@ impl Owner {
         requests: mpsc::UnboundedSender<Request>,
         stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
         sweep_jobs: impl Fn() + Send + Sync + 'static,
-        on_exit: impl Fn(Exit, Option<bool>) + Send + Sync + 'static,
+        on_exit: impl Fn(Exit, Option<bool>, Instant) + Send + Sync + 'static,
     ) -> Self {
         let shared = Shared::new(requests);
         let preserve_shared = shared.clone();
@@ -344,9 +348,9 @@ impl Owner {
                 }),
                 log: Box::new(|line| stderr_line!("evb-viewer-next: {line}")),
             },
-            move |exit| {
+            move |exit, until| {
                 let finish_quit = exit_shared.settle_preservation(None);
-                on_exit(exit, finish_quit);
+                on_exit(exit, finish_quit, until);
             },
         );
         Self {
@@ -517,16 +521,11 @@ fn write_traces() {
     super::graphics::settled();
 }
 
-/// How long an orderly end waits for its traces in all. No clock runs any more, and the disk may not answer.
+/// The longest an orderly end waits for its traces: the disk may not answer.
 const TRACES_WAIT: Duration = Duration::from_secs(1);
 
-/// Writes the traces of an orderly end and returns what is left of `bound`. A forced one touches no disk: it
-/// may be what does not answer.
-fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'static) -> Duration {
-    if matches!(exit, Exit::Forced { .. }) {
-        return Duration::ZERO;
-    }
-    let started = Instant::now();
+/// Writes the traces of an orderly end, waiting at most `bound`.
+fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
     let (done, written) = std_mpsc::channel();
     let _ = thread::Builder::new()
         .name("evb-shutdown-traces".into())
@@ -535,41 +534,53 @@ fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'sta
             let _ = done.send(());
         });
     let _ = written.recv_timeout(bound);
-    bound.saturating_sub(started.elapsed())
 }
 
-fn process_exit(exit: Exit, finish_quit: Option<bool>) {
-    let left = leave_traces(&exit, TRACES_WAIT, write_traces);
-    match exit {
-        Exit::Finished { code } => {
-            // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
-            let quitting = send(Request::Exit { finish_quit });
-            let _ = thread::Builder::new()
-                .name("evb-shutdown-exit".into())
-                .spawn(move || {
-                    if quitting {
-                        thread::sleep(Clocks::BASE.force_margin);
-                    }
-                    crate::app_log::flush_within(left);
-                    std::process::exit(code);
-                });
-        }
+/// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
+fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) {
+    let code = match exit {
+        Exit::Finished { code } => code,
         Exit::Forced { code, .. } => std::process::exit(code),
+    };
+    // From here on this thread is the clock of the shutdown, whatever the rest waits for.
+    let _ = thread::Builder::new()
+        .name("evb-shutdown-exit".into())
+        .spawn(move || {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+            std::process::exit(code);
+        });
+    if !send(Request::Exit { finish_quit, until }) {
+        leave_traces(TRACES_WAIT, write_traces);
+        std::process::exit(code);
     }
 }
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
-/// the reader did there since the first preservation is written too. The exit thread bounds it.
-pub(crate) fn leave(finish_quit: Option<bool>, cx: &mut App) {
-    if let Some(clean) = finish_quit {
-        session::finish_quit(clean, cx);
-        cx.quit();
-        return;
-    }
-    let preserved = session::preserve(cx);
+/// the reader did there since the first preservation is written too, before the traces of the end.
+pub(crate) fn leave(
+    finish_quit: Option<bool>,
+    until: Instant,
+    write_traces: impl FnOnce() + Send + 'static,
+    cx: &mut App,
+) {
+    let preserved = match finish_quit {
+        Some(_) => gpui::Task::ready(true),
+        None => session::preserve(cx),
+    };
     cx.spawn(async move |cx| {
         preserved.await;
-        cx.update(|cx| cx.quit());
+        cx.background_executor()
+            .spawn(async move {
+                let left = until.saturating_duration_since(Instant::now());
+                leave_traces(left.min(TRACES_WAIT), write_traces);
+            })
+            .await;
+        cx.update(|cx| {
+            if let Some(clean) = finish_quit {
+                session::finish_quit(clean, cx);
+            }
+            cx.quit();
+        });
     })
     .detach();
 }
@@ -644,7 +655,9 @@ pub fn install(cx: &mut App) {
                 }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit { finish_quit } => leave(finish_quit, cx),
+                Request::Exit { finish_quit, until } => {
+                    leave(finish_quit, until, write_traces, cx)
+                }
             });
         }
     })
@@ -738,7 +751,7 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
             requests,
             || true,
             || {},
-            |_, _| {},
+            |_, _, _| {},
         ))
         .ok()
         .unwrap();
@@ -756,6 +769,32 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
     preserved
         .recv_timeout(Clocks::BASE.step)
         .expect("SIGHUP must request preservation");
+}
+
+/// The app never answers the last request of a shutdown. The process ends at its moment all the same.
+#[cfg(test)]
+#[test]
+fn a_stalled_exit_ends_the_process_at_its_moment() {
+    const CHILD: &str = "EVB_TEST_SHUTDOWN_STALLED_EXIT";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application::shutdown::a_stalled_exit_ends_the_process_at_its_moment",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let (requests, _stalled) = mpsc::unbounded();
+    let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
+    assert!(OWNER.set(owner).is_ok());
+    let until = Instant::now() + Duration::from_millis(100);
+    process_exit(Exit::Finished { code: 0 }, None, until);
+    thread::sleep(Duration::from_secs(2));
+    panic!("the process outlived its moment");
 }
 
 #[cfg(test)]
@@ -810,7 +849,7 @@ mod tests {
             move || {
                 swept.fetch_add(1, Ordering::SeqCst);
             },
-            move |exit, finish_quit| {
+            move |exit, finish_quit, _| {
                 let _ = exit_tx.lock().unwrap().send((exit, finish_quit));
             },
         );
@@ -1115,35 +1154,15 @@ mod tests {
         assert_eq!(rest, Some(Duration::ZERO), "one bound for both");
     }
 
-    /// The profile's disk does not answer. A forced end never asks it, and an orderly one waits only so long.
+    /// The profile's disk does not answer.
     #[test]
     fn an_end_is_not_held_up_by_a_disk_that_does_not_answer() {
         let (asked, asks) = std_mpsc::channel();
         let (release, stuck) = std_mpsc::channel::<()>();
-        let stuck = Arc::new(std::sync::Mutex::new(stuck));
-        let disk = || {
-            let (asked, stuck) = (asked.clone(), stuck.clone());
-            move || {
-                asked.send(()).unwrap();
-                let _ = stuck.lock().unwrap().recv();
-            }
-        };
-        let forced = Exit::Forced {
-            clock: crate::jobs::shutdown::Clock::System,
-            code: 0,
-        };
-        leave_traces(&forced, Duration::from_secs(60), disk());
-        assert!(asks.try_recv().is_err());
-        let left = leave_traces(
-            &Exit::Finished { code: 0 },
-            Duration::from_millis(50),
-            disk(),
-        );
-        assert_eq!(
-            left,
-            Duration::ZERO,
-            "the last log lines have no limit of their own"
-        );
+        leave_traces(Duration::from_millis(50), move || {
+            asked.send(()).unwrap();
+            let _ = stuck.recv();
+        });
         assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
         drop(release);
     }
