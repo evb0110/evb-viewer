@@ -881,14 +881,24 @@ impl SharedDocument {
         self.scan.settle_prefs_flushes(written.is_ok());
     }
 
-    /// One review edit, then detection for the new choices if they need it.
+    /// One review edit, then detection for the new choices if they need it. While the saved choices
+    /// load, turns, cuts, crop boxes and zones do not change.
     pub fn edit_scan(
         &mut self,
         pages: u32,
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) {
-        if self.scan.edit(edit) {
+        // A saved turn may still arrive, and coordinates would not fit it.
+        let held = self.scan.loading() && session::profile(cx).is_some();
+        let edited = self.scan.edit(|options| {
+            let mut next = options.clone();
+            edit(&mut next);
+            if !held || next.same_geometry(options) {
+                *options = next;
+            }
+        });
+        if edited {
             self.open_scan(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -1155,6 +1165,56 @@ mod tests {
             assert_eq!(options.binarization, Binarization::Wolf);
             assert_eq!(options.layout_mode, LayoutMode::Auto);
             assert!(options.page_overrides.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_cut_waits_for_the_saved_turn_of_its_page(cx: &mut gpui::TestAppContext) {
+        use crate::scan::settings::Split;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let file = preferences::path(&profile);
+        let text = fs::read_to_string(&file).unwrap();
+        let turned = text.replace("\"rotationDegrees\":0", "\"rotationDegrees\":90");
+        assert_ne!(text, turned);
+        fs::write(&file, turned).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx))
+        });
+        let cut = |doc: &mut SharedDocument, turn, cx: &mut Context<SharedDocument>| {
+            let split = Some(Split {
+                x_normalized: 0.4,
+                rotation_degrees: turn,
+            });
+            doc.edit_scan(3, |o| o.edit_page(2, |page| page.manual_split = split), cx);
+        };
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                cut(doc, 0, cx);
+                assert!(doc.scan.options.page(2).manual_split.is_none());
+                assert!(!doc.scan.can_undo());
+                // Choices without coordinates need not wait.
+                doc.edit_scan(3, |o| o.edit_page(3, |page| page.excluded = true), cx);
+                assert!(doc.scan.options.page(3).excluded);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                assert_eq!(doc.scan.options.page(2).rotation_degrees, 90);
+                assert!(doc.scan.options.page(3).excluded);
+                cut(doc, 90, cx);
+                let page = doc.scan.options.page(2);
+                assert_eq!(page.manual_split.unwrap().rotation_degrees, 90);
+            });
         });
     }
 
