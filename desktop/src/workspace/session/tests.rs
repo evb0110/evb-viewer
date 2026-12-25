@@ -11324,7 +11324,11 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
         }
 
-        let mut restored = claim(&checkpoints).unwrap();
+        // There is no engine here to read the pages.
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap();
         let recovered = restored.recovered.remove(&directory);
         match left {
             "typed" => {
