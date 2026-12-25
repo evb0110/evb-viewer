@@ -2430,7 +2430,8 @@ export default {
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas sua versão atual continua funcionando. Busque atualizações e tente novamente. Se falhar outra vez, instale você mesmo a versão do site.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
@@ -2440,6 +2441,10 @@ export default {
             'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: seu sistema ainda a está instalando. Aguarde alguns minutos e abra o aplicativo novamente. Se não terminar, reinicie o computador.',
+        installIncomplete:
+            'A atualização parou no meio, então o aplicativo pode não abrir mais. Se o disco estiver cheio, libere espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se o aplicativo ainda não abrir, instale-o novamente pelo site.',
         packagesBusy:
             'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
         dependenciesMissing:

@@ -182,6 +182,7 @@ impl Probe {
             profile_dir: self.root.path().to_owned(),
             channel: Channel::Nightly,
             cohort: None,
+            notices: Notices::default(),
         }
     }
 

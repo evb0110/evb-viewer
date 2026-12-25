@@ -26,6 +26,10 @@ sha2 = "0.11"
 # Redirects, roots and limits are set explicitly in src/transport.rs.
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether the app has let go of the pipe to the root installer.
+libc = "0.2.191"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemServices",
