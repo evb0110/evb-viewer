@@ -1466,7 +1466,7 @@ mod tests {
             Kind::TextBox,
             json!({"text": "Example"}),
         ));
-        assert_eq!(Strings::default().text(textbox.kind), "Text");
+        assert_eq!(Strings::default().text(textbox.kind), "Text Box");
         let color: gpui::Hsla = gpui::rgb(0xab1234).into();
         for (subtype, highlight, underline, strikeout) in [
             ("Highlight", Some(color.opacity(0.45)), None, None),
