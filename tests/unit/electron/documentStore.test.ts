@@ -534,6 +534,26 @@ describe('desktop document store', () => {
         },
     );
 
+    it('keeps the interrupted publication journal while the destination is inaccessible', async () => {
+        const { pdf, entry } = await openPdf();
+        await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+        await rename(pdf, displaced(pdf));
+        const manifest = entry.doc.path('manifest.json');
+        const refuse = () => Promise.reject(new Error('destination unavailable'));
+        entry.doc.store.publication.settle = refuse;
+        await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+        expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
+        await restart();
+        store.getDocumentStore().publication.settle = refuse;
+        await store.collectStaleDocuments();
+        expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
+        expect(await readFile(displaced(pdf))).toEqual(Buffer.from(ORIGINAL));
+        await restart();
+        await store.collectStaleDocuments();
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(pdf))).toBe(false);
+    });
+
     it('puts the PDF back when a crash left it displaced and the new bytes not yet installed', async () => {
         const { pdf, entry } = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
