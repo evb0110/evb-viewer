@@ -2437,6 +2437,8 @@ export default {
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
         stillInstalling:
             'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
+        installIncomplete:
+            'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:

@@ -24,7 +24,7 @@ const CONFIRMATION: Duration = Duration::from_secs(5);
 pub(super) struct Linux {
     pub(super) dir: PathBuf,
     /// `None` when this copy did not come from our package, or the system has
-    /// no polkit. New versions are then installed by hand.
+    /// no polkit or no systemd. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
     /// Whether the system still replaces the package.
     pub(super) installing: fn() -> bool,
@@ -34,11 +34,10 @@ pub(super) struct Linux {
 pub(super) struct Handoff {
     pub(super) install: Vec<OsString>,
     pub(super) relaunch: Vec<OsString>,
-    /// What the waiter shows if the installation does not end.
-    pub(super) notice: String,
+    pub(super) notices: Notices,
 }
 
-pub(super) fn for_this_process(notice: String) -> Result<Arc<dyn Installer>, String> {
+pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = dirs::cache_dir()
         .ok_or("missing user cache directory")?
@@ -54,7 +53,7 @@ pub(super) fn for_this_process(notice: String) -> Result<Arc<dyn Installer>, Str
                 "--install".into(),
             ],
             relaunch: vec![helper, "--relaunch".into(), dir.clone().into()],
-            notice,
+            notices,
         }
     });
     Ok(Arc::new(Linux {
@@ -65,8 +64,8 @@ pub(super) fn for_this_process(notice: String) -> Result<Arc<dyn Installer>, Str
 }
 
 /// Whether `exe` is the file our package installed, with all it needs to ask
-/// for the password. An unpacked or copied app is not: root would replace
-/// another installation than the one that runs.
+/// for the password and to know when apt is done. An unpacked or copied app is
+/// not: root would replace another installation than the one that runs.
 pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
     let package = identity.package_name();
     let path = format!("/opt/{}/{package}", identity.product_name());
@@ -81,6 +80,7 @@ pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
         ))
         .is_file()
         && at(PKEXEC).is_file()
+        && at("/run/systemd/system").is_dir()
 }
 
 /// polkit starts the helper without the session's environment.
@@ -299,14 +299,6 @@ fn confirm(
     }
 }
 
-impl Linux {
-    /// The waiter ends before an installation that hangs, and a person can open
-    /// the app before either ends.
-    fn still_installing(&self) -> bool {
-        self.running() || (linux::has_result(&self.dir) && (self.installing)())
-    }
-}
-
 impl Installer for Linux {
     fn dir(&self) -> &Path {
         &self.dir
@@ -320,7 +312,7 @@ impl Installer for Linux {
         self.handoff.is_none().then(|| {
             Blocked::new(
                 Problem::ByHand,
-                "this copy did not come from our package, or polkit is missing",
+                "this copy did not come from our package, or polkit or systemd is missing",
             )
         })
     }
@@ -329,10 +321,13 @@ impl Installer for Linux {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
+    /// The waiter ends before an installation that hangs, and a person can open
+    /// the app before either ends.
+    fn still_installing(&self) -> bool {
+        self.running() || (linux::has_traces(&self.dir) && (self.installing)())
+    }
+
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        if self.still_installing() {
-            return Ok(Some((PreviousHandoff::StillInstalling, None)));
-        }
         let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
         Ok(result.map(|(reply, tag)| {
             // It runs, whatever answer got lost.
@@ -343,13 +338,6 @@ impl Installer for Linux {
             };
             (PreviousHandoff::Linux(reply), tag)
         }))
-    }
-
-    /// Leaves the result for the next start, which reports it.
-    fn confirm(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok(self
-            .still_installing()
-            .then_some(PreviousHandoff::StillInstalling))
     }
 
     fn prepare(
@@ -407,7 +395,8 @@ impl Installer for Linux {
         // nothing would open the app again, so it has to be ready first.
         let mut child = command(&handoff.relaunch)
             .arg(stage.tag().to_string())
-            .arg(&handoff.notice)
+            .arg(&handoff.notices.still_installing)
+            .arg(&handoff.notices.incomplete)
             .stdin(Stdio::from(stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

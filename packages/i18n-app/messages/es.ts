@@ -2416,6 +2416,8 @@ export default {
             'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero tu versión actual sigue funcionando: descarga la nueva versión e instálala manualmente.',
         stillInstalling:
             'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
+        installIncomplete:
+            'La actualización se detuvo a medias, así que puede que la aplicación ya no se abra. Si el disco está lleno, libera espacio. Después abre un terminal y ejecuta «sudo dpkg --configure -a». Si la aplicación sigue sin abrirse, instálala de nuevo desde el sitio web.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:

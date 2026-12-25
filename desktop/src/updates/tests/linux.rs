@@ -47,7 +47,7 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
         handoff: Some(Handoff {
             install: sh("install.sh", script),
             relaunch: sh("relaunch.sh", relaunch),
-            notice: "still installing".into(),
+            notices: Notices::default(),
         }),
         installing: || false,
     });
@@ -349,7 +349,7 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
 /// The waiter gave up, and a person opens the app while the package is still
 /// being replaced.
 #[test]
-fn an_installation_that_still_runs_stays_open_until_it_ends() {
+fn no_app_starts_until_the_installation_has_ended() {
     let probe = Probe::new();
     fs::create_dir_all(&probe.dir).unwrap();
     let result = probe.dir.join("handoff-result.json");
@@ -362,19 +362,30 @@ fn an_installation_that_still_runs_stays_open_until_it_ends() {
     };
     let (old, new) = (release("0.1.630"), release(VERSION));
 
-    let working = at(|| true);
-    assert_eq!(
-        working.recover(&old).unwrap(),
-        Some((PreviousHandoff::StillInstalling, None))
-    );
-    assert_eq!(
-        working.confirm(&old).unwrap(),
-        Some(PreviousHandoff::StillInstalling)
-    );
+    // Whatever the marker says, and how often it is tried.
+    let server = feed();
+    let start = |installing: fn() -> bool| {
+        Updates::assemble(
+            admit(Some("direct"), Some(old.clone())),
+            probe.settings(),
+            || updater(&server),
+            || Ok(Arc::new(at(installing))),
+        )
+    };
+    let _commit = probe.store().commit_install(VERSION).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(start(|| true), Launch::StillInstalling));
+    }
+    assert_eq!(probe.store().legacy_marker().unwrap().startup_attempts, 0.0);
     assert_eq!(fs::read_to_string(&result).unwrap(), unanswered);
+    // The end of the session can end the waiter before it keeps a result.
+    let partial = probe.dir.join("handoff-result.json.partial");
+    fs::rename(&result, &partial).unwrap();
+    assert!(matches!(start(|| true), Launch::StillInstalling));
+    fs::rename(&partial, &result).unwrap();
 
     let done = at(|| false);
-    assert_eq!(done.confirm(&old).unwrap(), None);
+    assert!(!done.still_installing());
     let receipt = done.recover(&old).unwrap().unwrap();
     assert_eq!(receipt.0.problem(), Some(Problem::Other));
     assert_eq!(receipt.1, Some(new.clone()));
@@ -390,10 +401,7 @@ fn an_installation_that_still_runs_stays_open_until_it_ends() {
     // Without a result only the lock says that the waiter still works.
     let lock = File::create(probe.dir.join("handoff.lock")).unwrap();
     lock.try_lock().unwrap();
-    assert_eq!(
-        done.recover(&old).unwrap(),
-        Some((PreviousHandoff::StillInstalling, None))
-    );
+    assert!(done.still_installing());
 }
 
 #[test]
@@ -414,6 +422,8 @@ fn only_the_installed_package_updates_itself() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
     }
+    assert!(!packaged(identity, &exe, root), "without systemd");
+    fs::create_dir_all(root.join("run/systemd/system")).unwrap();
     assert!(packaged(identity, &exe, root));
     assert!(!packaged(Identity::Next, &exe, root));
     assert!(!packaged(identity, &root.join("copy/evb-viewer"), root));

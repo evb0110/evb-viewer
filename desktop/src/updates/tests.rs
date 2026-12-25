@@ -175,7 +175,7 @@ impl Probe {
             profile_dir: self.root.path().to_owned(),
             channel: Channel::Nightly,
             cohort: None,
-            still_installing: String::new(),
+            notices: Notices::default(),
         }
     }
 

@@ -260,6 +260,14 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
     })
 }
 
+/// Not a dialog, which would keep this process and the profile.
+#[cfg(target_os = "linux")]
+pub(super) fn still_installing(strings: &Strings) {
+    let text = strings.text("updates.stillInstalling");
+    stderr_line!("{text}");
+    evb_updater::linux::tell(text);
+}
+
 #[cfg(target_os = "linux")]
 fn dialog(title: &str, description: &str) {
     use std::process::Command;
