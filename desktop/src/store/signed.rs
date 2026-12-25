@@ -91,6 +91,11 @@ fn record_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
     super::manifest::is_store_id(id).then(|| root.join(DIR).join(format!("{id}.json")))
 }
 
+/// Whether there is a record, also one that cannot be read.
+pub fn is_recorded(root: &Path, id: &str) -> bool {
+    record_path(root, id).is_some_and(|path| path.try_exists().unwrap_or(true))
+}
+
 fn decimal(value: &Value) -> Option<u64> {
     value.as_str()?.parse().ok()
 }

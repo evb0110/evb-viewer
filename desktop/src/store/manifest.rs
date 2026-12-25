@@ -8,6 +8,8 @@ use serde_json::{Map, Value};
 /// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
 const PREPARED_OPEN: &str = "evbPreparedOpen";
+/// A prepared open has been saved since: the destination is a file this app wrote.
+const PREPARED_SAVED: &str = "evbPreparedSaved";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 /// The working copy may lack pages of the damaged destination.
 const PAGES_MISSING: &str = "evbPagesMissing";
@@ -326,6 +328,9 @@ impl Manifest {
     pub(super) fn acknowledge_publication(&mut self, destination: String, witness: String) {
         self.destination = Some(destination);
         self.baseline = Some(witness);
+        if self.extra.contains_key(PREPARED_OPEN) {
+            self.extra.insert(PREPARED_SAVED.into(), Value::Bool(true));
+        }
         self.extra.remove(DECRYPTED_OPEN);
         self.extra.remove(TAKING);
         self.extra.remove(PAGES_MISSING);
@@ -422,6 +427,12 @@ impl Manifest {
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.
     pub fn is_unedited_prepared_open(&self) -> bool {
         self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true)) && self.has_no_user_edits()
+    }
+
+    /// The working copy came from an open that decrypted or repaired the destination, which is still that file.
+    pub(super) fn is_first_prepared_open(&self) -> bool {
+        self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true))
+            && !self.extra.contains_key(PREPARED_SAVED)
     }
 
     /// `hasNoUserEdits`.

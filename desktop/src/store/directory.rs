@@ -1170,10 +1170,19 @@ impl DocumentDirectory {
     )]
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        let protected = signed::capture(path);
+        // Also under another name, which it can have got since.
+        let protected = signed::capture_opened(path, self.manifest.baseline.as_deref());
         signed::write(&self.root, &self.id, &protected)?;
         self.protected = Some(protected);
         Ok(())
+    }
+
+    /// Whether the open found no signature in the file it decrypted or repaired, which cannot answer itself. A
+    /// signed one, or one that could not be judged, was protected then. A Save has put another file there.
+    pub fn opened_unsigned(&self) -> bool {
+        self.manifest.is_first_prepared_open()
+            && self.protected.is_none()
+            && !signed::is_recorded(&self.root, &self.id)
     }
 
     /// Protects the damaged file at `path` like a signed original: the working copy may lack pages it

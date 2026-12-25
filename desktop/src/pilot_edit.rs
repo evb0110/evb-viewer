@@ -1594,6 +1594,10 @@ impl PilotEdit {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
         }
+        if directory.opened_unsigned() {
+            // The working copy can have got other pages since, so it is still asked.
+            *slot.unsigned.get_mut() = 1;
+        }
         slot.on_earlier_version = directory.snapshot().current.is_some()
             && directory.snapshot().pending_publish.is_none()
             && matches!(now, Ok(Destination::Unproven | Destination::Other));
@@ -3320,31 +3324,45 @@ fn keep_incomplete_original(
 }
 
 /// Refuses to replace a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`), by a plain
-/// Save or by a Save As to the document's own file. `input` can have lost the page with the signature, so the
-/// file the first Save would replace must answer for itself. The opening did so for a damaged or encrypted one,
-/// by its copy. Only a clear signature is remembered: the next Save asks again after an unclear answer.
+/// Save or by a Save As to the document's own file, under whatever name that has now. `input` can have lost the
+/// page with the signature, so the file the first Save would replace must answer for itself. The opening did so
+/// for a damaged or encrypted one, by its copy. Only a clear signature is remembered: the next Save asks again
+/// after an unclear answer.
 fn keep_signed_original(
     document: &mut DocumentDirectory,
     slot: &Slot,
     input: &Path,
     save_as: Option<&Path>,
 ) -> Result<(), Error> {
-    use crate::{engine::UserReason, store::signed};
+    use crate::{engine::UserReason, store::signed, store::witness};
     let state = document.state();
     let Some(destination) = state.destination.map(PathBuf::from) else {
         return Ok(());
     };
-    if save_as.is_some_and(|target| !signed::is_same(target, &signed::capture(&destination))) {
+    let baseline = state.baseline.as_deref();
+    let own = || signed::capture_opened(&destination, baseline);
+    if save_as.is_some_and(|target| !signed::is_same(target, &own())) {
         return Ok(());
     }
-    let unsigned = slot.unsigned.load(Ordering::Relaxed);
+    let original = save_as.unwrap_or(&destination);
+    let found = witness::path_fact(original);
+    // What is known is of the version the document was opened from or saved to last. The store lets a plain
+    // Save replace no other, but a Save As may.
+    let is_known = save_as.is_none()
+        || matches!(&found, Ok(Some(found)) if witness::same(Some(found), baseline));
+    let unsigned = if is_known {
+        slot.unsigned.load(Ordering::Relaxed)
+    } else {
+        0
+    };
     if unsigned == history_revision(document) {
         return Ok(());
     }
     let mut answer = protected::signed(input);
     // Without a baseline the store lets no plain Save write there.
-    if answer == Some(false) && unsigned == 0 && destination != input && state.baseline.is_some() {
-        if matches!(store::witness::path_fact(&destination), Ok(None)) {
+    let is_replaced = save_as.is_some() || baseline.is_some();
+    if answer == Some(false) && unsigned == 0 && original != input && is_replaced {
+        if matches!(found, Ok(None)) {
             // The store would refuse a file that is gone, but not one that is back by then. For a Save As
             // it is approved as gone.
             return if save_as.is_some() {
@@ -3356,7 +3374,7 @@ fn keep_signed_original(
                 ))
             };
         }
-        answer = protected::signed(&destination);
+        answer = protected::signed(original);
     }
     let (reason, message) = match answer {
         Some(false) => return Ok(()),
@@ -3528,8 +3546,9 @@ fn publish(
         save_as_expected,
     });
     drop((opened, scratch, repaired, rebuilt, optimized));
-    if save_as.is_none() {
-        // Edits bring no signature. A page operation makes a revision of its own.
+    if save_as.is_none() && matches!(saved, Ok(SaveResult::Saved { .. })) {
+        // Edits bring no signature. A page operation makes a revision of its own. After a conflict the file
+        // there is one nobody asked.
         let revision = history_revision(document);
         slot.unsigned.store(revision, Ordering::Relaxed);
     }
