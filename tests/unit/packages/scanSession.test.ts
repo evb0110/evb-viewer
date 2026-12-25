@@ -3,6 +3,10 @@ import { createScanSession } from '@document-store/scanSession';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
+import {
+    createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
+} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {
     IScanCleanupCapability,
     IScanCleanupDetectionResult,
@@ -126,6 +130,15 @@ function makePreviewReport(rawLength: number, outputLength: number) {
 }
 
 describe('createScanSession indexed detection, preview bases, and conversion publication', () => {
+    it('keeps measured detection when document margins change', () => {
+        const options = structuredClone(DEFAULT_OPTIONS);
+        const detection = createScanCleanupDetectionSignature(options);
+        const matched = createScanCleanupMatchedSizeSignature(options);
+        options.marginsMm = { leftMm: 4, topMm: 6, rightMm: 15, bottomMm: 0 };
+        expect(createScanCleanupDetectionSignature(options)).toBe(detection);
+        expect(createScanCleanupMatchedSizeSignature(options)).not.toBe(matched);
+    });
+
     it('reads indexed u64 detection records, counts blanks, and keeps calibration records until the session closes', async () => {
         const recordFile = encodeDetectionTable([makeDetectionRecord(1, false), makeDetectionRecord(2, true)]);
         const released: Uint8Array[] = [];
