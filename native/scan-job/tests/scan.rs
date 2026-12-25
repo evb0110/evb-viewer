@@ -742,6 +742,7 @@ fn render_pdf_page_dark_pixels(
             evb_pdf_tile::TileBackground::OpaqueWhite,
             matrix,
         )
+        .and_then(evb_pdf_tile::Rendered::complete)
         .map_err(|e| e.to_string())?;
     let mut dark = 0usize;
     let mut min_gray = 255u8;
@@ -2505,6 +2506,7 @@ fn cleared_manual_crop_and_reincluded_page_match_plain_output(
                     TileBackground::OpaqueWhite,
                     [sx, 0.0, 0.0, -sy, -x * sx, (y + h) * sy],
                 )
+                .and_then(evb_pdf_tile::Rendered::complete)
                 .map_err(|e| e.to_string())?;
             pages.push(((w, h), rgba));
         }
