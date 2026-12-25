@@ -306,7 +306,7 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
     let b = Batch::new();
-    let (journal, files) = b.prepare();
+    let (journal, mut files) = b.prepare();
     fail_second();
     let target = files[0].target.clone();
     testing::on("export-installed", move || {
@@ -315,7 +315,7 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         fs::rename(replacement, &target)
     });
     let result = promote(
-        &files,
+        &mut files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -328,7 +328,8 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         kept,
         [Kept {
             target: b.path("one.png"),
-            copy: b.path("one (original).png")
+            copy: b.path("one (original).png"),
+            exported: false,
         }]
     );
     assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
@@ -339,13 +340,13 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
 #[test]
 fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     let b = Batch::new();
-    let (journal, files) = b.prepare();
+    let (journal, mut files) = b.prepare();
     fail_second();
     testing::on("export-restore", || {
         Err(io::Error::other("restore refused"))
     });
     let result = promote(
-        &files,
+        &mut files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -377,10 +378,10 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
 fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
         let b = Batch::new();
-        let (journal, files) = b.prepare();
+        let (journal, mut files) = b.prepare();
         if committed {
             promote(
-                &files,
+                &mut files,
                 journal.path(),
                 CancelUntil::CommitRecord,
                 &|| Ok(()),
@@ -450,7 +451,7 @@ fn interrupted_batch() {
         record(journal.path(), &files).unwrap();
         testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         promote(
-            &files,
+            &mut files,
             journal.path(),
             CancelUntil::CommitRecord,
             &|| Ok(()),
@@ -517,5 +518,66 @@ fn interrupted_batch() {
                 5 + usize::from(installed)
             );
         }
+    }
+}
+
+/// Another program changes the approved file while the export is made, and puts its size and time back.
+#[test]
+fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
+    use std::io::{Seek, SeekFrom};
+    for crash in [false, true] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let chosen = b.select("book.docx");
+        let change = || {
+            let fact = witness::path_fact(&path)?;
+            let mut file = OpenOptions::new().write(true).open(&path)?;
+            let modified = file.metadata()?.modified()?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(b"other's!")?;
+            file.set_modified(modified)?;
+            drop(file);
+            assert_eq!(witness::path_fact(&path)?, fact);
+            io::Result::Ok(())
+        };
+        let copy = b.path("book (original).docx");
+        if crash {
+            // The commit record is written, and the process ends before the cleanup.
+            let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+            let mut files = [Entry::reserve(chosen).unwrap()];
+            files[0].write(|file| file.write_all(b"complete")).unwrap();
+            change().unwrap();
+            promote(
+                &mut files,
+                journal.path(),
+                CancelUntil::Replacement,
+                &|| Ok(()),
+            )
+            .unwrap();
+            let read: Vec<Entry> =
+                serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
+            let mut kept = Vec::new();
+            read[0].settle(true, &mut kept).unwrap();
+            assert_eq!(kept[0].copy, copy);
+        } else {
+            let result = chosen.write(&b.store, &|| Ok(()), |out| {
+                change()?;
+                out.write_all(b"complete")
+            });
+            let Err(failure) = result else {
+                panic!("the reader was not told")
+            };
+            assert!(matches!(&failure, Failure::Kept(_, kept) if kept[0].copy == copy));
+            let line = failure
+                .report(&crate::shell::catalog::Strings::default())
+                .line;
+            assert!(
+                line.starts_with("Saved.") && line.contains("book (original).docx"),
+                "{line}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(fs::read(&copy).unwrap(), b"other's!");
     }
 }

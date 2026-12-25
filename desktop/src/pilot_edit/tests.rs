@@ -2439,7 +2439,12 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                     assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
                 }
                 if discard {
-                    edits.retire(true).unwrap();
+                    let told = edits.retire(true).unwrap();
+                    if points.contains(&"move-linked") {
+                        let kept = root.path().canonicalize().unwrap();
+                        assert_eq!(told.len(), 1, "{case}");
+                        assert_eq!(told[0].kept, kept.join("source (original).pdf"), "{case}");
+                    }
                     let expected = if installed {
                         named(&[
                             ("source (original).pdf", ORIGINAL),
@@ -2639,9 +2644,9 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
                     let refused = edits.step(Direction::Redo, false).unwrap_err();
                     assert_eq!(refused.code, "file-changed", "{case}");
                     expected = foreign;
-                    edits.retire(true).unwrap();
+                    drop(edits.retire(true).unwrap());
                 }
-                _ => edits.retire(true).unwrap(),
+                _ => drop(edits.retire(true).unwrap()),
             }
             let mut names = store::fsio::list(root.path()).unwrap();
             names.sort();

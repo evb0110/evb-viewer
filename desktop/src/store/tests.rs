@@ -1006,25 +1006,28 @@ fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
     }
 }
 
-/// A Save As replaced another file and then failed. A Save to the document's own file goes on from there and
-/// must not take the other file's old version with it.
+/// A Save As replaced another file and then failed. Neither a start nor a Save to the document's own file may take
+/// the other file's old version with it.
 #[test]
-fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
-    for (hidden, marked) in [(false, true), (true, true), (true, false)] {
-        save_after_a_failed_save_as(hidden, marked);
+fn what_a_failed_save_as_replaced_is_never_removed() {
+    for hidden in [false, true] {
+        for crash in [false, true] {
+            failed_save_as_then(hidden, crash);
+        }
     }
 }
 
-/// `hidden`: the old version could not get a name of its own. `marked`: the record could say that the Save failed.
-fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
-    let case = format!("hidden: {hidden}, marked: {marked}");
+/// `hidden`: the old version could not get a name of its own, and the store could not write anything down. All a
+/// start then finds is the record made before the replacement, which is also all an earlier build leaves.
+fn failed_save_as_then(hidden: bool, crash: bool) {
+    let case = format!("hidden: {hidden}, crash: {crash}");
     let fixture = Fixture::new("failed-save-as");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let other = fixture.file("Other.pdf", EXTERNAL);
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
     if hidden {
-        fail_and_leave_hidden(marked);
+        fail_and_leave_hidden();
     } else {
         hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
     }
@@ -1043,7 +1046,21 @@ fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
     );
     let mut told = doc.take_kept_originals();
     assert_eq!(told.is_empty(), hidden, "{case}");
-    assert_saved(&save(&mut doc));
+    if hidden {
+        let record = doc.snapshot().pending_publish.clone().unwrap();
+        assert!(record.extra.is_empty(), "{case}");
+    }
+    if crash {
+        drop(doc);
+        doc = fixture.reopen();
+    } else {
+        assert_saved(&save(&mut doc));
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{case}"
+        );
+    }
     told.extend(doc.take_kept_originals());
     drop(doc);
     told.extend(fixture.reopen().take_kept_originals());
@@ -1051,7 +1068,11 @@ fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
     assert_eq!(told[0].original, PathBuf::from(resolved(&other)), "{case}");
     assert_eq!(told[0].cause, KeptCause::FailedSave, "{case}");
     assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL, "{case}");
-    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(
+        fs::read(&other).unwrap(),
+        concat(&[ORIGINAL, EDIT_A]),
+        "{case}"
+    );
 }
 
 /// A Save fails and the replaced version cannot get a name of its own either: it stays at its hidden name, or at
@@ -1064,7 +1085,7 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
-        fail_and_leave_hidden(true);
+        fail_and_leave_hidden();
         assert!(save_fails(&mut doc), "{case}");
         hooks::clear();
         assert!(doc.take_kept_originals().is_empty(), "{case}");
@@ -1094,13 +1115,10 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
     }
 }
 
-/// The next Save fails after it replaced the file, and nothing can be moved from then on. Without `marked` the
-/// record of that Save cannot be written either.
-fn fail_and_leave_hidden(marked: bool) {
-    hooks::on("s4-replaced", move || {
-        if !marked {
-            hooks::on("commit", || Err(io::Error::other(drill::Forced)));
-        }
+/// The next Save fails after it replaced the file, and from then on nothing can be moved and the store cannot write.
+fn fail_and_leave_hidden() {
+    hooks::on("s4-replaced", || {
+        hooks::on("commit", || Err(io::Error::other(drill::Forced)));
         for step in [
             "move-hard-link",
             "move-exclusive-rename",
@@ -1128,7 +1146,7 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     .unwrap();
     append(&mut first, EDIT_A);
     append(&mut second, EDIT_B);
-    fail_and_leave_hidden(true);
+    fail_and_leave_hidden();
     assert!(save_fails(&mut first));
     hooks::clear();
     assert!(first.take_kept_originals().is_empty());
@@ -1391,11 +1409,30 @@ fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
         );
         assert!(!doc.state().dirty, "{scenario} {point}");
         assert!(doc.snapshot().pending_publish.is_none());
-        assert_eq!(
-            kept_beside(&fixture),
-            [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
-            "{scenario} {point}"
-        );
+        // Until the Save removed the version it replaced, nobody was told that it is done: that version stays.
+        let told = doc.take_kept_originals();
+        if point == "s5-before-acknowledge" {
+            assert!(told.is_empty(), "{scenario} {point}");
+            assert_eq!(
+                kept_beside(&fixture),
+                [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
+                "{scenario} {point}"
+            );
+        } else {
+            assert_eq!(told.len(), 1, "{scenario} {point}");
+            assert_eq!(told[0].cause, KeptCause::FailedSave);
+            assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
+            assert_eq!(
+                kept_beside(&fixture),
+                [
+                    ".0123456789abcdef.tmp",
+                    "Book (original).pdf",
+                    "Book.pdf",
+                    "Other.pdf"
+                ],
+                "{scenario} {point}"
+            );
+        }
         let fact = witness::path_fact(&book).unwrap();
         assert_saved(&save(&mut doc));
         assert_eq!(

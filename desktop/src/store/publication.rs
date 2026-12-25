@@ -207,8 +207,8 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 
 /// `settleDisplacedOriginal`: puts the displaced file back when the save never installed its bytes, removes
 /// it when the destination holds what the save installed and its bytes are the `original`, and otherwise
-/// keeps it beside the destination. Returns where it was kept. Records of earlier builds name no content:
-/// only then the metadata of `baseline` decides. `kept`: the attributes the new file took from the displaced
+/// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
+/// decides. `kept`: the attributes the new file took from the displaced
 /// one, which the reader may have changed until the replacement.
 fn settle_displaced(
     destination: &Path,
@@ -256,6 +256,11 @@ fn settle_displaced(
     keep_original_beside(&displaced, destination).map(Some)
 }
 
+/// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
+fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, false, None, None)
+}
+
 /// Whether the staging name holds nothing of anyone else's: missing, no witness staged yet, or the staged copy.
 fn holds_only_staged(temp: &Path, staged: Option<&str>) -> bool {
     match witness::path_fact(temp) {
@@ -274,20 +279,16 @@ pub struct Settled {
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
 /// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
-/// `original` is what the document knows of the bytes there before, unless the record names them itself.
-/// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
-/// destination cannot be read, so the record stays for later.
-/// The version a Save reported as failed replaced is never removed, nor any with `keep_replaced`.
+/// `expected` is the content the publish was to install. The witness names it only where the destination holds
+/// it: after a crash another program can have changed the file since, with its size, time and id as they were,
+/// and a rename can renumber it. Errors while the destination cannot be read, so the record stays for later.
+///
+/// A Save removes the version it replaced before anyone hears that it is done. One that is still here belongs to
+/// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
 pub fn settle(
     record: &PendingPublish,
-    baseline: Option<&str>,
-    original: Option<&Original>,
-    keep_replaced: bool,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
-    let recorded = Original::of_version(record.baseline.as_deref());
-    let original = recorded.as_ref().or(original);
-    let baseline = record.baseline.as_deref().or(baseline);
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
@@ -328,24 +329,22 @@ pub fn settle(
         }
     }
     let after = witness::path_fact(destination)?;
-    let mut renumbered_content = None;
+    let mut installed_content = None;
     if let (Some(found), Some((length, expected))) = (&after, expected)
-        && witness::renumbered(Some(found), published)
+        && (witness::same(Some(found), published) || witness::renumbered(Some(found), published))
     {
         let content = witness::content_of_path(destination, length)?;
-        if content == expected()? && witness::path_fact(destination)?.as_ref() == Some(found) {
-            renumbered_content = Some(content);
+        if expected().is_ok_and(|expected| expected == content)
+            && witness::path_fact(destination)?.as_ref() == Some(found)
+        {
+            installed_content = Some(content);
         }
     }
-    let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    let may_remove = installed && !keep_replaced && !record.is_reported_failed();
-    if let Some(kept) = settle_displaced(destination, baseline, may_remove, original, None)? {
-        kept_originals.push(kept);
-    }
+    kept_originals.extend(keep_displaced(destination)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
-    let witness = match renumbered_content {
+    let witness = match installed_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
     };
@@ -412,7 +411,7 @@ pub fn publish(
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
-    kept_originals.extend(settle_displaced(destination, None, false, None, None)?);
+    kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.matches(existing.as_deref()) {
@@ -495,10 +494,10 @@ pub fn publish(
             _ => Outcome::Conflict { kept_original },
         })
     })();
-    // The caller hears that this Save failed, so the version it moved aside gets a name of its own now: a
-    // later start takes the new bytes for saved. What cannot be moved stays for `settle`.
+    // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
+    // cannot be moved stays for `settle`.
     if result.is_err() {
-        match settle_displaced(destination, None, false, None, None) {
+        match keep_displaced(destination) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(

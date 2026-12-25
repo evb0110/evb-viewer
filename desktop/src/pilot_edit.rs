@@ -2460,8 +2460,8 @@ impl PilotEdit {
 
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
-    /// for the next start to settle).
-    pub fn retire(&self, discarded: bool) -> Result<(), Error> {
+    /// for the next start to settle). Answers the versions an unfinished Save left beside their files.
+    pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
         if slot.as_ref().is_some_and(|document| {
             let manifest = document.snapshot();
@@ -2470,9 +2470,9 @@ impl PilotEdit {
         }) && let Some(document) = slot.take()
         {
             self.document.copied.store(false, Ordering::Relaxed);
-            document.remove().map_err(store_error)?;
+            return document.remove().map_err(store_error);
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose

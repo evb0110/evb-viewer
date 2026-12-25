@@ -436,7 +436,7 @@ impl DocumentDirectory {
             .map_err(unreadable_drafts)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending(false)
+        self.resolve_pending()
     }
 
     pub fn id(&self) -> &str {
@@ -1047,8 +1047,9 @@ impl DocumentDirectory {
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
-    pub fn remove(mut self) -> Result<(), StoreError> {
-        self.resolve_pending(true)?;
+    /// Answers the versions settling kept beside their files.
+    pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
+        self.resolve_pending()?;
         if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
@@ -1056,7 +1057,7 @@ impl DocumentDirectory {
         }
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
-        Ok(())
+        Ok(self.take_kept_originals())
     }
 
     /// `remove` for a directory no view holds, without settling or checking it first.
@@ -1148,7 +1149,7 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        self.resolve_pending(false)?;
+        self.resolve_pending()?;
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -1378,14 +1379,6 @@ impl DocumentDirectory {
                     });
                     return Err(StoreError::publication(error, Some(false), pending_publish));
                 }
-                // The replaced version may still have its hidden name: no later start may remove it.
-                let mut next = self.manifest.clone();
-                if let Some(record) = &mut next.pending_publish {
-                    record.mark_reported_failed();
-                    if let Err(error) = self.commit(next) {
-                        log::warn!("Could not record that a Save failed: {error}");
-                    }
-                }
                 let pending = self.manifest.pending_publish.clone().or(own);
                 return Err(StoreError::publication(error, None, pending));
             }
@@ -1599,7 +1592,7 @@ impl DocumentDirectory {
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
-    fn resolve_pending(&mut self, discard: bool) -> Result<(), StoreError> {
+    fn resolve_pending(&mut self) -> Result<(), StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
@@ -1623,23 +1616,18 @@ impl DocumentDirectory {
                     .cloned()
             })
             .flatten();
-        // The document went on from a Save reported as failed, by Undo or another change. The version it
-        // replaced may be in no file but this store, which a Discard deletes: it stays beside the file.
-        let keep_replaced = discard || history_pending.is_some();
-        let expected_source = (pending.is_some()
-            && pending_witness
-                .as_deref()
-                .and_then(witness::content_fact)
-                .is_none())
-        .then(|| {
-            if current_matches_pending {
-                manifest.current.clone()
-            } else {
-                history_pending.clone()
-            }
-        })
-        .flatten()
-        .map(|revision| (self.dir.join(&revision.file), revision.length));
+        // The bytes the publish was to install. Equal metadata does not prove that the destination has them.
+        let expected_source = pending
+            .is_some()
+            .then(|| {
+                if current_matches_pending {
+                    manifest.current.clone()
+                } else {
+                    history_pending.clone()
+                }
+            })
+            .flatten()
+            .map(|revision| (self.dir.join(&revision.file), revision.length));
         let cached: RefCell<Option<io::Result<String>>> = RefCell::new(None);
         let expected_content = || -> io::Result<String> {
             let (path, length) = expected_source.clone().expect("an expected source");
@@ -1650,58 +1638,37 @@ impl DocumentDirectory {
             }
         };
         // `None`: the destination could not be read, so the record stays.
-        let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, is_pending: bool| {
-            // The document knows the bytes of its own destination's present baseline only.
-            let original = original.as_ref().filter(|_| {
-                self.is_destination(Path::new(&record.destination))
-                    && witness::same(
-                        record.baseline.as_deref().or(baseline),
-                        manifest.baseline.as_deref(),
-                    )
-            });
+        let mut kept_originals = Vec::new();
+        let mut settle = |record: &PendingPublish, is_pending: bool| {
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
                 match (&expected_source, is_pending) {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            // The document went on to another file after a Save to this one did not finish: what that Save
-            // replaced may be the only copy, so it always stays.
-            let keep_replaced = keep_replaced || !is_pending;
-            publication::settle(record, baseline, original, keep_replaced, expected).ok()
+            let settled = publication::settle(record, expected).ok()?;
+            let destination = Path::new(&record.destination);
+            kept_originals.extend(
+                settled
+                    .kept_originals
+                    .into_iter()
+                    .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
+            );
+            Some(settled.witness)
         };
-        let mut kept_originals = Vec::new();
         let mut left = Vec::new();
         for record in &unsettled {
-            match settle(record, record.baseline.as_deref(), false) {
-                Some(settled) => {
-                    for kept in settled.kept_originals {
-                        kept_originals.push(KeptOriginal::new(
-                            Path::new(&record.destination),
-                            kept,
-                            KeptCause::FailedSave,
-                        ));
-                    }
-                }
-                None => left.push(record.clone()),
+            if settle(record, false).is_none() {
+                left.push(record.clone());
             }
         }
-        let settled = pending
-            .as_ref()
-            .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
-        if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
-            for kept in &settled.kept_originals {
-                kept_originals.push(kept_original(pending, kept.clone()));
-            }
-        }
+        let settled = pending.as_ref().map(|pending| settle(pending, true));
         self.kept_originals.extend(kept_originals);
-        let found = settled
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.witness.clone());
-        let direct =
-            pending.is_some() && witness::same(found.as_deref(), pending_witness.as_deref());
+        let found = settled.clone().flatten().flatten();
+        // Only a revision the store no longer has leaves the metadata to decide.
+        let direct = expected_source.is_none()
+            && pending.is_some()
+            && witness::same(found.as_deref(), pending_witness.as_deref());
         let verified = !direct
             && pending.is_some()
             && found.as_deref().and_then(witness::content_fact).is_some()
@@ -1741,6 +1708,18 @@ impl DocumentDirectory {
                     }
                 }
             }
+        }
+        // The document went back to the version before that Save, and the destination holds neither: the current
+        // bytes are unsaved, not the baseline any more.
+        if !direct
+            && !verified
+            && history_pending.is_some()
+            && let (Some(pending), Some(Some(found))) = (&pending, &settled)
+            && self.is_destination(Path::new(&pending.destination))
+            && !witness::same(found.as_deref(), manifest.baseline.as_deref())
+            && let Some(current) = &mut next.current
+        {
+            current.witness = None;
         }
         // A destination that could not be read keeps its record for later.
         next.pending_publish = match settled {
@@ -2040,15 +2019,6 @@ impl DocumentDirectory {
         }
         Ok(created?)
     }
-}
-
-fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
-    let cause = if record.is_reported_failed() {
-        KeptCause::FailedSave
-    } else {
-        KeptCause::OtherProgram
-    };
-    KeptOriginal::new(Path::new(&record.destination), kept, cause)
 }
 
 fn saved_result(revision: Option<Revision>) -> SaveResult {

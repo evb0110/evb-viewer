@@ -204,7 +204,7 @@ mod tests {
 
         let notice = KeptOriginal::new(&original, kept.clone(), KeptCause::OtherProgram);
         remember(&profile, &notice).unwrap();
-        assert_eq!(find(&profile, &original), [notice.clone()]);
+        assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
 
         // Deleting the kept file hides the notice.
         fs::remove_file(&kept).unwrap();
@@ -212,7 +212,7 @@ mod tests {
 
         // Recreating the kept file brings it back until explicitly dismissed.
         fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
-        assert_eq!(find(&profile, &original), [notice.clone()]);
+        assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
 
         forget(&profile, &notice).unwrap();
         assert!(find(&profile, &original).is_empty());
