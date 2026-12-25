@@ -15,7 +15,7 @@ use crate::{
         replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
-    workspace::checkpoint::WORKSPACES_DIR,
+    workspace::{checkpoint::WORKSPACES_DIR, recent},
 };
 use evb_desktop::updates::HANDOVER_FILE;
 use serde::{Deserialize, Serialize};
@@ -64,8 +64,9 @@ pub(super) const OWN: [&str; 13] = [
 /// What the user is told, at most once per start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
-    /// With the folder that keeps what could not be taken over, if anything.
-    Moved(Option<PathBuf>),
+    /// With the folders that keep what could not be taken over. Comes back at every start until
+    /// `acknowledge`.
+    Moved(Vec<PathBuf>),
     /// Nothing is lost. The next start tries again.
     Later,
 }
@@ -103,10 +104,43 @@ impl Receipt {
         fsio::write_atomic(&self.path(profile), &serde_json::to_vec(self)?)
     }
 
-    fn notice(&self, next: &Path) -> Option<Notice> {
-        let left = (!self.left.is_empty()).then(|| aside(next, &self.id));
-        let moved = self.documents + self.windows + self.files.len() > 0 || self.choices;
-        (moved || left.is_some()).then_some(Notice::Moved(left))
+    fn is_worth_telling(&self) -> bool {
+        self.documents + self.windows + self.files.len() > 0
+            || self.choices
+            || !self.left.is_empty()
+    }
+
+    /// Says that the user saw the notice. A file of its own, because `tidy` writes the receipt at
+    /// the same time.
+    fn told(&self, profile: &Path) -> PathBuf {
+        self.path(profile).with_extension("told")
+    }
+}
+
+/// What arrived and the user has not seen yet, from this start or from one that ended too soon.
+fn untold(next: &Path, profile: &Path) -> io::Result<Option<Notice>> {
+    let mut kept: Option<Vec<PathBuf>> = None;
+    for receipt in receipts(profile)? {
+        if receipt.placed && receipt.is_worth_telling() && !receipt.told(profile).try_exists()? {
+            let folders = kept.get_or_insert_default();
+            if !receipt.left.is_empty() {
+                folders.push(aside(next, &receipt.id));
+            }
+        }
+    }
+    Ok(kept.map(Notice::Moved))
+}
+
+/// The user saw `Notice::Moved`.
+pub(crate) fn acknowledge(profile: &Path) {
+    let told = receipts(profile).and_then(|receipts| {
+        receipts
+            .iter()
+            .filter(|receipt| receipt.placed)
+            .try_for_each(|receipt| fsio::write_atomic(&receipt.told(profile), b""))
+    });
+    if let Err(error) = told {
+        log::warn!("the next start tells again what moved from EVB Viewer Next: {error}");
     }
 }
 
@@ -137,24 +171,22 @@ pub(super) fn run_in(
         .collect();
     let present = next.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     if pending.is_empty() && !present {
-        return Ok(None);
+        return untold(next, profile);
     }
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
     let staging = namespace.join(STAGING);
-    let mut moved = None;
     for receipt in pending {
         if token(next).as_deref() == Some(receipt.id.as_str()) {
             fsio::remove(&receipt.path(profile))?;
         } else {
-            moved = receipt.notice(next).or(moved);
             finish(receipt, profile, &staging, &root)?;
         }
     }
     // Whatever is left here was never committed.
     fsio::remove(&staging)?;
     if !present {
-        return Ok(moved);
+        return untold(next, profile);
     }
     let Some(lock) = claim(next)? else {
         log::warn!("EVB Viewer Next is open, so its work moves at a later start");
@@ -163,14 +195,68 @@ pub(super) fn run_in(
     // Next's work must not enter a store that this start could not open.
     inspection::inspect(&root)?;
     private(namespace)?;
+    assert_apart(next, profile, namespace)?;
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
     drill::point("next-committed")?;
-    moved = receipt.notice(next).or(moved);
     finish(receipt, profile, &staging, &root)?;
-    Ok(moved)
+    untold(next, profile)
+}
+
+/// Refuses folders that are the same or lie in each other on the disk, as a linked Whiteboards
+/// does. A file there would count as carried while Next's profile holds its only copy.
+fn assert_apart(next: &Path, profile: &Path, namespace: &Path) -> io::Result<()> {
+    let boards = [next, profile].map(|dir| dir.join(WHITEBOARD_DIRECTORY_NAME));
+    let shared = fsio::same_file(&boards[0], &boards[1]).then(|| boards[1].clone());
+    for (dir, other) in [
+        (profile, next),
+        (next, profile),
+        (namespace, next),
+        (next, namespace),
+    ] {
+        if let Some(path) = reaches(dir, other)?.or_else(|| shared.clone()) {
+            return Err(fsio::invalid(format!(
+                "{} leads into {}, so EVB Viewer Next keeps its work",
+                path.display(),
+                other.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `dir`, or the link at its top, that leads into `other`.
+fn reaches(dir: &Path, other: &Path) -> io::Result<Option<PathBuf>> {
+    let real = |path: &Path| match fs::canonicalize(path) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if fsio::is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let Some(other) = real(other)? else {
+        return Ok(None);
+    };
+    let mut paths = vec![dir.to_owned()];
+    match fs::read_dir(dir) {
+        Ok(listing) => {
+            for entry in listing {
+                let entry = entry?;
+                // On Windows this also says yes to a junction.
+                if entry.file_type()?.is_symlink() {
+                    paths.push(entry.path());
+                }
+            }
+        }
+        Err(error) if fsio::is_missing(&error) => {}
+        Err(error) => return Err(error),
+    }
+    for path in paths {
+        if real(&path)?.is_some_and(|real| real.starts_with(&other)) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn receipts(profile: &Path) -> io::Result<Vec<Receipt>> {
@@ -269,7 +355,13 @@ fn prepare(
         let source = next.join(name);
         match source.symlink_metadata() {
             Ok(meta) if meta.is_file() => {
-                fsio::write_atomic(&choices.join(name), &rewritten(&fs::read(source)?, &names))?;
+                let fields = match *name {
+                    recent::FILE | recent::OLDER_FILE => RECENTS,
+                    kept_notices::FILE_NAME => NOTICES,
+                    _ => NO_FIELDS,
+                };
+                let bytes = fs::read(source)?;
+                fsio::write_atomic(&choices.join(name), &rewritten(&bytes, &names, fields))?;
             }
             Ok(_) => left.push((*name).to_owned()),
             Err(error) if fsio::is_missing(&error) => {}
@@ -431,9 +523,14 @@ pub(super) fn tidy_at(
         if !receipt.cleared && aside.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             stable_import::move_ocr_models(&aside, profile)?;
             if after(KEEP) && receipt.left.is_empty() {
-                fsio::remove(&aside)?;
-                receipt.cleared = true;
-                receipt.write(profile)?;
+                // Whoever linked a folder here since then uses it.
+                if let Some(path) = reaches(profile, &aside)? {
+                    log::warn!("{} leads into {}", path.display(), aside.display());
+                } else {
+                    fsio::remove(&aside)?;
+                    receipt.cleared = true;
+                    receipt.write(profile)?;
+                }
             }
         } else if !receipt.cleared {
             receipt.cleared = true;
@@ -592,40 +689,147 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
     Ok(())
 }
 
-/// Replaces whole JSON strings and keeps every other byte: a record written by a later version
-/// must come through with the fields this one does not know.
-pub(super) fn rewritten<'a>(bytes: &'a [u8], names: &Names) -> Cow<'a, [u8]> {
-    if names.is_empty() {
-        return Cow::Borrowed(bytes);
-    }
+/// The strings of a record that hold a path, a document id or a file fact, each by the keys that
+/// lead to it. `*` is any key or any item of a list. Everything else is text of the user or
+/// unknown here, and may only look like one of them.
+#[derive(Clone, Copy)]
+pub(super) struct Fields {
+    values: &'static [&'static str],
+    keys: &'static [&'static str],
+}
+
+const NO_FIELDS: Fields = Fields {
+    values: &[],
+    keys: &[],
+};
+pub(super) const MANIFEST: Fields = Fields {
+    values: &[
+        "destination",
+        "baseline",
+        "current.witness",
+        "history.*.witness",
+        "pendingPublish.destination",
+        "pendingPublish.baseline",
+        "pendingPublish.witness",
+        "pendingPublish.temp",
+        "unsettled.*.destination",
+        "unsettled.*.baseline",
+        "unsettled.*.witness",
+        "unsettled.*.temp",
+    ],
+    keys: &[],
+};
+pub(super) const DRAFTS: Fields = Fields {
+    values: &[
+        "annotationRecovery.documentInstanceId",
+        "annotationRecovery.workingCopyRef",
+    ],
+    keys: &[],
+};
+const WINDOW: Fields = Fields {
+    values: &[
+        "tabs.*.directory",
+        "layout.checkpoint.tabs.*.sourceRef",
+        "layout.checkpoint.tabs.*.workingCopyRef",
+        "layout.checkpoint.notReopened.*.sourceRef",
+    ],
+    keys: &[],
+};
+const SIGNED: Fields = Fields {
+    values: &["rawPath", "lookupPath", "realPath"],
+    keys: &[],
+};
+const RECENTS: Fields = Fields {
+    values: &["files.*.originalPath", "after.*"],
+    keys: &[],
+};
+const REPLACEMENT: Fields = Fields {
+    values: &["sourcePath", "destinationPath", "backupPath"],
+    keys: &[],
+};
+const NOTICES: Fields = Fields {
+    values: &["*"],
+    keys: &["*"],
+};
+
+/// An open object or list of a record.
+struct Level<'a> {
+    object: bool,
+    /// The key whose value follows. An object without one is about to name it.
+    key: Option<&'a [u8]>,
+}
+
+fn is_field(patterns: &[&str], levels: &[Level<'_>]) -> bool {
+    patterns.iter().any(|pattern| {
+        let mut parts = pattern.split('.');
+        levels.iter().all(|level| {
+            parts
+                .next()
+                .is_some_and(|part| part == "*" || level.key == Some(part.as_bytes()))
+        }) && parts.next().is_none()
+    })
+}
+
+/// Replaces `fields` that hold one of `names` and keeps every other byte: a record written by a
+/// later version must come through with what this one does not know.
+pub(super) fn rewritten<'a>(bytes: &'a [u8], names: &Names, fields: Fields) -> Cow<'a, [u8]> {
     let mut out = Vec::new();
+    let mut levels = Vec::<Level<'a>>::new();
     let (mut kept, mut at) = (0, 0);
-    while let Some(open) = bytes[at..].iter().position(|byte| *byte == b'"') {
-        let start = at + open + 1;
-        let mut end = start;
-        while let Some(byte) = bytes.get(end) {
-            match byte {
-                b'"' => break,
-                b'\\' => end += 2,
-                _ => end += 1,
+    while let Some(byte) = bytes.get(at) {
+        at += 1;
+        match byte {
+            b'{' | b'[' => levels.push(Level {
+                object: *byte == b'{',
+                key: None,
+            }),
+            b'}' | b']' => {
+                levels.pop();
             }
+            b',' => {
+                if let Some(level) = levels.last_mut() {
+                    level.key = None;
+                }
+            }
+            b'"' => {
+                let start = at;
+                while let Some(byte) = bytes.get(at) {
+                    match byte {
+                        b'"' => break,
+                        b'\\' => at += 2,
+                        _ => at += 1,
+                    }
+                }
+                if at >= bytes.len() {
+                    break;
+                }
+                let text = &bytes[start..at];
+                at += 1;
+                let mut patterns = fields.values;
+                if let Some(level) = levels.last_mut()
+                    && level.object
+                    && level.key.is_none()
+                {
+                    level.key = Some(text);
+                    patterns = fields.keys;
+                }
+                if !is_field(patterns, &levels) {
+                    continue;
+                }
+                // A witness is one string: the file's fact, then perhaps its content's.
+                let word = if text.starts_with(b"file-v2:") {
+                    text.iter().position(|b| *b == b' ').unwrap_or(text.len())
+                } else {
+                    text.len()
+                };
+                if let Some(name) = names.get(&text[..word]) {
+                    out.extend_from_slice(&bytes[kept..start]);
+                    out.extend_from_slice(name);
+                    kept = start + word;
+                }
+            }
+            _ => {}
         }
-        if end >= bytes.len() {
-            break;
-        }
-        // A witness is one string: the file's fact, then perhaps its content's.
-        let text = &bytes[start..end];
-        let word = if text.starts_with(b"file-v2:") {
-            text.iter().position(|b| *b == b' ').unwrap_or(text.len())
-        } else {
-            text.len()
-        };
-        if let Some(name) = names.get(&text[..word]) {
-            out.extend_from_slice(&bytes[kept..start]);
-            out.extend_from_slice(name);
-            kept = start + word;
-        }
-        at = end + 1;
     }
     if kept == 0 {
         return Cow::Borrowed(bytes);
@@ -648,7 +852,9 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
         Err(error) if fsio::is_missing(&error) => Ok(true),
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
-        Ok(_) if is_journal(from) => Ok(*fs::read(to)? == *rewritten(&fs::read(from)?, names)),
+        Ok(_) if is_journal(from) => {
+            Ok(*fs::read(to)? == *rewritten(&fs::read(from)?, names, REPLACEMENT))
+        }
         Ok(_) => Ok(fsio::same_file(from, to) || same_content(from, to)?),
     }
 }
@@ -782,7 +988,7 @@ fn carry(
         return Ok(());
     }
     if is_journal(from) {
-        return fsio::write_atomic(to, &rewritten(&fs::read(from)?, names));
+        return fsio::write_atomic(to, &rewritten(&fs::read(from)?, names, REPLACEMENT));
     }
     let linked =
         drill::point("next-link").and_then(|()| fsio::retry_windows(|| fs::hard_link(from, to)));
@@ -878,10 +1084,15 @@ fn copy_store(
         fsio::ensure_dir(&target)?;
         for (name, kind) in entries(&source, left)? {
             let (source, target) = (source.join(&name), target.join(&name));
+            let fields = match name.as_str() {
+                manifest::MANIFEST_NAME => Some(MANIFEST),
+                name if manifest::is_drafts_file(name) => Some(DRAFTS),
+                _ => None,
+            };
             if !kind.is_file() {
                 left.push(format!("{DOCUMENTS_DIR}/{id}/{name}"));
-            } else if name.ends_with(".json") {
-                write_new(&target, &rewritten(&fs::read(source)?, names))?;
+            } else if let Some(fields) = fields {
+                write_new(&target, &rewritten(&fs::read(source)?, names, fields))?;
             } else {
                 copy_file(&source, &target, free)?;
             }
@@ -909,7 +1120,7 @@ fn copy_store(
         let path = staged.join(signed::DIR).join(format!("{target}.json"));
         if kind.is_file() {
             let source = from.join(signed::DIR).join(&name);
-            write_new(&path, &rewritten(&fs::read(source)?, names))?;
+            write_new(&path, &rewritten(&fs::read(source)?, names, SIGNED))?;
             // One bad record would keep the whole store from opening.
             if signed::read(staged, target)
                 .is_some_and(|protected| Path::new(&protected.raw_path).is_absolute())
@@ -937,7 +1148,7 @@ fn copy_store(
         let bytes = fs::read(from.join(WORKSPACES_DIR).join(&name))?;
         write_new(
             &staged.join(WORKSPACES_DIR).join(target),
-            &rewritten(&bytes, names),
+            &rewritten(&bytes, names, WINDOW),
         )?;
     }
     fsio::sync_dir(&staged.join(WORKSPACES_DIR))

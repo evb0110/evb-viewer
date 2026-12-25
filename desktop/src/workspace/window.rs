@@ -25,6 +25,7 @@ use super::{
     session,
     tab_menu::{self, TabCommand},
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
@@ -760,7 +761,12 @@ impl WorkspaceWindow {
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
-                workspace.focus_active(window, cx);
+                let kept = workspace
+                    .toasts
+                    .update(cx, |toasts, cx| toasts.keep_focus(window, cx));
+                if !kept {
+                    workspace.focus_active(window, cx);
+                }
             }),
         };
         Settings::remember_placement(&workspace.placement, cx);
@@ -1803,10 +1809,14 @@ impl WorkspaceWindow {
         let (title, description) = match notice {
             Notice::Moved(left) => {
                 let mut description = strings.text("nextImport.movedDescription").to_owned();
-                if let Some(folder) = left {
-                    let folder = format!("\u{2068}{}\u{2069}", folder.display());
+                if !left.is_empty() {
+                    let folders: Vec<_> = left
+                        .iter()
+                        .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
+                        .collect();
                     let kept = strings.text("nextImport.leftDescription");
-                    description = format!("{description} {}", kept.replace("{path}", &folder));
+                    let kept = kept.replace("{path}", &folders.join(", "));
+                    description = format!("{description} {kept}");
                 }
                 (strings.text("nextImport.movedTitle"), description)
             }
@@ -4741,8 +4751,7 @@ impl WorkspaceWindow {
             Some(
                 div()
                     .id("moving-tab")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
+                    .message(Voice::Status, message.clone())
                     .size_full()
                     .flex()
                     .items_center()
@@ -5284,7 +5293,7 @@ impl Render for WorkspaceWindow {
             .id("workspace")
             .relative()
             .key_context("Workspace")
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -5293,6 +5302,13 @@ impl Render for WorkspaceWindow {
                     } else {
                         window.focus_next(cx);
                     }
+                    cx.stop_propagation();
+                } else if stroke.key == "f8"
+                    && !m.modified()
+                    && workspace
+                        .toasts
+                        .update(cx, |toasts, cx| toasts.focus(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
