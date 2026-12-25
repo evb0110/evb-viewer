@@ -2555,7 +2555,7 @@ pub(super) fn render_modal(
             );
         }
     };
-    let submit = act(state, |s, window, cx| s.submit_add(window, cx));
+    let submit = act(state, |s, _, cx| s.submit_add(cx));
     let dialog = ui::Dialog::new(
         &modal.focus,
         strings.text("assistant.addProvider").to_owned(),

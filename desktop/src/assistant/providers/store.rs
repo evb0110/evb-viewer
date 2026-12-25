@@ -432,7 +432,7 @@ pub fn revoke_fields(secrets: &Store, id: &str, fields: &[String]) -> Result<(),
     result
 }
 
-fn put(
+fn write_instance(
     profile: &Path,
     mut file: Value,
     index: Option<usize>,
@@ -474,7 +474,7 @@ pub fn check_add(profile: &Path, mut instance: Instance) -> Result<(), Refused> 
 /// Adds an instance to the file (`createInstance`). Its values are stored by then.
 pub fn put_add(profile: &Path, mut instance: Instance) -> Result<(), Refused> {
     let file = added(profile, &mut instance)?;
-    put(profile, file, None, &instance)
+    write_instance(profile, file, None, &instance)
 }
 
 struct Edited {
@@ -527,7 +527,7 @@ pub fn put_edit(
     change: impl FnOnce(&mut Instance),
 ) -> Result<(Instance, Instance), Refused> {
     let edited = edited(profile, id, change)?;
-    put(profile, edited.file, edited.index, &edited.after)?;
+    write_instance(profile, edited.file, edited.index, &edited.after)?;
     Ok((edited.before, edited.after))
 }
 

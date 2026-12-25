@@ -1170,7 +1170,7 @@ impl AssistantSettingsState {
         store::valid_id(id) && !instances(cx).iter().any(|i| i.id == id)
     }
 
-    pub(super) fn submit_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_add(&mut self, cx: &mut Context<Self>) {
         if self.storing {
             return;
         }
