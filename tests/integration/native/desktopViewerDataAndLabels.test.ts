@@ -6,10 +6,10 @@ import { join, resolve } from 'node:path';
 import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
 import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import * as v from 'valibot';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import { PDF_VIEWER_DATA_SCHEMA, type TPdfViewerData } from '@contracts/pdfViewerData';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { runEngine } from '@scripts/lib/runEngine';
 import { createPageLabelModel, findPageByPageLabelInput, normalizePageLabelRanges } from '@pdf-core/pdfPageLabels';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -85,7 +85,7 @@ function readExternalPdfInfo(filePath: string): Record<string, string> | null {
 }
 
 async function readViewerData(inputPath: string, query: unknown): Promise<TPdfViewerData> {
-    const { report } = await runDesktopEngine(
+    const { report } = await runEngine(
         {
             kind: 'pdf-operation',
             options: {
@@ -117,10 +117,6 @@ describe('desktop evb-engine viewer data, freshness, and page label contracts', 
 
     afterEach(async () => {
         await rm(root, { recursive: true, force: true });
-    });
-
-    afterAll(async () => {
-        await shutdownDesktopEngine();
     });
 
     async function readText(inputPath: string): Promise<string> {
@@ -165,7 +161,6 @@ describe('desktop evb-engine viewer data, freshness, and page label contracts', 
         expect(await readText(inputPath)).toBe('Charl');
 
         // Restarting the warm engine serves fresh content after another edit.
-        await shutdownDesktopEngine();
         writeFileSync(inputPath, alpha);
         expect(await readText(inputPath)).toBe('Alpha');
         expect(await readView(inputPath)).toEqual([0, 0, 612, 792]);
@@ -266,7 +261,7 @@ describe('desktop evb-engine viewer data, freshness, and page label contracts', 
 
         const catalogReply = v.parse(
             CATALOG_SCHEMA,
-            (await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [parityPath])).report.data,
+            (await runEngine({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [parityPath])).report.data,
         );
         const viewerReply = await readViewerData(parityPath, { kind: 'labelRanges' });
         if (viewerReply.kind !== 'labelRanges') {
@@ -401,7 +396,7 @@ describe('desktop evb-engine viewer data, freshness, and page label contracts', 
 
         const desktopGeom = v.parse(
             PAGE_GEOMETRY_SCHEMA,
-            (await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } }, [pdfPath])).report
+            (await runEngine({ kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } }, [pdfPath])).report
                 .data,
         );
         expect(desktopGeom.mediaBox).toEqual({ width: 612, height: 792 });
