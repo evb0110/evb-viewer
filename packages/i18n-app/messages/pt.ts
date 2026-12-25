@@ -2329,6 +2329,10 @@ export default {
         downloadingDescription: 'A transferir {version}: {percent}%',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi transferida. Reinicie agora para instalar.',
+        successorDescription:
+            'Transfira o EVB Viewer. Recebe os seus documentos abertos, alterações não guardadas, quadros brancos e definições.',
+        successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
+        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Está atualizado',
         upToDateDescription: 'Já tem a versão mais recente ({version}).',
         noNewerVersionTitle: 'Sem versão mais recente',
@@ -2897,8 +2901,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'O EVB Viewer Next é agora o EVB Viewer',
-        movedDescription:
-            'Os seus documentos abertos, alterações não guardadas, quadros brancos e definições estão aqui. Pode remover o EVB Viewer Next.',
+        movedDescription: 'Os seus documentos abertos, alterações não guardadas, quadros brancos e definições estão aqui.',
         laterTitle: 'O EVB Viewer Next ainda não foi transferido',
         laterDescription: 'Nada se perdeu. O EVB Viewer tenta novamente no próximo arranque.',
     },

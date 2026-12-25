@@ -2311,6 +2311,9 @@ export default {
         downloadingDescription: 'Descargando {version}: {percent}%',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
+        successorDescription: 'Descargue EVB Viewer. Recibirá sus documentos abiertos, cambios sin guardar, pizarras y ajustes.',
+        successorReadyDescription: 'EVB Viewer se abrirá con todo su trabajo y sustituirá a EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer está abierto. Ciérrelo e inténtelo de nuevo.',
         upToDateTitle: 'Estás al día',
         upToDateDescription: 'Ya tienes la versión más reciente ({version}).',
         noNewerVersionTitle: 'No hay ninguna versión más reciente',
@@ -2878,7 +2881,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next ahora es EVB Viewer',
-        movedDescription: 'Sus documentos abiertos, cambios sin guardar, pizarras y ajustes están aquí. Puede eliminar EVB Viewer Next.',
+        movedDescription: 'Sus documentos abiertos, cambios sin guardar, pizarras y ajustes están aquí.',
         laterTitle: 'EVB Viewer Next aún no se ha trasladado',
         laterDescription: 'No se ha perdido nada. EVB Viewer lo intentará de nuevo la próxima vez que se inicie.',
     },

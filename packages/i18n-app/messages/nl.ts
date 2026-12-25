@@ -2322,6 +2322,10 @@ export default {
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
+        successorDescription:
+            'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
+        successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
         upToDateTitle: 'Je bent up-to-date',
         upToDateDescription: 'Je hebt al de nieuwste versie ({version}).',
         noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
@@ -2893,8 +2897,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next is nu EVB Viewer',
-        movedDescription:
-            'Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen staan hier. U kunt EVB Viewer Next verwijderen.',
+        movedDescription: 'Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen staan hier.',
         laterTitle: 'EVB Viewer Next is nog niet overgezet',
         laterDescription: 'Er is niets verloren. EVB Viewer probeert het bij de volgende start opnieuw.',
     },

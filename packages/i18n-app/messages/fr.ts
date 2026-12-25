@@ -2338,6 +2338,10 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent}%',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
+        successorDescription:
+            'Téléchargez EVB Viewer. Il reprend vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres.',
+        successorReadyDescription: 'EVB Viewer s’ouvre avec tout votre travail et remplace EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
         noNewerVersionTitle: 'Aucune version plus récente',
@@ -2912,8 +2916,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next devient EVB Viewer',
-        movedDescription:
-            'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici. Vous pouvez supprimer EVB Viewer Next.',
+        movedDescription: 'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici.',
         laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
         laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
     },

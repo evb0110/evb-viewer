@@ -2375,6 +2375,9 @@ export default {
         downloadingDescription: 'Загружается {version}: {percent}%',
         readyTitle: 'Обновление готово к установке',
         readyDescription: 'Версия {version} загружена. Перезапустите приложение для установки.',
+        successorDescription: 'Скачайте EVB Viewer. В него перейдут открытые документы, несохранённые изменения, доски и настройки.',
+        successorReadyDescription: 'EVB Viewer откроется со всей вашей работой и заменит EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer открыт. Закройте его и повторите попытку.',
         upToDateTitle: 'Установлена последняя версия',
         upToDateDescription: 'У вас уже актуальная версия ({version}).',
         noNewerVersionTitle: 'Нет более новой версии',
@@ -2941,7 +2944,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next теперь EVB Viewer',
-        movedDescription: 'Открытые документы, несохранённые изменения, доски и настройки уже здесь. EVB Viewer Next можно удалить.',
+        movedDescription: 'Открытые документы, несохранённые изменения, доски и настройки уже здесь.',
         laterTitle: 'EVB Viewer Next ещё не перенесён',
         laterDescription: 'Ничего не потеряно. EVB Viewer попробует снова при следующем запуске.',
     },

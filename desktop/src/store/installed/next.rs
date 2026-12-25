@@ -15,6 +15,7 @@ use crate::{
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::checkpoint::WORKSPACES_DIR,
 };
+use evb_desktop::updates::HANDOVER_FILE;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -26,14 +27,15 @@ use std::{
 };
 
 const LOCK: &str = "native-instance.lock";
-/// Next writes this just before it starts EVB Viewer and quits.
-const HANDOVER: &str = "handover.json";
-const HANDOVER_WAIT: Duration = Duration::from_secs(10);
+/// How long a Next that has just started EVB Viewer gets to quit.
+const HANDOVER_WAIT: Duration = Duration::from_secs(30);
 /// Names the import in Next's profile. While it is there, that import was not committed.
 const TOKEN: &str = "moved-to-evb-viewer";
 const STAGING: &str = "next-import";
 const CHOICES: &str = "profile";
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Longer than the start that moved the work: only a later one removes the Next app.
+const SETTLED: Duration = Duration::from_secs(10 * 60);
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
@@ -62,7 +64,11 @@ struct Receipt {
     /// What only the renamed profile holds. It is never deleted while this names anything.
     left: Vec<String>,
     placed: bool,
+    /// The renamed profile is gone.
     cleared: bool,
+    /// The Next app was removed, or was not there or not ours to remove. Another
+    /// installation later is the user's own wish.
+    app_removed: bool,
 }
 
 impl Receipt {
@@ -183,7 +189,7 @@ fn claim(next: &Path) -> io::Result<Option<File>> {
         .create(true)
         .truncate(false)
         .open(&path)?;
-    let handing_over = fs::metadata(next.join(HANDOVER))
+    let handing_over = fs::metadata(next.join(HANDOVER_FILE))
         .and_then(|meta| meta.modified())
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(120)));
     let start = Instant::now();
@@ -267,6 +273,7 @@ fn prepare(
         left,
         placed: false,
         cleared: false,
+        app_removed: false,
     };
     receipt.write(profile)?;
     drill::point("next-receipt")?;
@@ -332,31 +339,57 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
     drill::point("next-finished")
 }
 
-/// After the start: takes the OCR models over and drops a renamed profile after its time.
+/// After the start: takes the OCR models over, removes the Next app and drops a renamed
+/// profile after its time.
 pub(crate) fn tidy(profile: &Path) {
     let next = profile.with_file_name(crate::version::NEXT_NAME);
-    if let Err(error) = tidy_at(&next, profile, SystemTime::now()) {
+    if let Err(error) = tidy_at(&next, profile, SystemTime::now(), remove_app) {
         log::warn!("cleaning up after EVB Viewer Next waits for the next start: {error}");
     }
 }
 
-pub(super) fn tidy_at(next: &Path, profile: &Path, now: SystemTime) -> io::Result<()> {
+fn remove_app() -> io::Result<()> {
+    if evb_updater::successor::remove_next().map_err(io::Error::other)? {
+        log::info!("removing the EVB Viewer Next app");
+    }
+    if let Some(caches) = evb_desktop::updates::user_caches() {
+        for name in evb_updater::successor::NEXT_CACHES {
+            fsio::remove(&caches.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn tidy_at(
+    next: &Path,
+    profile: &Path,
+    now: SystemTime,
+    remove_app: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
-        if !receipt.placed || receipt.cleared {
+        if !receipt.placed || (receipt.cleared && receipt.app_removed) {
             continue;
         }
+        let moved = UNIX_EPOCH + Duration::from_secs(receipt.moved_at);
+        let after = |wait| now.duration_since(moved).is_ok_and(|age| age >= wait);
         let aside = aside(next, &receipt.id);
-        if aside.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        if !receipt.cleared && aside.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             stable_import::move_ocr_models(&aside, profile)?;
-            let moved = UNIX_EPOCH + Duration::from_secs(receipt.moved_at);
-            let due = now.duration_since(moved).is_ok_and(|age| age >= KEEP);
-            if !due || !receipt.left.is_empty() {
-                continue;
+            if after(KEEP) && receipt.left.is_empty() {
+                fsio::remove(&aside)?;
+                receipt.cleared = true;
+                receipt.write(profile)?;
             }
-            fsio::remove(&aside)?;
+        } else if !receipt.cleared {
+            receipt.cleared = true;
+            receipt.write(profile)?;
         }
-        receipt.cleared = true;
-        receipt.write(profile)?;
+        // A Next that has a profile again was used again. Its work moves first.
+        if !receipt.app_removed && after(SETTLED) && next.symlink_metadata().is_err() {
+            remove_app()?;
+            receipt.app_removed = true;
+            receipt.write(profile)?;
+        }
     }
     Ok(())
 }

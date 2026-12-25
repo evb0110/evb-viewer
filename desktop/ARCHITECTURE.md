@@ -61,6 +61,7 @@ A save can change the bytes both panes read while the user continues editing.
 - `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write. `publication` alone decides whether a file a Save replaced may be deleted: only when its bytes are the ones the document knows.
 - `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
 - `store::installed::next` takes the work of EVB Viewer Next into this profile, before settings or the store open. Nothing else reads or writes Next's profile. Renaming that profile aside commits the move. Add a new kind of user file in the profile to it, and to `stable_import::merge_profile` when it is a choice rather than work.
+- `updates::Updates` in EVB Viewer Next also owns the move to EVB Viewer: once Next is up to date it offers EVB Viewer's own release as one more update. `updates::successor` hands over and `evb_updater::successor` installs, starts and later removes the apps. Neither touches a profile except for `handover.json`.
 
 ## Adding a document operation
 

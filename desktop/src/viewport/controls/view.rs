@@ -2647,13 +2647,13 @@ impl Viewer {
             update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
                 id,
                 ToastTone::Info,
-                strings.text("updates.availableTitle").to_owned(),
+                update::offer_text("updates.availableTitle", &version, strings),
             )
-            .description(
-                strings
-                    .text("updates.offerDescription")
-                    .replace("{version}", &version),
-            )
+            .description(update::offer_text(
+                "updates.offerDescription",
+                &version,
+                strings,
+            ))
             .lifetime(ToastLifetime::Persistent)
             .action(
                 ToastAction::new(
@@ -2668,11 +2668,11 @@ impl Viewer {
                 ToastTone::Info,
                 strings.text("updates.readyTitle").to_owned(),
             )
-            .description(
-                strings
-                    .text("updates.readyDescription")
-                    .replace("{version}", &version),
-            )
+            .description(update::offer_text(
+                "updates.readyDescription",
+                &version,
+                strings,
+            ))
             .lifetime(ToastLifetime::Default)
             .action(
                 ToastAction::new(

@@ -550,16 +550,47 @@ fn the_renamed_profile_goes_after_thirty_days() {
     assert!(pair.run().unwrap());
     let aside = pair.asides()[0].clone();
     let later = |days| SystemTime::now() + Duration::from_secs(days * DAY);
-    tidy_at(&pair.next, &pair.profile, later(29)).unwrap();
+    tidy_at(&pair.next, &pair.profile, later(29), || Ok(())).unwrap();
     assert!(aside.exists());
     // A clock that went back is no reason either.
-    tidy_at(&pair.next, &pair.profile, SystemTime::UNIX_EPOCH).unwrap();
+    tidy_at(&pair.next, &pair.profile, SystemTime::UNIX_EPOCH, || Ok(())).unwrap();
     assert!(aside.exists());
-    tidy_at(&pair.next, &pair.profile, later(31)).unwrap();
+    tidy_at(&pair.next, &pair.profile, later(31), || Ok(())).unwrap();
     assert!(!aside.exists());
     assert_eq!(pair.records()[0]["cleared"], true);
     assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn by hand");
     assert!(pair.refused().is_empty());
+}
+
+#[test]
+fn the_next_app_goes_once_at_a_later_start() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let removals = std::cell::Cell::new(0);
+    let tidy = |minutes, fails: bool| {
+        let now = SystemTime::now() + Duration::from_secs(minutes * 60);
+        tidy_at(&pair.next, &pair.profile, now, || {
+            removals.set(removals.get() + 1);
+            if fails {
+                return Err(std::io::Error::other("a file is in use"));
+            }
+            Ok(())
+        })
+    };
+    // Not while the start that moved the work still runs, and not while Next is in use again.
+    tidy(0, false).unwrap();
+    fs::create_dir_all(&pair.next).unwrap();
+    tidy(11, false).unwrap();
+    assert_eq!(removals.get(), 0);
+    fs::remove_dir_all(&pair.next).unwrap();
+    assert!(tidy(11, true).is_err());
+    assert_eq!(pair.records()[0]["appRemoved"], false);
+    tidy(12, false).unwrap();
+    assert_eq!(pair.records()[0]["appRemoved"], true);
+    // A Next the user installs after that stays.
+    tidy(13, false).unwrap();
+    assert_eq!(removals.get(), 2);
+    assert_eq!(pair.asides().len(), 1);
 }
 
 #[test]
@@ -587,7 +618,7 @@ fn what_could_not_move_keeps_the_renamed_profile_for_good() {
     assert_eq!(fs::read(unknown).unwrap(), b"unknown");
     let aside = pair.asides()[0].clone();
     let later = SystemTime::now() + Duration::from_secs(400 * DAY);
-    tidy_at(&pair.next, &pair.profile, later).unwrap();
+    tidy_at(&pair.next, &pair.profile, later, || Ok(())).unwrap();
     let note = aside.join("Whiteboards/folder/note.txt");
     assert_eq!(fs::read(note).unwrap(), b"mine");
 }

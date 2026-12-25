@@ -2339,6 +2339,10 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent}%',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
+        successorDescription:
+            'Laden Sie EVB Viewer herunter. Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen werden übernommen.',
+        successorReadyDescription: 'EVB Viewer öffnet sich mit all Ihrer Arbeit und ersetzt EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer ist geöffnet. Schließen Sie es und versuchen Sie es erneut.',
         upToDateTitle: 'Sie sind auf dem neuesten Stand',
         upToDateDescription: 'Sie verwenden bereits die neueste Version ({version}).',
         noNewerVersionTitle: 'Keine neuere Version verfügbar',
@@ -2929,8 +2933,7 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next ist jetzt EVB Viewer',
-        movedDescription:
-            'Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen sind hier. Sie können EVB Viewer Next entfernen.',
+        movedDescription: 'Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen sind hier.',
         laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
         laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
     },

@@ -13,7 +13,7 @@ use evb_desktop::updates::{
     self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates,
 };
 use evb_updater::{
-    APP_VERSION, Identity, Refusal, ReleaseTag,
+    APP_VERSION, Channel, Identity, Refusal, ReleaseTag,
     health::{CandidateHealth, CandidateStatus},
 };
 use futures::{StreamExt, channel::mpsc};
@@ -861,6 +861,26 @@ pub(crate) fn format_up_to_date_description(status: &UpToDateStatus, strings: &S
     }
 }
 
+/// A text about the offered or downloaded `version`. EVB Viewer Next offers
+/// two things: a newer Next, and EVB Viewer to replace it.
+pub(crate) fn offer_text(key: &'static str, version: &str, strings: &Strings) -> String {
+    offer_text_in(Identity::THIS_BUILD, key, version, strings)
+}
+
+fn offer_text_in(running: Identity, key: &'static str, version: &str, strings: &Strings) -> String {
+    let successor = running == Identity::Next
+        && ReleaseTag::parse_version(version).is_some_and(|tag| tag.channel() == Channel::Stable);
+    let key = match key {
+        "updates.availableTitle" if successor => "nextImport.movedTitle",
+        "updates.availableDescription" | "updates.offerDescription" if successor => {
+            "updates.successorDescription"
+        }
+        "updates.readyDescription" if successor => "updates.successorReadyDescription",
+        key => key,
+    };
+    strings.text(key).replace("{version}", version)
+}
+
 fn project_status(
     state: &StateSummary,
     check_origin: Origin,
@@ -1083,9 +1103,7 @@ fn project_panel_status(
             percent: None,
         }),
         StateSummary::Ready { version } => Some(PanelStatus {
-            text: strings
-                .text("updates.readyDescription")
-                .replace("{version}", version),
+            text: offer_text("updates.readyDescription", version, strings),
             detail: None,
             error: false,
             percent: None,
@@ -1100,9 +1118,7 @@ fn project_panel_status(
                 })
             } else {
                 Some(PanelStatus {
-                    text: strings
-                        .text("updates.offerDescription")
-                        .replace("{version}", version),
+                    text: offer_text("updates.offerDescription", version, strings),
                     detail: None,
                     error: false,
                     percent: None,
@@ -1211,10 +1227,8 @@ fn project_dialog(
                 )
             } else {
                 (
-                    strings.text("updates.availableTitle").to_owned(),
-                    strings
-                        .text("updates.availableDescription")
-                        .replace("{version}", version),
+                    offer_text("updates.availableTitle", version, strings),
+                    offer_text("updates.availableDescription", version, strings),
                     None,
                     false,
                     "updates.downloadAction",
@@ -1267,9 +1281,7 @@ fn project_dialog(
         }
         StateSummary::Ready { version } => DialogPresentation {
             title: strings.text("updates.readyTitle").to_owned(),
-            description: strings
-                .text("updates.readyDescription")
-                .replace("{version}", version),
+            description: offer_text("updates.readyDescription", version, strings),
             detail: None,
             error: false,
             progress: None,
@@ -1400,6 +1412,8 @@ fn project_dialog(
     presentation
 }
 
+const OCCUPIED: &str = "EVB Viewer is running";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EventResolution {
     Ignore,
@@ -1451,6 +1465,7 @@ fn event_failure_info(
             Some((UpdateStep::Install, version, reason))
         }
         Event::InstallFailed(reason) => Some((UpdateStep::Install, offered(), reason.clone())),
+        Event::Occupied => Some((UpdateStep::Install, offered(), OCCUPIED.to_owned())),
         Event::Refused(refusal) => Some((
             refusal_step(refusal, was_download, was_installing),
             offered(),
@@ -1570,6 +1585,19 @@ fn resolve_event(
                 step: UpdateStep::Install,
                 occurred_at,
                 retry: None,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: None,
+        },
+        Event::Occupied => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.successorOccupied",
+                version: offered_version.map(str::to_owned),
+                reason: OCCUPIED.to_owned(),
+                step: UpdateStep::Install,
+                occurred_at,
+                retry: Some(Command::Install),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2558,6 +2586,9 @@ mod tests {
                 "updates.offerDescription",
                 "updates.readyDescription",
                 "updates.waitForStable",
+                "updates.successorDescription",
+                "updates.successorReadyDescription",
+                "updates.successorOccupied",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",
@@ -2582,6 +2613,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_next_offers_a_stable_version_as_its_successor() {
+        let strings = Strings::new(0);
+        let text = |running, version| {
+            offer_text_in(running, "updates.offerDescription", version, &strings)
+        };
+        let nightly = "0.1.700-nightly.20270101.1";
+        let successor = text(Identity::Next, "0.1.700");
+        assert!(successor.starts_with(strings.text("updates.successorDescription")));
+        for ordinary in [
+            text(Identity::Next, nightly),
+            text(Identity::Stable, "0.1.700"),
+        ] {
+            assert!(ordinary.contains("0.1.700") && ordinary != successor);
+        }
+    }
+
+    #[test]
+    fn an_evb_viewer_that_runs_leaves_the_move_one_click_away() {
+        let ready = StateSummary::Ready {
+            version: "0.1.700".into(),
+        };
+        let EventResolution::ShowToast { toast, .. } = resolve_event(
+            &Event::Occupied,
+            &ready,
+            Origin::Manual,
+            false,
+            true,
+            false,
+            Some("0.1.700"),
+            String::new(),
+        ) else {
+            panic!("the user is not told")
+        };
+        assert!(matches!(
+            toast,
+            UpdateToastKind::Error {
+                key: "updates.successorOccupied",
+                retry: Some(Command::Install),
+                ..
+            }
+        ));
     }
 
     #[test]
