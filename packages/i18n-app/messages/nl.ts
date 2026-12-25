@@ -455,6 +455,7 @@ export default {
             noSource: 'Open een bron-PDF voordat u de opschoning start.',
             allBlank: "Er blijven geen pagina’s over. Schakel ‘Sla lege pagina's over’ uit.",
             noIncludedPages: 'Neem ten minste één pagina op voordat u de opschoning start.',
+            loadingChoices: 'Instellingen laden…',
             invalidMargins: 'De marges moeten tussen 0 en 25 mm liggen.',
             unavailable: 'Scanopschoning is niet beschikbaar op dit systeem.',
             otherDocumentRunning: 'Er wordt een ander document opgeschoond. Start dit document wanneer dat klaar is.',

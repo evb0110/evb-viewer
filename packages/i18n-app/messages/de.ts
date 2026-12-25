@@ -460,6 +460,7 @@ export default {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
             allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
             noIncludedPages: 'Nehmen Sie vor dem Start der Bereinigung mindestens eine Seite in die Ausgabe auf.',
+            loadingChoices: 'Einstellungen laden…',
             invalidMargins: 'Die Ränder müssen zwischen 0 und 25 mm liegen.',
             unavailable: 'Die Scanbereinigung ist auf diesem System nicht verfügbar.',
             otherDocumentRunning: 'Ein anderes Dokument wird gerade bereinigt. Starten Sie dieses, wenn es fertig ist.',

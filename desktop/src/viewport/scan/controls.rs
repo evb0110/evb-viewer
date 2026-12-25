@@ -4321,9 +4321,14 @@ impl Viewer {
                 .inset_0(),
             );
 
-        let clean_pages_label = clean_up_pages_label(&selected_pages, page, strings);
+        let loading = self.scan_loading(cx);
+        let clean_pages_label = if loading {
+            t("scanCleanup.runDisabled.loadingChoices")
+        } else {
+            clean_up_pages_label(&selected_pages, page, strings)
+        };
         let all_selected_excluded = selected_pages.iter().all(|&p| options.page(p).excluded);
-        let can_clean_selection = !run_active && !all_selected_excluded;
+        let can_clean_selection = !run_active && !loading && !all_selected_excluded;
         let viewer_clean = cx.entity();
 
         let scope_pages = self.scan_scope_pages();

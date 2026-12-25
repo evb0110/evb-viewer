@@ -455,6 +455,7 @@ export default {
             noSource: 'Apri un PDF di origine prima di avviare la pulizia.',
             allBlank: 'Non rimane nessuna pagina. Disattiva «Salta le pagine vuote».',
             noIncludedPages: 'Includi almeno una pagina prima di avviare la pulizia.',
+            loadingChoices: 'Caricamento opzioni…',
             invalidMargins: 'I margini devono essere compresi tra 0 e 25 mm.',
             unavailable: 'La pulizia delle scansioni non è disponibile su questo sistema.',
             otherDocumentRunning: 'È in corso la pulizia di un altro documento. Avvia questo al termine.',

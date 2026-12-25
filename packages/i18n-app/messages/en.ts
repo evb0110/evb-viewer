@@ -1178,6 +1178,7 @@ export default {
             noSource: 'Open a source PDF before starting cleanup.',
             allBlank: 'No pages left. Turn off “Skip blank pages”.',
             noIncludedPages: 'Include at least one page before starting cleanup.',
+            loadingChoices: 'Loading settings…',
             invalidMargins: 'Margins must be between 0 and 25 mm.',
             unavailable: 'Scan cleanup is unavailable on this system.',
             otherDocumentRunning: 'Another document is being cleaned up. Start this one when it finishes.',

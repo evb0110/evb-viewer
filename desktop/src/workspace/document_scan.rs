@@ -64,6 +64,9 @@ impl SharedDocument {
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
+        if self.scan.loading() {
+            return Err("scanCleanup.runDisabled.loadingChoices");
+        }
         let total_pages = page_boxes.len() as u32;
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
         if let (Some(shown), Some(current)) = (shown_revision, basis.file_revision.as_deref())
@@ -512,10 +515,10 @@ impl SharedDocument {
                 });
                 if document.scan.load_state == LoadState::Loading {
                     document.finish_scan_load(read, cx);
-                } else if let (true, Ok(Some(loaded))) = (due, read) {
-                    document.scan.apply_loaded(loaded);
-                } else {
+                } else if !due {
                     return;
+                } else if let Ok(Some(loaded)) = read {
+                    document.scan.apply_loaded(loaded);
                 }
                 document.ensure_scan_detection(pages, cx);
                 cx.notify();
@@ -990,6 +993,79 @@ mod tests {
             assert_eq!(options.binarization, Binarization::Wolf);
             assert_eq!(options.layout_mode, LayoutMode::Auto);
             assert!(options.page_overrides.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn cleanup_waits_for_the_old_apps_choices_and_then_uses_them(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+        cx.update(|cx| install_test_session(profile.clone(), cx));
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let run = |doc: &mut SharedDocument, cx: &mut Context<SharedDocument>| {
+            let source = gpui::WeakEntity::new_invalid();
+            doc.start_scan_run(None, [page; 3].into(), source, None, cx)
+        };
+        const HELD: Result<(), &str> = Err("scanCleanup.runDisabled.loadingChoices");
+
+        // A flush in the middle of the load brings the general preferences, not yet the pages.
+        for flushed in [false, true] {
+            let document = cx.update(|cx| {
+                cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
+            });
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.open_scan(3, cx);
+                    if flushed {
+                        doc.edit_scan(3, |options| options.auto_dewarp = true, cx);
+                        doc.flush_scan_preferences_sync(cx);
+                        assert_eq!(doc.scan.load_state, LoadState::Loaded);
+                    }
+                    assert_eq!(run(doc, cx), HELD);
+                    assert!(!doc.scan.has_queued_run());
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.edits = Some(PilotEdit::new(pdf.clone(), None));
+                    let (basis, _) = doc.scan_basis().unwrap();
+                    doc.scan.begin(basis, 3);
+                    assert_eq!(run(doc, cx), Ok(()));
+                    let queued = doc.scan.queued_run.as_ref().unwrap();
+                    assert!(queued.options.page(2).excluded, "flushed: {flushed}");
+                    assert!(!queued.options.page(1).excluded);
+                    doc.stop_scan_run(cx);
+                });
+            });
+        }
+
+        // Settings that cannot be read end the wait too.
+        let file = preferences::path(&profile);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let document = cx.update(|cx| cx.new(|cx| SharedDocument::new(pdf, revision, None, cx)));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                assert_eq!(run(doc, cx), HELD);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                assert_eq!(doc.scan.load_state, LoadState::Failed);
+                assert_ne!(run(doc, cx), HELD);
+            });
         });
     }
 
