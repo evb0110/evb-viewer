@@ -141,7 +141,8 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }
-    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+    files(dir)?;
+    if !manifest::is_in(dir)? {
         return Ok(!holds_work(dir)?);
     }
     let manifest =
@@ -264,7 +265,7 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
-    if !names.iter().any(|name| name == MANIFEST_NAME) {
+    if !manifest::is_in(dir)? {
         // A create can die before its first manifest, after its first revision.
         // Nothing claims this directory, and recovery skips it.
         return Ok(());
@@ -395,10 +396,12 @@ pub(super) fn inspect(root: &Path) -> Checked {
             checked.refused.insert(id.clone());
         }
         // A directory that cannot be read can have a manifest.
-        if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
+        if manifest::is_in(&dir).unwrap_or(true) {
             ids.insert(id);
         } else {
-            if checked.refused.contains(&id) {
+            // An earlier start marked the directory, and maybe its list could not be written.
+            let marked = dir.join(MANIFEST_NAME).symlink_metadata().is_ok();
+            if marked || checked.refused.contains(&id) {
                 checked.left_out.insert(id.clone(), notice_for(&dir));
             }
             checked.unclaimed.insert(id);

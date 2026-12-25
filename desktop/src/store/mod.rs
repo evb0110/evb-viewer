@@ -135,6 +135,7 @@ struct Ownership {
     _store: Option<installed::lock::StoreLock>,
     _instance: crate::application::Instance,
     activation: Option<installed::Activation>,
+    unrecorded: installed::left_out::Untold,
 }
 
 impl Store {
@@ -158,7 +159,7 @@ impl Store {
         owner: Option<crate::application::Instance>,
         chosen: Option<installed::Chosen>,
     ) -> io::Result<Option<Self>> {
-        let (mut store, activation, lock) = if let Some((profile, chosen)) = owner
+        let (mut store, activation, lock, unrecorded) = if let Some((profile, chosen)) = owner
             .as_ref()
             .and_then(|owner| owner.installed_profile())
             .zip(chosen)
@@ -169,7 +170,12 @@ impl Store {
                 refused: prepared.refused.into(),
                 owner: None,
             };
-            (store, prepared.activation, prepared.lock)
+            (
+                store,
+                prepared.activation,
+                prepared.lock,
+                prepared.unrecorded,
+            )
         } else if crate::version::product_name() == crate::version::NEXT_NAME {
             let packaged = crate::version::is_packaged();
             if packaged && owner.is_none() {
@@ -181,7 +187,8 @@ impl Store {
                 .map(PathBuf::from)
                 .filter(|dir| dir.is_absolute())
                 .unwrap_or(crate::application::profile_root()?.join("document-store"));
-            (Self::open(&root).map_err(io::Error::other)?, None, None)
+            let store = Self::open(&root).map_err(io::Error::other)?;
+            (store, None, None, Default::default())
         } else {
             return Ok(None);
         };
@@ -190,9 +197,18 @@ impl Store {
                 _store: lock,
                 _instance: instance,
                 activation,
+                unrecorded,
             })
         });
         Ok(Some(store))
+    }
+
+    /// What this start left out and could not record on disk.
+    pub(crate) fn unrecorded(&self) -> installed::left_out::Untold {
+        self.owner
+            .as_ref()
+            .map(|owner| owner.unrecorded.clone())
+            .unwrap_or_default()
     }
 
     pub fn needs_activation_inspection(&self) -> bool {

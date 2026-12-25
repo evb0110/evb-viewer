@@ -2709,6 +2709,8 @@ export default {
             }),
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            documentExposed:
+                'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',

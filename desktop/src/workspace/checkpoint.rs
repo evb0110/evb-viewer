@@ -406,11 +406,7 @@ impl Checkpoints {
                     continue;
                 };
                 if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
-                    && root
-                        .join(DOCUMENTS_DIR)
-                        .join(id)
-                        .join(MANIFEST_NAME)
-                        .exists()
+                    && manifest::is_in(&root.join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
                 {
                     continue;
                 }
@@ -513,6 +509,8 @@ impl Checkpoints {
             let manifest = match read.as_deref().map(manifest::decode_bytes) {
                 Ok(Ok(manifest)) => manifest,
                 Err(error) if fsio::is_missing(error) => continue,
+                // `left_out` marked a directory without a manifest, and tells the reader of it.
+                _ if read.as_ref().is_ok_and(Vec::is_empty) => continue,
                 _ => {
                     found.push(Recovered {
                         directory: id,

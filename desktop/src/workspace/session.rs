@@ -2423,15 +2423,15 @@ pub async fn start(
             }
         });
     }
-    let store_root = cx.update(|cx| {
+    let left_store = cx.update(|cx| {
         let store = cx.global::<Session>().store.as_ref();
-        store.map(|store| store.root().to_owned())
+        store.map(|store| (store.root().to_owned(), store.unrecorded()))
     });
-    let mut untold = match store_root {
-        Some(root) => {
+    let mut untold = match left_store {
+        Some((root, unrecorded)) => {
             cx.background_executor()
                 .spawn(async move {
-                    let untold = left_out::untold(&root);
+                    let untold = left_out::untold(&root).with(unrecorded);
                     (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
@@ -2546,9 +2546,65 @@ pub async fn start(
             }
         }
     }
+    move_left_out(cx).detach();
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Work without a manifest that could not be moved at the start is tried again while the session runs,
+/// because a virus scanner or a full disk can be over in a minute. The reader is told the new place.
+fn move_left_out(cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        // Only while this session has the store.
+        let store = |cx: &mut AsyncApp| cx.update(|cx| cx.global::<Session>().store.clone());
+        let mut pause = Duration::from_secs(60);
+        while let Some(left) = store(cx) {
+            let waits = cx
+                .background_executor()
+                .spawn(async move { left_out::has_to_move(left.root(), &left.unrecorded()) });
+            if !waits.await {
+                return;
+            }
+            cx.background_executor().timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+            let Some(left) = store(cx) else {
+                return;
+            };
+            let root = left.root().to_owned();
+            let moved = cx
+                .background_executor()
+                .spawn(async move { left_out::move_again(left.root(), &left.unrecorded()) });
+            match moved.await {
+                Ok(moved) if !moved.is_empty() => tell_moved(root, moved, cx).await,
+                Ok(_) => {}
+                Err(error) => stderr_line!("evb-viewer-next: work that waits to move: {error}"),
+            }
+        }
+    })
+}
+
+async fn tell_moved(root: PathBuf, moved: left_out::Untold, cx: &mut AsyncApp) {
+    let shown = cx.update(|cx| {
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let notices = moved.notices(&root, &settings.active.strings);
+        front(cx).is_some_and(|handle| {
+            handle
+                .update(cx, |workspace, _, cx| {
+                    workspace.add_persistent_notices(notices, cx);
+                })
+                .is_ok()
+        })
+    });
+    // Without a window the next start tells it.
+    if shown {
+        let told = cx
+            .background_executor()
+            .spawn(async move { moved.told(&root) });
+        if let Err(error) = told.await {
+            stderr_line!("evb-viewer-next: what was left out is told again: {error}");
+        }
+    }
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {

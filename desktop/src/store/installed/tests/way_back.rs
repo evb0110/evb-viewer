@@ -63,6 +63,14 @@ fn unfinished(copy: &Copy, id: &str, files: &[&str]) {
     }
 }
 
+/// The files of the store, once `id` has the empty manifest that keeps it from the old app.
+fn marked(copy: &Copy, id: &str) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = copy.files();
+    let marker = copy.root.join("documents").join(id).join("manifest.json");
+    assert_eq!(files.insert(marker, Vec::new()), None);
+    files
+}
+
 /// The places the reader is told now. Reading them counts as told.
 pub(super) fn told(copy: &Copy) -> Vec<PathBuf> {
     let untold = left_out::untold(&copy.root);
@@ -159,7 +167,7 @@ fn work_that_cannot_be_moved_stays_and_the_notice_follows_it() {
     let copy = Copy::new();
     unfinished(&copy, "work", &["r2.pdf"]);
     copy.window("one", &["work"]);
-    let before = copy.files();
+    let before = marked(&copy, "work");
     let refused = BTreeSet::from(["work".to_owned()]);
     for _ in 0..2 {
         hooks::on("store-aside", denied(usize::MAX));
@@ -219,22 +227,145 @@ fn a_full_disk_moves_nothing_and_loses_no_name() {
     copy.start().unwrap().1.unwrap().ready(0).unwrap();
     unfinished(&copy, "work", &["r2.pdf"]);
     copy.window("one", &["work"]);
-    let before = copy.files();
+    let before = marked(&copy, "work");
     let list = copy.root.join("left-out/left-out.json");
     let listed = fs::read(&list).unwrap();
     hooks::on("manifest-temp-written", || {
         Err(io::ErrorKind::StorageFull.into())
     });
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
-    let refused = copy.start().unwrap().0;
+    let prepared = copy.prepare(None).unwrap();
     hooks::clear();
-    assert_eq!(refused, kept);
+    assert_eq!(prepared.refused, kept);
     assert_eq!(copy.files(), before);
+    // The list does not name it, but this start tells it.
+    assert!(left_out::untold(&copy.root).is_empty());
+    let untold = left_out::untold(&copy.root).with(prepared.unrecorded);
+    let notices = untold.notices(&copy.root, &Strings::new(0));
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let exposed = copy.root.join("documents/work");
+    assert!(notices[0].contains(exposed.to_str().unwrap()));
+    untold.told(&copy.root).unwrap();
     // The list still names what it protected before.
     assert_eq!(fs::read(&list).unwrap(), listed);
     assert_eq!(copy.start().unwrap().0, kept);
     let place = copy.root.join("left-out/documents/work");
     assert_eq!(told(&copy), [place]);
+}
+
+#[test]
+fn work_that_could_not_be_moved_outlives_the_way_back_where_it_stands() {
+    for (fault, error) in [
+        ("store-aside", io::ErrorKind::PermissionDenied),
+        ("manifest-temp-written", io::ErrorKind::StorageFull),
+    ] {
+        let copy = Copy::new();
+        copy.document("book");
+        copy.start().unwrap().1.unwrap().ready(0).unwrap();
+        unfinished(&copy, "work", &["r2.pdf"]);
+        unfinished(&copy, "later", &["pages.bin"]);
+        unfinished(&copy, "bare", &[]);
+        copy.window("one", &["book", "work", "bare"]);
+        hooks::on(fault, move || Err(error.into()));
+        copy.start().unwrap();
+        hooks::clear();
+
+        // The older version is next, with everything still in the folder it cleans.
+        let Some(report) = go_back(&copy) else {
+            return;
+        };
+        assert_eq!(report["collected"], 1, "{fault}");
+        assert!(!copy.root.join("documents/bare").exists());
+        for (id, name) in [("work", "r2.pdf"), ("later", "pages.bin")] {
+            let bytes = fs::read(copy.root.join("documents").join(id).join(name)).unwrap();
+            assert_eq!(bytes, format!("{id} {name}").into_bytes(), "{fault}");
+        }
+
+        // No window names them any more, and this app still knows and moves both.
+        copy.window("one", &["book"]);
+        let refused = copy.start().unwrap().0;
+        for id in ["work", "later"] {
+            assert!(refused.contains(id), "{fault}");
+            assert!(place_of(&copy, id).starts_with(copy.root.join("left-out")));
+        }
+        assert_eq!(told(&copy), [place_of(&copy, "work")], "{fault}");
+    }
+}
+
+#[test]
+fn work_an_older_version_would_delete_is_warned_of_until_it_is_safe() {
+    let copy = Copy::new();
+    unfinished(&copy, "work", &["r2.pdf"]);
+    copy.window("one", &["work"]);
+    let warning = "Do not start an older version";
+    for _ in 0..2 {
+        hooks::on("left-out-mark", denied(usize::MAX));
+        hooks::on("store-aside", denied(usize::MAX));
+        copy.start().unwrap();
+        hooks::clear();
+        let untold = left_out::untold(&copy.root);
+        let notices = untold.notices(&copy.root, &Strings::new(0));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains(warning), "{notices:?}");
+        untold.told(&copy.root).unwrap();
+    }
+
+    // The session tries again. The directory is safe with its mark, and then it moves.
+    let none = left_out::Untold::default();
+    hooks::on("store-aside", denied(usize::MAX));
+    assert!(left_out::move_again(&copy.root, &none).unwrap().is_empty());
+    hooks::clear();
+    assert!(told(&copy).is_empty());
+    assert!(left_out::has_to_move(&copy.root, &none));
+    let moved = left_out::move_again(&copy.root, &none).unwrap();
+    let notices = moved.notices(&copy.root, &Strings::new(0));
+    let place = copy.root.join("left-out/documents/work");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(place.to_str().unwrap()));
+    assert!(!notices[0].contains(warning));
+    assert!(place.join("r2.pdf").exists());
+    assert!(!left_out::has_to_move(&copy.root, &none));
+}
+
+#[test]
+fn a_session_records_and_moves_what_its_start_could_not() {
+    let copy = Copy::new();
+    copy.start().unwrap().1.unwrap().ready(0).unwrap();
+    unfinished(&copy, "work", &["r2.pdf"]);
+    copy.window("one", &["work"]);
+    let full = || Err(io::ErrorKind::StorageFull.into());
+    hooks::on("manifest-temp-written", full);
+    let unrecorded = copy.prepare(None).unwrap().unrecorded;
+    assert!(left_out::move_again(&copy.root, &unrecorded).is_err());
+    hooks::clear();
+    assert!(left_out::has_to_move(&copy.root, &unrecorded));
+    let moved = left_out::move_again(&copy.root, &unrecorded).unwrap();
+    moved.told(&copy.root).unwrap();
+    assert!(place_of(&copy, "work").starts_with(copy.root.join("left-out")));
+    assert!(!left_out::has_to_move(&copy.root, &unrecorded));
+    assert_eq!(copy.start().unwrap().0, BTreeSet::from(["work".to_owned()]));
+    assert!(told(&copy).is_empty());
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_or_recorded_is_told() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.start().unwrap().1.unwrap().ready(0).unwrap();
+    hooks::on("store-folder-read", denied(usize::MAX));
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let prepared = copy.prepare(None).unwrap();
+    hooks::clear();
+    assert_eq!(prepared.refused, BTreeSet::from(["book".to_owned()]));
+    let untold = left_out::untold(&copy.root).with(prepared.unrecorded);
+    let notices = untold.notices(&copy.root, &Strings::new(0));
+    let folder = format!("{}\u{2069}", copy.root.join("documents").display());
+    assert!(
+        notices.iter().any(|text| text.contains(&folder)),
+        "{notices:?}"
+    );
 }
 
 /// The fields of `file` the old app lost, by the way it lost them: `read` or `rewritten`.

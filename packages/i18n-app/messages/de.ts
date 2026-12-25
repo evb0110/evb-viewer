@@ -2799,6 +2799,8 @@ export default {
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            documentExposed:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen in {path}. Starten Sie keine ältere Version von EVB Viewer, bis diese Dateien in einen anderen Ordner verschoben sind, denn sie würde sie löschen.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
