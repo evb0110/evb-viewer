@@ -105,10 +105,10 @@ fn nothing_is_drawn_while_a_page_is_added(cx: &mut gpui::TestAppContext) {
         Tool::Draw,
         Tool::Shape(crate::viewport::figures::Figure::Line),
     ] {
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
         for held in [true, false] {
             paging(held, cx);
-            view.update_in(cx, |viewer, _, cx| {
-                viewer.arm(tool, cx);
+            view.update_in(cx, |viewer, _, _| {
                 let taken = viewer.sketch_from(at) || viewer.stroke_from(at);
                 assert!(taken, "the press is the tool's");
                 let drawn = viewer.editor.stroke.is_some() || viewer.editor.sketch.is_some();
@@ -2853,7 +2853,10 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
     cx.run_until_parked();
     cx.update(|window, cx| {
         b.update(cx, |viewer, cx| {
-            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            // The open note does not know of the lock, or it could not be typed in.
+            let mut open = seed.clone();
+            open.fields.remove("readOnly");
+            viewer.edit_draft(NoteDraft::editing(&open).unwrap(), window, cx);
             let field = viewer.editor.draft.as_ref().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
         });
