@@ -4553,6 +4553,32 @@ fn a_file_that_only_looks_like_a_whiteboard_asks_before_it_is_saved(cx: &mut gpu
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A whiteboard saves silently, but text recognition that would stop with it is asked about.
+#[gpui::test]
+fn a_whiteboard_with_running_text_recognition_asks_before_it_closes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("whiteboard-running-job");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(root.clone());
+        shared.update(cx, |doc, _| {
+            doc.ocr.status =
+                crate::ocr::session::Status::Running(crate::ocr::run::Phase::Preparing);
+        });
+    });
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        assert!(
+            shared.read(cx).dirty(),
+            "nothing is saved before the answer"
+        );
+        assert!(shared.read(cx).ocr.active(), "the run goes on");
+        assert_eq!(workspaces(cx).len(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
 /// close prompt and finishes quitting (closing all workspace windows) once the
 /// save completes, rather than staying open.
