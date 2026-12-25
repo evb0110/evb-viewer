@@ -45,10 +45,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
-use super::{
-    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Scope, Timeouts, image_missing,
-    installation_image, open_image,
-};
+use super::{AppExit, InstallerExit, Platform, Scope, Timeouts, installation_image, open_image};
 use crate::Blocked;
 
 pub struct WindowsPlatform;
