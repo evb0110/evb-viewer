@@ -127,7 +127,33 @@ struct EditDelta {
 /// What each page that is gone had, by an id of its own. The history steps change it as they change the
 /// pages that are here, so a page that returns fits every one of them. Pages that never had an entry of
 /// their own share an id, because they inherit the same in every step.
-type Gone = BTreeMap<u64, PageOverride>;
+pub type Gone = BTreeMap<u64, PageOverride>;
+
+/// The pages that one change of the document brought back and took away, by their ids in `Gone`. The rest
+/// of what choices loaded later need to follow it as the live ones did.
+#[derive(Default)]
+pub struct Carried {
+    returning: BTreeMap<u32, u64>,
+    leaving: BTreeMap<u32, u64>,
+}
+
+/// Moves `options`, the choices for the pages before `changes`, through each of them in order. Returns what
+/// the pages have that are gone since.
+pub fn replay<'a>(
+    options: &mut Options,
+    changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
+) -> Gone {
+    let mut gone = Gone::new();
+    for (map, carried) in changes {
+        let carry = Carry {
+            map,
+            returning: carried.returning.clone(),
+            leaving: carried.leaving.clone(),
+        };
+        carry.apply_live(options, &mut gone);
+    }
+    gone
+}
 
 impl EditDelta {
     fn from_pair(before: &Options, after: &Options) -> Option<Self> {
@@ -208,7 +234,11 @@ impl EditDelta {
         }
     }
 
-    fn rebase_on_loaded(&mut self, base: &Options, loaded: &Options) {
+    fn rebase_on_loaded(&mut self, base: &Options, loaded: &Options, gone: &Gone) {
+        for (id, before, after) in &mut self.gone {
+            merge_gone(base, gone, *id, before);
+            merge_gone(base, gone, *id, after);
+        }
         if let Some((before, after)) = &mut self.document {
             let mut loaded_doc = loaded.clone();
             loaded_doc.page_overrides.clear();
@@ -234,6 +264,13 @@ impl EditDelta {
             *prev = merge_opt(prev);
             *next = merge_opt(next);
         }
+    }
+}
+
+/// Puts `choice`, made for the gone page `id` before the choices in `loaded` arrived, on what they have for it.
+fn merge_gone(base: &Options, loaded: &Gone, id: u64, choice: &mut PageOverride) {
+    if let Some(loaded) = loaded.get(&id) {
+        *choice = preferences::merge_page_override(&base.page_override_defaults, loaded, choice);
     }
 }
 
@@ -659,7 +696,14 @@ impl Review {
         self.redo.clear();
     }
 
-    pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
+    /// Whether the document's own choices may still arrive, in this load or in a later one.
+    fn awaits_choices(&self) -> bool {
+        self.load_state != LoadState::Loaded || self.choices_due.is_some()
+    }
+
+    /// Moves the choices and their history to the pages after a change. Returns what choices that arrive
+    /// later need to follow it; empty once they have arrived.
+    pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) -> Carried {
         let became = map.invert();
         let mut carry = Carry::new(map);
         if let Some(key) = checkpoint {
@@ -672,6 +716,14 @@ impl Review {
         carry.apply_live(&mut self.options, &mut self.gone);
         carry.steps(&mut self.undo, &became, before.clone(), gone.clone(), true);
         carry.steps(&mut self.redo, &became, before, gone, false);
+        let carried = if self.awaits_choices() {
+            Carried {
+                returning: carry.returning.clone(),
+                leaving: carry.leaving.clone(),
+            }
+        } else {
+            Carried::default()
+        };
         if let Some(key) = checkpoint
             && !carry.leaving.is_empty()
         {
@@ -685,11 +737,14 @@ impl Review {
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.rebuild_size_warnings();
+        carried
     }
 
     /// Ids for the pages that `map` takes away, and for those it draws anew if anything was ever placed on
-    /// them by coordinates. `became` is its inverse.
+    /// them by coordinates. `became` is its inverse. Choices that still have to arrive may be different
+    /// for each page.
     fn leaving(&mut self, map: &PageMap, became: &PageMap) -> BTreeMap<u32, u64> {
+        let awaits = self.awaits_choices();
         let placed = |choice: &PageOverride| {
             !choice.same_geometry(&PageOverride {
                 rotation_degrees: choice.rotation_degrees,
@@ -712,7 +767,8 @@ impl Review {
             .filter_map(|edit| edit.document.as_ref())
             .flat_map(|(before, after)| [before, after])
             .chain([&self.options])
-            .any(|options| placed(&options.page_override_defaults));
+            .any(|options| placed(&options.page_override_defaults))
+            || awaits;
         let mut next = self.next_gone;
         let mut fresh = || {
             next += 1;
@@ -728,7 +784,7 @@ impl Review {
                 }
             })
             .map(|(old, _)| {
-                let id = if own.contains_key(&old) {
+                let id = if awaits || own.contains_key(&old) {
                     fresh()
                 } else {
                     *shared.get_or_insert_with(&mut fresh)
@@ -753,14 +809,14 @@ impl Review {
 
     /// Merges the stored choices that finished loading with any edits made to `base` meanwhile, and
     /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
-    /// defaults.
-    pub fn apply_loaded(&mut self, base: &Options, loaded: Options) {
+    /// defaults. `gone` is what they have for the pages that are gone.
+    pub fn apply_loaded(&mut self, base: &Options, loaded: Options, gone: &Gone) {
         self.options = preferences::merge_edits(base, &loaded, &self.options);
-        for delta in &mut self.undo {
-            delta.rebase_on_loaded(base, &loaded);
+        for (id, choice) in &mut self.gone {
+            merge_gone(base, gone, *id, choice);
         }
-        for delta in &mut self.redo {
-            delta.rebase_on_loaded(base, &loaded);
+        for delta in self.undo.iter_mut().chain(&mut self.redo) {
+            delta.rebase_on_loaded(base, &loaded, gone);
         }
         self.rebuild_size_warnings();
     }
@@ -2084,6 +2140,10 @@ mod tests {
         for seed in 1..=300u64 {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
             let mut review = Review::default();
+            // The stored choices have arrived, or still may.
+            if seed <= 150 {
+                review.load_state = LoadState::Loaded;
+            }
             let mut pages = Pages {
                 count: 4,
                 done: Vec::new(),

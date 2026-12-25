@@ -260,6 +260,9 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
 /// Leads the fact of a file's last change of any kind, which only `approval` adds.
 const CHANGED: &str = " changed-v1:";
 
+/// The last change where it cannot be read.
+const UNKNOWN: i128 = 0;
+
 /// The version of `path` a reader approves replacing: its metadata fact, and when the system last saw the
 /// file change. A program can put the modification time back after a write, but not this one. Where it cannot
 /// be read, the metadata decides alone.
@@ -277,8 +280,16 @@ pub fn approval(path: &Path) -> io::Result<Option<String>> {
 pub fn approval_of(file: &File, stat: &Stat) -> String {
     let changed = super::drill::point("change-time")
         .and_then(|()| change_time(file, stat))
-        .unwrap_or_default();
+        .unwrap_or(UNKNOWN);
     format!("{}{CHANGED}{changed}", stat.fact())
+}
+
+/// Whether two approvals prove that nothing changed the file between them.
+pub fn proves_unchanged(left: &str, right: &str) -> bool {
+    left == right
+        && left
+            .split_once(CHANGED)
+            .is_some_and(|(_, changed)| changed != UNKNOWN.to_string())
 }
 
 #[cfg(not(windows))]

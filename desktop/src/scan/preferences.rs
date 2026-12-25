@@ -304,7 +304,7 @@ pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Option
     merged
 }
 
-fn merge_page_override(
+pub(super) fn merge_page_override(
     base: &PageOverride,
     loaded: &PageOverride,
     edited: &PageOverride,
@@ -575,7 +575,8 @@ pub struct DocumentWrite {
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
 /// published, as `file`. `known` is that content's hash. It answers at once for an untouched file, and
 /// decides for one whose size and time are the same but which something changed: perhaps only its access
-/// rights. A published file is never taken for untouched, because its witness cannot tell.
+/// rights. A published file is never taken for untouched, because its witness cannot tell. Where the system
+/// does not tell the last change, the content decides too, and before it is known the file is accepted.
 pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
@@ -585,11 +586,16 @@ pub fn hash_unchanged(
     if !file.is_same_file(&now) {
         return None;
     }
-    let untouched = now == *file;
-    if untouched && known.is_some() {
-        return Some((now, known.cloned()?));
+    let same_version = now == *file;
+    let is_proven = same_version
+        && now
+            .version
+            .as_deref()
+            .is_some_and(|version| witness::proves_unchanged(version, version));
+    if let Some(known) = known.filter(|_| is_proven) {
+        return Some((now, known.clone()));
     }
-    if !untouched && known.is_none() {
+    if !same_version && known.is_none() {
         return None;
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
@@ -1391,6 +1397,34 @@ mod tests {
             ..FileId::of(&file).unwrap()
         };
         assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_whose_last_change_is_not_told_is_known_by_its_content() {
+        use crate::store::drill::testing as hooks;
+        let dir = scratch("change-not-told");
+        let file = dir.join("book.pdf");
+        std::fs::write(&file, b"book").unwrap();
+        hooks::on("change-time", || Err(std::io::Error::other("not told")));
+        let opened = FileId::of(&file).unwrap();
+        let (_, sha256) = hash_unchanged(&file, &opened, None).expect("choices can be stored here");
+        assert_eq!(
+            hash_unchanged(&file, &opened, Some(&sha256)),
+            Some((opened.clone(), sha256.clone()))
+        );
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, b"look").unwrap();
+        let written = std::fs::File::options().write(true).open(&file).unwrap();
+        written.set_modified(time).unwrap();
+        drop(written);
+        assert_eq!(
+            FileId::of(&file).unwrap(),
+            opened,
+            "nothing tells the change"
+        );
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+        hooks::clear();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
