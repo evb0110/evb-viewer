@@ -15,27 +15,35 @@
 //! - says `ready`, answers [`COMMIT`] with `committed` and installs only after
 //!   the app exited, in a system unit of its own that a logout does not end.
 //!
+//! Until it is ready the installer also ends when the app lets go of its input,
+//! and every tool it asks has a limit. A tool that changes packages is never
+//! ended, only no longer waited for.
+//!
 //! No service stays behind. The user's half of the restart is
 //! `evb-update-helper --relaunch`. It says `ready` once it holds
 //! [`HANDOFF_LOCK_FILE`] and the room for the result, and the app commits only
 //! then. It reads the installer's answers, so its own `committed` tells the app
 //! that both processes are there, and only that lets the app exit. It waits for
-//! the result, keeps it for the next start and opens the app again.
+//! the result, keeps it for the next start and opens the app again. An
+//! installation that does not end in time is told to the user instead, and the
+//! app stays closed, because its files may still be replaced.
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CheckRequest, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Updater, VerifiedStage,
+    Blocked, CheckRequest, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag,
+    Updater, VerifiedStage,
 };
 
 #[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]
-pub use system::{install, relaunch};
+pub use system::{PATIENCE, Work, complete, install, relaunch, tell, work};
 
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 pub const HANDOFF_SCHEMA: u32 = 1;
@@ -73,40 +81,6 @@ pub enum Reply {
     Refused { problem: Problem, detail: String },
 }
 
-/// Why the installed version stays, as far as the user can act on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Problem {
-    /// The password was wrong or the dialog was closed.
-    NotAuthorized,
-    /// The desktop has nothing that could ask for a password.
-    NoPasswordDialog,
-    /// Another program is installing software.
-    Busy,
-    Dependencies,
-    NoSpace,
-    Network,
-    Other,
-}
-
-struct Refused(Problem, String);
-
-impl From<Refusal> for Refused {
-    fn from(refusal: Refusal) -> Self {
-        let problem = match &refusal {
-            Refusal::Unavailable(_) => Problem::Network,
-            Refusal::Storage(_) => Problem::NoSpace,
-            Refusal::Busy => Problem::Busy,
-            _ => Problem::Other,
-        };
-        Self(problem, refusal.to_string())
-    }
-}
-
-fn other(detail: impl Into<String>) -> Refused {
-    Refused(Problem::Other, detail.into())
-}
-
 /// Debs have no publisher signature, so nothing may ask for one.
 pub struct NoPublisher;
 
@@ -137,7 +111,8 @@ pub struct Installed {
 /// dpkg and apt, as far as the helper uses them. Errors carry their output.
 pub trait Packages {
     fn installed(&self) -> Result<Option<Installed>, String>;
-    /// Waits for no one, but finishes what an interrupted dpkg left undone.
+    /// Waits for no other installation, but finishes what an interrupted dpkg
+    /// left undone.
     fn settle(&self) -> Result<(), String>;
     fn fields(&self, deb: &Path) -> Result<Fields, String>;
     /// Free space where the package unpacks, if it can be told.
@@ -162,7 +137,7 @@ pub struct Site<'a> {
 pub fn serve(site: &Site<'_>, input: &mut dyn Read, output: &mut dyn Write) {
     let (tag, stage) = match prepare(site, input) {
         Ok(prepared) => prepared,
-        Err(Refused(problem, detail)) => {
+        Err(Blocked { problem, detail }) => {
             answer(output, &Reply::Refused { problem, detail });
             return;
         }
@@ -171,7 +146,7 @@ pub fn serve(site: &Site<'_>, input: &mut dyn Read, output: &mut dyn Write) {
     if committed(input, output) {
         let reply = match stage.as_ref().map(|stage| finish(site, &tag, stage)) {
             None | Some(Ok(())) => Reply::Installed,
-            Some(Err(Refused(problem, detail))) => Reply::Refused { problem, detail },
+            Some(Err(Blocked { problem, detail })) => Reply::Refused { problem, detail },
         };
         answer(output, &reply);
     }
@@ -199,26 +174,26 @@ fn committed(input: &mut dyn Read, output: &mut dyn Write) -> bool {
 fn prepare(
     site: &Site<'_>,
     input: &mut dyn Read,
-) -> Result<(ReleaseTag, Option<VerifiedStage>), Refused> {
-    let line = read_line(input).map_err(|error| other(format!("request: {error}")))?;
-    let request: Request =
-        serde_json::from_slice(&line).map_err(|error| other(format!("request: {error}")))?;
+) -> Result<(ReleaseTag, Option<VerifiedStage>), Blocked> {
+    let line = read_line(input).map_err(|error| Blocked::from(format!("request: {error}")))?;
+    let request: Request = serde_json::from_slice(&line)
+        .map_err(|error| Blocked::from(format!("request: {error}")))?;
     if request.schema != HANDOFF_SCHEMA {
-        return Err(other("the app and its helper do not match"));
+        return Err(Blocked::from("the app and its helper do not match"));
     }
     let tag = ReleaseTag::parse_tag(&request.tag)
-        .ok_or_else(|| other("the request names no valid release"))?;
+        .ok_or_else(|| Blocked::from("the request names no valid release"))?;
     // Before our directory is touched, because an earlier install may read it.
-    let unsettled = site
+    let mut unsettled = site
         .packages
         .settle()
         .err()
-        .map(|output| Refused(apt_problem(&output), output));
-    if let Some(refused @ Refused(Problem::Busy, _)) = unsettled {
+        .map(|output| Blocked::new(apt_problem(&output), output));
+    if let Some(refused) = unsettled.take_if(|unsettled| unsettled.problem == Problem::Busy) {
         return Err(refused);
     }
     let (installed, complete) = installed(site)?.ok_or_else(|| {
-        other(format!(
+        Blocked::from(format!(
             "{} is not installed from its package",
             site.package
         ))
@@ -227,9 +202,11 @@ fn prepare(
     let mut bytes = input.take(request.size);
     if installed >= tag {
         if !complete {
-            return Err(unsettled.unwrap_or_else(|| other("dpkg did not finish the last update")));
+            return Err(
+                unsettled.unwrap_or_else(|| Blocked::from("dpkg did not finish the last update"))
+            );
         }
-        io::copy(&mut bytes, &mut io::sink()).map_err(|error| other(error.to_string()))?;
+        io::copy(&mut bytes, &mut io::sink()).map_err(|error| Blocked::from(error.to_string()))?;
         return Ok((tag, None));
     }
     let updater = (site.updater)(request.proxy.as_deref())?;
@@ -243,7 +220,10 @@ fn prepare(
     let checked = if bytes.limit() == 0 {
         admit(site, deb, &tag, updater.target().arch.debian())
     } else {
-        Err(other("the app sent more than the release holds"))
+        Err(Blocked::new(
+            Problem::Unverified,
+            "the app sent more than the release holds",
+        ))
     };
     if let Err(refused) = checked {
         drop(stage);
@@ -253,13 +233,13 @@ fn prepare(
     Ok((tag, Some(stage)))
 }
 
-fn admit(site: &Site<'_>, deb: &Path, tag: &ReleaseTag, architecture: &str) -> Result<(), Refused> {
-    let fields = site.packages.fields(deb).map_err(other)?;
+fn admit(site: &Site<'_>, deb: &Path, tag: &ReleaseTag, architecture: &str) -> Result<(), Blocked> {
+    let fields = site.packages.fields(deb).map_err(Blocked::from)?;
     if fields.package != site.package
         || fields.architecture != architecture
         || fields.version != debian_version(tag)
     {
-        return Err(other(format!(
+        return Err(Blocked::from(format!(
             "the deb holds {} {} for {}",
             fields.package, fields.version, fields.architecture
         )));
@@ -269,34 +249,35 @@ fn admit(site: &Site<'_>, deb: &Path, tag: &ReleaseTag, architecture: &str) -> R
         .free_bytes()
         .is_some_and(|free| free < fields.installed_bytes.saturating_add(SPARE_BYTES))
     {
-        return Err(Refused(
+        return Err(Blocked::new(
             Problem::NoSpace,
             format!("{} bytes are needed to unpack", fields.installed_bytes),
         ));
     }
     site.packages
         .prepare(deb)
-        .map_err(|output| Refused(apt_problem(&output), output))
+        .map_err(|output| Blocked::new(apt_problem(&output), output))
 }
 
 /// dpkg's record decides, not apt's exit status.
-fn finish(site: &Site<'_>, tag: &ReleaseTag, stage: &VerifiedStage) -> Result<(), Refused> {
+fn finish(site: &Site<'_>, tag: &ReleaseTag, stage: &VerifiedStage) -> Result<(), Blocked> {
     let output = site.packages.install(stage.artifact_path()).err();
     if installed(site)?.is_some_and(|(version, complete)| complete && version == *tag) {
         return Ok(());
     }
     let output = output.unwrap_or_else(|| "apt reported success without installing".into());
-    Err(Refused(apt_problem(&output), output))
+    Err(Blocked::new(apt_problem(&output), output))
 }
 
 /// The installed version, and whether dpkg finished with it.
-fn installed(site: &Site<'_>) -> Result<Option<(ReleaseTag, bool)>, Refused> {
-    let Some(Installed { version, complete }) = site.packages.installed().map_err(other)? else {
+fn installed(site: &Site<'_>) -> Result<Option<(ReleaseTag, bool)>, Blocked> {
+    let Some(Installed { version, complete }) = site.packages.installed().map_err(Blocked::from)?
+    else {
         return Ok(None);
     };
     ReleaseTag::parse_version(&version.replacen('~', "-", 1))
         .map(|tag| Some((tag, complete)))
-        .ok_or_else(|| other(format!("dpkg reports the unknown version {version}")))
+        .ok_or_else(|| Blocked::from(format!("dpkg reports the unknown version {version}")))
 }
 
 /// Debian sorts `~` before the end, so a Nightly stays below its release.
@@ -359,15 +340,48 @@ fn answer(output: &mut dyn Write, reply: &Reply) -> bool {
         .is_ok()
 }
 
-/// What the last handoff left in the app's staging directory. Reported once.
-pub fn take_result(staging: &Path) -> io::Result<Option<Reply>> {
+/// The line before the answers in the result.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Attempted {
+    tag: String,
+}
+
+/// The result while the waiter has not finished it.
+fn partial(staging: &Path) -> PathBuf {
+    staging.join(format!("{RESULT_FILE}.partial"))
+}
+
+/// When a waiter left its result, or began with the file for one. `None` when
+/// there is neither.
+pub fn traces(staging: &Path) -> Option<SystemTime> {
+    [staging.join(RESULT_FILE), partial(staging)]
+        .iter()
+        .filter_map(|path| fs::metadata(path).and_then(|found| found.modified()).ok())
+        .max()
+}
+
+/// Removes what a waiter that was ended left instead of a result. Call only
+/// while no waiter works.
+pub fn remove_partial(staging: &Path) {
+    let _ = fs::remove_file(partial(staging));
+}
+
+/// What the last handoff left in the app's staging directory, and the release it
+/// was to install if the waiter was told. Reported once.
+pub fn take_result(staging: &Path) -> io::Result<Option<(Reply, Option<ReleaseTag>)>> {
     let path = staging.join(RESULT_FILE);
     let bytes = match fs::read(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         bytes => bytes?,
     };
     fs::remove_file(&path)?;
-    Ok(Some(last_reply(&bytes)))
+    let tag = bytes
+        .split(|byte| *byte == b'\n')
+        .next()
+        .and_then(|line| serde_json::from_slice::<Attempted>(line).ok())
+        .and_then(|attempted| ReleaseTag::parse_tag(&attempted.tag));
+    Ok(Some((last_reply(&bytes), tag)))
 }
 
 fn last_reply(bytes: &[u8]) -> Reply {
@@ -447,25 +461,31 @@ mod tests {
     fn the_last_answer_is_reported_once() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(take_result(dir.path()).unwrap(), None);
-        for (written, expected) in [
-            ("{\"state\":\"installed\"}\n", Reply::Installed),
+        let silent = || Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        };
+        for (written, expected, tag) in [
+            ("{\"state\":\"installed\"}\n", Reply::Installed, None),
+            (
+                "{\"tag\":\"v0.2.0\"}\n{\"state\":\"installed\"}\n\n",
+                Reply::Installed,
+                Some("0.2.0"),
+            ),
+            ("{\"tag\":\"v0.2.0\"}\n\n", silent(), Some("0.2.0")),
             (
                 "{\"state\":\"refused\",\"problem\":\"no-space\",\"detail\":\"full\"}\n",
                 Reply::Refused {
                     problem: Problem::NoSpace,
                     detail: "full".into(),
                 },
+                None,
             ),
-            (
-                "",
-                Reply::Refused {
-                    problem: Problem::Other,
-                    detail: "the installer ended without an answer".into(),
-                },
-            ),
+            ("", silent(), None),
         ] {
             fs::write(dir.path().join(RESULT_FILE), written).unwrap();
-            assert_eq!(take_result(dir.path()).unwrap(), Some(expected));
+            let tag = tag.map(|version| ReleaseTag::parse_version(version).unwrap());
+            assert_eq!(take_result(dir.path()).unwrap(), Some((expected, tag)));
             assert_eq!(take_result(dir.path()).unwrap(), None);
         }
     }

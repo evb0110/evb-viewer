@@ -3,37 +3,48 @@
 use super::*;
 use evb_updater::Identity;
 use evb_updater::linux::{
-    self, COMMIT, HANDOFF_LOCK_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request,
+    self, COMMIT, HANDOFF_LOCK_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request, Work,
     read_line,
 };
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PKEXEC: &str = "/usr/bin/pkexec";
 const POLL: Duration = Duration::from_millis(100);
+/// Much longer than the waiter waits, and than dpkg needs for any one step.
+/// Only for work of which nothing is known.
+const STALLED: Duration = Duration::from_secs(60 * 60);
 /// Both processes only have to pass a word on.
 const CONFIRMATION: Duration = Duration::from_secs(5);
 
 pub(super) struct Linux {
     pub(super) dir: PathBuf,
     /// `None` when this copy did not come from our package, or the system has
-    /// no polkit. New versions are then installed by hand.
+    /// no polkit or no systemd. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
+    /// Whether the system replaces the package now.
+    pub(super) work: fn() -> Work,
+    /// Whether dpkg has finished with the package, if that can be told.
+    pub(super) complete: fn() -> Option<bool>,
+    /// The directory where dpkg records every step of its work.
+    pub(super) steps: PathBuf,
 }
 
 /// The two command lines of one install.
 pub(super) struct Handoff {
     pub(super) install: Vec<OsString>,
     pub(super) relaunch: Vec<OsString>,
+    pub(super) notices: Notices,
 }
 
-pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
+pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = dirs::cache_dir()
         .ok_or("missing user cache directory")?
@@ -49,14 +60,21 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
                 "--install".into(),
             ],
             relaunch: vec![helper, "--relaunch".into(), dir.clone().into()],
+            notices,
         }
     });
-    Ok(Arc::new(Linux { dir, handoff }))
+    Ok(Arc::new(Linux {
+        dir,
+        handoff,
+        work: || linux::work(Identity::THIS_BUILD.package_name()),
+        complete: || linux::complete(Identity::THIS_BUILD.package_name()),
+        steps: "/var/lib/dpkg/updates".into(),
+    }))
 }
 
 /// Whether `exe` is the file our package installed, with all it needs to ask
-/// for the password. An unpacked or copied app is not: root would replace
-/// another installation than the one that runs.
+/// for the password and to know when apt is done. An unpacked or copied app is
+/// not: root would replace another installation than the one that runs.
 pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
     let package = identity.package_name();
     let path = format!("/opt/{}/{package}", identity.product_name());
@@ -71,6 +89,7 @@ pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
         ))
         .is_file()
         && at(PKEXEC).is_file()
+        && at("/run/systemd/system").is_dir()
 }
 
 /// polkit starts the helper without the session's environment.
@@ -96,7 +115,7 @@ fn command(line: &[OsString]) -> Command {
 
 /// A process that ends with its owner. For pkexec that takes the password dialog
 /// away. The helper of root, which takes its place after the password, cannot be
-/// killed: it ends when its input does.
+/// killed: it ends when its input does, which is why [`send`] lets go of that.
 struct Started(Option<Child>);
 
 impl Drop for Started {
@@ -110,34 +129,101 @@ impl Drop for Started {
 
 impl Started {
     /// Why pkexec ended without starting the helper.
-    fn refusal(mut self) -> Unprepared {
-        let Some(mut child) = self.0.take() else {
+    fn refusal(mut self) -> Blocked {
+        let Some(child) = self.0.as_mut() else {
             return "the installer is gone".into();
         };
-        let mut said = String::new();
-        if let Some(stderr) = child.stderr.take() {
-            let _ = stderr.take(4096).read_to_string(&mut said);
-        }
-        let code = child.wait().ok().and_then(|status| status.code());
+        let deadline = Instant::now() + CONFIRMATION;
+        let code = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+                _ => return "the installer stopped answering".into(),
+            }
+        };
+        let said = child.stderr.take().map(written).unwrap_or_default();
         let reason = format!("pkexec ended with {code:?}: {}", said.trim());
         match code {
-            Some(126) => Unprepared::Blocked(Problem::NotAuthorized, reason),
+            Some(126) => Blocked::new(Problem::NotAuthorized, reason),
             Some(127) if said.contains("No authentication agent") => {
-                Unprepared::Blocked(Problem::NoPasswordDialog, reason)
+                Blocked::new(Problem::NoPasswordDialog, reason)
             }
             Some(127) if said.contains("Not authorized") => {
-                Unprepared::Blocked(Problem::NotAuthorized, reason)
+                Blocked::new(Problem::NotAuthorized, reason)
             }
-            _ => Unprepared::Failed(reason),
+            _ => Blocked::from(reason),
         }
     }
+}
+
+/// What a process that has ended wrote. One that it left behind may hold the
+/// pipe for ever, so this takes only what is there.
+fn written(mut pipe: ChildStderr) -> String {
+    let mut said = [0; 4096];
+    let mut length = 0;
+    if unblock(&pipe).is_ok() {
+        while let Ok(more @ 1..) = pipe.read(&mut said[length..]) {
+            length += more;
+        }
+    }
+    String::from_utf8_lossy(&said[..length]).into_owned()
+}
+
+/// Reads and writes on this end of a pipe no longer wait for the other one.
+fn unblock(pipe: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: the descriptor is open while its owner is borrowed.
+    match unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Sends everything and hands the pipe back for the commit. A Cancel closes it
+/// even while nobody reads, and so tells the installer.
+pub(super) fn send(
+    mut pipe: ChildStdin,
+    mut content: impl Read,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<ChildStdin> {
+    unblock(&pipe)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let length = match content.read(&mut buffer) {
+            Ok(0) => return Ok(pipe),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            length => length?,
+        };
+        let mut rest = &buffer[..length];
+        while !rest.is_empty() {
+            if cancelled() {
+                return Err(io::Error::other("the install was cancelled"));
+            }
+            match pipe.write(rest) {
+                Ok(written) => rest = &rest[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => room(&pipe),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Returns when the pipe takes more, or after a moment.
+fn room(pipe: &ChildStdin) {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: one valid descriptor, borrowed for the call.
+    unsafe { libc::poll(&mut fd, 1, POLL.as_millis() as libc::c_int) };
 }
 
 /// The first line of a process and the rest of its output.
 fn first_line<R: Read + Send + 'static>(
     mut output: R,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(io::Result<Vec<u8>>, R), Unprepared> {
+) -> Result<(io::Result<Vec<u8>>, R), Blocked> {
     let (answered, answer) = mpsc::channel();
     thread::spawn(move || {
         let line = read_line(&mut output);
@@ -152,14 +238,10 @@ fn first_line<R: Read + Send + 'static>(
     }
 }
 
-fn expect_ready(line: &[u8]) -> Result<(), Unprepared> {
+fn expect_ready(line: &[u8]) -> Result<(), Blocked> {
     match serde_json::from_slice::<Reply>(line).map_err(|e| e.to_string())? {
         Reply::Ready => Ok(()),
-        Reply::Refused {
-            problem: Problem::Other,
-            detail,
-        } => Err(detail.into()),
-        Reply::Refused { problem, detail } => Err(Unprepared::Blocked(problem, detail)),
+        Reply::Refused { problem, detail } => Err(Blocked::new(problem, detail)),
         Reply::Committed | Reply::Installed => Err("the installer did not wait".into()),
     }
 }
@@ -226,6 +308,18 @@ fn confirm(
     }
 }
 
+impl Linux {
+    /// Whether neither the waiter nor dpkg has done anything for a long time.
+    /// Also after a change of the clock, which can make a time lie ahead.
+    fn stalled(&self) -> bool {
+        let step = fs::metadata(&self.steps).and_then(|found| found.modified());
+        [linux::traces(&self.dir), step.ok()]
+            .into_iter()
+            .flatten()
+            .all(|at| at.elapsed().unwrap_or_else(|ahead| ahead.duration()) > STALLED)
+    }
+}
+
 impl Installer for Linux {
     fn dir(&self) -> &Path {
         &self.dir
@@ -235,18 +329,77 @@ impl Installer for Linux {
         &NoPublisher
     }
 
-    fn by_hand(&self) -> bool {
-        self.handoff.is_none()
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        self.handoff.is_none().then(|| {
+            Blocked::new(
+                Problem::ByHand,
+                "this copy did not come from our package, or polkit or systemd is missing",
+            )
+        })
     }
 
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        linux::take_result(&self.dir)
-            .map(|reply| reply.map(PreviousHandoff::Linux))
-            .map_err(|e| e.to_string())
+    /// Nobody may start into a package that is being replaced, whoever asked for
+    /// that and however long it takes. A restart of the computer ends it. Where
+    /// that is not known, only the user whose update it was waits, and not for
+    /// ever: [`Self::recover`] then says that it has not ended.
+    fn still_installing(&self) -> bool {
+        let handed_over = match (self.work)() {
+            Work::Running => return true,
+            Work::Ended => self.running(),
+            Work::Unknown => self.running() || linux::traces(&self.dir).is_some(),
+        };
+        handed_over && !self.stalled()
+    }
+
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        let waits = self.running();
+        let traces = linux::traces(&self.dir).is_some();
+        if !waits && !traces {
+            return Ok(None);
+        }
+        let unended = waits || (self.work)() != Work::Ended;
+        if !waits {
+            linux::remove_partial(&self.dir);
+        }
+        let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
+        let (reply, tag) = result.map_or((None, None), |(reply, tag)| (Some(reply), tag));
+        let refused = |problem, detail: &str| Reply::Refused {
+            problem,
+            detail: detail.into(),
+        };
+        // That this version runs is not enough: dpkg puts the app in place long
+        // before it has finished with the package.
+        let reply = if unended {
+            refused(
+                Problem::RestartComputer,
+                "the last installation has not ended",
+            )
+        } else {
+            match ((self.complete)(), reply) {
+                (Some(false), _) => refused(
+                    Problem::Incomplete,
+                    "dpkg has not finished with the package",
+                ),
+                // It runs, whatever answer got lost.
+                (Some(true), Some(_)) if tag.as_ref() == Some(running) => Reply::Installed,
+                (_, Some(reply)) => reply,
+                (_, None) => return Ok(None),
+            }
+        };
+        // Without a word on it, nothing may still count this version as installed.
+        let doubted = matches!(
+            reply,
+            Reply::Refused {
+                problem: Problem::RestartComputer | Problem::Incomplete,
+                ..
+            }
+        );
+        let tag = tag.or_else(|| doubted.then(|| running.clone()));
+        Ok(Some((PreviousHandoff::Linux(reply), tag)))
     }
 
     fn prepare(
@@ -255,8 +408,8 @@ impl Installer for Linux {
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
         attempt: &Attempt,
-    ) -> Result<Release, Unprepared> {
-        let failed = |e: io::Error| Unprepared::Failed(e.to_string());
+    ) -> Result<Release, Blocked> {
+        let failed = |e: io::Error| Blocked::from(e.to_string());
         let handoff = self
             .handoff
             .as_ref()
@@ -279,16 +432,16 @@ impl Installer for Linux {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(failed)?;
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the installer has no pipes".into());
         };
         let installing = Started(Some(child));
         // Nobody reads the bytes before the password is right. A refusal ends
         // the pipe, and the answer below says why.
-        let sent = thread::spawn(move || -> io::Result<ChildStdin> {
-            stdin.write_all(&line)?;
-            io::copy(&mut deb.take(size), &mut stdin)?;
-            Ok(stdin)
+        let sender = attempt.clone();
+        let sent = thread::spawn(move || {
+            let content = io::Cursor::new(line).chain(deb.take(size));
+            send(stdin, content, || sender.cancelled())
         });
         let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;
         let Ok(line) = line else {
@@ -303,6 +456,9 @@ impl Installer for Linux {
         // It reads the installer's last answer in this app's place. Without it
         // nothing would open the app again, so it has to be ready first.
         let mut child = command(&handoff.relaunch)
+            .arg(stage.tag().to_string())
+            .arg(&handoff.notices.still_installing)
+            .arg(&handoff.notices.incomplete)
             .stdin(Stdio::from(stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -323,6 +479,6 @@ impl Installer for Linux {
             stdin,
             _stage: stage,
         };
-        Ok(Box::new(move || prepared.commit()))
+        Ok(Box::new(move || Ok(prepared.commit()?)))
     }
 }

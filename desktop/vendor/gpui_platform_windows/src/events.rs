@@ -36,6 +36,28 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST +
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+/// The part of the window's monitor that the taskbar leaves free.
+fn work_area(handle: HWND) -> Option<Size<DevicePixels>> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a valid `MONITORINFO` with its size set.
+    let known = unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+    };
+    let area = info.rcWork;
+    known.as_bool().then(|| {
+        size(
+            DevicePixels(area.right - area.left),
+            DevicePixels(area.bottom - area.top),
+        )
+    })
+}
+
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
 /// because the coordination is inherently cross-window: while window A is
@@ -304,7 +326,7 @@ impl WindowsWindowInner {
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
-            WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
+            WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(handle, lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
@@ -408,17 +430,20 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
-        let min_size = self.state.min_size?;
+    /// Windows asks at every move and resize, so the answer follows the window to another monitor
+    /// or scale. A minimum larger than the work area would keep a part of the window out of reach.
+    fn handle_get_min_max_info_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let scale_factor = self.state.scale_factor.get();
+        let mut min_size = self.state.min_size?.to_device_pixels(scale_factor);
+        if let Some(work_area) = work_area(handle) {
+            min_size = min_size.min(&work_area);
+        }
         let boarder_offset = &self.state.border_offset;
 
         unsafe {
             let minmax_info = &mut *(lparam.0 as *mut MINMAXINFO);
-            minmax_info.ptMinTrackSize.x = min_size.width.scale(scale_factor).as_f32() as i32
-                + boarder_offset.width_offset.get();
-            minmax_info.ptMinTrackSize.y = min_size.height.scale(scale_factor).as_f32() as i32
-                + boarder_offset.height_offset.get();
+            minmax_info.ptMinTrackSize.x = min_size.width.0 + boarder_offset.width_offset.get();
+            minmax_info.ptMinTrackSize.y = min_size.height.0 + boarder_offset.height_offset.get();
         }
         Some(0)
     }

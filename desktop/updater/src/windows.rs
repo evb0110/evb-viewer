@@ -32,10 +32,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Channel, CheckRequest, Disposition, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag,
-    Updater,
+    Blocked, Channel, CheckRequest, Disposition, Problem, PublisherPolicy, PublisherVerifier,
+    Refusal, ReleaseTag, Updater,
 };
 
+#[cfg(windows)]
+mod rights;
 #[cfg(any(windows, test))]
 mod shipped;
 #[cfg(windows)]
@@ -43,15 +45,12 @@ pub(crate) mod successor;
 #[cfg(windows)]
 pub mod sys;
 
+#[cfg(windows)]
+pub use rights::obstacle;
+
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
 pub const APP_EXECUTABLE: &str = crate::Identity::THIS_BUILD.windows_executable();
-/// Where each product's setup records its folder. electron-builder derives the
-/// name from the application ID (desktop/scripts/package.test.mjs).
-#[cfg(windows)]
-pub(crate) const STABLE_KEY: &str = "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1";
-#[cfg(windows)]
-pub(crate) const NEXT_KEY: &str = "3cc8c0d2-7487-5a55-b3c4-c8048b406968";
 /// The launcher's name inside the staging directory.
 pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
 pub const HANDOFF_FILE: &str = "handoff.json";
@@ -99,6 +98,8 @@ pub struct Handoff {
     pub app_pid: u32,
     /// Installation directory containing [`APP_EXECUTABLE`].
     pub install_dir: PathBuf,
+    /// The version that is to be installed.
+    pub version: String,
     /// The user's update channel preference.
     pub channel: HandoffChannel,
     /// The persisted rollout cohort, as the selector returned it.
@@ -195,10 +196,10 @@ pub trait Platform {
     fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
     /// Whether another handle prevents opening `path` exclusively.
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
-    /// Whether setup registered the installation in `dir` for all users.
-    fn installed_for_all_users(&self, dir: &Path) -> bool;
     /// Checks a valid Authenticode signature from exactly `publisher`.
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String>;
+    /// Which installation `install_dir` is, for the setup that replaces it.
+    fn scope(&self, install_dir: &Path) -> Result<Scope, Blocked>;
     fn run_installer(
         &self,
         installer: &Path,
@@ -248,11 +249,17 @@ impl PublisherVerifier for AuthenticodeVerifier<'_> {
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
     /// The installer finished and the new version was started.
-    Installed { version: String },
+    Installed,
     /// The installer finished but asked for a restart; nothing was started.
-    RebootRequired { version: String, code: i64 },
+    RebootRequired { code: i64 },
     /// Nothing was installed; the working version is intact. Try again later.
-    Deferred { reason: String, relaunched: bool },
+    Deferred {
+        reason: String,
+        /// Reported once for every outcome, by [`Outcome::problem`].
+        #[serde(skip)]
+        problem: Problem,
+        relaunched: bool,
+    },
     /// The staged release was superseded or withdrawn meanwhile. Nothing was
     /// installed and nothing failed; the app offers what is current.
     Replaced { reason: String, relaunched: bool },
@@ -276,7 +283,7 @@ pub enum Outcome {
     InstallerStillRunning,
     /// The new version installed but its executable failed verification or
     /// did not start.
-    InstalledUnverified { version: String, reason: String },
+    InstalledUnverified { reason: String },
     /// Another launcher or the selector holds the staging directory. No
     /// result file is written.
     Busy,
@@ -285,7 +292,7 @@ pub enum Outcome {
 impl Outcome {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Installed { .. } => 0,
+            Self::Installed => 0,
             Self::Deferred { .. } => 10,
             Self::Rejected { .. } => 11,
             Self::InstallerFailed { .. } | Self::RecoveryRequired { .. } => 12,
@@ -296,24 +303,97 @@ impl Outcome {
             Self::InstalledUnverified { .. } => 17,
         }
     }
+
+    /// Why the version that was asked for is not in place and running.
+    pub fn problem(&self) -> Option<Problem> {
+        match self {
+            Self::Installed => None,
+            Self::Replaced { .. } => Some(Problem::Changed),
+            Self::Deferred { problem, .. } => Some(*problem),
+            Self::RebootRequired { .. } => Some(Problem::RestartComputer),
+            Self::Rejected { .. } => Some(Problem::Unverified),
+            Self::InstallerFailed { code, .. } => Some(setup_problem(*code)),
+            Self::InstallerStillRunning | Self::Busy => Some(Problem::Busy),
+            Self::RecoveryRequired { .. } | Self::InstalledUnverified { .. } => {
+                Some(Problem::Other)
+            }
+        }
+    }
+}
+
+/// Our setup ends with the system's error when it cannot get the rights of an
+/// administrator (patches/app-builder-lib@*.patch), when the folder of the app is
+/// in use, or when the disk is full (build/installer.nsh).
+pub(crate) fn setup_problem(code: i64) -> Problem {
+    const ERROR_SHARING_VIOLATION: i64 = 32;
+    const ERROR_DISK_FULL: i64 = 112;
+    const ERROR_CANCELLED: i64 = 1223;
+    const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
+    match code {
+        ERROR_SHARING_VIOLATION => Problem::StillRunning,
+        ERROR_DISK_FULL => Problem::NoSpace,
+        ERROR_CANCELLED => Problem::NotAuthorized,
+        ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
+        _ => Problem::Other,
+    }
+}
+
+/// Whom an installation is for. The setup asks for an administrator only for
+/// [`Scope::AllUsers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    ThisUser,
+    AllUsers,
+}
+
+impl Scope {
+    pub fn argument(self) -> &'static str {
+        match self {
+            Self::ThisUser => "/currentuser",
+            Self::AllUsers => "/allusers",
+        }
+    }
+}
+
+/// The scope of `install_dir` from the folders that the setup has recorded for
+/// this user and for all users. Both can be there, each with a copy of its own.
+pub fn installed_scope(
+    install_dir: &Path,
+    this_user: io::Result<Option<String>>,
+    all_users: io::Result<Option<String>>,
+) -> Result<Scope, Blocked> {
+    let unknown = |detail: String| Blocked::new(Problem::ByHand, detail);
+    let ours = fs::canonicalize(install_dir)
+        .map_err(|error| unknown(format!("installation directory: {error}")))?;
+    // The launcher asks this too, but only once the app is closed.
+    installer_directory(&ours).map_err(&unknown)?;
+    // This app runs from its folder, so a folder that cannot be opened is another one.
+    let is_ours = |recorded: io::Result<Option<String>>| {
+        recorded
+            .map(|dir| dir.is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|dir| dir == ours)))
+            .map_err(|error| unknown(format!("reading where the app is installed: {error}")))
+    };
+    match (is_ours(this_user)?, is_ours(all_users)?) {
+        (true, false) => Ok(Scope::ThisUser),
+        (false, true) => Ok(Scope::AllUsers),
+        (true, true) => Err(unknown(
+            "the same folder is recorded for this user and for all users".to_owned(),
+        )),
+        (false, false) => Err(unknown("no setup has recorded this folder".to_owned())),
+    }
 }
 
 /// Arguments for the electron-builder NSIS template. `--updated` selects the
-/// upgrade path, whose running-app check waits instead of prompting; `/S` is
-/// silent. The scope is named because a version of the user and one for all
-/// users can both be registered, and setup would then choose the wrong one.
-/// `/D=` must come last and unquoted. `--force-run` is left out: the
-/// launcher starts the app itself once it knows how the installer ended.
-pub fn nsis_arguments(install_dir: &str, all_users: bool) -> [String; 4] {
-    let scope = if all_users {
-        "/allusers"
-    } else {
-        "/currentuser"
-    };
+/// upgrade path, whose running-app check waits instead of prompting; without a
+/// scope the setup takes the installation for all users if there is one, even
+/// if `/D=` names another; `/S` is silent; `/D=` must come last and unquoted.
+/// `--force-run` is left out: the launcher starts the app itself once it knows
+/// how the installer ended.
+pub fn nsis_arguments(install_dir: &str, scope: Scope) -> [String; 4] {
     [
         "--updated".to_owned(),
+        scope.argument().to_owned(),
         "/S".to_owned(),
-        scope.to_owned(),
         format!("/D={install_dir}"),
     ]
 }
@@ -368,6 +448,12 @@ pub fn installation_image(image: PathBuf, dir: &str) -> Option<PathBuf> {
 #[derive(Serialize)]
 struct ResultRecord<'a> {
     finished_at_unix: u64,
+    /// The version that was to be installed. Missing only if the handoff could
+    /// not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<Problem>,
     #[serde(flatten)]
     outcome: &'a Outcome,
 }
@@ -412,12 +498,14 @@ pub fn run_handoff(
         timeouts,
     };
     let mut launch = None;
-    let mut outcome = match launcher.read_handoff() {
-        Ok(handoff) => launcher.install(&handoff, &mut launch),
-        Err(reason) => rejected(reason),
+    let handoff = launcher.read_handoff();
+    let version = handoff.as_ref().ok().map(|handoff| &*handoff.version);
+    let mut outcome = match &handoff {
+        Ok(handoff) => launcher.install(handoff, &mut launch),
+        Err(reason) => rejected(reason.clone()),
     };
     if outcome != Outcome::Busy {
-        launcher.report(&outcome);
+        launcher.report(version, &outcome);
     }
     // Startup probes handoff.lock before reading result.json. In particular
     // the old app would immediately exit if we launched it under this lock.
@@ -426,7 +514,7 @@ pub fn run_handoff(
         && let Err(error) = platform.launch_app(&path)
     {
         outcome.launch_failed(format!("starting the app: {error}"));
-        launcher.report(&outcome);
+        launcher.report(version, &outcome);
     }
     outcome
 }
@@ -434,12 +522,7 @@ pub fn run_handoff(
 impl Outcome {
     fn launch_failed(&mut self, reason: String) {
         match self {
-            Self::Installed { version } => {
-                *self = Self::InstalledUnverified {
-                    version: version.clone(),
-                    reason,
-                }
-            }
+            Self::Installed => *self = Self::InstalledUnverified { reason },
             Self::Deferred { relaunched, .. }
             | Self::Replaced { relaunched, .. }
             | Self::Rejected { relaunched, .. }
@@ -490,11 +573,13 @@ struct Launcher<'a> {
 }
 
 impl Launcher<'_> {
-    fn report(&self, outcome: &Outcome) {
+    fn report(&self, version: Option<&str>, outcome: &Outcome) {
         let record = ResultRecord {
             finished_at_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            version,
+            problem: outcome.problem(),
             outcome,
         };
         // A reporting error cannot undo an install. Never truncate an
@@ -565,6 +650,7 @@ impl Launcher<'_> {
             Err(error) if sys::sharing_violation(&error) => {
                 return Outcome::Deferred {
                     reason: "the installation is still in use".to_owned(),
+                    problem: Problem::StillRunning,
                     relaunched: false,
                 };
             }
@@ -580,18 +666,20 @@ impl Launcher<'_> {
             Ok(AppExit::StillRunning) => {
                 return Outcome::Deferred {
                     reason: "the app did not exit".to_owned(),
+                    problem: Problem::StillRunning,
                     relaunched: false,
                 };
             }
             Err(error) => {
                 return Outcome::Deferred {
                     reason: format!("waiting for the app: {error}"),
+                    problem: Problem::Other,
                     relaunched: false,
                 };
             }
         }
         let mut outcome = self.apply(handoff, &install_dir, &nsis_dir, original);
-        let installed = matches!(outcome, Outcome::Installed { .. });
+        let installed = outcome == Outcome::Installed;
         if installed
             || matches!(
                 outcome,
@@ -695,6 +783,7 @@ impl Launcher<'_> {
                 return match refusal.disposition() {
                     Disposition::Retry => Outcome::Deferred {
                         reason: refusal.to_string(),
+                        problem: Problem::from(&refusal),
                         relaunched: true,
                     },
                     Disposition::Discarded => Outcome::Rejected {
@@ -710,9 +799,13 @@ impl Launcher<'_> {
         if installer.parent() != Some(self.staging.as_path()) {
             return reject("the staged installer is outside the staging directory".to_owned());
         }
-        if let Err(reason) = self.wait_for_quiet_installation(install_dir) {
+        if stage.version() != handoff.version {
+            return reject(format!("{} is staged instead", stage.version()));
+        }
+        if let Err(blocked) = self.wait_for_quiet_installation(install_dir) {
             return Outcome::Deferred {
-                reason,
+                reason: blocked.detail,
+                problem: blocked.problem,
                 relaunched: true,
             };
         }
@@ -726,10 +819,19 @@ impl Launcher<'_> {
                 relaunched: false,
             };
         }
+        let scope = match self.platform.scope(install_dir) {
+            Ok(scope) => scope,
+            Err(blocked) => {
+                return Outcome::Deferred {
+                    reason: blocked.detail,
+                    problem: blocked.problem,
+                    relaunched: true,
+                };
+            }
+        };
         let installer = installer.to_owned();
-        let version = stage.version().to_owned();
         let digest = stage.sha256_hex();
-        let args = nsis_arguments(nsis_dir, self.platform.installed_for_all_users(install_dir));
+        let args = nsis_arguments(nsis_dir, scope);
         let exit = self
             .platform
             .run_installer(&installer, &args, install_dir, self.timeouts);
@@ -752,14 +854,14 @@ impl Launcher<'_> {
                         true,
                     )
                 } else {
-                    Outcome::Installed { version }
+                    Outcome::Installed
                 };
             }
             Ok(
                 InstallerExit::Code(code @ (3010 | 1641))
                 | InstallerExit::UntrackedCode(code @ (3010 | 1641)),
             ) => {
-                return Outcome::RebootRequired { version, code };
+                return Outcome::RebootRequired { code };
             }
             Ok(
                 InstallerExit::Code(code)
@@ -776,6 +878,7 @@ impl Launcher<'_> {
             Err(error) => {
                 return Outcome::Deferred {
                     reason: format!("starting the installer: {error}"),
+                    problem: Problem::Other,
                     relaunched: true,
                 };
             }
@@ -805,7 +908,7 @@ impl Launcher<'_> {
             }
         };
         if stage.installer() != installer
-            || stage.version() != version
+            || stage.version() != handoff.version
             || stage.sha256_hex() != digest
         {
             return recovery(Some(code), 1, "staged setup changed".into(), false);
@@ -832,13 +935,13 @@ impl Launcher<'_> {
                         true,
                     )
                 } else {
-                    Outcome::Installed { version }
+                    Outcome::Installed
                 }
             }
             Ok(
                 InstallerExit::Code(code @ (3010 | 1641))
                 | InstallerExit::UntrackedCode(code @ (3010 | 1641)),
-            ) => Outcome::RebootRequired { version, code },
+            ) => Outcome::RebootRequired { code },
             Ok(
                 InstallerExit::Code(code)
                 | InstallerExit::UntrackedCode(code)
@@ -871,7 +974,7 @@ impl Launcher<'_> {
             && image_missing(&app)
     }
 
-    fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), String> {
+    fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
         loop {
             let running = self
@@ -895,7 +998,7 @@ impl Launcher<'_> {
                 return Ok(());
             };
             if Instant::now() >= deadline {
-                return Err(reason);
+                return Err(Blocked::new(Problem::StillRunning, reason));
             }
             self.platform.sleep(self.timeouts.poll);
         }

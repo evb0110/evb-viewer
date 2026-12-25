@@ -9,10 +9,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const PLAN: &str = "plan.json";
@@ -216,6 +217,8 @@ impl Destination {
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
             journal.retain();
+        } else {
+            close(journal);
         }
         result
     }
@@ -264,6 +267,57 @@ fn holds(path: &Path, content: Option<&str>) -> bool {
     content.is_some_and(|content| witness::holds(path, content).unwrap_or(false))
 }
 
+/// The first looks at files whose bytes decide what may be removed.
+#[derive(Default)]
+struct Looks(HashMap<PathBuf, witness::Look<String>>);
+
+impl Looks {
+    fn at(files: &[&Entry]) -> Self {
+        let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
+        let mut looks: HashMap<_, _> = paths
+            .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
+            .collect();
+        // One wait from the last look on serves them all.
+        let now = Instant::now();
+        looks.values_mut().for_each(|look| look.wait_from(now));
+        Self(looks)
+    }
+
+    /// As `holds`, after the first look where there was one.
+    fn hold(&self, path: &Path, content: Option<&str>) -> bool {
+        content.is_some_and(|content| {
+            witness::holds_after(self.0.get(path), path, content).unwrap_or(false)
+        })
+    }
+}
+
+/// `files` from the last to the first, in groups that are looked at together. A group is small enough that its
+/// bytes are still in memory at the second look.
+fn groups(files: &[Entry]) -> Vec<Vec<&Entry>> {
+    const MAX_BYTES: u64 = 256 * 1024 * 1024;
+    let size = |fact: &Option<String>| {
+        fact.as_deref()
+            .and_then(witness::size_and_mtime)
+            .map_or(0, |(size, _)| size)
+    };
+    let mut groups: Vec<Vec<&Entry>> = Vec::new();
+    let mut bytes = 0;
+    for file in files.iter().rev() {
+        let added = size(&file.staged) + size(&file.before);
+        match groups.last_mut() {
+            Some(group) if bytes + added <= MAX_BYTES => {
+                bytes += added;
+                group.push(file);
+            }
+            _ => {
+                bytes = added;
+                groups.push(vec![file]);
+            }
+        }
+    }
+    groups
+}
+
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
     let bytes = serde_json::to_vec(files)?;
     if bytes.len() as u64 > MAX_PLAN_BYTES {
@@ -309,13 +363,17 @@ impl Entry {
     /// and number tell. Another program can write into a file and put these back, so they are no proof for
     /// removing one that the reader can see.
     fn is_export(&self, path: &Path) -> io::Result<bool> {
+        self.is_export_after(&Looks::default(), path)
+    }
+
+    fn is_export_after(&self, looks: &Looks, path: &Path) -> io::Result<bool> {
         let found = witness::path_fact(path)?;
         if self.exported.is_none() {
             return Ok(found.is_some() && found == self.staged);
         }
         Ok(
             witness::same_length(found.as_deref(), self.staged.as_deref())
-                && holds(path, self.exported.as_deref()),
+                && looks.hold(path, self.exported.as_deref()),
         )
     }
 
@@ -447,7 +505,7 @@ impl Entry {
     }
 
     /// Answers whether the export is at its target.
-    fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
+    fn settle(&self, looks: &Looks, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
@@ -477,7 +535,7 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = self.is_export(&self.target)?;
+        let installed = self.is_export_after(looks, &self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let mut is_restored = false;
@@ -495,7 +553,7 @@ impl Entry {
             }
         }
         if self.backup.try_exists()? {
-            if committed && installed && holds(&self.backup, self.approved.as_deref()) {
+            if committed && installed && looks.hold(&self.backup, self.approved.as_deref()) {
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
@@ -581,6 +639,21 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
+/// Removes the record of a settled export, the plan first. A plan without its commit mark would make the next
+/// start undo the export, so while another program holds the plan, or its removal is not on the disk yet, the
+/// rest of the record waits for that start.
+fn close(journal: OwnedScratch) {
+    let plan = journal.path().join(PLAN);
+    let removed = match fsio::retry_windows(|| fs::remove_file(&plan)) {
+        Err(error) if fsio::is_missing(&error) => Ok(()),
+        result => result.and_then(|()| fsio::sync_dir(journal.path())),
+    };
+    match removed {
+        Ok(()) => drop(journal),
+        Err(_) => journal.retain(),
+    }
+}
+
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
     let committed = folder.join(COMMIT).is_file();
     let mut kept = Vec::new();
@@ -600,10 +673,13 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
                     file.staged.is_some() && file.is_export(&file.target).unwrap_or(true)
                 })));
     if !is_foreign {
-        for file in files.iter().rev() {
-            match file.settle(committed, &mut kept) {
-                Ok(installed) => is_replaced |= committed && !installed,
-                Err(_) => pending.push(file.target.clone()),
+        for group in groups(files) {
+            let looks = Looks::at(&group);
+            for file in group {
+                match file.settle(&looks, committed, &mut kept) {
+                    Ok(installed) => is_replaced |= committed && !installed,
+                    Err(_) => pending.push(file.target.clone()),
+                }
             }
         }
     }
@@ -884,9 +960,13 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
     let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
-    for file in files.iter().rev() {
-        let result = drill::point("export-settle").and_then(|()| file.settle(committed, kept));
-        settled = settled.and(result.map(drop));
+    for group in groups(&files) {
+        let looks = Looks::at(&group);
+        for file in group {
+            let result =
+                drill::point("export-settle").and_then(|()| file.settle(&looks, committed, kept));
+            settled = settled.and(result.map(drop));
+        }
     }
     settled.map_err(waits)?;
     // A drive that went away meanwhile looks settled too.
