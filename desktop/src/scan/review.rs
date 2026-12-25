@@ -41,10 +41,13 @@ const OPERATIONS_KEPT: usize = 32;
 const CLEANING: f32 = 3.0;
 /// The part of a run that measures the pages before they are converted.
 const MEASURING: f32 = 0.3;
+/// The share of putting the new file together and writing it, after the last page.
+const FINISHING: f32 = 0.04;
 
 /// How full the one bar of an asked-for cleanup is, from the request to its end. Checking the rest
 /// of the pages, measuring and cleaning each have a share, given once per run, and the highest part
 /// of it seen. Measuring and cleaning may take turns, with counts for the whole run.
+/// What follows the last page has a small share, so it is full only when the new file is opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Filled {
     /// The share of checking.
@@ -54,6 +57,8 @@ struct Filled {
     checked: f32,
     measured: f32,
     converted: f32,
+    /// Half when the new file is put together, all when it is opened.
+    finished: f32,
 }
 
 impl Filled {
@@ -65,8 +70,9 @@ impl Filled {
 
     /// Exactly 1 only when nothing is left.
     fn now(&self) -> f32 {
-        let run = self.measuring * (1.0 - self.measured)
+        let pages = self.measuring * (1.0 - self.measured)
             + (1.0 - self.measuring) * (1.0 - self.converted);
+        let run = (1.0 - FINISHING) * pages + FINISHING * (1.0 - self.finished);
         1.0 - self.checking * (1.0 - self.checked) - (1.0 - self.checking) * run
     }
 }
@@ -1219,7 +1225,13 @@ impl Review {
         } else {
             &mut self.filled.measured
         };
-        Filled::reach(part, run.done, run.total);
+        // After its last page the engine reports the same count without a page: the file is put
+        // together and only has to be written.
+        if converting && *part == 1.0 && progress.page.is_none() {
+            self.filled.finished = 0.5;
+        } else {
+            Filled::reach(part, run.done, run.total);
+        }
         run.estimate
             .observe(usize::from(converting), run.done, run.total);
         if run.converting
@@ -1250,7 +1262,9 @@ impl Review {
         } else {
             end
         };
-        if !matches!(end, RunEnd::Opened(_)) {
+        if matches!(end, RunEnd::Opened(_)) {
+            self.filled.finished = 1.0;
+        } else {
             self.processed_pages.clear();
         }
         self.ran = Some(end);
@@ -1407,7 +1421,10 @@ mod tests {
                 seen[3] < 0.5,
                 "{lossless}: measuring is the smaller part {seen:?}"
             );
-            assert!((seen.last().unwrap() - 1.0).abs() < 0.001, "{seen:?}");
+            assert!(
+                *seen.last().unwrap() < 1.0,
+                "the file is not written {seen:?}"
+            );
 
             // The next cleanup starts at nothing again.
             review.end_run(serial, RunEnd::Stopped);
@@ -1438,6 +1455,15 @@ mod tests {
                 }
             }
         }
+        // The file is put together, then written, then opened.
+        assert_eq!(review.run.as_ref().unwrap().estimate.left(), None);
+        let mut written = progress_of("converting", pages, pages);
+        written.page = None;
+        assert!(review.run_progress(serial, &written));
+        assert_eq!(review.run.as_ref().unwrap().estimate.left(), None);
+        seen.push(review.run_filled());
+        assert!(review.end_run(serial, RunEnd::Opened(Default::default())));
+        seen.push(review.run_filled());
         seen
     }
 
@@ -1448,7 +1474,12 @@ mod tests {
             assert!(seen.is_sorted(), "{pages} {lossless}: it goes back");
             let (last, before) = seen.split_last().unwrap();
             assert_eq!(*last, 1.0, "{pages} {lossless}");
-            assert!(before.iter().all(|filled| *filled < 1.0));
+            // Neither the last page nor the finished file fills it, and the reader sees both.
+            let [.., page, written] = before else {
+                unreachable!()
+            };
+            assert!((0.95..0.97).contains(page), "{pages} {lossless}: {page}");
+            assert!((0.97..0.99).contains(written), "{written}");
             // It keeps pace with the pages, so the last window is no long wait at a full bar.
             let half = seen[seen.len() / 2];
             assert!((0.25..0.6).contains(&half), "{pages} {lossless}: {half}");
