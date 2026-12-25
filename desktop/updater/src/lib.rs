@@ -280,6 +280,16 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// The staged release is no longer the one to install, because another
+    /// took its place, it was withdrawn or it already runs. Nothing failed:
+    /// a new check says what to do next.
+    pub fn replaced(&self) -> bool {
+        matches!(
+            self,
+            Self::Withdrawn { .. } | Self::Superseded { .. } | Self::NotNewer { .. }
+        )
+    }
+
     pub fn disposition(&self) -> Disposition {
         match self {
             Self::UnsupportedTarget(_) | Self::UnsupportedTrustPath(_) => Disposition::Unsupported,

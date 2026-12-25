@@ -2291,11 +2291,14 @@ export default {
         noNewerVersionWithLatestDescription: 'No newer version is available. Latest published version: {version}.',
         errorTitle: 'Update failed',
         errorDescription: 'Unable to complete the update: {message}',
-        checkFailed: 'The update check failed. Try again later.',
+        checkFailed: 'The update check failed, but your current version keeps working: try again in a few minutes.',
         checkTimedOut: 'The update check timed out. Try again later.',
-        networkUnavailable: 'The update service could not be reached. Check your internet connection and try again.',
+        networkUnavailable:
+            'The update service could not be reached, but your current version keeps working: check your internet connection and try again.',
         feedUnavailable: 'Version {version} has no updater feed. Download this release manually.',
-        downloadFailed: 'The update download failed. Try downloading it again.',
+        downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
+        downloadStorageFailed:
+            'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
         installFailed: 'The update could not be installed. Download the release manually.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',

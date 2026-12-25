@@ -689,7 +689,7 @@ fn refusals_map_to_retry_discard_or_unsupported() {
                 staged: ReleaseTag::parse_version(VERSION).unwrap(),
                 now: None,
             },
-            "rejected",
+            "replaced",
         ),
         (
             Refusal::UnsupportedTrustPath("no running version was compiled into the launcher"),
@@ -714,7 +714,7 @@ fn refusals_map_to_retry_discard_or_unsupported() {
         );
         assert_eq!(
             discarded,
-            matches!(refusal, Refusal::Integrity(_) | Refusal::Withdrawn { .. }),
+            matches!(refusal, Refusal::Integrity(_)),
             "{refusal:?}"
         );
     }

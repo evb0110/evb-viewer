@@ -419,6 +419,14 @@ impl HealthStore {
         Ok(true)
     }
 
+    /// The installer reported that it installed nothing because the release was
+    /// replaced. Removes its request so that this start is not counted as a
+    /// failed update. Call before [`Self::record_startup`].
+    pub fn withdraw_install(&self) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        self.remove(&self.legacy_marker_path())
+    }
+
     /// The installer may still be replacing the old version that is starting
     /// now. `installer_running` is the platform probe (ShipIt, the macOS
     /// helper or the Windows launcher). It runs only when the marker names

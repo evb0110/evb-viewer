@@ -68,6 +68,8 @@ pub(crate) enum TransportError {
     Redirect(String),
     /// A body longer or shorter than its bound, or a wrong Content-Length.
     Length(String),
+    /// The received bytes could not be written, for example on a full disk.
+    Sink(String),
     /// The caller cancelled the transfer.
     Cancelled,
 }
@@ -75,9 +77,10 @@ pub(crate) enum TransportError {
 impl std::fmt::Display for TransportError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable(message) | Self::Redirect(message) | Self::Length(message) => {
-                formatter.write_str(message)
-            }
+            Self::Unavailable(message)
+            | Self::Redirect(message)
+            | Self::Length(message)
+            | Self::Sink(message) => formatter.write_str(message),
             Self::Cancelled => formatter.write_str("transfer cancelled"),
         }
     }
@@ -227,7 +230,7 @@ impl Transport {
                 )));
             }
             sink.write_all(&buffer[..read])
-                .map_err(|error| TransportError::Unavailable(format!("writing {url}: {error}")))?;
+                .map_err(|error| TransportError::Sink(format!("writing {url}: {error}")))?;
             // The authenticated asset size is bounded to 1 GiB. Report only
             // whole percentage changes, even on a fragmented connection, while
             // checking cancellation on every read chunk.

@@ -1073,6 +1073,7 @@ impl Viewer {
     ) {
         match action {
             update::DialogAction::Close => self.dismiss(window, cx),
+            update::DialogAction::Details => update::toggle_details(cx),
             update::DialogAction::Command(update::Command::Cancel) if update::held(cx) => {
                 // Cancel a held restart just like Escape, returning focus to
                 // the editor whose work prevented the restart.
