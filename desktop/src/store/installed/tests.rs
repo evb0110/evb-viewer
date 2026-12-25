@@ -543,14 +543,15 @@ fn activation_child() {
     let Some(base) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
     };
-    let (_, _, pending) = prepare_in(
+    let prepared = prepare_in(
         &base.join("EVB Viewer"),
+        None,
         &base.join("evb-viewer-state"),
         &ReleaseTag::parse_version(VERSION).unwrap(),
         space::available,
     )
     .unwrap();
-    pending.unwrap().ready(2).unwrap();
+    prepared.activation.unwrap().ready(2).unwrap();
 }
 
 #[test]

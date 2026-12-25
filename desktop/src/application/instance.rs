@@ -359,10 +359,12 @@ mod tests {
         let profile = PathBuf::from(std::env::var_os("EVB_TEST_PROFILE").unwrap());
         assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
         let (tx, _rx) = mpsc::channel(1);
-        let owner = Instance::claim_as(&profile, &[], tx, true).unwrap();
+        let owner = Instance::claim_as(&profile, &[], tx, true, &|_| false).unwrap();
         assert!(owner.is_some());
         let (tx, _rx) = mpsc::channel(1);
-        let second = Instance::claim_as(&profile, &[], tx, true).err().unwrap();
+        let second = Instance::claim_as(&profile, &[], tx, true, &|_| false)
+            .err()
+            .unwrap();
         assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
     }
 
