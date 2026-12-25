@@ -398,7 +398,7 @@ impl Entry {
         } else {
             current()?;
             fsio::move_to_missing(&self.temp, &self.target, false)?;
-            fsio::sync_parent(&self.target);
+            fsio::sync_parent(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
         if !is_moved(
@@ -474,6 +474,7 @@ impl Entry {
         let installed = self.is_export(&self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
+        let mut is_restored = false;
         let can_undo =
             self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
         if !committed && installed && can_undo {
@@ -484,6 +485,7 @@ impl Entry {
                 fs::remove_file(&self.temp)?;
             } else {
                 restore(&self.temp, &self.target, false, kept)?;
+                is_restored = true;
             }
         }
         if self.backup.try_exists()? {
@@ -492,9 +494,15 @@ impl Entry {
             } else {
                 drill::point("export-restore")?;
                 restore(&self.backup, &self.target, committed && installed, kept)?;
+                is_restored = true;
             }
         }
-        fsio::sync_parent(&self.target);
+        let flushed = fsio::sync_parent(&self.target);
+        // The record stays until a file that was put back has its name for good. A removal that is lost only
+        // brings back a hidden copy, or an export that was reported as failed.
+        if is_restored {
+            flushed?;
+        }
         Ok(installed)
     }
 }

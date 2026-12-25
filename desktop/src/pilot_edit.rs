@@ -1445,7 +1445,8 @@ impl PilotEdit {
             // A generated document's proposed filename does not name its opened bytes.
             Self::with_opened(source, Some(store.clone()), None)
         };
-        edits.unpublished = directory.snapshot().needs_publication();
+        let manifest = directory.snapshot();
+        edits.unpublished = manifest.needs_publication() && !manifest.only_records_wait();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
@@ -2589,7 +2590,10 @@ impl PilotEdit {
         if slot.as_ref().is_some_and(|document| {
             let manifest = document.snapshot();
             // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
-            discarded || !manifest.needs_publication() || manifest.is_unedited_prepared_open()
+            discarded
+                || !manifest.needs_publication()
+                || manifest.only_records_wait()
+                || manifest.is_unedited_prepared_open()
         }) && let Some(document) = slot.take()
         {
             self.document.copied.store(false, Ordering::Relaxed);

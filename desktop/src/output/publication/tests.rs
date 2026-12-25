@@ -1665,3 +1665,37 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     assert_eq!(fs::read(&written[0]).unwrap(), b"first");
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }
+
+/// The folder of an export cannot be flushed: the export failed, and the file it replaced is back. While it
+/// cannot be flushed after that either, the record stays for the next start.
+#[test]
+fn an_export_that_is_not_flushed_puts_the_replaced_file_back() {
+    for lasting in [false, true] {
+        let b = Batch::new();
+        let path = b.path("book.DOCX");
+        fs::write(&path, b"approved").unwrap();
+        let mut flushes = 0;
+        testing::on("folder-flush", move || {
+            flushes += 1;
+            if lasting || flushes == 1 {
+                Err(io::Error::other(drill::Forced))
+            } else {
+                Ok(())
+            }
+        });
+        let result = b
+            .select("book.DOCX")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"export"));
+        testing::clear();
+        if lasting {
+            assert!(matches!(result, Err(Failure::Recovery(..))), "{result:?}");
+        } else {
+            assert!(matches!(result, Err(Failure::Failed(_))), "{result:?}");
+        }
+        assert!(settled(&b.store).is_empty());
+        assert_eq!(fs::read(&path).unwrap(), b"approved");
+        let mut names = fsio::list(b.dir.path()).unwrap();
+        names.sort();
+        assert_eq!(names, ["book.DOCX", "spool", "store"]);
+    }
+}

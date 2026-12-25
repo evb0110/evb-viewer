@@ -78,10 +78,51 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     sync_file(&File::open(dir)?)
 }
 
-pub fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+/// Makes the name of `path` durable after a rename, or its absence after a removal. Fails only where the disk
+/// or the share says that it may lose the change: until a later flush succeeds, a power loss can bring back
+/// what was there before. Whoever ignores that says why. Many network shares cannot flush a folder at all.
+/// They answer that in many ways, none of which says that anything is wrong, so those count as done.
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    super::drill::point("folder-flush")
+        .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
+        .or_else(only_lost_writes)
+}
+
+fn only_lost_writes(error: io::Error) -> io::Result<()> {
+    if is_lost_write(&error) {
+        Err(error)
+    } else {
+        Ok(())
     }
+}
+
+/// A real failure of the disk, the volume or the connection, as opposed to a flush it does not offer.
+fn is_lost_write(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let is_lost = matches!(
+        error.raw_os_error(),
+        Some(
+            libc::EIO
+                | libc::ENOSPC
+                | libc::EDQUOT
+                | libc::ENXIO
+                | libc::ENODEV
+                | libc::EROFS
+                | libc::ESTALE
+                | libc::ETIMEDOUT
+                | libc::ENOTCONN
+                | libc::ECONNRESET
+                | libc::ECONNABORTED
+                | libc::ENETDOWN
+                | libc::ENETUNREACH
+                | libc::EHOSTDOWN
+                | libc::EHOSTUNREACH
+        )
+    );
+    // Windows flushes no folder, so nothing fails there.
+    #[cfg(not(unix))]
+    let is_lost = false;
+    is_lost || super::drill::is_forced(error)
 }
 
 /// Creates `dir` and its missing parents, each durably entered in its own parent.
@@ -100,8 +141,10 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     }
-    sync_parent(dir);
-    Ok(())
+    // Nothing is in the folder yet, so the caller can still stop.
+    dir.parent()
+        .map_or(Ok(()), sync_dir)
+        .or_else(only_lost_writes)
 }
 
 /// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.

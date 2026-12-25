@@ -1173,6 +1173,11 @@ impl DocumentDirectory {
     ) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
         if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+            // The document goes all the same, or it would come back at every start while the drive is away.
+            let records = self.manifest.only_records();
+            self.commit(records)?;
+            record(&self.root, &self.id);
+            signed::clear(&self.root, &self.id);
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));
@@ -1282,6 +1287,14 @@ impl DocumentDirectory {
             })?;
         }
         self.resolve_pending()?;
+        // The file already has the bytes of a Save whose folder still cannot be flushed. It would pass for one
+        // that another program changed.
+        if save_as.is_none()
+            && let Some(pending) = self.manifest.pending_publish.clone()
+            && let Err(error) = fsio::sync_parent(Path::new(&pending.destination))
+        {
+            return Err(StoreError::publication(error.into(), None, Some(pending)));
+        }
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -1976,15 +1989,14 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
+            let mut kept = Vec::new();
+            let settled = publication::settle(record, expected, &mut kept);
             let destination = Path::new(&record.destination);
             kept_originals.extend(
-                settled
-                    .kept_originals
-                    .into_iter()
+                kept.into_iter()
                     .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
             );
-            Some(settled.witness)
+            settled.ok()
         };
         let mut left = Vec::new();
         for record in &unsettled {
@@ -2389,9 +2401,8 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
         fsio::copy_new_working(file, target)?;
     }
     fsio::remove(file)?;
-    fsio::sync_file(&open_rw(target)?)?;
-    fsio::sync_parent(target);
-    Ok(())
+    // The caller flushes the folder.
+    fsio::sync_file(&open_rw(target)?)
 }
 
 /// An append whose file a redo revision extends differently goes to a new file.

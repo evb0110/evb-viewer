@@ -675,6 +675,8 @@ fn discard_after_a_failed_save_never_loses_the_original() {
         (&["s4-exchanged"], false),
         (&["s4-exchange", "move-linked"], true),
         (&["s4-replaced"], true),
+        (&["folder-flush"], true),
+        (&["s4-exchange", "folder-flush"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
             continue;
@@ -2971,6 +2973,7 @@ fn undo_after_an_interrupted_save_loses_no_version() {
         (&["s4-exchanged"], false),
         (&["s4-exchange", "move-linked"], true),
         (&["s4-replaced"], true),
+        (&["folder-flush"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
             continue;
@@ -3404,5 +3407,21 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
     let shown = edits.metadata().bookmarks.as_ref().unwrap();
     assert_eq!(shown[0]["title"], "Level 0");
     drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A Close that asks for no Discard keeps the private copy of a Save whose folder was not flushed.
+#[test]
+fn a_close_after_a_save_that_was_not_flushed_keeps_the_private_copy() {
+    use crate::store::drill::{Forced, testing};
+    let (root, mut edits) = recovered_working_copy();
+    testing::on("folder-flush", || Err(std::io::Error::other(Forced)));
+    let error = edits.save(None, "", &[]).unwrap_err();
+    assert_eq!(error.code, "publication");
+    assert!(edits.dirty());
+    let id = edits.directory_id().unwrap();
+    edits.retire(false).unwrap();
+    testing::clear();
+    assert_eq!(edits.directory_id(), Some(id));
     std::fs::remove_dir_all(root).unwrap();
 }
