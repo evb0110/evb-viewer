@@ -1,0 +1,11 @@
+.github/workflows/offload.yml
+  ai_agent 597-638
+desktop/scripts/windows/setup-test.ps1
+  ai_agent 11,20-24,127,514-548
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f0b2d6ea54868c4c899703b0f03e64f0d4432b3d",
+  "prompts": {}
+}
