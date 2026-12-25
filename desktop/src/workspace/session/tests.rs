@@ -11697,6 +11697,11 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             let name = names.iter().find(|name| name.contains("meanwhile"));
             std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
         }
+        let names = || {
+            let names = crate::store::fsio::list(&folder).unwrap();
+            names.into_iter().collect::<BTreeSet<_>>()
+        };
+        let before = names();
 
         // There is no engine here to read the pages.
         let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
@@ -11716,11 +11721,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             }
             _ => {
                 assert!(recovered.expect(&case).is_err(), "{case}");
-                assert_eq!(
-                    crate::store::fsio::list(&folder).unwrap().len(),
-                    2,
-                    "{case}"
-                );
+                assert_eq!(names(), before, "{case}");
             }
         }
     }
