@@ -197,6 +197,7 @@ pub struct ViewState {
     rotation: u16,
     continuous: bool,
     view_mode: ViewMode,
+    right_to_left: Option<bool>,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
@@ -261,6 +262,7 @@ impl ViewState {
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
+            right_to_left: tab.right_to_left,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -275,6 +277,7 @@ impl ViewState {
             rotation: view.view_rotation % 360,
             continuous: view.continuous_scroll,
             view_mode: view_mode_of(Some(&view.view_mode)),
+            right_to_left: view.right_to_left,
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -611,6 +614,7 @@ impl Viewer {
                 zoom_mode: view.as_ref().map(|v| zoom_mode(v.zoom).to_owned()),
                 continuous_scroll: view.as_ref().map(|v| v.continuous),
                 view_mode: view.as_ref().map(|v| view_mode_str(v.view_mode).to_owned()),
+                right_to_left: view.as_ref().and_then(|v| v.right_to_left),
                 view_rotation: view.as_ref().map(|v| v.rotation),
                 anchor: view.as_ref().and_then(|v| v.anchor),
                 ..TabState::default()
@@ -954,6 +958,7 @@ impl Viewer {
             rotation: self.rotation,
             continuous: self.continuous,
             view_mode: self.view_mode,
+            right_to_left: self.right_to_left,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -1145,6 +1150,7 @@ impl Viewer {
                     zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
                     continuous_scroll: Some(cold.view.continuous),
                     view_mode: Some(view_mode_str(cold.view.view_mode).to_owned()),
+                    right_to_left: cold.view.right_to_left,
                     view_rotation: Some(cold.view.rotation),
                     anchor: cold.view.anchor,
                     surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
@@ -1176,6 +1182,7 @@ impl Viewer {
             zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
             continuous_scroll: Some(self.continuous),
             view_mode: Some(view_mode_str(self.view_mode).to_owned()),
+            right_to_left: self.right_to_left,
             view_rotation: Some(self.rotation),
             anchor: self.geometry.as_ref().map(|_| self.live_anchor()),
             surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
@@ -1291,6 +1298,7 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.view_mode = view.view_mode;
+            self.right_to_left = view.right_to_left;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -1732,6 +1740,7 @@ impl Viewer {
                 zoom: self.scale(self.viewport),
                 zoom_mode: zoom_mode(self.zoom).into(),
                 view_mode: view_mode_str(self.view_mode).into(),
+                right_to_left: self.right_to_left,
                 continuous_scroll: self.continuous,
                 view_rotation: self.rotation,
                 anchor: Some(self.live_anchor()),
@@ -2770,6 +2779,7 @@ pub(super) mod tests {
                     zoom: 1.25,
                     zoom_mode: "custom".into(),
                     view_mode: "continuous".into(),
+                    right_to_left: None,
                     continuous_scroll: true,
                     view_rotation: 0,
                     anchor: None,
@@ -5043,6 +5053,19 @@ pub(super) mod tests {
         Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
+        open_remembering_with(name, serde_json::json!({}), cx)
+    }
+
+    fn open_remembering_with<'a>(
+        name: &str,
+        catalog: serde_json::Value,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("book.pdf");
         let page = crate::layout::PageBox {
@@ -5069,7 +5092,7 @@ pub(super) mod tests {
             );
         });
         let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
-        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let _keep = readers.inert_pdf_catalog(path.clone(), vec![page; 6], catalog);
         let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
         let (viewer, cx) = cx.add_window_view(|window, cx| {
             Viewer::tab(
@@ -5167,6 +5190,64 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The file decides which page of a pair stands on the right, until the reader does.
+    #[gpui::test]
+    fn the_file_sets_the_page_order_and_the_reader_overrules_it(cx: &mut gpui::TestAppContext) {
+        let (dir, path, viewer, cx) =
+            open_remembering_with("page-order", serde_json::json!({"rightToLeft": true}), cx);
+        let left_pages = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                viewer.update(cx, |v, _| {
+                    let mut left = Vec::new();
+                    for continuous in [true, false] {
+                        v.continuous = continuous;
+                        let geometry = v.layout(v.viewport, v.scale_factor);
+                        let (first, second) = (geometry.page_rects[0], geometry.page_rects[1]);
+                        left.push(if first.left < second.left { 1 } else { 2 });
+                    }
+                    left
+                })
+            })
+        };
+        let switch = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                viewer.update(cx, |v, cx| {
+                    let document = v.document.as_ref().map(|d| d.id);
+                    v.dispatch(Action::RightToLeftPages, Origin::Menu, document, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|_, cx| viewer.update(cx, |v, _| v.set_view_mode(ViewMode::Facing)));
+        assert_eq!(left_pages(cx), [2, 2], "the file reads right to left");
+        cx.update(|_, cx| {
+            let state = viewer.read(cx).checkpoint_tab("vm-1", "pane-1", cx);
+            assert_eq!(
+                state.right_to_left, None,
+                "the file's own direction is no choice"
+            );
+        });
+        switch(cx);
+        assert_eq!(left_pages(cx), [1, 1], "the reader's choice wins");
+        cx.update(|_, cx| viewer.read(cx).remember(cx));
+        cx.run_until_parked();
+        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        assert_eq!(kept.right_to_left, Some(false));
+        switch(cx);
+        assert_eq!(left_pages(cx), [2, 2]);
+        // The next page is still the next number.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, _| {
+                v.jump(1);
+                v.turn(true);
+                assert_eq!(v.page, 3);
+                v.turn(false);
+                assert_eq!(v.page, 1);
+            })
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[gpui::test]
     async fn view_mode_persists_through_recent_reading_view_and_hot_cold_checkpoints(
         cx: &mut gpui::TestAppContext,
@@ -5176,6 +5257,7 @@ pub(super) mod tests {
             viewer.update(cx, |v, cx| {
                 v.viewport = (1000.0, 760.0);
                 v.view_mode = ViewMode::FacingFirstSingle;
+                v.right_to_left = Some(true);
                 let hot = v.checkpoint_tab("vm-1", "pane-1", cx);
                 v.remember(cx);
                 assert!(v.release_cold(cx));
@@ -5185,6 +5267,13 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
 
+        for checkpoint in [&hot_cp, &cold_cp] {
+            assert_eq!(checkpoint.right_to_left, Some(true));
+            assert_eq!(
+                ViewState::from_checkpoint(checkpoint).right_to_left,
+                Some(true)
+            );
+        }
         assert_eq!(hot_cp.view_mode.as_deref(), Some("facing-first-single"));
         assert_eq!(cold_cp.view_mode.as_deref(), Some("facing-first-single"));
         assert_eq!(
@@ -5199,6 +5288,10 @@ pub(super) mod tests {
         let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
         assert_eq!(remembered.view_mode, "facing-first-single");
+        assert_eq!(
+            ViewState::from_reading(remembered.clone()).right_to_left,
+            Some(true)
+        );
         assert_eq!(
             ViewState::from_reading(remembered).view_mode,
             ViewMode::FacingFirstSingle

@@ -671,6 +671,18 @@ pub(crate) fn catalog_xfa_form(document: &Document) -> Option<&'static str> {
     Some(if pure { "pure" } else { "hybrid" })
 }
 
+/// Whether `/ViewerPreferences` asks for right-to-left reading (`/Direction /R2L`). An absent or
+/// unreadable entry is the PDF default, left to right.
+pub(crate) fn catalog_reads_right_to_left(document: &Document) -> bool {
+    let read = || {
+        let catalog = document.catalog().ok()?;
+        let preferences = form_entry(document, catalog, b"ViewerPreferences")?;
+        let direction = form_entry(document, preferences.as_dict().ok()?, b"Direction")?;
+        direction.as_name().ok()
+    };
+    read() == Some(b"R2L")
+}
+
 /// Reads catalog `/NeedsRendering` without letting it fail the save-restriction
 /// facts: an absent key is `false`, a boolean (direct or behind references) is
 /// itself, and any other value, a dangling reference or a reference cycle is

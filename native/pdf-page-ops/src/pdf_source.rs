@@ -120,6 +120,24 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
     Ok(())
 }
 
+/// Loads what `conformance::catalog_reads_right_to_left` reads.
+fn load_reading_direction<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
+    let Ok(preferences) = target
+        .document
+        .catalog()?
+        .get(b"ViewerPreferences")
+        .cloned()
+    else {
+        return Ok(());
+    };
+    if let Object::Dictionary(preferences) = target.ensure_resolved_object(preferences)? {
+        if let Ok(direction) = preferences.get(b"Direction") {
+            target.ensure_resolved_object(direction.clone())?;
+        }
+    }
+    Ok(())
+}
+
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
@@ -200,6 +218,8 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             }
             // Only what the XFA notice reads; a form that fails to load gets no notice.
             let _ = load_xfa_form_hints(&mut target);
+            // Unreadable viewer preferences leave the default direction.
+            let _ = load_reading_direction(&mut target);
             if let Some(names) = names {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {

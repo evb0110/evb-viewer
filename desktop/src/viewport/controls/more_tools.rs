@@ -623,6 +623,7 @@ impl Viewer {
                 ),
             ]),
             set(vec![
+                check(Action::RightToLeftPages, "zoom.rightToLeftPages"),
                 check(Action::EqualizePageWidths, "zoom.equalizePageWidths"),
                 check(reader(Command::ContinuousScroll), "zoom.continuousScroll"),
                 plain(Action::RotateRight, "menu.rotateViewClockwise"),

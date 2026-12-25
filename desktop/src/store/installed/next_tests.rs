@@ -685,6 +685,7 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
         zoom: 1.5,
         zoom_mode: "custom".into(),
         view_mode: "single".into(),
+        right_to_left: None,
         continuous_scroll: true,
         view_rotation: 0,
         anchor: None,

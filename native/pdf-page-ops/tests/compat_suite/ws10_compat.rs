@@ -665,6 +665,41 @@ fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_pass
 }
 
 #[test]
+fn opening_catalog_reads_the_reading_direction() {
+    let path = temp_path("catalog-direction", "pdf");
+    let _cleanup = Cleanup(vec![path.clone()]);
+    let direction = |catalog_extra: &str, extra_objects: &[(u32, &[u8])]| {
+        let mut objects = base_objects(catalog_extra);
+        objects.extend(extra_objects.iter().map(|(id, body)| (*id, body.to_vec())));
+        fs::write(&path, build_pdf(&objects, 1, "")).unwrap();
+        let output = requests::run(Op::ReadOpeningCatalog, &[&path], None, 0, &[], b"");
+        assert!(output.is_ok());
+        serde_json::from_slice::<Value>(&output.data).unwrap()["rightToLeft"].clone()
+    };
+    assert_eq!(
+        direction("/ViewerPreferences << /Direction /R2L >>", &[]),
+        true
+    );
+    assert_eq!(
+        direction(
+            "/ViewerPreferences 5 0 R",
+            &[(5, b"<< /Direction 6 0 R >>"), (6, b"/R2L")]
+        ),
+        true
+    );
+    for other in [
+        "",
+        "/ViewerPreferences << >>",
+        "/ViewerPreferences << /Direction /L2R >>",
+        "/ViewerPreferences << /Direction (R2L) >>",
+        "/ViewerPreferences 9 0 R",
+        "/ViewerPreferences 7",
+    ] {
+        assert_eq!(direction(other, &[]), Value::Null, "{other}");
+    }
+}
+
+#[test]
 fn catalog_read_classifies_xfa_forms_as_stable_does() {
     let path = temp_path("catalog-xfa", "pdf");
     let _cleanup = Cleanup(vec![path.clone()]);
