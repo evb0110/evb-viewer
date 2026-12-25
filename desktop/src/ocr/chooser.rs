@@ -389,7 +389,8 @@ pub struct Item {
 
 /// `buildOcrLanguagePickerItems`: selected languages first in their order, then installed, then
 /// the rest, each sorted by name in the interface language; a search keeps the selected ones and
-/// matches the code, its two-letter form, the name and the English name.
+/// matches the code, its two-letter form, the name and the English name. A regional tag such as
+/// `pt-BR` finds its language.
 /// D28: ICU's alias table is not reproduced, so a query such as `ger` matches only what contains it.
 pub fn items(
     settings: &Settings,
@@ -399,6 +400,7 @@ pub fn items(
     strings: &Strings,
 ) -> Vec<Item> {
     let query = query.trim().to_lowercase();
+    let tagged = query.split_once(['-', '_']).map(|(language, _)| language);
     let order = NAME_ORDER[strings.language];
     let at_limit = settings.languages.len() >= MAX_LANGUAGES_PER_PAGE;
     let mut items: Vec<(usize, Item)> = LANGUAGES
@@ -422,7 +424,8 @@ pub fn items(
                 ]
                 .into_iter()
                 .flatten()
-                .any(|candidate| candidate.to_lowercase().contains(&query));
+                .any(|candidate| candidate.to_lowercase().contains(&query))
+                || tagged.is_some_and(|tag| language.code == tag || language.short == Some(tag));
             if selected.is_none() && !matches {
                 return None;
             }
@@ -514,6 +517,23 @@ mod tests {
             .map(|item| item.code)
             .collect();
         assert_eq!(found, ["eng", "syr", "fra"]);
+        let unselected = |query: &str| -> Vec<_> {
+            items(&settings, &installed, &[], query, &strings)
+                .into_iter()
+                .filter(|item| item.group != Group::Selected)
+                .map(|item| item.code)
+                .collect()
+        };
+        for (query, code) in [
+            ("pt-BR", "por"),
+            ("de_AT", "deu"),
+            ("sr-Cyrl-RS", "srp"),
+            ("por-BR", "por"),
+        ] {
+            assert_eq!(unselected(query), [code], "{query}");
+        }
+        assert!(unselected("zz-BR").is_empty());
+        assert!(unselected("-").is_empty());
         let none = items(&settings, &installed, &[], "zzz", &strings);
         assert_eq!(none.len(), 2);
         // A localized name with diacritics, in its interface language.

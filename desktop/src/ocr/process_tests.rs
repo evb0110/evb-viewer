@@ -69,14 +69,13 @@ fn recognize_with(
     pages: u32,
     on: impl Fn(&Phase, &run::Handle) + Send + 'static,
 ) -> (Finish, run::Handle) {
-    let basis = edits.ocr_basis().unwrap();
     let handle: Arc<OnceLock<run::Handle>> = Arc::default();
     let seen = handle.clone();
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
-            input: basis.input.clone(),
+            basis: Arc::new(edits.ocr_basis().unwrap()),
             pages: Pages::All { count: pages },
             settings,
             owner: 7,

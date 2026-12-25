@@ -21,11 +21,13 @@ use super::{
 use crate::{
     engine,
     jobs::{self, Spec, Supervisor},
+    pilot_edit::OcrBasis,
     store::drill,
 };
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
 };
 
@@ -140,6 +142,8 @@ pub enum Finish {
         code: String,
         outline: Outline,
     },
+    /// The file no longer holds the version the document shows: nothing was read.
+    Changed,
     Cancelled,
 }
 
@@ -150,7 +154,7 @@ pub enum Event {
 
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
-    pub input: PathBuf,
+    pub basis: Arc<OcrBasis>,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
@@ -281,12 +285,18 @@ fn recognize(
     events: &dyn Fn(Event),
 ) -> Finish {
     let Request {
-        input,
+        basis,
         pages,
         settings,
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
+    let input = &match basis.settle(&|| handle.cancelled()) {
+        Ok(input) => input,
+        Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(error) if error.code == "revision" => return Finish::Changed,
+        Err(error) => return failed("start", engine_outline(Some(error))),
+    };
     let preflight = engine_run(
         supervisor,
         handle,
@@ -504,6 +514,40 @@ mod tests {
             .map(|page| page["pageNumber"].as_u64().unwrap())
             .collect();
         assert_eq!(listed, [2, 3, 7]);
+    }
+
+    /// The document still shows the version it opened. A verdict on the file that replaced it, such as
+    /// "nothing to do", would be about another document.
+    #[test]
+    fn a_file_replaced_before_the_run_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n% as opened\n%%EOF\n").unwrap();
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        let replacement = dir.path().join("new.pdf");
+        std::fs::write(&replacement, b"%PDF-1.7\n% another edition\n%%EOF\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let request = Request {
+            basis: Arc::new(edits.ocr_basis().unwrap()),
+            pages: Pages::All { count: 1 },
+            settings: Settings::default(),
+            owner: 1,
+        };
+        let supervisor = Supervisor::new(jobs::Config {
+            engine: dir.path().join("no-engine"),
+            root: dir.path().join("jobs"),
+            max_running: 1,
+            inactivity_timeout: std::time::Duration::from_secs(10),
+        });
+        let models = Models::new(dir.path().join("models"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _handle = start(request, models, supervisor, move |event| {
+            if let Event::Finished(finish) = event {
+                tx.send(finish).unwrap();
+            }
+        });
+        let finish = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(matches!(finish, Finish::Changed));
     }
 
     #[test]

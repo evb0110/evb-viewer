@@ -574,7 +574,10 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         let jobs = supervisor.clone();
         let _handle = run::start(
             run::Request {
-                input: input.clone(),
+                basis: crate::pilot_edit::PilotEdit::new(input.clone(), None)
+                    .ocr_basis()
+                    .unwrap()
+                    .into(),
                 pages: Pages::All { count },
                 settings: Default::default(),
                 owner: 1,

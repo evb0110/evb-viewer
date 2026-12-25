@@ -7,7 +7,9 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{
+    Error, NoteDrafts, PilotEdit, Slot, changed, ensure_directory, holds, recovery, store_error,
+};
 use crate::{
     engine,
     history::{
@@ -16,12 +18,16 @@ use crate::{
     },
     store::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, RestoreResult, Source},
+        fsio,
         lease::ReadLease,
+        witness,
     },
 };
 use std::{
+    fs::File,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// A committed OCR result: the revision it replaced (1 for the destination's own bytes) and its own.
@@ -41,6 +47,82 @@ pub struct OcrBasis {
     /// Keeps the working revision's file while the run reads it.
     #[allow(dead_code, reason = "held, never read")]
     pub lease: Option<ReadLease>,
+    document: Arc<Slot>,
+    /// The private copy a run of the file as opened reads instead of the file.
+    snapshot: OnceLock<engine::Scratch>,
+}
+
+impl OcrBasis {
+    /// The bytes the whole run reads. Another program can write to the file as opened at any time, so
+    /// the run gets its own copy, and only of the version the document shows. Copies the file where
+    /// the disk cannot share it: call it on a worker.
+    pub fn settle(&self, stopped: &dyn Fn() -> bool) -> Result<PathBuf, Error> {
+        let Some(read) = &self.file_revision else {
+            return Ok(self.input.clone());
+        };
+        let shown = match self.document.directory.lock().unwrap().as_mut() {
+            Some(directory) => self.document.destination(directory)?.is_some(),
+            None => self.opened_holds() || self.document.unchanged(&self.input).is_some(),
+        };
+        if !shown {
+            return Err(changed());
+        }
+        let scratch = engine::Scratch::swept()?;
+        let copy = scratch.path().join(SNAPSHOT);
+        if fsio::clone_new_working(&self.input, &copy).is_err() {
+            let _ = std::fs::remove_file(&copy);
+            copy_stoppable(&self.input, &copy, stopped)?;
+        }
+        if engine::file_revision(&self.input)? != *read {
+            return Err(changed());
+        }
+        // A large file is not read when it opens. Its contents settle a new date at adoption.
+        if self.document.content.get().is_none() && self.opened_holds() {
+            let length = std::fs::metadata(&copy)?.len();
+            let _ = self
+                .document
+                .content
+                .set(witness::content_of_path(&copy, length)?);
+        }
+        let _ = self.snapshot.set(scratch);
+        Ok(copy)
+    }
+
+    fn opened_holds(&self) -> bool {
+        let fact = self.document.fact.as_ref();
+        fact.is_some_and(|fact| holds(&self.input, fact))
+    }
+
+    /// Whether `file` holds the bytes the run read. Only the private copy can answer for another date:
+    /// without one the run may have read what the file held in between.
+    fn read_from(&self, file: &Path, revision: &str) -> Result<bool, Error> {
+        if engine::file_revision(file)? == revision {
+            return Ok(true);
+        }
+        let Some(snapshot) = self.snapshot.get() else {
+            return Ok(false);
+        };
+        let copy = snapshot.path().join(SNAPSHOT);
+        let length = std::fs::metadata(&copy)?.len();
+        Ok(std::fs::metadata(file)?.len() == length
+            && witness::content_of_path(file, length)? == witness::content_of_path(&copy, length)?)
+    }
+}
+
+const SNAPSHOT: &str = "opened.pdf";
+
+fn copy_stoppable(source: &Path, target: &Path, stopped: &dyn Fn() -> bool) -> Result<(), Error> {
+    let (mut from, mut to) = (File::open(source)?, File::create_new(target)?);
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        if stopped() {
+            return Err(Error::new("cancelled", "OCR was stopped."));
+        }
+        match from.read(&mut buffer)? {
+            0 => return Ok(()),
+            read => to.write_all(&buffer[..read])?,
+        }
+    }
 }
 
 impl PilotEdit {
@@ -57,6 +139,8 @@ impl PilotEdit {
                 expected: Some(current.id),
                 file_revision: None,
                 lease: Some(lease),
+                document: self.document.clone(),
+                snapshot: OnceLock::new(),
             });
         }
         let input = document
@@ -67,6 +151,8 @@ impl PilotEdit {
             input,
             expected: None,
             lease: None,
+            document: self.document.clone(),
+            snapshot: OnceLock::new(),
         })
     }
 
@@ -93,9 +179,7 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // OCR can reopen this mutable path between preflight, recognition and writing.
-            // Equal destination bytes at adoption do not establish what the engine read.
-            if engine::file_revision(&destination)? != *read
+            if !basis.read_from(&destination, read)?
                 || self.document.destination(document)?.is_none()
             {
                 return Err(changed());

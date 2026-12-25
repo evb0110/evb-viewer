@@ -2011,6 +2011,51 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
     assert!(edits.working().is_none());
 }
 
+fn redate(path: &std::path::Path, seconds: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
+/// The run reads its own copy, so neither a new date nor what the file held in between touches the
+/// result. Other bytes at the end still refuse it. The disk here cannot clone, as many cannot.
+#[test]
+fn an_ocr_result_survives_a_new_file_date_but_not_new_bytes() {
+    let edition = b"%PDF-1.7\n% another edition\n%%EOF\n";
+    for (between, after, applies) in [
+        (None, ORIGINAL, true),
+        (Some(edition), ORIGINAL, true),
+        (None, &edition[..], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let edits = PilotEdit::new(path.clone(), Some(store));
+        let basis = edits.ocr_basis().unwrap();
+        crate::store::fsio::NO_CLONE.set(true);
+        let read = basis.settle(&|| false).unwrap();
+        crate::store::fsio::NO_CLONE.set(false);
+        assert_ne!(read, path);
+        if let Some(bytes) = between {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::copy(&read, &candidate).unwrap();
+        assert_eq!(std::fs::read(&candidate).unwrap(), ORIGINAL);
+        std::fs::write(&path, after).unwrap();
+        redate(&path, 400_000);
+        assert_ne!(engine::file_revision(&path).unwrap(), revision);
+        let notes = NoteDrafts::default();
+        let result = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| false);
+        assert_eq!(result.is_ok(), applies, "between={between:?}: {result:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), after);
+        drop(basis);
+        assert!(!read.exists(), "the copy goes with the run");
+    }
+}
+
 #[test]
 fn late_label_text_does_not_republish_paint_in_the_old_color() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
