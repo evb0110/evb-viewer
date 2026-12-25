@@ -16,6 +16,7 @@
 //! root-end drops with auto-expand on collapsed parents and edge scrolling) and a trailing `⋯`
 //! actions menu trigger matching Stable's `DocumentBookmarkTreeItem.vue`.
 use super::{Source, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -2529,7 +2530,12 @@ impl Viewer {
             return div()
                 .id("bookmarks-empty")
                 .debug_selector(|| "bookmarks-empty".into())
-                .role(Role::Status)
+                .message(
+                    Voice::Status,
+                    message
+                        .map(|key| strings.text(key).to_owned())
+                        .unwrap_or_default(),
+                )
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
