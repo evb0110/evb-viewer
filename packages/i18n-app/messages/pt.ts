@@ -1814,7 +1814,7 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Largue ficheiros para combinar',
         dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
+            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
         chooseFiles: 'Escolher ficheiros',
         addMore: 'Adicionar mais',
         listTitle: 'Ordem de saída',
@@ -2300,7 +2300,7 @@ export default {
         performanceDescription: 'Controle a forma como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas depois de reiniciar a aplicação de ambiente de trabalho ou recarregar a aplicação Web.',
+            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas no próximo arranque do EVB Viewer.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2670,6 +2670,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
+            graphicsDriverFailed:
+                'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
@@ -2842,7 +2844,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto guarda ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

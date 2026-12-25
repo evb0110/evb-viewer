@@ -4,6 +4,7 @@
 //! to the shared document, so closing the dialog, switching tabs or opening another book
 //! leaves it going.
 use super::{Dialog, Panel, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     ocr::{
@@ -1317,19 +1318,19 @@ impl Viewer {
             ) => {
                 show_document_subtitle = true;
                 let (headline, warn, lines) = session::outcome(outcome, &strings);
-                let result_text = if ocr.announce_result {
-                    status::outcome("ocr-result", headline.clone(), warn)
-                } else {
-                    div()
-                        .id("ocr-result")
-                        .role(Role::Status)
-                        .aria_label(headline.clone())
-                }
-                .text_size(pad(tokens::TEXT_SIZE_BODY))
-                .text_color(theme.text)
-                .text_center()
-                .whitespace_normal()
-                .child(headline);
+                let voice = match (ocr.announce_result, warn) {
+                    (false, _) => Voice::Quiet,
+                    (true, false) => Voice::Status,
+                    (true, true) => Voice::Alert,
+                };
+                let result_text = div()
+                    .id("ocr-result")
+                    .message(voice, headline.clone())
+                    .text_size(pad(tokens::TEXT_SIZE_BODY))
+                    .text_color(theme.text)
+                    .text_center()
+                    .whitespace_normal()
+                    .child(headline);
                 let mut panel = div()
                     .id("ocr-results-panel")
                     .debug_selector(|| "ocr-results-panel".into())
@@ -1356,8 +1357,6 @@ impl Viewer {
                         div()
                             .id("ocr-results-warning")
                             .debug_selector(|| "ocr-results-warning".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(details.clone()))
                             .flex()
                             .items_start()
                             .w_full()
@@ -1372,6 +1371,7 @@ impl Viewer {
                             .child(
                                 div()
                                     .id("ocr-results-warning-text")
+                                    .message(voice, details.clone())
                                     .flex_1()
                                     .min_w_0()
                                     .max_h(pad(180.0))
@@ -1446,8 +1446,6 @@ impl Viewer {
                         div()
                             .id("ocr-error")
                             .debug_selector(|| "ocr-error".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(err_text.clone()))
                             .flex()
                             .items_start()
                             .gap(pad(tokens::SPACE_3XL))
@@ -1469,6 +1467,8 @@ impl Viewer {
                                     .gap(pad(tokens::SPACE_3XL))
                                     .child(
                                         div()
+                                            .id("ocr-error-text")
+                                            .message(Voice::Alert, err_text.clone())
                                             .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                             .text_color(theme.error)
                                             .whitespace_normal()
@@ -1539,8 +1539,7 @@ impl Viewer {
                                     div()
                                         .id("ocr-range-error")
                                         .debug_selector(|| "ocr-range-error".into())
-                                        .role(Role::Alert)
-                                        .aria_label(SharedString::from(msg.clone()))
+                                        .message(Voice::Alert, msg.clone())
                                         .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.error)
                                         .whitespace_normal()
@@ -1591,7 +1590,7 @@ impl Viewer {
                         footer_leading = Some(
                             div()
                                 .id("ocr-download-status")
-                                .role(Role::Status)
+                                .message(Voice::Status, t("ocr.languagePicker.inventoryLoading"))
                                 .flex()
                                 .items_center()
                                 .gap(pad(tokens::SPACE_LG))
@@ -1622,7 +1621,7 @@ impl Viewer {
                     footer_leading = Some(
                         div()
                             .id("ocr-download-status")
-                            .role(Role::Status)
+                            .message(Voice::Status, packs.clone())
                             .flex()
                             .items_center()
                             .gap(pad(tokens::SPACE_LG))
@@ -1856,7 +1855,7 @@ impl Viewer {
                         body = body.child(
                             div()
                                 .id("ocr-language-limit")
-                                .role(Role::Status)
+                                .message(Voice::Status, t("ocr.languagePicker.atLimit"))
                                 .pt(pad(tokens::SPACE_3XL))
                                 .pb(pad(tokens::SPACE_LG))
                                 .border_b_1()
