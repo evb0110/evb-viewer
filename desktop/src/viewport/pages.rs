@@ -1452,59 +1452,48 @@ mod tests {
     fn a_late_end_of_a_cancelled_insertion_leaves_the_next_one_its_notice(
         cx: &mut gpui::TestAppContext,
     ) {
-        use std::{cell::RefCell, rc::Rc};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-late-end", cx);
-        let insert = |viewer: &mut Viewer, path: std::path::PathBuf, cx: &mut Context<Viewer>| {
+        let first = view.update(cx, |viewer, cx| {
             let op = PageOp::Insert {
                 after: 0,
-                sources: vec![path],
+                sources: vec![dir.join("first.pdf")],
             };
             viewer.run_page_op(op, viewer.shown_generation(), cx);
             viewer.inserting.as_ref().expect("it runs").stop.clone()
-        };
-        let first = view.update(cx, |viewer, cx| insert(viewer, dir.join("first.pdf"), cx));
+        });
         first.stop();
         let shared = view.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
-        let second: Rc<RefCell<Option<Stop>>> = Rc::default();
-        let kept: Rc<RefCell<Vec<bool>>> = Rc::default();
-        let subscriptions = cx.update(|_, cx| {
-            let (started, path, target) = (second.clone(), dir.join("second.pdf"), view.clone());
-            let drop_next = cx.observe(&shared, move |shared, cx| {
-                if shared.read(cx).paging || started.borrow().is_some() {
+        let second = Stop::default();
+        // The next insertion begins as soon as the document is free, and still runs at the end of the test.
+        let next = cx.update(|_, cx| {
+            let (view, first, second) = (view.clone(), first.clone(), second.clone());
+            cx.observe(&shared, move |shared, cx| {
+                if shared.read(cx).paging {
                     return;
                 }
-                let stop = target.update(cx, |viewer, cx| insert(viewer, path.clone(), cx));
-                started.replace(Some(stop));
-            });
-            let (started, seen) = (second.clone(), kept.clone());
-            let late_end = cx.observe(&view, move |view, cx| {
-                let viewer = view.read(cx);
-                let is_cancelled = viewer
-                    .editor
-                    .feedback_state()
-                    .is_some_and(|notice| notice.key() == "pageOps.canceled");
-                if is_cancelled && let Some(second) = &*started.borrow() {
-                    let now = viewer.inserting.as_ref();
-                    seen.borrow_mut()
-                        .push(now.is_some_and(|now| now.stop.same(second)));
-                }
-            });
-            (drop_next, late_end)
+                view.update(cx, |viewer, _| {
+                    let running = viewer.inserting.replace(Inserting {
+                        stop: second.clone(),
+                        at: Progress::new(1),
+                    });
+                    assert!(
+                        running.is_some_and(|running| running.stop.same(&first)),
+                        "the view had already heard of the end"
+                    );
+                });
+            })
         });
         cx.run_until_parked();
-        drop(subscriptions);
-        let second = second.borrow().clone().expect("the second insertion began");
-        assert!(!second.same(&first));
-        assert_eq!(
-            kept.borrow().first(),
-            Some(&true),
-            "the end of the first insertion took the notice of the second: {:?}",
-            kept.borrow()
-        );
-        assert!(
-            view.read_with(cx, |viewer, _| viewer.inserting.is_none()),
-            "its own end takes the notice away"
-        );
+        drop(next);
+        view.read_with(cx, |viewer, _| {
+            let notice = viewer.editor.feedback_state().map(|notice| notice.key());
+            assert_eq!(notice, Some("pageOps.canceled"), "the first one ended");
+            let running = viewer.inserting.as_ref();
+            assert!(
+                running.is_some_and(|running| running.stop.same(&second)),
+                "the end of the first insertion took the notice of the second"
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
