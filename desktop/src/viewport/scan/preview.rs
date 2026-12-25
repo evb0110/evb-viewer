@@ -649,6 +649,13 @@ pub(super) fn detail_tile_geometry(
 }
 
 impl Viewer {
+    /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
+    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+        options.preserve_original_quality
+            || self.scan.compare_original_held
+            || self.scan.preview_view_mode == PreviewViewMode::Original
+    }
+
     /// The shown preview when it is of the page and document generation the workspace shows.
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let generation = self.shared().map(|shared| shared.read(cx).generation);
@@ -829,6 +836,26 @@ impl Viewer {
             self.scan.pan = next;
             cx.notify();
         }
+    }
+
+    /// Pans the least that shows all of `area`, or fills the stage with it when it is larger.
+    pub(super) fn scan_pan_into_view(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let (fitted, stage) = self.scan_fitted();
+        let shift = |start: Pixels, end: Pixels, length: Pixels| {
+            let (start, end) = (f32::from(start), f32::from(end));
+            0f32.clamp(start.min(end), start.max(end)) / f32::from(length).max(1.0)
+        };
+        let dx = shift(
+            stage.left() - area.left(),
+            stage.right() - area.right(),
+            fitted.size.width,
+        );
+        let dy = shift(
+            stage.top() - area.top(),
+            stage.bottom() - area.bottom(),
+            fitted.size.height,
+        );
+        self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
     }
 
     fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
@@ -1605,29 +1632,7 @@ impl Viewer {
                 .icon_color(theme.error)
                 .disabled(running)
                 .on_click(move |_, _, cx| {
-                    del_entity.update(cx, |viewer, cx| {
-                        if let Some(sel) = viewer.scan.selected_zone.take() {
-                            let current_page = viewer.scan.page;
-                            viewer.scan_edit(
-                                |o| {
-                                    o.edit_page(current_page, |p| match sel {
-                                        (ZoneKind::Picture, idx)
-                                            if idx < p.manual_zones.picture.len() =>
-                                        {
-                                            p.manual_zones.picture.remove(idx);
-                                        }
-                                        (ZoneKind::Fill, idx)
-                                            if idx < p.manual_zones.fill.len() =>
-                                        {
-                                            p.manual_zones.fill.remove(idx);
-                                        }
-                                        _ => {}
-                                    })
-                                },
-                                cx,
-                            );
-                        }
-                    });
+                    del_entity.update(cx, |viewer, cx| viewer.scan_delete_zone(cx));
                 }),
             );
         }
@@ -1879,9 +1884,7 @@ impl Viewer {
         });
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
-        let showing_original = options.preserve_original_quality
-            || self.scan.compare_original_held
-            || self.scan.preview_view_mode == PreviewViewMode::Original;
+        let showing_original = self.scan_showing_original(&options);
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
@@ -1956,17 +1959,12 @@ impl Viewer {
                             area: self.scan_box(shown, output, &own)?,
                             manual,
                             dragging,
-                            focused: crop_focus == Some(output.half),
+                            focused: crop_focus == Some(output.half)
+                                || self.scan_box_handle_focused(output.half, window),
                         })
                     })
                     .collect();
-                let current_record = self.shared().and_then(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan
-                        .current(doc.generation)
-                        .and_then(|r| r.page(page))
-                        .cloned()
-                });
+                let current_record = self.scan_page_record(cx);
                 let rotation_matches = self.scan_rotation_matches(&own, cx);
                 let cutter_paint = rotation_matches
                     .then(|| {
@@ -2064,8 +2062,7 @@ impl Viewer {
                 div()
                     .id("scan-original")
                     .debug_selector(|| "scan-original".into())
-                    .role(Role::Image)
-                    .aria_label(SharedString::from(original_label))
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .size_full()
@@ -2078,45 +2075,63 @@ impl Viewer {
                         el.cursor(gpui::CursorStyle::Crosshair)
                     })
                     .child(
-                        canvas(
-                            move |bounds, window, cx| {
-                                let unzoomed = fit(bounds, orig_w as f32, orig_h as f32);
-                                let fitted = zoomed_bounds(unzoomed, zoom, pan);
-                                let scale_factor = window.scale_factor();
-                                entity_orig.update(cx, |viewer, cx| {
-                                    viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted = Some(unzoomed);
-                                    viewer.scan_painted(Some(fitted), scale_factor, cx);
-                                });
-                                let over =
-                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                (fitted, original_image, over)
-                            },
-                            move |_, (fitted, image, over), window, cx| {
-                                paint_paper_backdrop(window, fitted, dark);
-                                let _ = window.paint_image(
-                                    fitted,
-                                    fitted,
-                                    Default::default(),
-                                    image,
-                                    0,
-                                    false,
-                                );
-                                paint_paper_border(window, fitted, border_color);
-                                paint_original_overlays(
-                                    window,
-                                    cx,
-                                    &over,
-                                    fitted,
-                                    show_original_boxes.then_some(&boxes[..]),
-                                    cutter_paint,
-                                    &zones_paint,
-                                    overlay_colors,
-                                );
-                            },
-                        )
-                        .size_full(),
+                        div()
+                            .id("scan-original-image")
+                            .role(Role::Image)
+                            .aria_label(SharedString::from(original_label))
+                            .size_full()
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let unzoomed = fit(bounds, orig_w as f32, orig_h as f32);
+                                        let fitted = zoomed_bounds(unzoomed, zoom, pan);
+                                        let scale_factor = window.scale_factor();
+                                        entity_orig.update(cx, |viewer, cx| {
+                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
+                                            viewer.scan.preview_ui.fitted = Some(unzoomed);
+                                            viewer.scan_painted(Some(fitted), scale_factor, cx);
+                                        });
+                                        let over = window
+                                            .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        (fitted, original_image, over)
+                                    },
+                                    move |_, (fitted, image, over), window, cx| {
+                                        paint_paper_backdrop(window, fitted, dark);
+                                        let _ = window.paint_image(
+                                            fitted,
+                                            fitted,
+                                            Default::default(),
+                                            image,
+                                            0,
+                                            false,
+                                        );
+                                        paint_paper_border(window, fitted, border_color);
+                                        paint_original_overlays(
+                                            window,
+                                            cx,
+                                            &over,
+                                            fitted,
+                                            show_original_boxes.then_some(&boxes[..]),
+                                            cutter_paint,
+                                            &zones_paint,
+                                            overlay_colors,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
+                    .child(self.scan_handle_layer(
+                        theme_copy,
+                        move |bounds| {
+                            vec![zoomed_bounds(
+                                fit(bounds, orig_w as f32, orig_h as f32),
+                                zoom,
+                                pan,
+                            )]
+                        },
+                        cx,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
@@ -2204,16 +2219,12 @@ impl Viewer {
                     output_halves.push(half);
                     let half_label = strings.text(half_key(half)).to_owned();
                     labels.push(format!(
-                        "{} · {} · {}",
+                        "{} · {}",
                         fill(
                             strings.text("scanCleanup.preview.cleanedAlt"),
-                            &[("page", page.to_string()), ("half", half_label.clone())],
+                            &[("page", page.to_string()), ("half", half_label)],
                         ),
                         strings.text(short_mode_key(output.mode)),
-                        fill(
-                            strings.text("scanCleanup.preview.placement"),
-                            &[("half", half_label)],
-                        ),
                     ));
                     let drag_moved_this_half = self
                         .scan
@@ -2254,6 +2265,7 @@ impl Viewer {
                         detail_tile,
                         show_placement_anchors: show_placement_anchors && !dragging_crop_this_half,
                         crop_focused: (crop_focus == Some(half) && self.scan_focused(window))
+                            || self.scan_box_handle_focused(half, window)
                             || dragging_crop_this_half,
                         active_alignment,
                     });
@@ -2286,12 +2298,12 @@ impl Viewer {
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let entity_clean = entity.clone();
+                let handle_sizes = canvas_sizes.clone();
 
                 div()
                     .id("scan-cleaned")
                     .debug_selector(|| "scan-cleaned".into())
-                    .role(Role::Image)
-                    .aria_label(SharedString::from(cleaned_label))
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .size_full()
@@ -2301,134 +2313,151 @@ impl Viewer {
                         el.cursor_grab()
                     })
                     .child(
-                        canvas(
-                            move |bounds, window, cx| {
-                                let (fitted_union, _, half_rects) =
-                                    fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
-                                let rest_cutter = (half_rects.len() == 2)
-                                    .then(|| {
-                                        CutterLine::for_cleaned_spread(
-                                            half_rects[0],
-                                            half_rects[1],
-                                            None,
-                                        )
-                                    })
-                                    .flatten();
-                                let scale_factor = window.scale_factor();
-                                entity_clean.update(cx, |viewer, cx| {
-                                    viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted = Some(fitted_union);
-                                    viewer.scan.preview_ui.stage_scale_factor = scale_factor;
-                                    viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
-                                    viewer.scan.output_bounds.clear();
-                                    for (&half, &rect) in
-                                        output_halves.iter().zip(half_rects.iter())
-                                    {
-                                        viewer.scan_output_painted(half, rect);
-                                    }
-                                    viewer.scan_refresh_detail(cx);
-                                });
-                                let over =
-                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                (half_rects, over)
-                            },
-                            move |_, (half_rects, over), window, cx| {
-                                if half_rects.is_empty() {
-                                    return;
-                                }
-                                let full = Area {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    w: 1.0,
-                                    h: 1.0,
-                                };
-                                for (item, &fitted_half) in
-                                    paint_outputs.iter().zip(half_rects.iter())
-                                {
-                                    paint_paper_backdrop(window, fitted_half, dark);
-                                    let (image_bounds, clip_bounds) = detail_tile_geometry(
-                                        fitted_half,
-                                        item.canvas_content,
-                                        item.fold_clip,
-                                        full,
-                                    );
-                                    let mask = clip_bounds.intersect(&window.content_mask().bounds);
-                                    if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
-                                        window.with_content_mask(
-                                            Some(gpui::ContentMask { bounds: mask }),
-                                            |window| {
-                                                let _ = window.paint_image(
-                                                    image_bounds,
-                                                    image_bounds,
-                                                    Default::default(),
-                                                    item.image.clone(),
-                                                    0,
-                                                    false,
+                        div()
+                            .id("scan-cleaned-image")
+                            .role(Role::Image)
+                            .aria_label(SharedString::from(cleaned_label))
+                            .size_full()
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let (fitted_union, _, half_rects) =
+                                            fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
+                                        let rest_cutter = (half_rects.len() == 2)
+                                            .then(|| {
+                                                CutterLine::for_cleaned_spread(
+                                                    half_rects[0],
+                                                    half_rects[1],
+                                                    None,
+                                                )
+                                            })
+                                            .flatten();
+                                        let scale_factor = window.scale_factor();
+                                        entity_clean.update(cx, |viewer, cx| {
+                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
+                                            viewer.scan.preview_ui.fitted = Some(fitted_union);
+                                            viewer.scan.preview_ui.stage_scale_factor =
+                                                scale_factor;
+                                            viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
+                                            viewer.scan.output_bounds.clear();
+                                            for (&half, &rect) in
+                                                output_halves.iter().zip(half_rects.iter())
+                                            {
+                                                viewer.scan_output_painted(half, rect);
+                                            }
+                                            viewer.scan_refresh_detail(cx);
+                                        });
+                                        let over = window
+                                            .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        (half_rects, over)
+                                    },
+                                    move |_, (half_rects, over), window, cx| {
+                                        if half_rects.is_empty() {
+                                            return;
+                                        }
+                                        let full = Area {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: 1.0,
+                                            h: 1.0,
+                                        };
+                                        for (item, &fitted_half) in
+                                            paint_outputs.iter().zip(half_rects.iter())
+                                        {
+                                            paint_paper_backdrop(window, fitted_half, dark);
+                                            let (image_bounds, clip_bounds) = detail_tile_geometry(
+                                                fitted_half,
+                                                item.canvas_content,
+                                                item.fold_clip,
+                                                full,
+                                            );
+                                            let mask = clip_bounds
+                                                .intersect(&window.content_mask().bounds);
+                                            if mask.size.width > px(0.0)
+                                                && mask.size.height > px(0.0)
+                                            {
+                                                window.with_content_mask(
+                                                    Some(gpui::ContentMask { bounds: mask }),
+                                                    |window| {
+                                                        let _ = window.paint_image(
+                                                            image_bounds,
+                                                            image_bounds,
+                                                            Default::default(),
+                                                            item.image.clone(),
+                                                            0,
+                                                            false,
+                                                        );
+                                                        // PR-S12: paint sharper detail tile over the
+                                                        // retained base, aligned to matched-canvas content
+                                                        // bounds and fold-clipped.
+                                                        if let Some((region, tile_image)) =
+                                                            item.detail_tile.clone()
+                                                        {
+                                                            let (tile_bounds, _) =
+                                                                detail_tile_geometry(
+                                                                    fitted_half,
+                                                                    item.canvas_content,
+                                                                    item.fold_clip,
+                                                                    region,
+                                                                );
+                                                            let _ = window.paint_image(
+                                                                tile_bounds,
+                                                                tile_bounds,
+                                                                Default::default(),
+                                                                tile_image,
+                                                                0,
+                                                                false,
+                                                            );
+                                                        }
+                                                    },
                                                 );
-                                                // PR-S12: paint sharper detail tile over the
-                                                // retained base, aligned to matched-canvas content
-                                                // bounds and fold-clipped.
-                                                if let Some((region, tile_image)) =
-                                                    item.detail_tile.clone()
-                                                {
-                                                    let (tile_bounds, _) = detail_tile_geometry(
-                                                        fitted_half,
-                                                        item.canvas_content,
-                                                        item.fold_clip,
-                                                        region,
-                                                    );
-                                                    let _ = window.paint_image(
-                                                        tile_bounds,
-                                                        tile_bounds,
-                                                        Default::default(),
-                                                        tile_image,
-                                                        0,
-                                                        false,
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    }
-                                    paint_paper_border(window, fitted_half, border_color);
-                                    if show_content_boxes {
-                                        paint_content_box(
-                                            window,
-                                            &over,
-                                            fitted_half,
-                                            item.crop_outline_content,
-                                            item.crop_focused,
-                                            overlay_colors,
-                                        );
-                                    }
-                                    paint_cleaned_overlays(
-                                        window,
-                                        fitted_half,
-                                        item.margin_guide.filter(|_| margin_guide),
-                                        item.show_placement_anchors,
-                                        item.active_alignment,
-                                        overlay_colors,
-                                    );
-                                }
-                                if half_rects.len() == 2
-                                    && let Some(line) = CutterLine::for_cleaned_spread(
-                                        half_rects[0],
-                                        half_rects[1],
-                                        cutter_drag_offset,
-                                    )
-                                {
-                                    paint_spread_cutter(
-                                        window,
-                                        cx,
-                                        &over,
-                                        line,
-                                        cutter_dragging,
-                                        overlay_colors,
-                                    );
-                                }
-                            },
-                        )
-                        .size_full(),
+                                            }
+                                            paint_paper_border(window, fitted_half, border_color);
+                                            if show_content_boxes {
+                                                paint_content_box(
+                                                    window,
+                                                    &over,
+                                                    fitted_half,
+                                                    item.crop_outline_content,
+                                                    item.crop_focused,
+                                                    overlay_colors,
+                                                );
+                                            }
+                                            paint_cleaned_overlays(
+                                                window,
+                                                fitted_half,
+                                                item.margin_guide.filter(|_| margin_guide),
+                                                item.show_placement_anchors,
+                                                item.active_alignment,
+                                                overlay_colors,
+                                            );
+                                        }
+                                        if half_rects.len() == 2
+                                            && let Some(line) = CutterLine::for_cleaned_spread(
+                                                half_rects[0],
+                                                half_rects[1],
+                                                cutter_drag_offset,
+                                            )
+                                        {
+                                            paint_spread_cutter(
+                                                window,
+                                                cx,
+                                                &over,
+                                                line,
+                                                cutter_dragging,
+                                                overlay_colors,
+                                            );
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
+                    .child(self.scan_handle_layer(
+                        theme_copy,
+                        move |bounds| fit_cleaned_spread(bounds, &handle_sizes, zoom, pan).2,
+                        cx,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {

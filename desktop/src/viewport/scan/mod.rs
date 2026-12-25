@@ -6,6 +6,8 @@
 //! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
 //! with Z and Shift+Z undo and redo the review's edits, PageUp and PageDown step pages, and Escape
 //! goes back to the reader. A content box can also be dragged by an edge, a corner or its inside.
+//! Content boxes, the spread cutter, zones and the placement on the page are Tab stops too
+//! (`handles`): arrows move the focused one, and Escape goes back to the workspace.
 //!
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
@@ -36,6 +38,7 @@ use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 
 mod controls;
+mod handles;
 mod overlays;
 mod preview;
 mod rail;
@@ -375,6 +378,8 @@ pub(super) struct Workspace {
     placement_drag: Option<PlacementDrag>,
     /// Output half focused on the cleaned preview for arrow-key placement nudging (PR-S11).
     active_placement: Option<Half>,
+    /// The keyboard's handles over the shown preview.
+    handles: Vec<handles::Handle>,
     /// Painted bounds of each cleaned output canvas, for placement hit-testing and dragging.
     output_bounds: Vec<(Half, Bounds<Pixels>)>,
     /// Where the original was painted last.
@@ -429,6 +434,7 @@ impl Default for Workspace {
             zone_drag: None,
             placement_drag: None,
             active_placement: None,
+            handles: Vec::new(),
             output_bounds: Vec::new(),
             image: None,
             logged: String::new(),
@@ -610,7 +616,8 @@ impl Viewer {
                     .scan
                     .focus
                     .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window)))
+                    .is_some_and(|focus| focus.is_focused(window))
+                || self.scan_focused_handle(window).is_some())
     }
 
     pub(super) fn scan_history_available(&self, cx: &App) -> (bool, bool) {
@@ -904,6 +911,9 @@ impl Viewer {
                 self.scan.compare_original_held = true;
                 cx.notify();
             }
+            return true;
+        }
+        if self.scan_handle_key(key, m.shift, window, cx) {
             return true;
         }
         if let Some(half) = self.scan.active_placement {
@@ -1720,7 +1730,7 @@ impl Viewer {
 
     pub(super) fn scan_element(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.scan.open {
@@ -1736,6 +1746,7 @@ impl Viewer {
         let crop_focus = self.scan.crop_focus;
         let rail = self.scan_rail(&theme, cx);
         let pages = self.scan_page_list(&theme, cx);
+        self.scan_sync_handles(window, cx);
         let preview = self.scan_preview(&theme, crop_focus, window, cx);
 
         let (page_list_max, settings_max) = self.scan_panel_limits();
@@ -3889,6 +3900,265 @@ mod tests {
                 assert!(viewer.scan.drag.is_some());
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tabs until the control named `label` has the keyboard.
+    #[track_caller]
+    fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+        let mut reached = BTreeSet::new();
+        for _ in 0..200 {
+            let name = cx.update(|window, cx| {
+                window.focus_next(cx);
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                let focus = tree["gpui_focus"].as_str()?;
+                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+            });
+            cx.run_until_parked();
+            if name.as_deref() == Some(label) {
+                return;
+            }
+            reached.extend(name);
+        }
+        panic!("Tab does not reach {label:?}, only {reached:?}");
+    }
+
+    #[gpui::test]
+    fn zones_the_cut_the_content_box_and_the_placement_follow_the_arrow_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let half = |half, x: f64| Shown {
+            half,
+            image: preview::image_of(image::RgbaImage::new(100, 300), 0),
+            canvas_size: (100.0, 300.0),
+            mode: OutputMode::Bw,
+            region: Area {
+                x,
+                y: 0.0,
+                w: 0.5,
+                h: 1.0,
+            },
+            content: Some(Area {
+                x: x + 0.05,
+                y: 0.1,
+                w: 0.4,
+                h: 0.8,
+            }),
+            canvas_content: Area {
+                x: 0.1,
+                y: 0.1,
+                w: 0.8,
+                h: 0.8,
+            },
+            fold_clip: (0.0, 0.0),
+            margin_geometry: None,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
+                    detected: true,
+                }));
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                viewer.scan_edit(
+                    |o| {
+                        o.crop = true;
+                        o.edit_page(1, |p| {
+                            p.manual_zones
+                                .picture
+                                .push(crate::scan::settings::PictureZone {
+                                    polygon: crate::scan::settings::ZonePolygon::rectangle(
+                                        0.2, 0.2, 0.4, 0.4, 0,
+                                    ),
+                                    layer: PictureZoneLayer::Painter2,
+                                });
+                        });
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let name = |key, values: &[(&str, &'static str)], cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let values: Vec<_> = values
+                    .iter()
+                    .map(|(name, key)| (*name, text(cx, key)))
+                    .collect();
+                fill(&text(cx, key), &values)
+            })
+        };
+        let page =
+            |cx: &gpui::VisualTestContext| cx.read(|cx| view.read(cx).scan_options(cx).page(1));
+        let near = |is: f64, want: f64| assert!((is - want).abs() < 1e-6, "{is} is not {want}");
+
+        // A zone moves whole, then by a corner. Shift takes the longer step.
+        let zone = name(
+            "scanCleanup.zones.zoneLabel",
+            &[("kind", "scanCleanup.zones.picture")],
+            cx,
+        )
+        .replace("{number}", "1");
+        tab_to(&zone, cx);
+        cx.simulate_keystrokes("right shift-down");
+        let corner = name(
+            "scanCleanup.zones.resizeHandle",
+            &[("direction", "scanCleanup.zones.corners.se")],
+            cx,
+        );
+        tab_to(&corner, cx);
+        cx.simulate_keystrokes("left");
+        let bounds = page(cx).manual_zones.picture[0].polygon.bounds().unwrap();
+        near(bounds.0, 0.21);
+        near(bounds.1, 0.25);
+        near(bounds.2, 0.39);
+        near(bounds.3, 0.4);
+
+        // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
+        cx.simulate_keystrokes("ctrl-z");
+        near(
+            page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
+            0.4,
+        );
+        cx.simulate_keystrokes("delete");
+        assert!(page(cx).manual_zones.picture.is_empty());
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open() && viewer.scan_focused(window));
+        });
+
+        let cutter = name("scanCleanup.preview.cutter", &[], cx);
+        tab_to(&cutter, cx);
+        cx.simulate_keystrokes("right shift-left");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.46);
+
+        // Escape gives the keyboard back to the workspace and does not close it.
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open() && viewer.scan_focused(window));
+        });
+
+        // On the cleaned pages the cut goes the way it moves on screen, also right to left.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.zone_editing = false;
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan_edit(
+                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        tab_to(&cutter, cx);
+        cx.simulate_keystrokes("right");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
+
+        // The right edge of the left page moves by 1% of that page's width.
+        let left = "scanCleanup.preview.outputHalf.left";
+        let edge = name(
+            "scanCleanup.preview.resizeContent",
+            &[
+                ("half", left),
+                ("direction", "scanCleanup.preview.resizeDirections.e"),
+            ],
+            cx,
+        );
+        tab_to(&edge, cx);
+        cx.simulate_keystrokes("right down");
+        let area = *page(cx).manual_content_boxes.get(Half::Left).unwrap();
+        near(area.width_normalized, 0.405);
+        near(area.height_normalized, 0.8);
+
+        let placement = name("scanCleanup.preview.placement", &[("half", left)], cx);
+        tab_to(&placement, cx);
+        cx.simulate_keystrokes("up");
+        assert!(page(cx).placement_overrides.get(Half::Left).is_some());
+
+        // A zoomed preview scrolls to the handle that gets the keyboard.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.scan_set_zoom(4.0, cx)));
+        cx.run_until_parked();
+        let corner_in_view = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let (_, sheet) = scan
+                    .output_bounds
+                    .iter()
+                    .find(|(half, _)| *half == Half::Left)?;
+                let corner = point(
+                    sheet.left() + sheet.size.width * 0.1,
+                    sheet.top() + sheet.size.height * 0.1,
+                );
+                Some(scan.preview_ui.stage_bounds?.contains(&corner))
+            })
+        };
+        assert_eq!(corner_in_view(cx), Some(false));
+        let corner = name(
+            "scanCleanup.preview.resizeContent",
+            &[
+                ("half", left),
+                ("direction", "scanCleanup.preview.resizeDirections.nw"),
+            ],
+            cx,
+        );
+        tab_to(&corner, cx);
+        assert_eq!(corner_in_view(cx), Some(true));
+
+        // Pages keep their own size: there is no place to choose, by pointer or by key.
+        let press = MouseDownEvent {
+            button: MouseButton::Left,
+            ..Default::default()
+        };
+        let placed = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let offered = |handle: &handles::Handle| handle.is_placement();
+                (
+                    scan.handles.iter().any(offered),
+                    scan.active_placement.is_some(),
+                    scan.placement_drag.is_some(),
+                )
+            })
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (true, true, true));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_edit(|o| o.match_page_size = false, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(placed(cx), (false, false, false));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (false, false, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
