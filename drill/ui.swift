@@ -47,10 +47,12 @@ func next() -> String { guard i < args.count else { fail("missing argument") }; 
 while i < args.count {
   let step = next()
   switch step {
-  case "tree": let f = next(); let t = tree(); try? dump(t).write(toFile: f, atomically: true, encoding: .utf8); print("tree \(t.count) nodes")
+  case "tree": let f = next(); for _ in 0..<20 where tabs().isEmpty { Thread.sleep(forTimeInterval: 0.5) }; let t = tree(); try? dump(t).write(toFile: f, atomically: true, encoding: .utf8); print("tree \(t.count) nodes")
   case "shot": shot(next())
-  case "tabs": print("tabs " + tabs().map { $0.name + ($0.selected ? " *" : "") }.joined(separator: "; "))
-  case "tab": let w = next(); guard let n = tabs().first(where: { $0.name.contains(w) }) else { fail("no tab \(w)") }; click(n)
+  case "tabs": // the first question only wakes the app's accessibility tree
+    for _ in 0..<20 where tabs().isEmpty { Thread.sleep(forTimeInterval: 0.5) }
+    print("tabs " + tabs().map { $0.name + ($0.selected ? " *" : "") }.joined(separator: "; "))
+  case "tab": let w = next(); for _ in 0..<20 where tabs().isEmpty { Thread.sleep(forTimeInterval: 0.5) }; guard let n = tabs().first(where: { $0.name.contains(w) }) else { fail("no tab \(w)") }; click(n)
   case "click": let w = next(); guard let n = tree().first(where: { $0.name.contains(w) && $0.box.width > 0 }) else { fail("no element \(w)") }; click(n)
   case "wait": Thread.sleep(forTimeInterval: Double(next()) ?? 1)
   case "key":

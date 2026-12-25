@@ -286,7 +286,11 @@ async function settings(page: Page) {
 
 const updateStatus = (page: Page) =>
     page.evaluate(() => ({
-        text: document.querySelector('.settings-updates-status')?.textContent?.trim() ?? '',
+        // What the settings, the app's dialog and its notices say
+        text: ['.settings-updates-status', '.app-modal-overlay', '.app-toast']
+            .flatMap((where) => [...document.querySelectorAll(where)].map((e) => e.textContent?.trim() ?? ''))
+            .filter(Boolean)
+            .join(' // '),
         buttons: [...document.querySelectorAll<HTMLButtonElement>('.settings-updates-actions button')]
             .filter((b) => !b.disabled)
             .map((b) => b.textContent?.trim() ?? ''),
@@ -297,33 +301,38 @@ async function updateTo(page: Page, wanted: RegExp | null, clickButton: RegExp |
         await page.waitForSelector('.settings-updates-actions', { timeout: 10_000 });
     }
     if (clickButton) {
-        const clicked = clickFoundAsUser(
+        const elsewhere = await page.evaluate((source) => {
+            const modal = document.querySelector('.app-modal-overlay');
+            return !!modal && ![...modal.querySelectorAll('button')].some((b) => new RegExp(source, 'u').test(b.textContent ?? ''));
+        }, clickButton.source);
+        if (elsewhere) {
+            await shot(page, 'dialog-closed');
+            await page.keyboard.press('Escape');
+            await delay(600);
+        }
+        // A manual check also opens the app's own dialog over the settings: a person uses the button that lies on top.
+        await clickFoundAsUser(
             page,
-            (source) =>
-                [...document.querySelectorAll<HTMLElement>('.settings-updates-actions button')].find((b) =>
+            (source) => {
+                const all = [...document.querySelectorAll<HTMLElement>('button')].filter((b) =>
                     new RegExp(source, 'u').test(b.textContent ?? ''),
-                ),
+                );
+                const onTop = (b: HTMLElement) => {
+                    const { left, top, width, height } = b.getBoundingClientRect();
+                    return width > 0 && b.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+                };
+                return (
+                    all.find((b) => b.closest('.app-modal-overlay')) ??
+                    all.find((b) => b.closest('.settings-updates-actions') && onTop(b)) ??
+                    all.find(onTop) ??
+                    all.find((b) => b.closest('.settings-updates-actions'))
+                );
+            },
             clickButton.source,
             { description: `update button ${clickButton.source}`, timeoutMs: 15_000 },
-        );
-        await clicked.catch(async (error: unknown) => {
+        ).catch(async (error: unknown) => {
             await shot(page, 'button-out-of-reach');
-            const layout = await page.evaluate(() => {
-                const chain: string[] = [`window ${innerWidth}x${innerHeight}`];
-                for (let e = document.querySelector('.settings-updates-actions button'); e; e = e.parentElement) {
-                    const { left, top, width, height } = e.getBoundingClientRect();
-                    chain.push(
-                        `${e.className || e.tagName} ${[left, top, width, height].map(Math.round)} scroll ${e.scrollTop}/${e.scrollHeight}`,
-                    );
-                }
-                return chain.join('\n  ');
-            });
-            log(`FAIL the pointer cannot reach the update button: ${String(error).split('\n')[0]}\n  ${layout}`);
-            await page.evaluate((source: string) => {
-                const all = [...document.querySelectorAll<HTMLElement>('.settings-updates-actions button')];
-                all.find((b) => new RegExp(source, 'u').test(b.textContent ?? ''))?.focus();
-            }, clickButton.source);
-            await page.keyboard.press('Enter');
+            throw error;
         });
     }
     let last = '';
