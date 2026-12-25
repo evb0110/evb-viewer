@@ -531,6 +531,8 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
         fs::write(&path, b"approved").unwrap();
         let chosen = b.select("book.docx");
         let change = || {
+            // The system's clock for the last change moves in steps of some milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(50));
             let fact = witness::path_fact(&path)?;
             let mut file = OpenOptions::new().write(true).open(&path)?;
             let modified = file.metadata()?.modified()?;
