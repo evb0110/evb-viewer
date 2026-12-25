@@ -1013,21 +1013,6 @@ switch ($Part) {
         Assert-UserFiles $app 'The update beside a proxy'
         Write-Host 'ok: the proxies of the old version'
 
-        # A client that starts its proxy again the moment it has ended, without end.
-        Reset-Old
-        [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script)
-        Start-Sleep -Seconds 3
-        Invoke-Setup $Setup '--updated /S /currentuser'
-        $starts = [Client]::Starts
-        Start-Sleep -Seconds 2
-        Assert ([Client]::Running) 'the client has no proxy after setup'
-        [Client]::End()
-        Assert ($starts -gt 1) 'setup ended no proxy of the client'
-        Assert ([Client]::Beside) 'no proxy ran from the new version before the old one was cleared'
-        Assert-Installed $app 'The update beside a client'
-        Assert-UserFiles $app 'The update beside a client'
-        Write-Host "ok: a client that starts its proxy again ($starts times)"
-
         # The new version knows both arguments.
         $proxy = Start-Proxy $script
         $second = Start-Proxy '--mcp-proxy'
@@ -1087,55 +1072,79 @@ switch ($Part) {
         Write-Host 'ok: a proxy in the folder set aside'
 
         # The assistant starts its proxy again every second, also while setup runs.
-        $stop = Join-Path $root 'client.stop'
-        $client = Start-Job -ArgumentList (Join-Path $app 'EVB Viewer.exe'), $stop -ScriptBlock {
-            param($program, $stop)
-            $starts = 0
-            $proxy = $null
-            while (-not (Test-Path -LiteralPath $stop)) {
-                if (-not $proxy -or $proxy.HasExited) {
-                    $start = [Diagnostics.ProcessStartInfo]::new($program, '--mcp-proxy')
-                    $start.UseShellExecute = $false
-                    $start.RedirectStandardInput = $true
-                    $start.Environment['EVB_MCP_URL'] = 'http://127.0.0.1:9/mcp'
-                    $start.Environment['EVB_MCP_TOKEN'] = 'none'
-                    # The program is away for a moment while setup moves the folder.
-                    try { $proxy = [Diagnostics.Process]::Start($start); $starts += 1 } catch { $proxy = $null }
+        # First from the native version, then from 0.1.637, whose proxy has another argument.
+        foreach ($from in 'the native version', $oldVersion) {
+            $argument = '--mcp-proxy'
+            if ($from -eq $oldVersion) { Reset-Old; $argument = $script }
+            $stop = Join-Path $root "client-$from.stop"
+            $client = Start-Job -ArgumentList (Join-Path $app 'EVB Viewer.exe'), $stop, $argument -ScriptBlock {
+                param($program, $stop, $argument)
+                $starts = 0
+                $proxy = $null
+                while (-not (Test-Path -LiteralPath $stop)) {
+                    if (-not $proxy -or $proxy.HasExited) {
+                        $start = [Diagnostics.ProcessStartInfo]::new($program, $argument)
+                        $start.UseShellExecute = $false
+                        $start.RedirectStandardInput = $true
+                        $start.Environment['ELECTRON_RUN_AS_NODE'] = '1'
+                        $start.Environment['EVB_MCP_URL'] = 'http://127.0.0.1:9/mcp'
+                        $start.Environment['EVB_MCP_TOKEN'] = 'none'
+                        # The program is away for a moment while setup moves the folder.
+                        try { $proxy = [Diagnostics.Process]::Start($start); $starts += 1 } catch { $proxy = $null }
+                    }
+                    Start-Sleep -Seconds 1
                 }
-                Start-Sleep -Seconds 1
+                if ($proxy -and -not $proxy.HasExited) { $proxy.Kill(); $proxy.WaitForExit() }
+                $starts
             }
-            if ($proxy -and -not $proxy.HasExited) { $proxy.Kill(); $proxy.WaitForExit() }
-            $starts
-        }
-        Start-Sleep -Seconds 5
-        Invoke-Setup $Setup '--updated /S /currentuser'
-        foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
-            Assert (Test-Path -LiteralPath (Join-Path $app $name)) "setup beside a client that connects again has no $name"
-        }
-        # The proxy that runs from the new version by now does not keep setup from its end.
-        $running = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | ForEach-Object Path)
-        Write-Host "beside the app: $((Get-Leftovers $app).Name -join ', '), record: $(Test-Path -LiteralPath "HKCU:\$record"), entry: $($null -ne (Value $runOnce "!$id-setup")), running: $($running -join ', ')"
-        # From the native version a proxy that starts right before the move runs on in the
-        # folder set aside, and only then that folder may stay for the next setup.
-        $aside = @(Get-Leftovers $app)
-        foreach ($folder in $aside) {
-            Assert ($folder.Name -match '\.old-' -and $running -contains (Join-Path $folder.FullName 'EVB Viewer.exe')) "setup left $($folder.Name), and nothing runs in it"
-        }
-        if (-not $aside.Count) { Assert-Installed $app 'Setup beside a client that connects again' }
-        New-Item -ItemType File -Path $stop | Out-Null
-        $starts = $client | Wait-Job -Timeout 30 | Receive-Job
-        Assert ($starts -ge 2) "the client did not connect again: $starts"
-        if ($aside.Count) {
+            Start-Sleep -Seconds 5
             Invoke-Setup $Setup '--updated /S /currentuser'
-            Assert-Installed $app 'The setup after a client that connects again'
+            foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
+                Assert (Test-Path -LiteralPath (Join-Path $app $name)) "setup beside a client that connects again has no $name"
+            }
+            # The proxy that runs from the new version by now does not keep setup from its end.
+            $running = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | ForEach-Object Path)
+            Write-Host "from ${from}, beside the app: $((Get-Leftovers $app).Name -join ', '), record: $(Test-Path -LiteralPath "HKCU:\$record"), entry: $($null -ne (Value $runOnce "!$id-setup")), running: $($running -join ', ')"
+            # From the native version a proxy that starts right before the move runs on in the
+            # folder set aside, and only then that folder may stay for the next setup.
+            $aside = @(Get-Leftovers $app)
+            Assert (-not $aside.Count -or $from -ne $oldVersion) "setup from $from left a folder"
+            foreach ($folder in $aside) {
+                Assert ($folder.Name -match '\.old-' -and $running -contains (Join-Path $folder.FullName 'EVB Viewer.exe')) "setup left $($folder.Name), and nothing runs in it"
+            }
+            if (-not $aside.Count) { Assert-Installed $app 'Setup beside a client that connects again' }
+            New-Item -ItemType File -Path $stop | Out-Null
+            $starts = $client | Wait-Job -Timeout 30 | Receive-Job
+            Assert ($starts -ge 2) "the client did not connect again: $starts"
+            if ($aside.Count) {
+                Invoke-Setup $Setup '--updated /S /currentuser'
+                Assert-Installed $app 'The setup after a client that connects again'
+            }
+            Write-Host "ok: a client that started its proxy $starts times, from $from"
         }
-        Write-Host "ok: a client that started its proxy $starts times"
 
         $proxy = Start-Proxy '--mcp-proxy'
         Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
         Assert $proxy.HasExited 'a proxy outlived the uninstaller'
         Assert (-not (Test-Path -LiteralPath (Join-Path $app 'EVB Viewer.exe'))) 'the uninstaller left the app beside a proxy'
         Write-Host 'ok: the proxies of the new version'
+
+        # A client that starts its proxy again the moment it has ended, without end.
+        if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script)
+        Start-Sleep -Seconds 3
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        $starts = [Client]::Starts
+        Start-Sleep -Seconds 2
+        Assert ([Client]::Running) 'the client has no proxy after setup'
+        [Client]::End()
+        Assert ($starts -gt 1) 'setup ended no proxy of the client'
+        Assert ([Client]::Beside) 'no proxy ran from the new version before the old one was cleared'
+        Assert-Installed $app 'The update beside a client'
+        Assert-UserFiles $app 'The update beside a client'
+        Write-Host "ok: a client that starts its proxy again ($starts times)"
     }
 
     'damaged' {
