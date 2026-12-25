@@ -20,7 +20,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -67,6 +67,10 @@ pub(crate) enum Notice {
     Moved(Vec<PathBuf>),
     /// Nothing is lost. The next start tries again.
     Later,
+    /// This path leads to a folder of both apps. Nothing moves until the user separates them.
+    Shared(PathBuf),
+    /// Next's profile is this link, which cannot be set aside. The user has to replace it.
+    Linked(PathBuf),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,8 +168,12 @@ pub(super) fn run_in(
         .filter(|receipt| !receipt.placed)
         .collect();
     let present = next.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    let absent = || -> io::Result<Option<Notice>> {
+        let linked = !present && next.is_dir() && !fsio::same_file(next, profile);
+        Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
+    };
     if pending.is_empty() && !present {
-        return untold(next, profile);
+        return absent();
     }
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
@@ -180,7 +188,7 @@ pub(super) fn run_in(
     // Whatever is left here was never committed.
     fsio::remove(&staging)?;
     if !present {
-        return untold(next, profile);
+        return absent();
     }
     let Some(lock) = claim(next)? else {
         log::warn!("EVB Viewer Next is open, so its work moves at a later start");
@@ -189,7 +197,10 @@ pub(super) fn run_in(
     // Next's work must not enter a store that this start could not open.
     inspection::inspect(&root)?;
     private(namespace)?;
-    assert_apart(next, profile, namespace)?;
+    if let Some(path) = shared(next, profile, namespace)? {
+        log::warn!("{} leads to a folder of both apps", path.display());
+        return Ok(Some(Notice::Shared(path)));
+    }
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
@@ -199,26 +210,22 @@ pub(super) fn run_in(
     untold(next, profile)
 }
 
-/// Refuses folders that are the same or lie in each other on the disk, as a linked Whiteboards
-/// does. A file there would count as carried while Next's profile holds its only copy.
-fn assert_apart(next: &Path, profile: &Path, namespace: &Path) -> io::Result<()> {
+/// The path that makes folders of both apps the same or puts one in the other, as a linked
+/// Whiteboards does. A file there would count as carried while Next's profile holds its only copy.
+fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<PathBuf>> {
     let boards = [next, profile].map(|dir| dir.join(WHITEBOARD_DIRECTORY_NAME));
-    let shared = fsio::same_file(&boards[0], &boards[1]).then(|| boards[1].clone());
     for (dir, other) in [
         (profile, next),
         (next, profile),
         (namespace, next),
         (next, namespace),
     ] {
-        if let Some(path) = reaches(dir, other)?.or_else(|| shared.clone()) {
-            return Err(fsio::invalid(format!(
-                "{} leads into {}, so EVB Viewer Next keeps its work",
-                path.display(),
-                other.display()
-            )));
+        if let Some(path) = reaches(dir, other)? {
+            return Ok(Some(path));
         }
     }
-    Ok(())
+    let [theirs, ours] = boards;
+    Ok(fsio::same_file(&theirs, &ours).then_some(ours))
 }
 
 /// `dir`, or the link at its top, that leads into `other`.
@@ -485,12 +492,16 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
 /// After the start: takes the OCR models over and drops a renamed profile after its time.
 pub(crate) fn tidy(profile: &Path) {
     let next = profile.with_file_name(crate::version::NEXT_NAME);
-    if let Err(error) = tidy_at(&next, profile, SystemTime::now()) {
+    let tidied = guard::installed_state(&guard::Environment::current())
+        .ok_or_else(|| fsio::invalid("no local application state folder"))
+        .and_then(|state| resolve(profile, &state))
+        .and_then(|root| tidy_at(&next, profile, &root, SystemTime::now()));
+    if let Err(error) = tidied {
         log::warn!("cleaning up after EVB Viewer Next waits for the next start: {error}");
     }
 }
 
-pub(super) fn tidy_at(next: &Path, profile: &Path, now: SystemTime) -> io::Result<()> {
+pub(super) fn tidy_at(next: &Path, profile: &Path, root: &Path, now: SystemTime) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
         if !receipt.placed || receipt.cleared {
             continue;
@@ -508,12 +519,144 @@ pub(super) fn tidy_at(next: &Path, profile: &Path, now: SystemTime) -> io::Resul
                 log::warn!("{} leads into {}", path.display(), aside.display());
                 continue;
             }
-            fsio::remove(&aside)?;
+            match only_here(&aside, profile, root, &receipt.files) {
+                Ok(None) => fsio::remove(&aside)?,
+                Ok(Some(path)) => {
+                    log::warn!("{} may be the only copy, so it stays", path.display());
+                    continue;
+                }
+                Err(error) => {
+                    log::warn!("{} stays unread: {error}", aside.display());
+                    continue;
+                }
+            }
         }
         receipt.cleared = true;
         receipt.write(profile)?;
     }
     Ok(())
+}
+
+/// The first thing in the renamed profile that EVB Viewer may not hold a second time.
+///
+/// Paths do not tell this: a bind mount or a network name shows one folder in two places. So a
+/// whiteboard counts only as another file with the same bytes, or as a file that keeps a name
+/// elsewhere. Settings and documents were rewritten on the way and differ here; they only must
+/// not be the very files that EVB Viewer uses.
+pub(super) fn only_here(
+    aside: &Path,
+    profile: &Path,
+    root: &Path,
+    files: &[(String, String)],
+) -> io::Result<Option<PathBuf>> {
+    let theirs = aside.join(WHITEBOARD_DIRECTORY_NAME);
+    let ours = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
+    let namespace = root.parent().expect("namespace contains document-store");
+    let used: HashSet<_> = physical(&[profile, namespace, &ours])?
+        .iter()
+        .map(|found| identity(&found.stat))
+        .collect();
+    let copies: HashMap<_, _> = files
+        .iter()
+        .map(|(from, to)| (theirs.join(from), ours.join(to)))
+        .collect();
+    let held = physical(&[aside])?;
+    let mut names = HashMap::<_, u64>::new();
+    for found in &held {
+        *names.entry(identity(&found.stat)).or_default() += 1;
+    }
+    let mut to_compare = Vec::new();
+    for Physical { path, stat, is_dir } in held {
+        let id = identity(&stat);
+        if !is_dir && stat.nlink > names[&id] {
+            continue;
+        }
+        if used.contains(&id) {
+            return Ok(Some(path));
+        }
+        let own = is_journal(&path) || path.file_name().is_some_and(|name| name == ".DS_Store");
+        if !is_dir && !own && path.starts_with(&theirs) {
+            to_compare.push((path, stat));
+        }
+    }
+    for (path, stat) in to_compare {
+        let second = if let Some(copy) = copies.get(&path)
+            && let Some(other) = witness::path_stat(copy)?
+        {
+            !names.contains_key(&identity(&other))
+                && are_separate(&stat, &other)
+                && same_content(&path, copy)?
+        } else {
+            false
+        };
+        if !second {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+struct Physical {
+    path: PathBuf,
+    stat: witness::Stat,
+    is_dir: bool,
+}
+
+/// The files and folders at and below `dirs`, without following links. Something that cannot be
+/// read or identified is an error.
+fn physical(dirs: &[&Path]) -> io::Result<Vec<Physical>> {
+    let mut found = Vec::new();
+    let mut rest: Vec<_> = dirs.iter().map(|dir| (dir.to_path_buf(), true)).collect();
+    while let Some((path, is_dir)) = rest.pop() {
+        // The running app removes files of its own meanwhile.
+        let Some(stat) = witness::path_stat(&path)? else {
+            continue;
+        };
+        if stat.ino == 0 || stat.nlink == 0 {
+            return Err(fsio::invalid(format!("{} has no identity", path.display())));
+        }
+        if is_dir {
+            let listing = match fs::read_dir(&path) {
+                Ok(listing) => listing,
+                Err(error) if fsio::is_missing(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in listing {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_file() || kind.is_dir() {
+                    rest.push((entry.path(), kind.is_dir()));
+                }
+            }
+        }
+        found.push(Physical { path, stat, is_dir });
+    }
+    Ok(found)
+}
+
+fn identity(stat: &witness::Stat) -> (u64, u64) {
+    (stat.dev, stat.ino)
+}
+
+/// Whether these are two files for sure. The same file can have another device number under a
+/// network name, but not another id and time as well.
+fn are_separate(one: &witness::Stat, two: &witness::Stat) -> bool {
+    one.ino != 0
+        && two.ino != 0
+        && one.ino != two.ino
+        && (one.dev == two.dev || one.mtime_ns != two.mtime_ns)
+}
+
+/// Whether both names keep the file when one of them goes.
+fn is_there_twice(from: &Path, to: &Path) -> io::Result<bool> {
+    let (Some(one), Some(two)) = (witness::path_stat(from)?, witness::path_stat(to)?) else {
+        return Ok(false);
+    };
+    Ok(if identity(&one) == identity(&two) {
+        one.ino != 0 && one.nlink >= 2
+    } else {
+        are_separate(&one, &two)
+    })
 }
 
 // ---- Files of the user in Next's profile.
@@ -802,7 +945,7 @@ fn is_journal(path: &Path) -> bool {
 
 /// Gives the whiteboards a second name in this profile. A link keeps the file's identity, so
 /// drafts still match it, and the renamed profile keeps the file as well.
-fn carry_files(
+pub(super) fn carry_files(
     next: &Path,
     profile: &Path,
     names: &mut Names,
@@ -847,6 +990,10 @@ fn carry_files(
         fsio::ensure_dir(&outside)?;
         for (subject, members) in groups {
             for (member, name) in carry_group(&inside, &outside, &subject, &members, names, free)? {
+                // One folder under two paths: the file was there already, and it is the only one.
+                if !is_there_twice(&inside.join(&member), &outside.join(&name))? {
+                    left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{source}{member}"));
+                }
                 carried.push((format!("{source}{member}"), format!("{target}{name}")));
             }
         }
