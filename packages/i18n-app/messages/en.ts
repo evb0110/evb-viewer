@@ -2393,6 +2393,27 @@ export default {
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
+        installNeedsAdministrator:
+            'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installNeedsAdministratorWindows:
+            'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
+        installMisplaced:
+            'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
+        installUpdateFolder:
+            'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installStillRunning:
+            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+        installUnverified:
+            'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
+        installChanged:
+            'Another version has been released or installed in the meantime, but your current version keeps working: check for updates again.',
+        installDidNotStart:
+            'The new version did not start, but your current version keeps working: restart your computer, then check for updates again.',
+        installInterrupted:
+            'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
+        installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
+        installSuppressed:
+            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
