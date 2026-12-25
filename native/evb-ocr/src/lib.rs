@@ -1,6 +1,7 @@
 //! In-memory page recognition using EVB's pinned traineddata files.
 //! Caller supplies an ordered model list including any enabled sublanguages.
 //! Raster coordinates are top-left, right and bottom exclusive.
+mod arabic_numbers;
 mod dictionary;
 mod projection;
 pub use dictionary::{read_lexicon, read_word_list};
@@ -116,6 +117,18 @@ impl Image {
 }
 
 impl<'a> ImageRef<'a> {
+    fn gray(self) -> Vec<u8> {
+        match self {
+            Self::Gray { data, .. } => data.to_vec(),
+            Self::Rgb { data, .. } => data
+                .chunks_exact(3)
+                .map(|p| {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
+                    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
+                })
+                .collect(),
+        }
+    }
     fn into_inference_ref(self) -> Result<(InferenceImageRef<'a>, bool), String> {
         let (w, h, data, channels) = match self {
             Self::Gray {
@@ -176,6 +189,8 @@ pub struct Line {
 pub struct Recognizer {
     engine: MultiEngine,
     options: Options,
+    /// The Arabic model reads the page, so its digits get a second reading.
+    arabic: bool,
 }
 impl Recognizer {
     pub fn new(models: Vec<Model>, options: Options) -> Result<Self, String> {
@@ -186,6 +201,7 @@ impl Recognizer {
             return Err("invalid page segmentation mode or DPI".into());
         }
         let codes: Vec<_> = models.iter().map(|m| m.engine.code.clone()).collect();
+        let arabic = !options.characters && codes.iter().any(|code| code == "ara");
         let config = recognition::language_config(&codes, options.quality == Quality::Accurate);
         let mut langs = Vec::with_capacity(models.len());
         for Model { engine } in models {
@@ -205,7 +221,11 @@ impl Recognizer {
         }
         let mut engine = MultiEngine::from_shared_engines(langs);
         engine.set_page_seg_mode(options.psm);
-        Ok(Self { engine, options })
+        Ok(Self {
+            engine,
+            options,
+            arabic,
+        })
     }
     pub fn recognize(&self, image: Image) -> Result<Vec<Line>, String> {
         self.recognize_borrowed_with_threads(image.as_ref(), 1)
@@ -219,6 +239,7 @@ impl Recognizer {
         threads: usize,
     ) -> Result<Vec<Line>, String> {
         let (img_ref, is_binary_gray) = image.into_inference_ref()?;
+        let (ImageRef::Gray { width, height, .. } | ImageRef::Rgb { width, height, .. }) = image;
         let params = self.engine.main_params();
         let mut settings = PageOptions::from_params(params, 0);
         settings.user_dpi = self.options.dpi;
@@ -231,6 +252,7 @@ impl Recognizer {
         let mut it = page.iter();
         it.set_preserve_interword_spaces(params.bool("preserve_interword_spaces"));
         let mut lines = Vec::<Line>::new();
+        let mut readings = Vec::new();
         let (mut block, mut paragraph) = (0, 0);
         while !it.empty(Level::Block) {
             if it.block_kind().is_image() || it.block_kind().is_line() {
@@ -279,28 +301,53 @@ impl Recognizer {
                     } else {
                         Vec::new()
                     };
-                    lines
-                        .last_mut()
-                        .ok_or("missing OCR line")?
-                        .words
-                        .push(Word {
-                            text: text.to_owned(),
-                            bbox: word.bbox,
-                            confidence: word.confidence as u8,
-                            language: word.lang.clone(),
-                            spaces_before: it.blanks_before_word(),
-                            direction: it.word_direction(),
-                            characters,
+                    let line = lines.last_mut().ok_or("missing OCR line")?;
+                    let place = line.words.len();
+                    line.words.push(Word {
+                        text: text.to_owned(),
+                        bbox: word.bbox,
+                        confidence: word.confidence as u8,
+                        language: word.lang.clone(),
+                        spaces_before: it.blanks_before_word(),
+                        direction: it.word_direction(),
+                        characters,
+                    });
+                    if self.arabic {
+                        readings.push(arabic_numbers::Reading {
+                            line: lines.len() - 1,
+                            word: place,
+                            signs: symbols(it.clone()),
                         });
+                    }
                 }
             }
             if !it.next(Level::Word) {
                 break;
             }
         }
+        if self.arabic {
+            arabic_numbers::correct(&mut lines, readings, width, height, || image.gray());
+        }
         lines.retain(|line| !line.words.is_empty());
         Ok(lines)
     }
+}
+
+/// The signs of a word with their boxes, in reading order.
+fn symbols(mut symbol: evb_ocr_inference::result::iter::ResultIter<'_>) -> Vec<Character> {
+    let mut characters = Vec::new();
+    while let Some(ch) = symbol.symbol() {
+        characters.push(Character {
+            text: ch.text.clone(),
+            bbox: ch.bbox,
+            confidence: ch.confidence,
+            alternatives: Vec::new(),
+        });
+        if !symbol.next(Level::Symbol) || symbol.is_at_beginning_of(Level::Word) {
+            break;
+        }
+    }
+    characters
 }
 
 // As in Tesseract's ChoiceIterator, leading spaces consume groups only

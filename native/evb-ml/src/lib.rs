@@ -7,6 +7,7 @@
 use scan_primitives::parallel::prelude::*;
 use std::collections::HashMap;
 
+pub mod arabic_digits;
 mod conv_fast;
 pub mod orientation;
 pub mod page_layout;
