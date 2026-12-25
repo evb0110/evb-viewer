@@ -17,6 +17,9 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
+/// What Undo keeps of deleted pictures in one document, in base64.
+pub const MAX_KEPT_PICTURES: usize = 256 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
@@ -82,6 +85,15 @@ impl Entity {
                 .and_then(|image| image.get("dataBase64"))
                 .and_then(Value::as_str)
         })
+    }
+
+    /// The image object of a picture read from a file.
+    pub fn saved_object(&self) -> Option<(u64, u64)> {
+        let image = self.fields.get("image")?;
+        Some((
+            image.get("objectNumber")?.as_u64()?,
+            image.get("generationNumber")?.as_u64()?,
+        ))
     }
 
     /// Copies the shared `image_data` handle back into `fields.image.dataBase64`
@@ -208,6 +220,26 @@ impl AnnotationCommand {
     }
 }
 
+impl AnnotationCommand {
+    /// Names the image object the file has of a picture instead of holding the bytes it was placed with.
+    pub fn refer_to(&mut self, images: &HashMap<String, Value>) {
+        for change in &mut self.changes {
+            let Some(image) = images.get(&change.id) else {
+                continue;
+            };
+            for entity in [&mut change.before, &mut change.after]
+                .into_iter()
+                .flatten()
+            {
+                if entity.saved_object().is_none() {
+                    entity.fields.insert("image".into(), image.clone());
+                    entity.image_data = None;
+                }
+            }
+        }
+    }
+}
+
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
 #[derive(Debug)]
 pub struct Frontier {
@@ -283,6 +315,10 @@ pub struct AnnotationStore {
     next_frontier: u64,
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
     removed: HashMap<String, PersistenceIdentity>,
+    /// The whole pictures, as a PNG or JPEG in base64, whose deletion was saved: the file shows them no
+    /// more. Oldest first, within `MAX_KEPT_PICTURES`. A picture Undo restored holds its copy itself too;
+    /// neither a deleted one nor a command does, so what goes from here is freed.
+    kept_pictures: Vec<(String, Arc<str>)>,
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
@@ -535,9 +571,15 @@ impl AnnotationStore {
         })
     }
 
-    fn set(&mut self, entity: Entity) {
+    fn set(&mut self, mut entity: Entity) {
         self.changed.take();
         let id = entity.identity.id.clone();
+        if entity.deleted
+            && (entity.saved_object().is_some() || !entity.is_dirty())
+            && let Some(picture) = entity.image_data.take()
+        {
+            self.keep_picture(id.clone(), picture);
+        }
         if self.entities.insert(id.clone(), entity).is_none() {
             self.order.push(id);
         }
@@ -706,7 +748,7 @@ impl AnnotationStore {
         }]))
     }
 
-    fn commit(&mut self, changes: Vec<Change>) -> AnnotationCommand {
+    fn commit(&mut self, mut changes: Vec<Change>) -> AnnotationCommand {
         let applied = changes
             .iter()
             .map(|change| Change {
@@ -718,6 +760,16 @@ impl AnnotationStore {
         self.apply(applied, false);
         let ids: BTreeSet<String> = changes.iter().map(|change| change.id.clone()).collect();
         self.retain(&ids);
+        for change in &mut changes {
+            for entity in [&mut change.before, &mut change.after]
+                .into_iter()
+                .flatten()
+            {
+                if entity.saved_object().is_some() {
+                    entity.image_data = None;
+                }
+            }
+        }
         AnnotationCommand {
             bytes: estimate_changes(&changes),
             changes,
@@ -845,6 +897,18 @@ impl AnnotationStore {
                     ..live.clone()
                 });
         };
+        let image_data = snapshot.image_data.clone().or_else(|| {
+            if snapshot.deleted {
+                return None;
+            }
+            let mut kept = self.kept_pictures.iter();
+            kept.find(|(id, _)| id == snapshot.id())
+                .map(|(_, picture)| picture.clone())
+        });
+        let snapshot = Entity {
+            image_data,
+            ..snapshot
+        };
         let Some(persisted) = self.identity_of(snapshot.id(), live) else {
             return Some(snapshot);
         };
@@ -876,6 +940,51 @@ impl AnnotationStore {
         }
     }
 
+    /// Takes the pictures whose deletion a Save has just settled.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        for (id, picture) in pictures {
+            if self.entities.contains_key(&id) {
+                self.keep_picture(id, picture);
+            }
+        }
+    }
+
+    /// Keeps the copy of one deleted picture as the newest. Above the limit the oldest go.
+    fn keep_picture(&mut self, id: String, picture: Arc<str>) {
+        self.kept_pictures.retain(|(kept, _)| *kept != id);
+        self.kept_pictures.push((id, picture));
+        let mut size = self
+            .kept_pictures
+            .iter()
+            .map(|(_, picture)| picture.len())
+            .sum::<usize>();
+        self.kept_pictures.retain(|(_, picture)| {
+            let over = size > MAX_KEPT_PICTURES;
+            if over {
+                size -= picture.len();
+            }
+            !over
+        });
+    }
+
+    /// The pictures whose deletion is saved: those nothing can bring back, as they were never read from the
+    /// file and their copy went, and the image objects of those the file had.
+    pub fn deleted_pictures(&self) -> (BTreeSet<String>, HashMap<String, Value>) {
+        let mut gone = BTreeSet::new();
+        let mut images = HashMap::new();
+        for (id, entity) in &self.entities {
+            if entity.kind != Kind::PlacedImage || !entity.deleted || entity.is_dirty() {
+                continue;
+            }
+            if entity.saved_object().is_some() {
+                images.insert(id.clone(), entity.fields["image"].clone());
+            } else if !self.kept_pictures.iter().any(|(kept, _)| kept == id) {
+                gone.insert(id.clone());
+            }
+        }
+        (gone, images)
+    }
+
     fn retain(&mut self, ids: &BTreeSet<String>) {
         for id in ids {
             *self.retained.entry(id.clone()).or_default() += 1;
@@ -904,6 +1013,7 @@ impl AnnotationStore {
             self.saved.remove(&id);
             self.working.remove(&id);
             self.removed.remove(&id);
+            self.kept_pictures.retain(|(kept, _)| *kept != id);
         }
     }
 

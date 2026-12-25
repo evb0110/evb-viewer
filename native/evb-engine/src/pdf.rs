@@ -2,7 +2,7 @@ use crate::{
     protocol::{ImageOptions, ImageReport, LostText},
     Result,
 };
-use evb_native_support::job::Host;
+use evb_native_support::job::{Host, InputProgress};
 use evb_pdf_image_combine::job::{input_error, plan_images, write_images_planned};
 use evb_pdf_page_ops::structure::{self, Operation, Report};
 use evb_pdf_reader::pdf_source::ByteSource;
@@ -131,14 +131,21 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
             continue;
         }
         if is_djvu(&names[at]) {
-            let pages = evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
-                host.progress(at as u32, names.len() as u32).is_ok()
-            })
-            .map_err(|error| input_error(at, &names[at], None, error.into()))?;
-            if !pages.is_empty() {
+            let lost =
+                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |page, pages| {
+                    let place = InputProgress {
+                        input: at as u32,
+                        page: Some(page),
+                        pages: Some(pages),
+                    };
+                    host.progress_input(at as u32, names.len() as u32, "pages", place)
+                        .is_ok()
+                })
+                .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            if !lost.is_empty() {
                 source_text_lost.push(LostText {
                     input: at as u32,
-                    pages,
+                    pages: lost,
                 });
             }
             at += 1;
@@ -164,6 +171,8 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         parts.push((CombinePart::Scratch { host, name }, len));
     }
+    let files = names.len() as u32;
+    host.progress_detail(files, files, Some("writing"), None)?;
     let mut output = LazyOutput { host, file: None };
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;

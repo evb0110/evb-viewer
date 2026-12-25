@@ -4,7 +4,7 @@ use crate::{
 };
 use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
-    job::{Host, Input, ReadSeek, ReadWriteSeek},
+    job::{Host, Input, InputProgress, ReadSeek, ReadWriteSeek},
     NativeError, NativeErrorEnvelope,
 };
 use std::{
@@ -119,6 +119,7 @@ impl ImageWorkPlan {
 }
 
 /// Read only the TIFF directories, so a damaged or oversized page is named before any is written.
+/// Each TIFF tells its pages here, so a host can say how long a book is from the start.
 pub fn plan_images(
     host: &impl Host,
     names: &[String],
@@ -128,6 +129,8 @@ pub fn plan_images(
     let (max_pixels, max_input_bytes) = combine_limits(host);
     let budget = decoded_batch_budget(host.memory_mb());
     let max_segment_bytes = budget;
+    let all = u32::try_from(total)?;
+    let mut told = false;
     let token = host.cancellation();
     let workers = if cfg!(target_family = "wasm") {
         1
@@ -207,13 +210,22 @@ pub fn plan_images(
                 )
                 .into());
             }
+            told = true;
+            let place = InputProgress {
+                input: index as u32,
+                page: None,
+                pages: Some(frames.len() as u32),
+            };
+            host.progress_input(0, all, "reading-pages", place)?;
         }
         sources.push(SourcePlan { len, stamp, frames });
     }
     if total < first + names.len() {
         return Err("Invalid combine input range".into());
     }
-    let total = u32::try_from(total)?;
+    if told {
+        host.progress_input(0, all, "pages", InputProgress::default())?;
+    }
     let budget = budget
         .saturating_sub(plan_bytes)
         .saturating_sub(decoder_bytes);
@@ -234,7 +246,7 @@ pub fn plan_images(
     Ok(ImageWorkPlan {
         sources,
         first,
-        total,
+        total: all,
         max_pixels,
         max_input_bytes,
         budget,
@@ -558,68 +570,70 @@ pub fn write_images_planned(
             slots,
             host.workers().min(plan.workers),
             plan.budget,
-            |slot| -> Result<BatchStep<Work<'_>, ()>> {
-                check_cancel(&token)?;
-                if active.get() != Some(slot.index) {
-                    active.set(Some(slot.index));
-                    decoders.borrow_mut().clear();
-                    serial.borrow_mut().take();
-                    if let Some(len) = plan.sources[slot.index - plan.first].len {
-                        let actual = host
-                            .input_len(slot.index)
-                            .map_err(|e| slot.error(e.into()))?;
-                        let stamp = host
-                            .input_stamp(slot.index)
-                            .map_err(|e| slot.error(e.into()))?;
-                        if actual != len || stamp != plan.sources[slot.index - plan.first].stamp {
-                            return Err(slot
-                                .error("TIFF input changed after metadata preflight".into())
-                                .into());
+            |slot| {
+                let step = (|| -> Result<BatchStep<Work<'_>, Box<dyn std::error::Error>>> {
+                    check_cancel(&token)?;
+                    if active.get() != Some(slot.index) {
+                        active.set(Some(slot.index));
+                        decoders.borrow_mut().clear();
+                        serial.borrow_mut().take();
+                        if let Some(len) = plan.sources[slot.index - plan.first].len {
+                            let actual = host
+                                .input_len(slot.index)
+                                .map_err(|e| slot.error(e.into()))?;
+                            let stamp = host
+                                .input_stamp(slot.index)
+                                .map_err(|e| slot.error(e.into()))?;
+                            if actual != len || stamp != plan.sources[slot.index - plan.first].stamp
+                            {
+                                return Err(slot
+                                    .error("TIFF input changed after metadata preflight".into())
+                                    .into());
+                            }
                         }
                     }
-                }
-                if let Some(frame) = slot.frame {
-                    if frame.estimated_peak_bytes > plan.budget {
-                        return Err(slot
-                            .error(too_large_error(format!(
-                                "TIFF frame requires {} bytes; job budget is {} bytes",
-                                frame.estimated_peak_bytes, plan.budget,
-                            )))
-                            .into());
-                    }
-                    let decoder = if let Some(decoder) = decoders.borrow_mut().pop() {
-                        Some(DecoderWork::Cached(decoder))
-                    } else {
-                        host.worker_reader(slot.index)
-                            .map_err(|e| slot.error(e.into()))?
-                            .map(DecoderWork::Fresh)
-                    };
-                    if let Some(decoder) = decoder {
-                        let spool: Option<Spool> = if frame.tiny_ram_spill {
-                            Some(Box::new(RamSpool::new(tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET)))
-                        } else if frame.streamed {
-                            host.worker_spool(&format!("tiff-{}-{}", slot.index, frame.index))
+                    if let Some(frame) = slot.frame {
+                        if frame.estimated_peak_bytes > plan.budget {
+                            return Err(slot
+                                .error(too_large_error(format!(
+                                    "TIFF frame requires {} bytes; job budget is {} bytes",
+                                    frame.estimated_peak_bytes, plan.budget,
+                                )))
+                                .into());
+                        }
+                        let decoder = if let Some(decoder) = decoders.borrow_mut().pop() {
+                            Some(DecoderWork::Cached(decoder))
+                        } else {
+                            host.worker_reader(slot.index)
                                 .map_err(|e| slot.error(e.into()))?
-                        } else {
-                            None
+                                .map(DecoderWork::Fresh)
                         };
-                        let weight = if frame.streamed && spool.is_none() {
-                            plan.budget
+                        if let Some(decoder) = decoder {
+                            let spool: Option<Spool> = if frame.tiny_ram_spill {
+                                Some(Box::new(RamSpool::new(tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET)))
+                            } else if frame.streamed {
+                                host.worker_spool(&format!("tiff-{}-{}", slot.index, frame.index))
+                                    .map_err(|e| slot.error(e.into()))?
+                            } else {
+                                None
+                            };
+                            let weight = if frame.streamed && spool.is_none() {
+                                plan.budget
+                            } else {
+                                frame.estimated_peak_bytes
+                            };
+                            Ok(BatchStep::Work {
+                                input: Work::Tiff(slot, decoder, spool),
+                                weight,
+                            })
                         } else {
-                            frame.estimated_peak_bytes
-                        };
-                        Ok(BatchStep::<_, ()>::Work {
-                            input: Work::Tiff(slot, decoder, spool),
-                            weight,
-                        })
+                            Ok(BatchStep::Work {
+                                input: Work::Serial(slot),
+                                weight: plan.budget,
+                            })
+                        }
                     } else {
-                        Ok(BatchStep::Work {
-                            input: Work::Serial(slot),
-                            weight: plan.budget,
-                        })
-                    }
-                } else {
-                    let data = (|| -> Result<_> {
+                        let data = (|| -> Result<_> {
                         let len=host.input_len(slot.index)?;
                         if len > plan.max_input_bytes {
                             return Err(too_large_error(format!(
@@ -654,45 +668,52 @@ pub fn write_images_planned(
                         Ok(Some(host.input(slot.index)?))
                     })()
                     .map_err(|e| slot.error(e))?;
-                    let Some(data) = data else {
-                        return Ok(BatchStep::Work {
-                            input: Work::Serial(slot),
-                            weight: plan.budget,
-                        });
-                    };
-                    let weight = decoded_image_weight(slot.name, &data, plan.max_pixels);
-                    Ok(BatchStep::Work {
-                        input: Work::Raster(slot, data),
-                        weight,
-                    })
-                }
-            },
-            |work, _| -> std::result::Result<Done<'_>, NativeError> {
-                match work {
-                    Work::Raster(slot, data) => {
-                        let pages = decode_raster(slot, data, plan.max_pixels)
-                            .map_err(|e| slot.error(e))?;
-                        Ok(Done::Pages(slot, pages, None))
-                    }
-                    Work::Tiff(slot, reader, spool) => {
-                        let decoder = match reader {
-                            DecoderWork::Cached(decoder) => *decoder,
-                            DecoderWork::Fresh(reader) => Decoder::new(
-                                tiff_io::TiffReader::new(reader)
-                                    .map_err(|e| slot.error(e.into()))?,
-                            )
-                            .map_err(|e| slot.error(e.into()))?,
+                        let Some(data) = data else {
+                            return Ok(BatchStep::Work {
+                                input: Work::Serial(slot),
+                                weight: plan.budget,
+                            });
                         };
-                        let (pages, decoder) = decode_frame(decoder, slot, plan, spool, &token)
-                            .map_err(|e| slot.error(e))?;
-                        Ok(Done::Pages(slot, pages, Some(Box::new(decoder))))
+                        let weight = decoded_image_weight(slot.name, &data, plan.max_pixels);
+                        Ok(BatchStep::Work {
+                            input: Work::Raster(slot, data),
+                            weight,
+                        })
                     }
-                    Work::Serial(slot) => Ok(Done::Serial(slot)),
-                }
+                })();
+                // A failure waits for its turn, so the first bad input is the one named.
+                Ok(step.unwrap_or_else(BatchStep::Ready))
+            },
+            |work, _| {
+                let done = (|| -> std::result::Result<Done<'_>, NativeError> {
+                    match work {
+                        Work::Raster(slot, data) => {
+                            let pages = decode_raster(slot, data, plan.max_pixels)
+                                .map_err(|e| slot.error(e))?;
+                            Ok(Done::Pages(slot, pages, None))
+                        }
+                        Work::Tiff(slot, reader, spool) => {
+                            let decoder = match reader {
+                                DecoderWork::Cached(decoder) => *decoder,
+                                DecoderWork::Fresh(reader) => Decoder::new(
+                                    tiff_io::TiffReader::new(reader)
+                                        .map_err(|e| slot.error(e.into()))?,
+                                )
+                                .map_err(|e| slot.error(e.into()))?,
+                            };
+                            let (pages, decoder) = decode_frame(decoder, slot, plan, spool, &token)
+                                .map_err(|e| slot.error(e))?;
+                            Ok(Done::Pages(slot, pages, Some(Box::new(decoder))))
+                        }
+                        Work::Serial(slot) => Ok(Done::Serial(slot)),
+                    }
+                })();
+                Ok::<_, NativeError>(done)
             },
             |out| {
-                let BatchOutput::Worked(done) = out else {
-                    unreachable!("combine work is never predecoded")
+                let done = match out {
+                    BatchOutput::Worked(done) => done?,
+                    BatchOutput::Ready(error) => return Err(error),
                 };
                 let (slot, pages) = match done {
                     Done::Pages(slot, pages, decoder) => {
@@ -754,12 +775,17 @@ pub fn write_images_planned(
                         Box::new(slot.error(error))
                     }
                 })?;
-                host.progress_detail(
-                    slot.index as u32 + u32::from(slot.last_frame),
-                    plan.total,
-                    None,
-                    slot.page().map(|page| page as u32),
-                )?;
+                if let Some(page) = slot.page() {
+                    let place = InputProgress {
+                        input: slot.index as u32,
+                        page: Some(page as u32),
+                        pages: None,
+                    };
+                    host.progress_input(slot.index as u32, plan.total, "pages", place)?;
+                }
+                if slot.last_frame {
+                    host.progress(slot.index as u32 + 1, plan.total)?;
+                }
                 Ok(())
             },
         )?;

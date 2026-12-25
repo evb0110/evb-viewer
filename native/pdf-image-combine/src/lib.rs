@@ -6277,13 +6277,17 @@ mod tests {
         assert_eq!(count, 3);
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
-        assert_eq!(host.progress.into_inner(), vec![(1, 2), (1, 2), (2, 2)]);
+        assert_eq!(
+            host.progress.into_inner(),
+            vec![(0, 2), (0, 2), (1, 2), (1, 2), (1, 2), (2, 2)]
+        );
     }
 
     struct TiffProgressHost {
         bytes: Vec<u8>,
         progress: RefCell<Vec<(u32, u32)>>,
-        cancel_after: Option<u32>,
+        /// The number of reports after which the job is stopped.
+        cancel_after: Option<usize>,
     }
 
     impl evb_native_support::job::Host for TiffProgressHost {
@@ -6327,8 +6331,9 @@ mod tests {
         }
 
         fn progress(&self, completed: u32, total: u32) -> std::io::Result<()> {
-            self.progress.borrow_mut().push((completed, total));
-            if self.cancel_after == Some(completed) {
+            let mut progress = self.progress.borrow_mut();
+            progress.push((completed, total));
+            if self.cancel_after == Some(progress.len()) {
                 return Err(std::io::ErrorKind::Interrupted.into());
             }
             Ok(())
@@ -6476,11 +6481,12 @@ mod tests {
         let host = TiffProgressHost {
             bytes: two_page_tiff(),
             progress: RefCell::new(Vec::new()),
-            cancel_after: Some(0),
+            // The page count, the start and the first page.
+            cancel_after: Some(3),
         };
         let mut output = Vec::new();
         assert!(job::write_images(&host, &mut output, &["multi.tiff".into()], 0, 1, None).is_err());
-        assert_eq!(host.progress.into_inner(), vec![(0, 1)]);
+        assert_eq!(host.progress.into_inner(), [(0, 1); 3]);
         assert!(!output.windows(5).any(|part| part == b"%%EOF"));
     }
 
@@ -6548,7 +6554,16 @@ mod tests {
         assert_eq!(pages, 5);
         assert_eq!(
             host.progress.into_inner(),
-            [(0, 1), (0, 1), (0, 1), (0, 1), (1, 1)]
+            [
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (1, 1)
+            ]
         );
         assert!(String::from_utf8_lossy(&output).contains("/Count 5"));
     }
@@ -6614,7 +6629,7 @@ mod tests {
         assert_eq!(input["input"], 0);
         assert_eq!(input["page"], 1);
         assert_eq!(input["detail"], "forced PDF write failure");
-        assert!(host.progress.into_inner().is_empty());
+        assert_eq!(host.progress.into_inner(), [(0, 1); 2]);
     }
 
     #[test]
@@ -6688,7 +6703,10 @@ mod tests {
             1
         );
         assert_eq!(out, serial);
-        assert_eq!(tiny.0.progress.into_inner(), [(1, 1)]);
+        assert_eq!(
+            tiny.0.progress.into_inner(),
+            [(0, 1), (0, 1), (0, 1), (1, 1)]
+        );
         let mut bytes = Vec::new();
         TiffEncoder::new(Cursor::new(&mut bytes))
             .unwrap()
@@ -6707,7 +6725,7 @@ mod tests {
         assert_eq!(input["input"], 0);
         assert_eq!(input["page"], 1);
         assert_eq!(input["detail"], "forced private TIFF spill failure");
-        assert!(host.0.progress.into_inner().is_empty());
+        assert_eq!(host.0.progress.into_inner(), [(0, 1); 2]);
     }
 
     #[test]
@@ -6728,7 +6746,7 @@ mod tests {
         };
         let plan = job::plan_images(&host, &["book.tiff".into()], 0, 1).unwrap();
         assert_eq!(plan.tiff_pages(), 10_000);
-        assert!(host.progress.into_inner().is_empty());
+        assert_eq!(host.progress.into_inner(), [(0, 1); 2]);
     }
 
     #[test]
@@ -6779,7 +6797,7 @@ mod tests {
         assert!(text.contains("/BitsPerComponent 1"));
         assert!(text.contains("/MediaBox [0 0 3072.0000 9600.0000]"));
         assert!(pdf.windows(stored.len()).any(|bytes| bytes == stored));
-        assert_eq!(host.progress.into_inner(), [(1, 1)]);
+        assert_eq!(host.progress.into_inner(), [(0, 1), (0, 1), (0, 1), (1, 1)]);
     }
 
     #[test]

@@ -3,17 +3,21 @@
 //! makes one PDF of PDFs, DjVu documents and images in the order given; the result becomes a new unsaved
 //! document (`generated_in`) that opens in a tab of its own, as BASE opens it. Inserting images as pages
 //! converts them the same way first (`prepareInsertionSourcePdf`).
-use super::{Error, PilotEdit, store_error};
+use super::{
+    Error, PilotEdit,
+    combine_progress::{Counter, Progress},
+    store_error,
+};
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
-    store::{
-        Store,
-        directory::{DocumentDirectory, Init, Name, Source},
-    },
+    store::{Store, directory::DocumentDirectory},
 };
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
@@ -72,16 +76,22 @@ fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
 }
 
 /// The result must reopen with the pages the engine reports.
-fn checked(output: &Path, report: &serde_json::Value) -> Result<(), Error> {
+fn checked(
+    output: &Path,
+    report: &serde_json::Value,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, Error> {
     let reported = report["pageCount"].as_u64();
-    let read = engine::read_page_sizes(output)?.pages.len() as u64;
+    let read = engine::read_page_sizes_cancellable(output, stopped)?
+        .pages
+        .len() as u64;
     if read == 0 || reported != Some(read) {
         return Err(Error::new(
             "protocol",
             "The combined PDF did not reopen as reported",
         ));
     }
-    Ok(())
+    Ok(read)
 }
 
 /// An indirect DjVu input is a document of several files: the engine converts it with its components
@@ -157,8 +167,17 @@ fn original_input(mut error: Error, inputs: &[PathBuf]) -> Error {
     error
 }
 
+/// The plain reason, for a caller that says itself which file it was reading.
+fn unnamed(error: Error) -> Error {
+    match input_failure(&error) {
+        Some(found) => Error::new(&error.code, found.detail),
+        None => error,
+    }
+}
+
 pub struct Combined {
     pub output: jobs::Output,
+    pub pages: u64,
     pub text_lost: Vec<LostText>,
 }
 
@@ -219,7 +238,7 @@ pub fn combine(
     inputs: &[PathBuf],
     match_widths: bool,
     stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
@@ -251,13 +270,19 @@ pub fn combine(
         inputs: effective,
         resumable: false,
     };
+    let mut place = Counter::new(inputs.len());
     let (output, report) = supervisor
-        .run(spec, stop, progress)
+        .run_with_progress(spec, stop, &mut |event| {
+            progress(place.engine(&event, Instant::now()))
+        })
         .map_err(|error| error.map(|error| original_input(error, inputs)))?;
     let output = output.ok_or_else(no_pdf)?;
-    checked(&output.path, &report).map_err(Some)?;
+    progress(place.opening());
+    let pages = checked(&output.path, &report, &|| stop.stopped())
+        .map_err(|error| (!stop.stopped()).then_some(error))?;
     Ok(Combined {
         output,
+        pages,
         text_lost: text_lost(inputs, converted_lost, &report),
     })
 }
@@ -265,33 +290,50 @@ pub fn combine(
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
 /// anything else converted first into scratch that lives as long as the returned holder. On a worker.
 pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
+    one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
+        .map_err(|error| error.unwrap_or_else(no_pdf))
+}
+
+/// The same, telling where it is. `None` when `stop` ended it, within a moment and leaving nothing.
+pub fn one_pdf_reporting(
+    sources: &[PathBuf],
+    stop: &Stop,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
+    let stopped = || stop.stopped();
+    let ended = |error: Error| (!stop.stopped()).then_some(error);
     match sources {
-        [] => Err(Error::new("invalid-request", "Nothing to insert")),
+        [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
         [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
         _ if !sources.iter().all(|source| combinable(source)) => {
-            Err(Error::new("invalid-request", "Unsupported input"))
+            Err(Some(Error::new("invalid-request", "Unsupported input")))
         }
         _ => {
             let mut converted_lost = Vec::new();
-            let (effective, _converted) = expand_indirect(sources, &|| false, &mut |files, job| {
+            let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
                 let source = files[0].clone();
                 let scratch = Scratch::swept().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                let result = engine::run(&files, &scratch, job)?;
+                let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
+                    .map_err(ended)?;
                 let pages = lost_pages(&result.report["sourceTextLostPages"]);
                 converted_lost.push((source, pages));
                 let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
-            })
-            .map_err(|error| error.unwrap_or_else(no_pdf))?;
-            let scratch = Scratch::swept()?;
-            let result = engine::run(
+            })?;
+            let scratch = Scratch::swept().map_err(Error::from)?;
+            let mut place = Counter::new(sources.len());
+            let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
                 job(&effective, false),
-            )?;
+                &stopped,
+                |event| progress(place.engine(&event, Instant::now())),
+            )
+            .map_err(|error| ended(unnamed(error)))?;
+            progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
-            checked(&output, &result.report)?;
+            checked(&output, &result.report, &stopped).map_err(ended)?;
             let lost = text_lost(sources, converted_lost, &result.report);
             Ok((Some(scratch), output, lost))
         }
@@ -305,18 +347,8 @@ impl PilotEdit {
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
-        let directory = DocumentDirectory::create(
-            store,
-            Name::File(&file),
-            None,
-            Init::Source {
-                source: Source::Path(bytes),
-                imported: false,
-                open_only: false,
-                destination: None,
-            },
-        )
-        .map_err(store_error)?;
+        let directory =
+            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);

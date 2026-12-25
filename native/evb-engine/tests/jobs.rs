@@ -1,4 +1,4 @@
-use evb_engine::{run, Control};
+use evb_engine::{run, run_with_progress, Control};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -44,6 +44,137 @@ fn images_to_pdf() {
     }
     assert_eq!(digest, golden["sha256"]);
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
+}
+
+/// A file of `pages` grey 8 by 2 pictures.
+fn tiff(pages: u32) -> Vec<u8> {
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    for page in 1..=pages {
+        let entries = [
+            (256u16, 8u32),
+            (257, 2),
+            (258, 8),
+            (259, 1),
+            (262, 1),
+            (273, 0),
+            (277, 1),
+            (278, 2),
+            (279, 16),
+        ];
+        let strip = out.len() as u32 + 2 + 12 * entries.len() as u32 + 4;
+        out.extend((entries.len() as u16).to_le_bytes());
+        for (tag, value) in entries {
+            out.extend(tag.to_le_bytes());
+            out.extend(4u16.to_le_bytes());
+            out.extend(1u32.to_le_bytes());
+            out.extend(if tag == 273 { strip } else { value }.to_le_bytes());
+        }
+        out.extend(if page < pages { strip + 16 } else { 0 }.to_le_bytes());
+        out.extend([page as u8; 16]);
+    }
+    out
+}
+
+#[test]
+fn a_tiff_tells_its_pages_first_and_then_each_page_done() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("evb-tiff-progress-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let scan = scratch.join("scan.tif");
+    fs::write(&scan, tiff(3)).unwrap();
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    for (inputs, names) in [
+        (vec![&scan], vec!["scan.tif"]),
+        (vec![&book, &scan], vec!["book.pdf", "scan.tif"]),
+    ] {
+        let at = names.len() as u32 - 1;
+        let request = json!({
+            "inputs": inputs, "scratch": scratch,
+            "job": { "kind": "images-to-pdf", "options": { "names": names } }
+        });
+        let told = RefCell::new(Vec::new());
+        let outcome = run_with_progress(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|event| told.borrow_mut().push(serde_json::to_value(event).unwrap()),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "result", "{outcome}");
+        let told = told.into_inner();
+        assert_eq!(told[0]["phase"], "reading-pages", "{told:?}");
+        assert_eq!(
+            (&told[0]["input"], &told[0]["pages"]),
+            (&json!(at), &json!(3))
+        );
+        let pages: Vec<_> = told
+            .iter()
+            .filter(|event| event["phase"] == "pages" && event["page"].is_u64())
+            .map(|event| {
+                assert_eq!(event["input"], at);
+                assert_eq!(
+                    (&event["completed"], &event["total"]),
+                    (&json!(at), &json!(at + 1))
+                );
+                event["page"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(pages, [1, 2, 3], "{told:?}");
+        // The file count other callers show never goes back and ends at its total.
+        let files: Vec<_> = told
+            .iter()
+            .map(|event| event["completed"].as_u64())
+            .collect();
+        assert!(files.is_sorted(), "{told:?}");
+        assert_eq!(files.last(), Some(&Some(u64::from(at) + 1)));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+// Images are read several at a time. The count a failed run ends on is the file to name.
+#[test]
+fn a_damaged_picture_in_a_batch_is_the_one_the_count_stops_at() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let w01 = root.join("tests/fixtures/browser/image-combine-w01");
+    let good = w01.join("bmp-24-300dpi.bmp");
+    let bad = w01.join("bad-truncated.webp");
+    let missing = w01.join("not-there.png");
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    let scratch = std::env::temp_dir().join(format!("evb-damaged-batch-{}", std::process::id()));
+    let with = |damaged: &[(usize, &PathBuf)], first: &PathBuf| {
+        let mut files = vec![good.clone(); 12];
+        files[0] = first.clone();
+        for (at, file) in damaged {
+            files[*at] = (*file).clone();
+        }
+        files
+    };
+    for (case, files, failed) in [
+        ("one", with(&[(6, &bad)], &good), 6),
+        ("two in one batch", with(&[(5, &bad), (6, &bad)], &good), 5),
+        (
+            "unreadable after damaged",
+            with(&[(5, &bad), (6, &missing)], &good),
+            5,
+        ),
+        ("unreadable", with(&[(6, &missing)], &good), 6),
+        ("after a PDF", with(&[(7, &bad)], &book), 7),
+    ] {
+        let request = json!({
+            "inputs": files, "scratch": scratch, "cores": 4,
+            "job": { "kind": "images-to-pdf", "options": { "names": files } }
+        });
+        let last = std::cell::Cell::new(0);
+        let outcome = run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|done, _| last.set(done),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "error", "{case}: {outcome}");
+        assert_eq!(last.get(), failed, "{case}: {outcome}");
+        let _ = fs::remove_dir_all(&scratch);
+    }
 }
 
 // PDF, DjVu and image runs together: the parts wait in scratch and the PDF is the one that
@@ -496,12 +627,13 @@ fn combine_tiff_cancel_between_frames_does_not_publish_output() {
     fs::write(&source, combine_two_frame_tiff(false)).unwrap();
     let token = Control::default();
     let progress = RefCell::new(Vec::new());
-    let event = serde_json::to_value(run(
+    let event = serde_json::to_value(run_with_progress(
         &combine_tiff_request(&source, &scratch),
         &token,
-        &|done, total| {
-            progress.borrow_mut().push((done, total));
-            if done == 0 {
+        &|event| {
+            let page = serde_json::to_value(event).unwrap()["page"].as_u64();
+            progress.borrow_mut().push(page);
+            if page == Some(1) {
                 token.cancel();
             }
         },
@@ -513,7 +645,7 @@ fn combine_tiff_cancel_between_frames_does_not_publish_output() {
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(event["type"], "error", "{event}");
     assert_eq!(event["code"], "cancelled", "{event}");
-    assert_eq!(progress.into_inner(), [(0, 1)]);
+    assert_eq!(progress.into_inner(), [None, None, Some(1)]);
     assert!(!published);
 }
 
@@ -591,12 +723,25 @@ fn combine_tiff_mixed_progress_is_stable_and_output_is_complete() {
         .count();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(event["result"]["report"]["pageCount"], 2);
-    assert_eq!(progress.into_inner(), [(0, 1), (1, 1)]);
+    assert_eq!(
+        progress.into_inner(),
+        [(0, 1), (0, 1), (0, 1), (0, 1), (1, 1)]
+    );
     assert_eq!(mixed["type"], "result", "{mixed}");
     assert_eq!(mixed["result"]["report"]["pageCount"], 5);
     assert_eq!(
         mixed_progress.into_inner(),
-        [(1, 3), (1, 3), (2, 3), (3, 3)]
+        // The page counts, the PDF, the TIFF's two pages and its end, the picture, writing.
+        [
+            (0, 3),
+            (0, 3),
+            (1, 3),
+            (1, 3),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+            (3, 3)
+        ]
     );
     assert_eq!(spills, 0);
 }

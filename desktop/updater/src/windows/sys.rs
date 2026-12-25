@@ -81,6 +81,48 @@ fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
     )))
 }
 
+/// Id and executable name of every process but this one.
+fn processes() -> io::Result<Vec<(u32, String)>> {
+    // SAFETY: snapshot of all processes; INVALID_HANDLE_VALUE on failure.
+    let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+        .ok_or_else(io::Error::last_os_error)?;
+    // SAFETY: no arguments.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    // SAFETY: `entry` is initialised with its size, as both calls require.
+    if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        if entry.th32ProcessID != own_pid && entry.th32ProcessID != 0 {
+            let name = entry.szExeFile;
+            let length = name.iter().position(|unit| *unit == 0);
+            let name = String::from_utf16_lossy(&name[..length.unwrap_or(name.len())]);
+            found.push((entry.th32ProcessID, name));
+        }
+        // SAFETY: as above.
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(found)
+            } else {
+                Err(error)
+            };
+        }
+    }
+}
+
+/// Whether a process with this executable name runs, from any folder.
+pub(super) fn is_running(executable: &str) -> io::Result<bool> {
+    Ok(processes()?
+        .iter()
+        .any(|(_, name)| name.eq_ignore_ascii_case(executable)))
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
@@ -299,43 +341,18 @@ impl Platform for WindowsPlatform {
         let dir = dir
             .to_str()
             .ok_or_else(|| io::Error::other("installation directory is not valid Unicode"))?;
-        // SAFETY: snapshot of all processes; INVALID_HANDLE_VALUE on failure.
-        let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
-            .ok_or_else(io::Error::last_os_error)?;
-        // SAFETY: no arguments.
-        let own_pid = unsafe { GetCurrentProcessId() };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
         let mut found = Vec::new();
-        // SAFETY: `entry` is initialised with its size, as both calls require.
-        if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        loop {
-            if entry.th32ProcessID != own_pid && entry.th32ProcessID != 0 {
-                // SAFETY: query-only handle; null when the process is gone or protected.
-                let raw = unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
-                };
-                if let Some(image) = owned(raw)
-                    .and_then(|process| image_path(&process).ok())
-                    .and_then(|image| installation_image(image, dir))
-                {
-                    found.push(image);
-                }
-            }
-            // SAFETY: as above.
-            if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-                let error = io::Error::last_os_error();
-                return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    Ok(found)
-                } else {
-                    Err(error)
-                };
+        for (pid, _) in processes()? {
+            // SAFETY: query-only handle; null when the process is gone or protected.
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if let Some(image) = owned(raw)
+                .and_then(|process| image_path(&process).ok())
+                .and_then(|image| installation_image(image, dir))
+            {
+                found.push(image);
             }
         }
+        Ok(found)
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {

@@ -30,6 +30,9 @@ band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 scrolls the window's height or width; Control-wheel keeps three lines so that zoom is unchanged.
 `wheel_tests` covers it.
 
+**Contrast themes.** In `src/events.rs`, `WM_SYSCOLORCHANGE` and a changed `SPI_SETHIGHCONTRAST` call the window's
+appearance observers. Upstream calls them only when the system goes from light to dark or back.
+
 **Clipboard.** `src/clipboard.rs` tries ten times within 50 ms to open a clipboard that another
 program holds. `src/clipboard_data.rs` finds the pixels of a picture whose header holds its own
 colour masks, 12 bytes earlier than before, and refuses a header that points past the data. The

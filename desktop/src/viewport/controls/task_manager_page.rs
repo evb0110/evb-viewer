@@ -405,9 +405,9 @@ fn collect_sampling_inputs(
     for (id, server, label, subtitle) in servers {
         let Some(server) = server else { continue };
         let activity = if server.active_requests > 0 {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerHandling"),
-                &[("count", server.active_requests.to_string())],
+            strings.count(
+                "taskManager.assistantServerHandling",
+                server.active_requests,
             )
         } else {
             fill_placeholders(
@@ -754,7 +754,7 @@ impl Viewer {
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
         let free_label = text(cx, "taskManager.freeMemory");
         let copy_label = text(cx, "taskManager.copyReport");
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
         let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
 
