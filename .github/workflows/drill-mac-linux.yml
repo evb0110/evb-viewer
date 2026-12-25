@@ -1,0 +1,69 @@
+name: Drill installed 0.1.637 to native
+
+# Temporary. Runs only for this branch, publishes nothing and never merges.
+on:
+  push:
+    branches: [drill/mac-linux-stable]
+    paths: ['drill/**', '.github/workflows/drill-mac-linux.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: drill-mac-linux
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    if: contains(github.event.head_commit.message, '[mac]')
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: '26.13.0'
+          skip-install-scripts: 'true'
+      - name: Fetch both versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . drill/run.env
+          D=$RUNNER_TEMP/drill; mkdir -p "$D/old" "$D/new" "$D/out"
+          gh release download v0.1.637 -R "$GITHUB_REPOSITORY" -D "$D/old" -p 'EVB-Viewer-0.1.637-arm64.dmg'
+          gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
+          curl -sf https://evb-viewer.com/api/releases/latest | sed 's/0\.1\.637/0.1.638/g' > "$D/latest.json"
+          shasum -a 256 "$D"/old/* "$D"/new/* | tee "$D/out/packages.sha256"
+          swiftc drill/ui.swift -o "$D/ui"; swiftc drill/assoc.swift -o "$D/assoc"
+      - name: Redirect the update addresses to this runner
+        run: |
+          D=$RUNNER_TEMP/drill; bash drill/tls.sh "$D/tls"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$D/tls/ca.pem"
+          echo '{}' > "$D/out/control.json"
+          sudo nohup "$(command -v node)" drill/feed.mjs "$D/new" "$D/latest.json" "$D/tls/leaf.pem" "$D/tls/leaf.key" "$D/out/feed.log" "$D/out/control.json" 443 > "$D/out/feed.err" 2>&1 &
+          sleep 2
+          echo '127.0.0.1 evb-viewer.com github.com vps-420c0bae.vps.ovh.net' | sudo tee -a /etc/hosts
+          curl -s --cacert "$D/tls/ca.pem" https://github.com/evb0110/evb-viewer/releases/download/v0.1.638/latest-mac.yml
+          launchctl setenv EVB_USAGE_PING_DISABLED 1
+      - name: Drill
+        run: |
+          . drill/run.env
+          export D=$RUNNER_TEMP/drill; export OUT=$D/out TLS=$D/tls NEW_DIR=$D/new OLD_DMG=$D/old/EVB-Viewer-0.1.637-arm64.dmg
+          bash drill/mac.sh $MAC_SCENARIOS
+      - name: Remove the redirect
+        if: always()
+        run: sudo sed -i '' '/evb-viewer.com/d' /etc/hosts
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: drill-mac
+          path: ${{ runner.temp }}/drill/out
+          retention-days: 14

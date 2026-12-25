@@ -1,0 +1,60 @@
+#!/bin/bash
+# The macOS drill on a disposable hosted runner. mac.sh SCENARIO...
+# Needs: $OLD_DMG, $NEW_DIR (zip, dmg, latest-mac.yml of 0.1.638), $OUT, $TLS (from tls.sh, already trusted), redirected hosts.
+set -uo pipefail
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(uname)" = Darwin ] || { echo "only on a hosted Mac"; exit 1; }
+APP='/Applications/EVB Viewer.app'; DOCS=$HOME/drill-docs; SNAP=$HOME/drill-snap; SUPPORT="$HOME/Library/Application Support"
+CTL=$OUT/control.json; mkdir -p "$OUT" "$SNAP"; echo '{}' > "$CTL"; S=$OUT
+say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT/summary.txt"; }
+ctl() { echo "$1" > "$CTL"; }
+version() { defaults read "$APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo none; }
+pid_of() { pgrep -f "^$APP/Contents/MacOS/" | head -1; }
+stop() { pkill -9 -f "^$APP/" ; pkill -9 -x ShipIt; launchctl remove com.evb.viewer.ShipIt 2>/dev/null; sleep 1; } 2>/dev/null
+install_old() { # a person drags the app from the disk image to Applications and replaces what is there
+  hdiutil attach -nobrowse -readonly -mountpoint /tmp/old-dmg "$OLD_DMG" >/dev/null && rm -rf "$APP" && ditto "/tmp/old-dmg/EVB Viewer.app" "$APP"; hdiutil detach /tmp/old-dmg >/dev/null; }
+start_old() {
+  open -a "$APP" --env NODE_EXTRA_CA_CERTS="$TLS/ca.pem" --env EVB_USAGE_PING_DISABLED=1 --args --remote-debugging-address=127.0.0.1 --remote-debugging-port=9333
+  for _ in $(seq 160); do curl -s 127.0.0.1:9333/json/list | grep -q 'evb-viewer://' && return 0; sleep .25; done; say "FAIL 0.1.637 did not open a window"; screencapture -x "$S/no-window.png"; return 1; }
+old() { node --import tsx drill/old.ts "$1" "$S" "$DOCS" 2>&1 | tee -a "$S/old.txt"; return "${PIPESTATUS[0]}"; }
+ui() { "$OUT/../ui" "$(pid_of)" "$@" 2>&1 | tee -a "$S/ui.txt"; }
+snapshot() { rm -rf "$SNAP"; mkdir -p "$SNAP"; ditto "$SUPPORT/EVB Viewer" "$SNAP/profile"; ditto "$SUPPORT/evb-viewer-state" "$SNAP/store"; ditto "$DOCS" "$SNAP/docs"; }
+restore() { stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state" "$DOCS" "$HOME/Library/Caches/com.evb.viewer.ShipIt" "$HOME/Library/Caches/evb-viewer-updater"
+  ditto "$SNAP/profile" "$SUPPORT/EVB Viewer"; ditto "$SNAP/store" "$SUPPORT/evb-viewer-state"; ditto "$SNAP/docs" "$DOCS"; install_old; ctl '{}'; }
+logs() { mkdir -p "$S/logs"; cp -R "$HOME/Library/Caches/com.evb.viewer.ShipIt/"*.{log,plist} "$S/logs/" 2>/dev/null; ditto "$SUPPORT/EVB Viewer/logs" "$S/logs/app" 2>/dev/null; ditto "$HOME/Library/Logs/EVB Viewer" "$S/logs/native" 2>/dev/null; cp "$HOME/Library/Logs/DiagnosticReports/"*[Ee][Vv][Bb]* "$S/logs/" 2>/dev/null; cp "$SUPPORT/EVB Viewer/update-health.json" "$S/logs/" 2>/dev/null; true; }
+scenario() { S=$OUT/$1; mkdir -p "$S"; say "== $1"; }
+wait_native() { for _ in $(seq "$1"); do [ "$(version)" = 0.1.638 ] && [ -n "$(pid_of)" ] && ! pgrep -x ShipIt >/dev/null && return 0; sleep .5; done; return 1; }
+health() { # what is installed now, and does the system accept it
+  say "installed: $(version); signature $(codesign --verify --deep --strict "$APP" 2>&1 | tail -1 | grep . || echo valid); gatekeeper $(spctl --assess --type execute -vv "$APP" 2>&1 | tr '\n' ' ')"; }
+works() { # start whatever is installed the way a user does and see that it lives and knows the documents
+  [ "$(version)" = none ] && { say "FAIL no app in Applications"; ls -la /Applications | tee -a "$S/apps.txt"; return 1; }
+  if [ "$(version)" = 0.1.637 ]; then start_old && old look | tail -1 | cut -c1-1200 | tee -a "$OUT/summary.txt"
+  else [ -n "$(pid_of)" ] || open -a "$APP"; sleep 7; [ -n "$(pid_of)" ] || { say "FAIL native is not running"; screencapture -x "$S/not-running.png"; return 1; }; ui tabs shot "$S/works.png" | tee -a "$OUT/summary.txt"; fi; }
+docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/a; (cd "$DOCS" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/b; cmp -s /tmp/a /tmp/b && say "original PDFs unchanged" || { say "FAIL original PDFs changed"; diff /tmp/a /tmp/b | tee -a "$OUT/summary.txt"; }; }
+
+for what in "$@"; do case $what in
+build) scenario build; stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state"; node --import tsx drill/fixtures.ts "$DOCS"; install_old; health
+  start_old && { old build && say "profile built" || say "FAIL profile build"; }
+  for _ in 1; do sleep 3; done; pkill -9 -f "^$APP/"; sleep 1; snapshot; bash drill/evidence.sh before "$S" "$DOCS" ; logs;;
+update) scenario update; restore; codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; start_old; old look >/dev/null
+  old update-check && old update-download && old update-install || say "FAIL the updater of 0.1.637, see update/old.txt"
+  if wait_native 180; then say "native 0.1.638 started by itself"; else say "FAIL native did not start by itself; installed $(version), running '$(pid_of)'"; screencapture -x "$S/no-native.png"; fi
+  sleep 8; screencapture -x "$S/first-start.png"; health; xcrun stapler validate "$APP" 2>&1 | tail -1 | tee -a "$OUT/summary.txt"
+  say "quarantine: $(xattr -r "$APP" 2>/dev/null | grep -c quarantine) files; name $(defaults read "$APP/Contents/Info" CFBundleName); id $(defaults read "$APP/Contents/Info" CFBundleIdentifier); apps: $(ls -d /Applications/EVB* "$HOME"/Applications/EVB* 2>/dev/null | tr '\n' ';')"
+  codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; "$OUT/../assoc" "$DOCS/reading.pdf" | tee -a "$OUT/summary.txt"
+  sips -s format png "$APP/Contents/Resources/$(defaults read "$APP/Contents/Info" CFBundleIconFile | sed 's/\.icns$//').icns" --out "$S/icon.png" >/dev/null 2>&1
+  ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; bash drill/evidence.sh after "$S" "$DOCS"; logs;;
+save) scenario save; for t in edited comments open-comment Whiteboard labels opening bookmarks; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
+  cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
+  ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; logs;;
+back) scenario back; stop; install_old; health; works; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
+network) scenario network; restore; start_old; ctl '{"cutAfter":8000000}'; old update-check; ctl '{"cutAfter":8000000}'; old update-download-fails && say "0.1.637 reports the broken download"; health; ctl '{}'
+  old look | tail -1 | cut -c1-600; node --import tsx drill/old.ts update-download "$S" "$DOCS" | tee -a "$S/old.txt" | tail -1; stop; works; docs_same; logs;;
+kill-download) scenario kill-download; restore; start_old; ctl '{"rate":3000000}'; old update-check; old update-download-start; pkill -9 -f "^$APP/"; sleep 1; ctl '{}'; health; works
+  old update-check && old update-download && old update-install; wait_native 180 && say "the update after the kill works" || say "FAIL no update after the kill; installed $(version)"; works; docs_same; logs;;
+kill-install) for ms in ${MOMENTS:-0 0.3 0.8 1.5 3}; do scenario "kill-install-$ms"; restore; start_old && old update-check >/dev/null && old update-download >/dev/null; (old update-install >/dev/null) &
+  for _ in $(seq 1200); do pgrep -x ShipIt >/dev/null && break; sleep .05; done; pgrep -x ShipIt >/dev/null || say "ShipIt was not seen"; sleep "$ms"; pkill -9 -x ShipIt && say "ShipIt killed"; pkill -9 -f "^$APP/"; sleep 4
+  say "after the kill: $(version), ShipIt '$(pgrep -x ShipIt)', app '$(pid_of)'"; sleep 12; say "16 s later: $(version), ShipIt '$(pgrep -x ShipIt)', app '$(pid_of)'"; ls -la /Applications | grep -i evb | tee -a "$S/apps.txt"; health; works; docs_same; logs; done;;
+disk-full) scenario disk-full-download; restore; start_old; old update-check; python3 -I drill/fill.py "$HOME/fill" 15; df -m /System/Volumes/Data | tail -1; old update-download-fails && say "0.1.637 reports the failed download"; rm -f "$HOME/fill"; sleep 1; health; stop; works; docs_same; logs
+  scenario disk-full-install; restore; start_old; old update-check; old update-download; python3 -I drill/fill.py "$HOME/fill" 40; old update-install; sleep 25; say "with the full disk: $(version), app '$(pid_of)'"; rm -f "$HOME/fill"; sleep 10; health; works; docs_same; logs;;
+*) say "unknown scenario $what";; esac; done
+grep -c FAIL "$OUT/summary.txt"; exit 0
