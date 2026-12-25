@@ -21,7 +21,7 @@ use super::{
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceHandle},
+    window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
 use crate::{
     assistant::providers::store::UnreadSecrets,
