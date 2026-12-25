@@ -1902,7 +1902,7 @@ fn copy_store(
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
-        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+        if !manifest::is_in(&source)? && inspection::holds_work(&source)? {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
         let target = staged.join(DOCUMENTS_DIR).join(target);

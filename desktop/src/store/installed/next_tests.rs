@@ -1601,13 +1601,19 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
 /// A document whose first save was cut short. No app opens it, so its folder is named.
 #[test]
 fn work_without_a_manifest_moves_and_is_named() {
-    let pair = Pair::filled();
-    let cut = pair.next.join("document-store/documents/cut/r1.pdf");
-    write(&cut, b"%PDF-1.7 cut");
-    assert!(pair.run().unwrap());
-    assert_eq!(pair.records()[0]["left"], json!(["documents/cut"]));
-    let here = pair.root.join("documents/cut/r1.pdf");
-    assert_eq!(fs::read(here).unwrap(), b"%PDF-1.7 cut");
+    // A start of Next that keeps the work from Electron leaves an empty manifest.
+    for marked in [false, true] {
+        let pair = Pair::filled();
+        let cut = pair.next.join("document-store/documents/cut/r1.pdf");
+        write(&cut, b"%PDF-1.7 cut");
+        if marked {
+            write(&cut.with_file_name("manifest.json"), b"");
+        }
+        assert!(pair.run().unwrap());
+        assert_eq!(pair.records()[0]["left"], json!(["documents/cut"]));
+        let here = pair.root.join("documents/cut/r1.pdf");
+        assert_eq!(fs::read(here).unwrap(), b"%PDF-1.7 cut");
+    }
 }
 
 #[test]

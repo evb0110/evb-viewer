@@ -241,6 +241,8 @@ pub struct Checkpoints {
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
     match fs::read(&path) {
+        // The mark of `left_out` is no manifest either.
+        Ok(bytes) if bytes.is_empty() => false,
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
         Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
             // The copy of a takeover that was under way can be the only one.
@@ -1466,6 +1468,10 @@ mod tests {
         assert!(!holds_unsaved_work(&root, "doc-missing"));
         let doc = root.join(DOCUMENTS_DIR).join("doc-u");
         fs::create_dir_all(&doc).unwrap();
+        // `left_out` keeps such a directory, and tells of it. A window that names it just opens its file.
+        fs::write(doc.join(MANIFEST_NAME), b"").unwrap();
+        assert!(!holds_unsaved_work(&root, "doc-u"));
+        assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
         fs::write(doc.join(MANIFEST_NAME), b"not json").unwrap();
         assert!(holds_unsaved_work(&root, "doc-u"));
         // #1609: a corrupt manifest no checkpoint names is offered, so its loss is reported.
