@@ -1124,7 +1124,7 @@ fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
         "content": {
             "items": items,
             "styles": {
-                "f1": { "ascent": 800, "descent": -200, "charWidths": {} }
+                "f1": { "ascent": 0.8, "descent": -0.2, "charWidths": {} }
             }
         }
     }))
