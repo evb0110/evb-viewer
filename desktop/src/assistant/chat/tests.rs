@@ -41,6 +41,10 @@ fn rig(behavior: &str) -> Rig {
             "FAKE_PROVIDER_CHILD".into(),
             profile.path().join("child.pid").into(),
         ),
+        (
+            "FAKE_PROVIDER_LOST_SESSION".into(),
+            profile.path().join("lost").into(),
+        ),
     ];
     let server_scopes = scopes.clone();
     let server_fake = fake.clone();
@@ -422,6 +426,216 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
     }
 }
 
+/// A provider that hangs does not hold the chat: after the limit its process is ended, the text so
+/// far stays, and the next message gets an answer from a new process.
+#[test]
+fn a_stop_the_provider_does_not_confirm_ends_its_process_and_keeps_the_chat() {
+    for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
+        let mut rig = rig("");
+        rig.chats.stop_limit = Duration::from_millis(300);
+        let key = rig.key(driver.id(), "tab-a");
+        let instance = instance(driver.id(), driver);
+        let send = |rig: &mut Rig, text: &str| {
+            rig.chats
+                .send(&key, &instance, 1, rig.guard("tab-a"), say(text, None))
+                .unwrap();
+        };
+        send(&mut rig, "[slow] first");
+        let pid = rig.pid_once_running();
+        // SAFETY: a child of this test, which hangs from here on.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+        while let Ok(event) = rig.events.try_recv() {
+            rig.chats.apply(event);
+        }
+        let answer = |chats: &Chats| {
+            let messages = &chats.get(&key).unwrap().messages;
+            let answer = messages.iter().find(|m| m.role == Role::Assistant);
+            answer.unwrap().text.clone()
+        };
+        let before = answer(&rig.chats);
+        rig.chats.stop(&key);
+        rig.settle(&key);
+        let notices: Vec<_> = rig
+            .chats
+            .get(&key)
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Notice)
+            .map(|m| m.text.clone())
+            .collect();
+        assert_eq!(notices[0], "Interrupted", "{driver:?}");
+        // Only Pi loses what was said before, and says so.
+        assert_eq!(
+            notices.len(),
+            if driver == Driver::Pi { 2 } else { 1 },
+            "{notices:?}"
+        );
+        assert!(answer(&rig.chats).starts_with(&before), "{driver:?}");
+        assert!(gone(pid), "{driver:?} outlived its stop");
+
+        send(&mut rig, "second");
+        rig.settle(&key);
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.status, Status::Idle, "{driver:?}");
+        assert!(
+            chat.process_id().is_some_and(|new| new != pid),
+            "{driver:?}"
+        );
+        assert_eq!(chat.messages.last().unwrap().role, Role::Assistant);
+        rig.chats.shutdown();
+    }
+}
+
+/// Claude's session file is gone: the message that finds out opens a new session, the old text stays
+/// here, and none of it is sent again.
+#[test]
+fn a_lost_claude_session_starts_anew_and_says_so_once() {
+    let _ = fake_provider();
+    for how in ["stdout", "stderr only"] {
+        let mut rig = rig("");
+        let key = rig.key("claude", "tab-a");
+        let claude = instance("claude", Driver::Claude);
+        let send = |rig: &mut Rig, text: &str| {
+            rig.chats
+                .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
+                .unwrap();
+            rig.settle(&key);
+        };
+        send(&mut rig, "one");
+        let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+        // SAFETY: a child of this test.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
+        let lost = rig.profile.path().join("lost");
+        std::fs::write(&lost, how).unwrap();
+
+        send(&mut rig, "two");
+        let messages = &rig.chats.get(&key).unwrap().messages;
+        let shown: Vec<_> = messages
+            .iter()
+            .map(|m| (m.role.clone(), m.text.as_str()))
+            .collect();
+        let answer = "Bound to alpha.pdf (1 tab); you said:";
+        assert_eq!(
+            shown,
+            [
+                (Role::User, "one"),
+                (Role::Assistant, format!("{answer} one").as_str()),
+                (Role::User, "two"),
+                (
+                    Role::Notice,
+                    "Claude could not continue the earlier conversation in this setup, so it starts with a fresh context."
+                ),
+                (Role::Assistant, format!("{answer} two").as_str()),
+            ],
+            "{how}"
+        );
+        // The new session goes on by itself.
+        send(&mut rig, "three");
+        assert_eq!(rig.last(&key), format!("{answer} three"), "{how}");
+        let records = rig.records();
+        let read = records.iter().filter(|r| r["method"] == "user").count();
+        assert_eq!(read, 3, "each message was read once: {how}");
+        rig.chats.shutdown();
+    }
+}
+
+/// A provider that reads nothing holds its sender in a write. Whatever ends the conversation soon
+/// after Stop does not wait for that sender, and the process and what it started are gone.
+#[test]
+fn a_blocked_sender_holds_neither_the_window_nor_the_process() {
+    let _ = fake_provider();
+    type End = fn(&mut Chats, &Key);
+    let ends: [(&str, End); 6] = [
+        ("new chat", |chats, key| chats.discard(key)),
+        ("tab closed", |chats, _| chats.retain_documents(&|_| false)),
+        ("provider removed", |chats, key| {
+            chats.retire_instance(&key.instance, true);
+        }),
+        ("provider changed", |chats, key| {
+            chats.retire_instance(&key.instance, false);
+        }),
+        ("process ended", |chats, key| {
+            chats.stop_provider_process(key)
+        }),
+        ("quit", |chats, _| chats.shutdown()),
+    ];
+    for (name, end) in ends {
+        let mut rig = rig("deaf,child");
+        let key = rig.key("claude", "tab-a");
+        let claude = instance("claude", Driver::Claude);
+        let long = "long ".repeat(200_000);
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say(&long, None))
+            .unwrap();
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{name}: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let child = rig.profile.path().join("child.pid");
+        let started = || std::fs::read_to_string(&child).is_ok_and(|pid| !pid.is_empty());
+        until("the provider started", &started);
+        let process = rig.chats.get(&key).unwrap().process.clone();
+        let held = || process.try_lock().is_err();
+        until("the sender is blocked", &held);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(held(), "{name}: the message went through");
+
+        let before = Instant::now();
+        rig.chats.stop(&key);
+        end(&mut rig.chats, &key);
+        let took = before.elapsed();
+        assert!(took < Duration::from_secs(2), "{name} waited {took:?}");
+        let provider = rig.records()[0]["pid"].as_u64().unwrap() as u32;
+        let child: u32 = std::fs::read_to_string(&child).unwrap().parse().unwrap();
+        assert!(gone(provider), "{name}: the provider survived");
+        assert!(gone(child), "{name}: its child survived");
+        rig.chats.shutdown();
+    }
+}
+
+/// Once text or a tool call has arrived, the message was read, and a lost session never sends it again.
+#[test]
+fn a_session_lost_after_any_output_sends_nothing_twice() {
+    let _ = fake_provider();
+    let text = || Event::Delta {
+        item_id: None,
+        text: "Partial".into(),
+    };
+    let tool = || Event::Tool {
+        call: None,
+        name: "evb_workspace_snapshot".into(),
+    };
+    for (first, sends) in [(None, 1), (Some(text()), 0), (Some(tool()), 0)] {
+        let mut rig = rig("");
+        let key = rig.key("claude", "tab-a");
+        rig.chats.open(&key, Driver::Claude).resumable = Some("session-0".into());
+        let claude = instance("claude", Driver::Claude);
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say("question", None))
+            .unwrap();
+        // Only the events below are applied, whatever the process itself reports.
+        let turn = rig.chats.get(&key).unwrap().active_turn();
+        let generation = rig.chats.get(&key).unwrap().generation;
+        for event in first.clone().into_iter().chain([Event::SessionLost]) {
+            rig.chats.apply(Tagged {
+                key: key.clone(),
+                generation,
+                event: Ok(event),
+            });
+        }
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.resumable, None);
+        assert!(chat.active_turn() != turn, "the old turn ended");
+        assert_eq!(usize::from(chat.busy()), sends, "after {first:?}");
+        rig.chats.shutdown();
+    }
+}
+
 /// Changing an instance cancels its turn and ends its process, and the next
 /// message starts a new one; deleting it takes the conversation along.
 #[test]
@@ -482,7 +696,7 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
         rig.settle(&key);
         assert!(rig.last(&key).ends_with("you said: kept"), "case {case}");
         let kept = rig.chats.get(&key).unwrap().process_id().unwrap();
-        // Both providers were started; only the new chat's one stays.
+        // The discarded start was refused or ended; only the new chat's provider stays.
         let launched = |rig: &Rig| -> Vec<u32> {
             let records = rig.records();
             let launches = records.iter().filter(|r| r["mode"].is_string());
@@ -490,11 +704,6 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
                 .map(|r| r["pid"].as_u64().unwrap() as u32)
                 .collect()
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while launched(&rig).len() < 2 {
-            assert!(Instant::now() < deadline, "case {case}: one start only");
-            std::thread::sleep(Duration::from_millis(5));
-        }
         for pid in launched(&rig) {
             assert!(pid == kept || gone(pid), "case {case}: a provider survived");
         }

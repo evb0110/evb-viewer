@@ -2600,6 +2600,10 @@ pub(crate) mod test_support {
         });
     }
 
+    pub(crate) fn confirm_by_quit(cx: &mut App) {
+        super::confirm_by_quit(cx);
+    }
+
     pub(crate) fn launched(cx: &App) -> bool {
         cx.global::<Owner>().launched
     }

@@ -72,6 +72,9 @@ The inverse conversion is covered by `placement_round_trips_on_offset_screens`.
 **Maximized state (EVB Viewer).** `is_maximized` compares the position as well as the size, so a
 full-size window that was dragged aside is stored where it stands.
 
+**Smallest window (EVB Viewer).** `src/window.rs` limits the smallest size to the free part of the
+window's screen, again when the window or the screens change.
+
 **Help search field (EVB Viewer).** `set_system_menus` names the Help menu to AppKit in every
 language, beside the Window menu.
 

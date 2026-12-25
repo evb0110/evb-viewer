@@ -195,6 +195,7 @@ pub fn app() -> io::Result<Supervisor> {
         let _ = waiting.send(supervisor.clone());
     }
     supervisor.sweep();
+    scratch::sweep_unlocked(&env::temp_dir());
     Ok(supervisor)
 }
 
@@ -888,8 +889,15 @@ impl Shared {
                 }
                 Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {
+                    let asked = Instant::now();
                     let proven = process.kill().is_ok();
+                    let gone = asked.elapsed();
                     self.release(slot, scratch, keep_checkpoint, proven);
+                    let cleaned = asked.elapsed() - gone;
+                    crate::app_log::info(&format!(
+                        "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
+                        crate::engine::job_name(&spec.job)
+                    ));
                     return Ending::Stopped;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
