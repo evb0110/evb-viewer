@@ -621,7 +621,8 @@ pub(super) fn run_in(
             {
                 // With its token under the old name nothing of it counts as committed.
                 fsio::retry_windows(|| fs::rename(&folder, next))?;
-                fsio::sync_parent(next);
+                // The receipt is the only other thing that knows the old name.
+                fsio::sync_parent(next)?;
                 drill::point("next-restarted")?;
                 fsio::remove(&path)?;
             } else {
@@ -943,7 +944,9 @@ fn commit(next: &Path, id: &str, lock: File) -> io::Result<()> {
     };
     drill::point("next-rename")?;
     fsio::retry_windows(|| fs::rename(next, aside(next, id)))?;
-    fsio::sync_parent(next);
+    // The receipt names both places, so a rename that is lost starts the import over. To fail here would
+    // discard one whose folder has moved.
+    let _ = fsio::sync_parent(next);
     drop(held);
     Ok(())
 }

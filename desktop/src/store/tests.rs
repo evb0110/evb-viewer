@@ -2239,3 +2239,183 @@ fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
     );
     hooks::clear();
 }
+
+#[cfg(unix)]
+const LOST_WRITES: &[i32] = &[
+    libc::EIO,
+    libc::ENOSPC,
+    libc::EDQUOT,
+    libc::ENXIO,
+    libc::ESTALE,
+];
+#[cfg(not(unix))]
+const LOST_WRITES: &[i32] = &[];
+
+/// The disk or the share answers the flush of the file's folder with a real error, after the new file took its
+/// name. A power loss can undo that, so the Save is not done: the replaced version, the record and the private
+/// copy stay until a later flush succeeds.
+#[test]
+fn a_save_whose_folder_cannot_be_flushed_is_not_done() {
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    let refuse = |code: Option<i32>| {
+        hooks::on("folder-flush", move || {
+            Err(code.map_or_else(
+                || io::Error::other(drill::Forced),
+                io::Error::from_raw_os_error,
+            ))
+        });
+    };
+    let codes = [None]
+        .into_iter()
+        .chain(LOST_WRITES.iter().copied().map(Some));
+    for code in codes {
+        for (exchange, reopened) in [(true, true), (true, false), (false, true)] {
+            let case = format!("{code:?}, exchange: {exchange}, reopened: {reopened}");
+            let fixture = Fixture::new("folder-flush");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            if !exchange {
+                foreign::no_exchange();
+            }
+            refuse(code);
+            let mut told = Vec::new();
+            for _ in 0..2 {
+                let state = doc.state();
+                let failed = doc.save(SaveOptions {
+                    expected: state.current.map(|current| current.id),
+                    byte_revision: Some(state.byte_revision),
+                    ..SaveOptions::default()
+                });
+                let Err(StoreError::Publication(failure)) = failed else {
+                    panic!("{case}: {failed:?}");
+                };
+                assert_eq!(failure.external_write_committed, None, "{case}");
+                told.extend(doc.take_kept_originals());
+            }
+            if reopened {
+                // A start while the folder still cannot be flushed.
+                drop(doc);
+                doc = fixture.reopen();
+                told.extend(doc.take_kept_originals());
+            }
+            assert!(doc.state().dirty, "{case}");
+            assert!(doc.snapshot().pending_publish.is_some(), "{case}");
+            assert_eq!(current_bytes(&doc), edited, "{case}");
+            assert_eq!(fs::read(&book).unwrap(), edited, "{case}");
+            assert_eq!(told.len(), 1, "{case}");
+            assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL, "{case}");
+            assert_eq!(
+                fixture.beside(),
+                ["Book (original).pdf", "Book.pdf"],
+                "{case}"
+            );
+
+            hooks::clear();
+            let fact = witness::path_fact(&book).unwrap();
+            if reopened {
+                drop(doc);
+                doc = fixture.reopen();
+                assert!(!doc.state().dirty, "{case}: settled by the start");
+            }
+            assert_saved(&save(&mut doc));
+            assert!(!doc.state().dirty, "{case}");
+            assert!(doc.snapshot().pending_publish.is_none(), "{case}");
+            assert_eq!(witness::path_fact(&book).unwrap(), fact, "{case}");
+            assert_eq!(
+                fixture.beside(),
+                ["Book (original).pdf", "Book.pdf"],
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A share that knows no flush of a folder says so in many ways. A Save there is as done as it can be.
+#[cfg(unix)]
+#[test]
+fn a_share_that_cannot_flush_a_folder_takes_a_save() {
+    for code in [
+        libc::EINVAL,
+        hooks::ENOTSUP,
+        libc::ENOTTY,
+        libc::ENOSYS,
+        libc::EBADF,
+        libc::EACCES,
+        libc::EPERM,
+    ] {
+        let fixture = Fixture::new("no-folder-flush");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("folder-flush", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        assert_saved(&save(&mut doc));
+        let copy = fixture.files.join("Copy.pdf");
+        assert_saved(&save_as(&mut doc, &copy).unwrap());
+        hooks::clear();
+        assert!(!doc.state().dirty, "{code}");
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"], "{code}");
+    }
+}
+
+/// The fallback with a journal: while the folder is not flushed, the replaced file and the journal stay.
+#[test]
+fn a_journaled_replacement_that_is_not_flushed_keeps_the_replaced_file() {
+    let fixture = Fixture::new("journal-flush");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let other = fixture.file("Other.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
+    let mut flushes = 0;
+    hooks::on("folder-flush", move || {
+        flushes += 1;
+        // The first one is that of the journal.
+        if flushes == 1 {
+            Ok(())
+        } else {
+            Err(io::Error::other(drill::Forced))
+        }
+    });
+    let failed = save_as(&mut doc, &other);
+    assert!(
+        matches!(failed, Err(StoreError::Publication(_))),
+        "{failed:?}"
+    );
+    hooks::clear();
+    assert!(replace::journal_path(&other).exists());
+    let backups: Vec<_> = fixture
+        .beside()
+        .into_iter()
+        .filter(|name| name.contains(".bak-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(fixture.files.join(&backups[0])).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    drop(doc);
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"]);
+}
+
+/// The app is killed at the flush of the folder, with and without the exchange.
+#[test]
+fn a_kill_at_the_flush_of_the_folder_keeps_the_replaced_version() {
+    for scenario in ["save", "save-sequence"] {
+        let (fixture, book) = drill("flush-kill", scenario, "folder-flush");
+        let mut doc = fixture.reopen();
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{scenario}"
+        );
+        assert!(!doc.state().dirty, "{scenario}");
+        let told = doc.take_kept_originals();
+        assert_eq!(told.len(), 1, "{scenario}");
+        assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL, "{scenario}");
+    }
+}

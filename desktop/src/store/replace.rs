@@ -312,8 +312,10 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
         fs::write(&temp, bytes)?;
         fsync_path(&temp);
         fsio::retry_windows(|| fs::rename(&temp, &path))?;
-        fsio::sync_parent(&path);
-        Ok(())
+        // Nothing was displaced yet, so a journal that may be lost only stops the replacement.
+        fsio::sync_parent(&path).inspect_err(|_| {
+            let _ = fs::remove_file(&path);
+        })
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);
@@ -386,6 +388,8 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
         };
         validate(backup_state == PathState::File)?;
         if backup_state == PathState::File {
+            // The replacement can have stopped because its folder was not flushed.
+            fsio::sync_parent(destination)?;
             let mut attempt = 0;
             fsio::retry_windows(|| {
                 if attempt > 0 && !validate(true)? {
@@ -407,6 +411,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(&journal.backup, &journal.destination, content_only)?;
     fsio::move_to_missing(&journal.backup, destination, false)?;
     assert_matches(destination, &journal.destination, content_only)?;
+    fsio::sync_parent(destination)?;
     fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
     Ok(true)
 }
@@ -562,6 +567,8 @@ impl Stamp {
 /// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file, unless the volume
 /// answered a swap but lost that file: then nothing is at the backup path.
 /// `assert_current` runs after the staged bytes are durable and before anything is displaced.
+/// An error after the new file is in place means that a power loss can undo that. The replaced file, or its
+/// backup and journal, are there then, and the caller must keep its own copy of the new bytes.
 pub fn atomic_replace(
     temp: &Path,
     destination: &Path,
@@ -585,9 +592,12 @@ pub fn atomic_replace(
     assert_current()?;
     drill::point("s4-checked")?;
     let (_, mut lost_rights) = follow(destination, temp)?;
+    let is_cache = matches!(target, Target::Cache);
     let installed = |lost_rights| {
         let stamp = Stamp::take(destination);
-        fsio::sync_parent(destination);
+        // A cache that is lost is made again.
+        fsio::sync_parent(destination)
+            .or_else(|error| if is_cache { Ok(()) } else { Err(error) })?;
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
@@ -631,7 +641,7 @@ pub fn atomic_replace(
                 return Err(error);
             }
             fsync_path(backup);
-            fsio::sync_parent(destination);
+            fsio::sync_parent(destination)?;
             return Ok(Replaced { lost_rights, stamp });
         }
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
@@ -714,7 +724,7 @@ fn journaled_replace(
             destination.display()
         )));
     }
-    fsio::sync_parent(destination);
+    fsio::sync_parent(destination)?;
     if fsio::remove(&backup).is_ok() {
         let _ = fs::remove_file(journal_path(destination));
     }

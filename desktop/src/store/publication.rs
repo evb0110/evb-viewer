@@ -331,13 +331,13 @@ fn settle_displaced(
     if replace::inspect(destination) == PathState::Missing {
         match fsio::move_to_missing(&displaced, destination, false) {
             Ok(()) => {
-                fsio::sync_parent(destination);
+                fsio::sync_parent(destination)?;
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::same_file(destination, &displaced) => {
                 fsio::remove(&displaced)?;
-                fsio::sync_parent(destination);
+                fsio::sync_parent(destination)?;
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
@@ -346,7 +346,7 @@ fn settle_displaced(
     }
     if fsio::same_file(destination, &displaced) {
         fsio::remove(&displaced)?;
-        fsio::sync_parent(destination);
+        fsio::sync_parent(destination)?;
         return Ok(None);
     }
     let known = || match original {
@@ -369,9 +369,14 @@ fn settle_displaced(
     keep_original_beside(&displaced, destination).map(Some)
 }
 
-/// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None)
+/// Puts back or keeps beside the destination what a Save that failed or never finished moved aside. The reader
+/// must hear of a kept file also where its new name may be lost again.
+fn keep_displaced(destination: &Path, kept_originals: &mut Vec<PathBuf>) -> io::Result<()> {
+    if let Some(kept) = settle_displaced(destination, None, None, None, None)? {
+        kept_originals.push(kept);
+        fsio::sync_parent(destination)?;
+    }
+    Ok(())
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -384,25 +389,20 @@ fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool 
     }
 }
 
-/// Result of settling an interrupted publish (`settleInterruptedPublish`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Settled {
-    pub witness: Option<String>,
-    pub kept_originals: Vec<PathBuf>,
-}
-
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
-/// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
+/// destination's witness afterwards. `kept_originals` gets the files it moved beside the destination (ED-24).
 /// `expected` is the content the publish was to install. The witness names it only where the destination holds
 /// it: after a crash another program can have changed the file since, with its size, time and id as they were,
-/// and a rename can renumber it. Errors while the destination cannot be read, so the record stays for later.
+/// and a rename can renumber it. Errors while the destination cannot be read or its folder cannot be flushed,
+/// so the record stays for later.
 ///
 /// A Save removes the version it replaced before anyone hears that it is done. One that is still here belongs to
 /// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
 pub fn settle(
     record: &PendingPublish,
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
-) -> io::Result<Settled> {
+    kept_originals: &mut Vec<PathBuf>,
+) -> io::Result<Option<String>> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
@@ -414,7 +414,10 @@ pub fn settle(
         _ => Ok(()),
     };
     folder()?;
-    let mut kept_originals = Vec::new();
+    if published.is_some() {
+        // The Save can have failed because this did.
+        fsio::sync_parent(destination)?;
+    }
     let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
         let ours = temp.parent() == destination.parent()
@@ -448,6 +451,7 @@ pub fn settle(
                     }
                     Err(_) => {
                         kept_originals.push(keep_original_beside(temp, destination)?);
+                        fsio::sync_parent(destination)?;
                     }
                 }
             }
@@ -464,17 +468,13 @@ pub fn settle(
     {
         installed_content = Some(content);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    keep_displaced(destination, kept_originals)?;
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
-    let witness = match installed_content {
+    Ok(match installed_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
-    };
-    Ok(Settled {
-        witness,
-        kept_originals,
     })
 }
 
@@ -536,7 +536,7 @@ pub fn publish(
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
-    kept_originals.extend(keep_displaced(destination)?);
+    keep_displaced(destination, kept_originals)?;
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -609,6 +609,12 @@ pub fn publish(
             original,
             kept.as_ref(),
         )?;
+        if let Some(kept) = &kept_original
+            && let Err(error) = fsio::sync_parent(kept)
+        {
+            kept_originals.push(kept.clone());
+            return Err(error.into());
+        }
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,
@@ -622,15 +628,10 @@ pub fn publish(
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
-    if result.is_err() {
-        match keep_displaced(destination) {
-            Ok(kept) => kept_originals.extend(kept),
-            Err(error) => {
-                stderr_line!(
-                    "evb-viewer-next: cannot put back a file a failed Save moved aside: {error}"
-                );
-            }
-        }
+    if result.is_err()
+        && let Err(error) = keep_displaced(destination, kept_originals)
+    {
+        stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.

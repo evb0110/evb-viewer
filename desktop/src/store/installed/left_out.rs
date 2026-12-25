@@ -275,7 +275,8 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
         }
         return Err(error);
     }
-    fsio::sync_parent(root);
+    // Both stores are whole under either name, and the next start takes up a return at any point of it.
+    let _ = fsio::sync_parent(root);
     if !all {
         let mut left = load(root)?;
         left.folders.insert(listed_name(root, &new), Notice::Due);

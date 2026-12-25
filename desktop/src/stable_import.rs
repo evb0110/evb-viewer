@@ -1794,6 +1794,7 @@ fn copy_verified_model(
         let _ = fs::remove_file(&temp);
         return ModelCopyOutcome::Retryable;
     }
+    // A model that is lost is downloaded again.
     let _ = fsio::sync_dir(parent);
     ModelCopyOutcome::Copied
 }
