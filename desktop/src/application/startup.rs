@@ -9,7 +9,7 @@ use std::{
     io::{self, Seek as _, SeekFrom, Write as _},
     path::Path,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
@@ -203,7 +203,10 @@ const UNSEEN: Duration = Duration::from_secs(3);
 /// Without a `bus` that answers it is told of none: it would wait for it before its window.
 #[cfg(target_os = "linux")]
 fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str], bus: bool) -> Option<i32> {
-    use std::process::{Command, Stdio};
+    use std::{
+        process::{Command, Stdio},
+        time::Instant,
+    };
     let command = || {
         let mut command = Command::new(program.as_ref());
         if !bus {
