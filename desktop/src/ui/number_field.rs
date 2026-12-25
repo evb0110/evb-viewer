@@ -163,6 +163,26 @@ pub fn parse_localized_number(raw: &str, unit_suffix: Option<&str>) -> Option<f6
         .then_some(if parsed == 0.0 { 0.0 } else { parsed })
 }
 
+/// The text without its thousands separators, when it is a whole number grouped in threes by
+/// one kind of separator, such as `1,200` or `1.234.567`.
+fn without_grouping(raw: &str, unit_suffix: Option<&str>) -> Option<String> {
+    let text = raw.trim();
+    let text = unit_suffix
+        .and_then(|unit| text.strip_suffix(unit.trim()))
+        .unwrap_or(text)
+        .trim_end();
+    let digits = text.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(text);
+    let separator = digits.chars().find(|c| matches!(c, ',' | '.'))?;
+    let mut groups = digits.split(separator);
+    let first = groups.next()?;
+    let numeric = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
+    let grouped = (1..=3).contains(&first.len())
+        && !first.starts_with('0')
+        && numeric(first)
+        && groups.all(|group| group.len() == 3 && numeric(group));
+    grouped.then(|| text.replace(separator, ""))
+}
+
 /// Formats `value` using `decimal_sep` (`"."` or `","`), trimming redundant trailing zeros
 /// with ECMA-402 half-away-from-zero rounding via `shell::catalog::format_decimal_plain`.
 pub fn format_localized_number(value: f64, precision: u8, decimal_sep: &str) -> String {
@@ -257,8 +277,7 @@ impl NumberField {
                         this.value = None;
                         cx.emit(NumberChanged(None));
                     }
-                } else if let Some(parsed) =
-                    parse_localized_number(&next_text, this.unit_suffix.as_deref())
+                } else if let Some(parsed) = this.parse(&next_text)
                     && this.config.in_range(parsed)
                 {
                     // Defer out-of-range clamping to commit so typing partial multi-digit
@@ -376,7 +395,8 @@ impl NumberField {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let base = parse_localized_number(self.field.read(cx).text(), self.unit_suffix.as_deref())
+        let base = self
+            .parse(self.field.read(cx).text())
             .or(self.value)
             .or(self.committed)
             .unwrap_or_else(|| self.config.min.unwrap_or(0.0));
@@ -516,6 +536,18 @@ impl NumberField {
         self.commit_with(None, cx, false)
     }
 
+    /// Reads typed text. A field for whole numbers takes `1,200` as a grouped number, not as a
+    /// decimal one.
+    fn parse(&self, raw: &str) -> Option<f64> {
+        let unit = self.unit_suffix.as_deref();
+        if self.config.effective_precision() == 0
+            && let Some(whole) = without_grouping(raw, unit)
+        {
+            return parse_localized_number(&whole, None);
+        }
+        parse_localized_number(raw, unit)
+    }
+
     /// The value the text stands for. Text that is no number stands for the committed one.
     fn entered(&self, raw: &str) -> Option<f64> {
         if raw.trim().is_empty() {
@@ -525,7 +557,7 @@ impl NumberField {
                 self.committed
             };
         }
-        parse_localized_number(raw, self.unit_suffix.as_deref())
+        self.parse(raw)
             .map(|parsed| self.config.clamp_and_round(parsed))
             .or(self.committed)
     }
@@ -1130,6 +1162,36 @@ mod tests {
         assert_eq!(parse_localized_number("3.25", None), Some(3.25));
         assert_eq!(parse_localized_number("", None), None);
         assert_eq!(parse_localized_number("abc", None), None);
+    }
+
+    #[gpui::test]
+    fn a_whole_number_field_reads_thousands_separators(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let whole = NumberFieldConfig::range(-5000., f64::from(u32::MAX), 1.);
+        let tenths = NumberFieldConfig::range(0., 5000., 0.1);
+        for (config, text, value) in [
+            (whole, "1,200", 1200.),
+            (whole, "1.200", 1200.),
+            (whole, "1,234,567", 1_234_567.),
+            (whole, "\u{2212}1.200 mm", -1200.),
+            (whole, "12,5", 13.),
+            (whole, "0,500", 1.),
+            (tenths, "1,5", 1.5),
+            (tenths, "1,200", 1.2),
+        ] {
+            let number = cx.update(|cx| NumberField::new(config, Some(7.), "Number", cx));
+            number.update(cx, |number, cx| {
+                number.unit_suffix = Some("mm".into());
+                number
+                    .field
+                    .update(cx, |field, cx| field.sync_text(text, false, None, cx));
+                assert_eq!(number.commit_value(cx), Some(Some(value)), "{text}");
+            });
+        }
     }
 
     #[test]
