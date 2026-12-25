@@ -154,7 +154,7 @@ fn scan_cleanup_names_its_controls_and_tab_reaches_its_commands(cx: &mut TestApp
     });
     assert!(bad.is_empty(), "{bad:#?}");
 
-    let mut missing = std::collections::BTreeSet::from(["scan-back", "scan-run-button"]);
+    let mut reached = std::collections::BTreeSet::new();
     for _ in 0..200 {
         cx.update(|window, cx| {
             window.focus_next(cx);
@@ -162,12 +162,15 @@ fn scan_cleanup_names_its_controls_and_tab_reaches_its_commands(cx: &mut TestApp
             let tree = window.debug_a11y_tree_json().unwrap();
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
             if let Some(focus) = tree["gpui_focus"].as_str()
-                && let Some(id) = tree["nodes"][focus]["element_id"].as_str()
+                && let Some(label) = tree["nodes"][focus]["aria"]["label"].as_str()
             {
-                missing.remove(id);
+                reached.insert(label.to_owned());
             }
         });
     }
-    assert!(missing.is_empty(), "Tab never reaches {missing:?}");
+    for command in ["common.back", "scanCleanup.cleanUp"] {
+        let label = cx.read(|cx| text(cx, command));
+        assert!(reached.contains(&label), "Tab reaches only {reached:?}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

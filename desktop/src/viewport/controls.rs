@@ -176,6 +176,8 @@ struct Dialog {
 struct PageEditor {
     field: Entity<Field>,
     synced_page: usize,
+    /// Drawn over the pages, because fullscreen has no toolbar.
+    fullscreen: bool,
     _blur: Subscription,
 }
 
@@ -1075,6 +1077,7 @@ impl Viewer {
     ) {
         match action {
             update::DialogAction::Close => self.dismiss(window, cx),
+            update::DialogAction::Details => update::toggle_details(cx),
             update::DialogAction::Command(update::Command::Cancel) if update::held(cx) => {
                 // Cancel a held restart just like Escape, returning focus to
                 // the editor whose work prevented the restart.
@@ -1574,11 +1577,10 @@ impl Viewer {
         }
     }
 
-    /// Opens the inline toolbar page editor (`PdfPageDropdown.vue`).
-    /// No-op when no document pages are loaded or the toolbar page group is not visible.
+    /// Opens the inline toolbar page editor (`PdfPageDropdown.vue`), or the same
+    /// editor over the pages in fullscreen. No-op when no document pages are loaded.
     pub(super) fn open_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages().is_empty()
-            || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.controls.task_manager_page.is_some()
@@ -1617,6 +1619,7 @@ impl Viewer {
         self.controls.page_editor = Some(PageEditor {
             field,
             synced_page: self.page,
+            fullscreen: shell::fullscreen(window),
             _blur: blur,
         });
         window.focus(&focus, cx);
@@ -1894,8 +1897,11 @@ impl Viewer {
 
     /// Keeps open inline toolbar editors synchronized with document state on render.
     pub(super) fn sync_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.controls.page_editor.is_some() {
-            if self.pages().is_empty()
+        if let Some(editor) = &self.controls.page_editor {
+            if editor.fullscreen != shell::fullscreen(window) {
+                // Escape left fullscreen: a half-typed page goes nowhere.
+                self.cancel_page_editor(FocusReturn::Page, window, cx);
+            } else if self.pages().is_empty()
                 || self.controls.settings_page.is_some()
                 || self.controls.task_manager_page.is_some()
                 || self.scan_open()
@@ -3257,7 +3263,7 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         let annotate = control("mobile.annotate");
         // It opens a menu; it is no toggle. A command that only runs has no state either.
         assert_eq!(annotate["expanded"], false);
-        for plain in [annotate, control("toolbar.openFile")] {
+        for plain in [annotate, control("pageDropdown.nextPage")] {
             assert!(plain["toggled"].is_null(), "{plain}");
             assert!(plain["selected"].is_null(), "{plain}");
         }

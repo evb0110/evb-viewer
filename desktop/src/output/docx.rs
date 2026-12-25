@@ -137,6 +137,9 @@ impl Request {
                     drill::delay_at("docx-page");
                     match page {
                         Read::Page(page) => {
+                            if page.incomplete && unavailable.len() <= 5 {
+                                unavailable.push(number);
+                            }
                             let docx = to_docx(&page, &self.reviewed);
                             if !docx.text.trim().is_empty() {
                                 queued.push_back(docx);
