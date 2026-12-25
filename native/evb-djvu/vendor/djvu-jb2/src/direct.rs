@@ -54,8 +54,8 @@ pub(crate) const MAX_TOTAL_SYMBOL_PIXELS: usize = 256 * 1024 * 1024;
 // with `ImageTooLarge`. Any stream that passed the old 16 MP pixel cap still passes.
 //
 // Native builds take pages up to 160 MP (600 DPI A3 is 70 MP). The direct
-// allowance grows with the page limit; a refinement pixel costs more units, so
-// refinement stays at 16 MP. wasm32 keeps the 64 MP limits.
+// allowance grows with the page limit, and refinement with the page itself, see
+// `page_symbol_budget`. wasm32 keeps the 64 MP limits.
 pub(crate) const MAX_PAGE_PIXELS: usize = if cfg!(target_arch = "wasm32") {
     64 * 1024 * 1024
 } else {
@@ -90,6 +90,22 @@ pub(super) const MAX_DICT_RECORDS: usize = 1 << 20;
 /// pages get no more records than that.
 pub(super) fn page_record_budget(page_pixels: usize) -> usize {
     MAX_RECORDS + page_pixels.min(64 * 1024 * 1024) / 4
+}
+
+/// Work units one page stream may spend on decoding symbols.
+///
+/// Every page gets [`MAX_PAGE_SYMBOL_WORK`], of which refinement can use 16 MP.
+/// An encoder that matches shapes refines most of the ink of a text page, and the
+/// boxes around that ink approach the page area, so a larger native page may
+/// refine every one of its pixels once. The size comes from the stream header; a
+/// stream that ends early still stops at [`ZP_EOF_SLACK_BYTES`]. wasm32 keeps the
+/// fixed limit.
+pub(super) fn page_symbol_budget(page_pixels: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        MAX_PAGE_SYMBOL_WORK
+    } else {
+        MAX_PAGE_SYMBOL_WORK.max(page_pixels.saturating_mul(REFINE_PIXEL_WORK))
+    }
 }
 
 /// Check that decoding a `w × h` symbol won't exceed per-symbol or stream-total budgets.

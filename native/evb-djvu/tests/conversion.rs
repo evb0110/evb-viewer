@@ -14,6 +14,8 @@ const PHOTO: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/photo-
 const LAYERED: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/layered.djvu");
 const INDIRECT: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/indirect/index.djvu");
 const DENSE: &[u8] = include_bytes!("../../../tests/fixtures/djvu/limits/dense-jb2-records.djvu");
+const REFINED: &[u8] =
+    include_bytes!("../../../tests/fixtures/djvu/limits/refined-jb2-symbols.djvu");
 
 fn compact() -> ConversionOptions {
     ConversionOptions {
@@ -742,4 +744,24 @@ fn dense_jb2_page_over_64k_records_keeps_every_dot() {
     }
     let pdf = read(&convert(DENSE, &compact(), |_, _| true).unwrap().pdf);
     assert_eq!(pdf.get_pages().len(), 1);
+}
+
+#[test]
+fn large_jb2_page_of_refined_symbols_keeps_every_line() {
+    // Three 3000 px frames, two of them refined from the first: 18 million refined
+    // pixels, over the 16 million every page may have, on a page of 27 million.
+    let mut doc = evb_djvu::Document::open(REFINED).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let options = RenderOptions {
+        mode: Mode::Mask,
+        ..Default::default()
+    };
+    let mask = render(page, &options).unwrap().unwrap();
+    assert_eq!((mask.width, mask.height), (9030, 3000));
+    for (i, pixel) in mask.bytes.chunks_exact(3).enumerate() {
+        let (frame, x, y) = (i % 9030 / 3010, i % 3010, i / 9030);
+        let line = x < 3000 && (x < 3 || y < 3 || x >= 2997 || y >= 2997);
+        let gap = y == 0 && x == 100 + frame;
+        assert_eq!(pixel[0] == 0, line && !gap, "pixel {i}");
+    }
 }

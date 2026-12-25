@@ -129,7 +129,7 @@ pub(super) fn decode_image_with_pool(
     let mut layout = LayoutState::new(image_height);
 
     // Main decode loop — capped to prevent infinite spin when ZP input is exhausted
-    let max_sym_px = MAX_PAGE_SYMBOL_WORK;
+    let max_sym_px = page_symbol_budget(page_size);
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
@@ -481,7 +481,7 @@ pub(super) fn decode_image_indexed_with_pool(
     let mut layout = LayoutState::new(image_height);
     let mut blit_count: i32 = 0;
 
-    let max_sym_px = MAX_PAGE_SYMBOL_WORK;
+    let max_sym_px = page_symbol_budget(page_size);
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
