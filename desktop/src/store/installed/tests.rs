@@ -1623,16 +1623,37 @@ fn a_place_nobody_was_told_about_outlives_the_store_that_names_it() {
     assert!(left_out::untold(&copy.root).is_empty());
 }
 
-/// A folder this version does not know can hold work of a later one.
+/// A folder or a file this version does not know can hold work of a later one.
 #[test]
-fn a_store_with_an_unknown_document_folder_is_not_replaced() {
+fn a_store_with_an_unknown_document_folder_or_file_is_not_replaced() {
+    for (id, has_record) in [("later version", false), ("later", false), ("plain", true)] {
+        let (copy, _) = set_aside_store();
+        let folder = copy.root.join("documents").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        if has_record {
+            unchanged_document(&copy, id);
+        }
+        fs::write(folder.join("work.later"), b"unsaved").unwrap();
+        copy.start().unwrap();
+        assert!(folder.join("work.later").exists(), "{id}");
+        assert!(replaced(&copy).is_empty(), "{id}");
+        assert_eq!(stores_beside(&copy).len(), 1, "{id}");
+    }
+}
+
+/// Where the documents cannot be listed, nothing proves that their files hold what was saved.
+#[test]
+fn a_replaced_store_whose_documents_cannot_be_listed_is_named() {
     let (copy, _) = set_aside_store();
-    let folder = copy.root.join("documents/later version");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("work"), b"unsaved").unwrap();
+    let source = unchanged_document(&copy, "plain");
+    showing(&copy, "two", Some(&source), Some("plain"));
+    hooks::on("only-copies-read", || Err(io::Error::other("refused")));
     copy.start().unwrap();
-    assert!(folder.join("work").exists());
-    assert!(replaced(&copy).is_empty());
+    hooks::clear();
+    let kept = replaced(&copy).remove(0);
+    let notices = told_folders(&copy);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
 }
 
 #[test]

@@ -127,12 +127,24 @@ pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
+/// Whether this version writes files of that name into a document directory.
+fn is_known_file(name: &str) -> bool {
+    let base = interrupted_write(name).unwrap_or(name);
+    base == MANIFEST_NAME || manifest::is_revision_file(base) || manifest::is_drafts_file(base)
+}
+
+/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error, and a
+/// file this version does not know can be work of a later one.
 pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }
-    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+    let mut names = files(dir)?;
+    names.retain(|name| name != ".DS_Store");
+    if !names.iter().all(|name| is_known_file(name)) {
+        return Ok(false);
+    }
+    if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
     let manifest =
@@ -272,11 +284,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
 pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
-        let base = interrupted_write(name).unwrap_or(name);
-        if base != MANIFEST_NAME
-            && !manifest::is_revision_file(base)
-            && !manifest::is_drafts_file(base)
-        {
+        if !is_known_file(name) {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }

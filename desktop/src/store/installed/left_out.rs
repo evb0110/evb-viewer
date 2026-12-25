@@ -231,11 +231,15 @@ fn untold_places(root: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Whether a document in `root` was saved to a file that is out of reach now, or may have other bytes.
+/// Whether a document in `root` was saved to a file that is out of reach now, or may have other bytes. So may
+/// any document where they cannot be listed.
 fn holds_only_copies(root: &Path) -> bool {
     let documents = root.join(DOCUMENTS_DIR);
-    every_document(root)
-        .iter()
+    let listed = drill::point("only-copies-read").and_then(|()| fsio::list(&documents));
+    let Ok(ids) = listed else {
+        return true;
+    };
+    ids.iter()
         .filter(|id| manifest::is_store_id(id))
         .any(|id| inspection::is_only_copy(&documents.join(id)).unwrap_or(true))
 }
