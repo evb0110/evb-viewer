@@ -1,0 +1,41 @@
+desktop/src/store/directory.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 905,909
+native/pdf-page-ops/src/page_sizes.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 8,832-890,893-899,912-913,923-928,967
+desktop/src/workspace/document.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 136-137,144-146,908,916-922,924-931
+native/pdf-page-ops/src/tests/crop.rs
+  ai_agent 1192,1282,1320,1981
+  s_0d25f98f989a99::t_92246a9b7f88d6 1042,1147,1237
+desktop/src/pilot_edit/tests.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 1717-1812
+desktop/src/workspace/session/tests/recovery.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 430-462,464-466
+  ai_agent 463
+native/pdf-page-ops/src/tests/equalize_sizes.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 1925-1999
+desktop/src/engine.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 41-43,122-130
+desktop/src/pilot_edit.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 325,452-484,1198-1205,1208-1209,1359-1362
+desktop/src/store/manifest.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 14,224-231,236-238,245,256-257
+native/pdf-page-ops/src/file_request.rs
+  s_0d25f98f989a99::t_92246a9b7f88d6 721-725
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0f72c2860330704530bd6c37e2d1b049fe93ab48",
+  "prompts": {},
+  "sessions": {
+    "s_0d25f98f989a99": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8c8a1d44-de0b-489f-9759-35f947c0f199",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
