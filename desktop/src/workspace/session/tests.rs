@@ -4478,7 +4478,42 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
                 .map(|tab| tab.1.clone())
         })
         .unwrap();
-    assert_eq!(active, Some(pane), "the dropped-on pane takes the files");
+    assert_eq!(
+        active.as_ref(),
+        Some(&pane),
+        "the dropped-on pane takes the files"
+    );
+
+    // The page takes them as the strip does, also while the keys are in the other pane.
+    let active_pane = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| {
+                let (active, tabs) = w.agent_tabs();
+                let tab = tabs.iter().find(|tab| Some(tab.0) == active);
+                tab.map(|tab| tab.1.clone())
+            })
+            .unwrap()
+    };
+    let other = handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let other = tabs.iter().find(|tab| *tab.1 != pane).unwrap().1.clone();
+            w.select_pane(&other, window, cx);
+            other
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(active_pane(&mut view), Some(other));
+    let position = gpui::point(list.center().x, list.bottom() + gpui::px(200.));
+    let path = root.join("dropped-page.pdf");
+    let mut paths = gpui::ExternalPaths(Default::default());
+    paths.0.push(path.clone());
+    view.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    view.simulate_event(gpui::FileDropEvent::Submit { position });
+    view.run_until_parked();
+    let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
+    assert!(queued.contains(&path), "{queued:?}");
+    assert_eq!(active_pane(&mut view), Some(pane));
     std::fs::remove_dir_all(root).unwrap();
 }
 

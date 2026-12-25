@@ -834,6 +834,33 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn an_assistant_shape_that_no_save_can_write_is_refused(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-shape", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let mut create = |v: &mut Viewer, input: serde_json::Value| {
+                    let id = "annotation.create_shape";
+                    v.agent_action(id, input.as_object().unwrap(), false, window, cx)
+                };
+                // Points instead of fractions of the page: both corners end at the page corner.
+                let points =
+                    json!({"shape": "rectangle", "x": 100, "y": 200, "width": 50, "height": 20});
+                assert!(create(v, points).is_err());
+                assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+
+                let strong = json!({"shape": "rectangle", "x": 0.1, "y": 0.2, "width": 0.3,
+                    "height": 0.2, "opacity": 50, "strokeWidth": -1});
+                assert!(create(v, strong).is_ok());
+                let edits = v.edit_snapshot().unwrap().1;
+                let shape = edits.live().next().unwrap();
+                assert_eq!(shape.fields["opacity"], 1.0);
+                assert!(shape.fields["strokeWidth"].as_f64().unwrap() > 0.);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn annotation_parity_annotations_command_opens_and_checks_the_actual_sidebar_tab(
         cx: &mut gpui::TestAppContext,
     ) {
