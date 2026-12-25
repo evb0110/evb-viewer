@@ -5240,6 +5240,19 @@ impl Render for WorkspaceWindow {
                     cx.stop_propagation();
                 }
             }))
+            // GPUI 0.3 hovers nothing after a key press until the mouse moves, and does not count a
+            // file drag as a move, so the drop would find no target. Remove with a GPUI release
+            // that contains https://github.com/zed-industries/gpui/pull/323.
+            .on_drag_move::<gpui::ExternalPaths>(
+                |drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, window, cx| {
+                    if window.last_input_was_keyboard() {
+                        let event = gpui::PlatformInput::MouseMove(drag.event.clone());
+                        window.defer(cx, |window, cx| {
+                            window.dispatch_event(event, cx);
+                        });
+                    }
+                },
+            )
             .size_full()
             .flex()
             .flex_col()
