@@ -12,6 +12,8 @@
 #[cfg(test)]
 mod first_frame;
 #[cfg(test)]
+mod focus_redraw;
+#[cfg(test)]
 mod same_place;
 pub(crate) mod teardown;
 
@@ -48,7 +50,7 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
+        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
         TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
         text_lost_in_files,
     },
@@ -146,6 +148,14 @@ pub fn seeds(
                     note: document
                         .as_ref()
                         .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
+                    lost_work: directory
+                        .or(tab.lost_directory.as_ref())
+                        .filter(|_| document.is_none())
+                        .map(|directory| LostWork {
+                            directory: directory.clone(),
+                            source_ref: tab.source_ref.clone(),
+                        }),
+                    holders: tab.holders,
                     shared: document,
                     view,
                     ..TabSeed::default()
@@ -481,6 +491,8 @@ pub struct WorkspaceWindow {
     _split_menu_closed: Subscription,
     _menu_keys: Subscription,
     _restore_focus: Subscription,
+    /// The focus the last frame was drawn with, and whether the window was active.
+    drawn_focus: (Option<gpui::WeakFocusHandle>, bool),
 }
 
 /// Scrolls an overflowing horizontal tab list from either horizontal or vertical
@@ -808,7 +820,10 @@ impl WorkspaceWindow {
                 if !kept {
                     workspace.focus_active(window, cx);
                 }
+                // GPUI draws no frame for a focus moved here.
+                cx.defer_in(window, |_, _, cx| cx.notify());
             }),
+            drawn_focus: (None, false),
         };
         Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
@@ -1088,6 +1103,17 @@ impl WorkspaceWindow {
         }
         self.activate(tab, window, cx);
         true
+    }
+
+    /// Draws once more after a frame with a new focus. Its focus listeners run at the end of that
+    /// draw, when GPUI drops their request for the next frame.
+    fn redraw_after_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx).map(|focus| focus.downgrade());
+        let now = (focused, window.is_window_active());
+        if self.drawn_focus != now {
+            self.drawn_focus = now;
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
@@ -2844,7 +2870,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+        let root = session::whiteboard_root(cx);
         let path = match crate::whiteboard::create_whiteboard_file(&root) {
             Ok(path) => path,
             Err(error) => {
@@ -3872,6 +3898,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        seed.tab.holders += 1;
         if let Some(carryover) = seed.toasts.take() {
             self.toasts.update(cx, |host, _| {
                 host.import_group_state("viewer", carryover);
@@ -5372,6 +5399,7 @@ impl Render for WorkspaceWindow {
         Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
+        self.redraw_after_focus(window, cx);
         // Before the chrome is built, so it names a document on the frame it appears.
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));

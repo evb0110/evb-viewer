@@ -80,83 +80,127 @@ enum Job {
     Barrier(oneshot::Sender<bool>),
 }
 
-/// Checkpoint files are written in order on one thread. A window that closed is never written again:
-/// its removal and the writer exclude each other.
-struct Writer {
-    sender: mpsc::Sender<Job>,
+/// The checkpoint files and what is known of them, shared by the writing thread and the window that closes.
+#[derive(Clone)]
+struct Ledger {
+    checkpoints: Checkpoints,
+    /// Windows that closed. None of them is written again: a removal and a write exclude each other.
     closed: Arc<Mutex<HashSet<String>>>,
     /// Windows whose last write failed, so what they hold is not on disk yet.
     failed: Arc<Mutex<HashSet<String>>>,
-    checkpoints: Checkpoints,
+    /// Closed windows whose file could not be deleted yet, each with the window its tabs went to.
+    /// Every later job tries again.
+    left: Arc<Mutex<BTreeMap<String, Option<String>>>>,
+}
+
+impl Ledger {
+    fn new(checkpoints: Checkpoints) -> Self {
+        Self {
+            checkpoints,
+            closed: Default::default(),
+            failed: Default::default(),
+            left: Default::default(),
+        }
+    }
+
+    /// Deletes the file of a window that closed. `heir` is the window its last tab went to.
+    /// True once it is gone.
+    fn remove(&self, window: &str, heir: Option<&String>) -> bool {
+        let mut closed = self.closed.lock().unwrap();
+        closed.insert(window.to_owned());
+        self.failed.lock().unwrap().remove(window);
+        let removed = match heir {
+            Some(heir) => self
+                .checkpoints
+                .hand_over(window, std::slice::from_ref(heir)),
+            None => self.checkpoints.remove(window),
+        };
+        let mut left = self.left.lock().unwrap();
+        match &removed {
+            Ok(()) => {
+                left.remove(window);
+            }
+            // Said once. A tab that moved away belongs to the window that took it.
+            Err(error) => {
+                if left.insert(window.to_owned(), heir.cloned()).is_none() {
+                    stderr_line!(
+                        "evb-viewer-next: cannot remove a workspace checkpoint yet: {error}"
+                    );
+                }
+            }
+        }
+        removed.is_ok()
+    }
+
+    fn remove_left(&self) {
+        let left = self.left.lock().unwrap().clone();
+        for (window, heir) in left {
+            self.remove(&window, heir.as_ref());
+        }
+    }
+
+    fn perform(&self, job: Job) {
+        self.remove_left();
+        let tag = match job {
+            Job::Write {
+                window,
+                stored,
+                written,
+                tag,
+            } => {
+                let closed = self.closed.lock().unwrap();
+                if closed.contains(&window) {
+                    return;
+                }
+                let result = self.checkpoints.write(&window, &stored);
+                if let Err(error) = &result {
+                    stderr_line!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
+                }
+                let mut failed = self.failed.lock().unwrap();
+                if result.is_ok() {
+                    failed.remove(&window);
+                } else {
+                    failed.insert(window);
+                }
+                if let Some(written) = written {
+                    let _ = written.send(result.is_ok());
+                }
+                tag.filter(|_| result.is_ok())
+            }
+            Job::Barrier(done) => {
+                let _ = done.send(self.failed.lock().unwrap().is_empty());
+                None
+            }
+            Job::Remove { window, heir, tag } => self.remove(&window, Some(&heir)).then_some(tag),
+        };
+        // Crash drills (BGK only): end the process the moment this write is durable.
+        if let Some(tag) = tag {
+            #[cfg(test)]
+            let _ = crate::store::drill::point(&format!("workspace:{tag}"));
+            crate::store::drill::crash_at(&format!("workspace:{tag}"));
+        }
+    }
+}
+
+/// Checkpoint files are written in order on one thread.
+struct Writer {
+    sender: mpsc::Sender<Job>,
+    ledger: Ledger,
 }
 
 impl Writer {
     fn start(checkpoints: Checkpoints) -> Self {
         let (sender, receiver) = mpsc::channel::<Job>();
-        let closed = Arc::new(Mutex::new(HashSet::new()));
-        let failed = Arc::new(Mutex::new(HashSet::new()));
-        let (store, shut, unwritten) = (checkpoints.clone(), closed.clone(), failed.clone());
+        let ledger = Ledger::new(checkpoints);
+        let worker = ledger.clone();
         let _ = thread::Builder::new()
             .name("evb-checkpoints".into())
             .spawn(move || {
                 for job in receiver {
-                    let tag = match job {
-                        Job::Write {
-                            window,
-                            stored,
-                            written,
-                            tag,
-                        } => {
-                            let closed = shut.lock().unwrap();
-                            if closed.contains(&window) {
-                                continue;
-                            }
-                            let result = store.write(&window, &stored);
-                            if let Err(error) = &result {
-                                stderr_line!(
-                                    "evb-viewer-next: cannot write a workspace checkpoint: {error}"
-                                );
-                            }
-                            if result.is_ok() {
-                                unwritten.lock().unwrap().remove(&window);
-                            } else {
-                                unwritten.lock().unwrap().insert(window);
-                            }
-                            if let Some(written) = written {
-                                let _ = written.send(result.is_ok());
-                            }
-                            if result.is_err() {
-                                continue;
-                            }
-                            tag
-                        }
-                        Job::Barrier(done) => {
-                            let _ = done.send(unwritten.lock().unwrap().is_empty());
-                            continue;
-                        }
-                        Job::Remove { window, heir, tag } => {
-                            let _closed = shut.lock().unwrap();
-                            unwritten.lock().unwrap().remove(&window);
-                            if let Err(error) = store.hand_over(&window, &[heir]) {
-                                stderr_line!(
-                                    "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
-                                );
-                            }
-                            Some(tag)
-                        }
-                    };
-                    // Crash drills (BGK only): end the process the moment this write is durable.
-                    if let Some(tag) = tag {
-                        crate::store::drill::crash_at(&format!("workspace:{tag}"));
-                    }
+                    worker.perform(job);
                 }
             });
-        Self {
-            sender,
-            closed,
-            failed,
-            checkpoints,
-        }
+        Self { sender, ledger }
     }
 }
 
@@ -314,6 +358,8 @@ pub struct Session {
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     next_import: Option<crate::store::installed::next::Notice>,
+    /// What the start did with the exports that Next did not finish.
+    next_exports: crate::output::Recovered,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -381,6 +427,7 @@ pub fn install(
         stable_import: None,
         scan_writes: Vec::new(),
         next_import: None,
+        next_exports: Default::default(),
         options,
         size,
     });
@@ -421,6 +468,10 @@ pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut Ap
 
 pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
     cx.global_mut::<Session>().next_import = Some(notice);
+}
+
+pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
+    cx.global_mut::<Session>().next_exports = exports;
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -523,6 +574,11 @@ pub fn profile(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Session>()?.profile.clone()
 }
 
+/// Where the app keeps the whiteboards it creates.
+pub fn whiteboard_root(cx: &App) -> PathBuf {
+    profile(cx).unwrap_or_else(std::env::temp_dir)
+}
+
 pub fn logging(cx: &App) -> bool {
     cx.global::<Session>().log.is_some()
 }
@@ -582,19 +638,15 @@ pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
     let writer = &cx.global::<Session>().writer;
     writer
         .as_ref()
-        .is_some_and(|writer| writer.failed.lock().unwrap().contains(window))
+        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains(window))
 }
 
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
 /// (`discardWorkspaceCheckpoint`).
 pub fn retire_checkpoint(window: &str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
-        let mut closed = writer.closed.lock().unwrap();
-        closed.insert(window.to_owned());
-        writer.failed.lock().unwrap().remove(window);
-        if let Err(error) = writer.checkpoints.remove(window) {
-            stderr_line!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
-        }
+        writer.ledger.remove_left();
+        writer.ledger.remove(window, None);
     }
 }
 
@@ -602,7 +654,12 @@ pub fn retire_checkpoint(window: &str, cx: &App) {
 /// left for `heir`. `tag` names a crash drill point.
 pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
-        writer.closed.lock().unwrap().insert(window.to_owned());
+        writer
+            .ledger
+            .closed
+            .lock()
+            .unwrap()
+            .insert(window.to_owned());
         let _ = writer.sender.send(Job::Remove {
             window: window.to_owned(),
             heir,
@@ -2155,6 +2212,15 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
 }
 
 fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<Restore> {
+    claim_reading(checkpoints, waiting, |path| Box::new(recovery::pages(path)))
+}
+
+/// `pages` reads the page boxes of a file, for the drafts that need them.
+fn claim_reading(
+    checkpoints: &Checkpoints,
+    waiting: &Waiting,
+    pages: impl Fn(&Path) -> Box<dyn Fn(u32) -> Option<crate::layout::PageBox> + '_>,
+) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
     let mut claim = checkpoints.plan_claim_with(waiting)?;
@@ -2206,7 +2272,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
                         None => return Err("the generated document has no working copy".into()),
                     };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
-                    let page = recovery::pages(view);
+                    let page = pages(view);
                     let (mut edits, mut notes) =
                         PilotEdit::recover(source.clone(), store, document, &tab.tab_id, &page)?;
                     // An orphan directory may have been offered under a fresh tab id.
@@ -2249,7 +2315,7 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let recovery = match profile_dir.clone() {
+    let mut recovery = match profile_dir.clone() {
         Some(profile) => {
             cx.background_executor()
                 .spawn(async move {
@@ -2261,11 +2327,13 @@ pub async fn start(
         }
         None => Default::default(),
     };
+    let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
+    recovery.extend(from_next);
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
             .as_ref()
-            .map(|writer| writer.checkpoints.clone())
+            .map(|writer| writer.ledger.checkpoints.clone())
     });
     let mut restored = 0;
     let mut session_restore_issue = false;
@@ -2481,8 +2549,21 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    for error in &recovery.problems {
-        stderr_line!("evb-viewer-next: export recovery: {error}");
+    // At every start, so that the reader finds the files also after the notice was shown.
+    for problem in &recovery.problems {
+        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
+        stderr_line!(
+            "evb-viewer-next: export recovery waits, record {}: {}",
+            record.display(),
+            problem.error
+        );
+        for (file, hidden) in &problem.hidden {
+            stderr_line!(
+                "evb-viewer-next: the earlier version of {} is {}",
+                file.display(),
+                hidden.display()
+            );
+        }
     }
     startup_notices.extend(cx.update(|cx| {
         let settings = cx.global::<crate::shell::settings::Settings>();
@@ -2517,6 +2598,11 @@ pub async fn start(
                     .is_ok()
             })
         });
+        if shown {
+            cx.background_executor()
+                .spawn(async move { recovery.told() })
+                .await;
+        }
         if shown && let Some(unread) = unread_secrets {
             // On this thread, as every other change of that file.
             cx.update(|_| unread.told());
@@ -2712,7 +2798,11 @@ fn restore_windows(
         });
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
-    for stored in claim.windows {
+    for mut stored in claim.windows {
+        // The restored window takes its tabs over from the claimed file, which may stay behind.
+        for tab in &mut stored.workspace.tabs {
+            tab.holders += 1;
+        }
         let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
