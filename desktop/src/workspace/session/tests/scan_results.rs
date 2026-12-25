@@ -114,8 +114,32 @@ impl Old {
     }
 
     fn start(&self) -> Restore {
-        assert!(bring_in_from(&self.profile, &self.temp, &self.checkpoints).is_empty());
-        claim(&self.checkpoints).unwrap()
+        let brought = bring_in_from(&self.profile, &self.temp, &self.checkpoints);
+        assert!(brought.kept.is_empty());
+        claim_with(&self.checkpoints, &brought.waiting).unwrap()
+    }
+
+    /// A start on a full disk. The claim itself still runs: it writes nothing it needs.
+    fn start_without_space(&self) -> Restore {
+        hooks::on("commit", || Err(std::io::Error::other("the disk is full")));
+        let restore = self.start();
+        hooks::clear();
+        restore
+    }
+
+    fn list_as_not_reopened(&self) {
+        let mut checkpoint: serde_json::Value = serde_json::from_str(&self.text()).unwrap();
+        checkpoint["tabs"] = json!({});
+        let layout = &mut checkpoint["layout"]["checkpoint"];
+        layout["tabs"] = json!([]);
+        layout["panes"][0]["tabIds"] = json!([]);
+        layout["panes"][0]["activeTabId"] = json!(null);
+        layout["activeTabId"] = json!(null);
+        layout["notReopened"] = json!([{"fileName": NAME, "sourceRef": self.file}]);
+        self.write(
+            "7aa853d6-14d7-4b9a-a158-b426608d0bca",
+            &checkpoint.to_string(),
+        );
     }
 
     fn documents(&self) -> usize {
@@ -270,6 +294,118 @@ fn a_document_that_lost_its_bytes_is_made_again_of_the_old_file() {
     }
 }
 
+/// The one document of `restore` waits for its copy: unsaved, with the reader's bytes, and named by its tab
+/// as the old app names it, so the next start tries again.
+fn assert_waits(old: &Old, restore: &Restore, tabs: usize, case: &str) {
+    let shown: Vec<_> = restore
+        .claim
+        .windows
+        .iter()
+        .flat_map(|window| &window.workspace.tabs)
+        .collect();
+    assert_eq!(shown.len(), tabs, "{case}");
+    for tab in shown {
+        assert_eq!(tab.requires_save_as_on_first_save, Some(true), "{case}");
+        assert_eq!(tab.source_ref.as_deref(), old.file.to_str(), "{case}");
+        assert_eq!(tab.file_name.as_deref(), Some(NAME), "{case}");
+    }
+    assert_eq!(restore.recovered.len(), 1, "{case}");
+    let recovered = restore.recovered.values().next().unwrap().as_ref();
+    let recovered = recovered.unwrap_or_else(|_| panic!("{case}: the result must reopen"));
+    assert!(recovered.edits.dirty(), "{case}: a close must ask");
+    assert!(recovered.edits.needs_save_as(), "{case}");
+    let working = recovered.edits.working();
+    let path = working.map_or(recovered.source.clone(), |lease| lease.path.clone());
+    assert_eq!(std::fs::read(path).unwrap(), old.bytes, "{case}");
+}
+
+/// On a full disk nothing can be copied. The result stays unsaved in every start until there is space.
+#[test]
+fn a_result_that_cannot_be_copied_stays_unsaved_until_it_is() {
+    for case in CASES {
+        for in_temp in [false, true] {
+            let old = old(case, in_temp);
+            for _ in 0..2 {
+                let mut restore = old.start_without_space();
+                assert_waits(&old, &restore, 1, case);
+                // The window writes what it shows, and the claimed checkpoint goes.
+                let mut stored = restore.claim.windows.remove(0);
+                stored.workspace.restoring = true;
+                old.checkpoints
+                    .write("7aa853d6-14d7-4b9a-a158-b426608d0bca", &stored)
+                    .unwrap();
+            }
+            for _ in 0..2 {
+                old.assert_unsaved(&old.start(), 1, case);
+            }
+        }
+    }
+}
+
+#[test]
+fn two_views_and_the_list_of_files_not_reopened_wait_for_one_copy() {
+    for case in ["open", "drafts", "quit"] {
+        let old = old(case, false);
+        old.write(
+            "8aa853d6-14d7-4b9a-a158-b426608d0bca",
+            &old.text()
+                .replace(DIRECTORY, "1add493d-7973-4674-a1be-c98a6be21be4")
+                .replace("tab-0b7c", "tab-1b7c")
+                .replace("pane-0b7c", "pane-1b7c"),
+        );
+        assert_waits(&old, &old.start_without_space(), 2, case);
+        old.assert_unsaved(&old.start(), 2, case);
+    }
+    let old = old("quit", false);
+    old.list_as_not_reopened();
+    let restore = old.start_without_space();
+    assert_waits(&old, &restore, 1, "not reopened");
+    let workspace = &restore.claim.windows[0].workspace;
+    assert!(workspace.not_reopened.is_none());
+    assert_eq!(
+        workspace.panes[0].tab_ids,
+        [workspace.tabs[0].tab_id.clone()]
+    );
+    old.assert_unsaved(&old.start(), 1, "not reopened");
+}
+
+/// The store has room and the checkpoint cannot be written: this start shows what the store holds, once.
+#[cfg(unix)]
+#[test]
+fn a_result_is_shown_once_while_its_checkpoint_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["quit", "drafts"] {
+        let old = old(case, false);
+        let second = old.checkpoint("8aa853d6-14d7-4b9a-a158-b426608d0bca");
+        old.write(
+            "8aa853d6-14d7-4b9a-a158-b426608d0bca",
+            &old.text()
+                .replace(DIRECTORY, "1add493d-7973-4674-a1be-c98a6be21be4")
+                .replace("tab-0b7c", "tab-1b7c")
+                .replace("pane-0b7c", "pane-1b7c"),
+        );
+        let folder = second.parent().unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        if std::fs::write(folder.join("probe"), b"").is_ok() {
+            // The superuser writes there all the same.
+            return;
+        }
+        for _ in 0..2 {
+            let restore = old.start();
+            if case == "quit" {
+                old.assert_unsaved(&restore, 2, case);
+            } else {
+                assert_waits(&old, &restore, 2, case);
+            }
+        }
+        mode(0o755);
+        old.assert_unsaved(&old.start(), 2, case);
+    }
+}
+
 #[test]
 fn two_views_and_the_journal_name_one_result_and_it_comes_back_once() {
     for case in ["open", "quit"] {
@@ -292,18 +428,7 @@ fn two_views_and_the_journal_name_one_result_and_it_comes_back_once() {
 #[test]
 fn a_result_on_the_list_of_files_not_reopened_comes_back_in_a_tab() {
     let old = old("quit", false);
-    let mut checkpoint: serde_json::Value = serde_json::from_str(&old.text()).unwrap();
-    checkpoint["tabs"] = json!({});
-    let layout = &mut checkpoint["layout"]["checkpoint"];
-    layout["tabs"] = json!([]);
-    layout["panes"][0]["tabIds"] = json!([]);
-    layout["panes"][0]["activeTabId"] = json!(null);
-    layout["activeTabId"] = json!(null);
-    layout["notReopened"] = json!([{"fileName": NAME, "sourceRef": old.file}]);
-    old.write(
-        "7aa853d6-14d7-4b9a-a158-b426608d0bca",
-        &checkpoint.to_string(),
-    );
+    old.list_as_not_reopened();
     for _ in 0..2 {
         let restore = old.start();
         old.assert_unsaved(&restore, 1, "not reopened");
@@ -321,9 +446,19 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
         rotation: 0,
         user_unit: 1.,
     };
-    for case in ["open", "quit"] {
+    for (case, space) in [
+        ("open", true),
+        ("quit", true),
+        ("open", false),
+        ("edit", false),
+        ("quit", false),
+    ] {
         let old = old(case, false);
-        let restore = old.start();
+        let restore = if space {
+            old.start()
+        } else {
+            old.start_without_space()
+        };
         let (_, recovered) = restore.recovered.into_iter().next().expect("a document");
         let recovered = recovered.ok().unwrap();
         let shared = cx.update(|cx| {
@@ -374,5 +509,87 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
+    }
+}
+
+/// The window of a start on a full disk: closing the tab or quitting asks, the window's own checkpoint names
+/// the result again, and a start with space takes it over. A result the reader discards does not come back.
+#[gpui::test]
+fn the_window_of_a_result_without_a_copy_asks_and_names_it_again(cx: &mut gpui::TestAppContext) {
+    for case in CASES {
+        for discard in [false, true] {
+            let old = old(case, false);
+            let restore = old.start_without_space();
+            let recovered = restore.recovered.values().next().unwrap().as_ref();
+            let edits = &recovered.unwrap_or_else(|_| panic!("{case}")).edits;
+            let view = edits.working().map(|lease| lease.path.clone());
+            let view = view.unwrap_or_else(|| old.file.clone());
+            let (writes, windows, _opened) = cx.update(|cx| {
+                let options = test_session(cx);
+                let page = crate::layout::PageBox {
+                    view_box: [0., 0., 612., 792.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                let opened = cx.global::<Session>().readers.inert_pdf(view, page);
+                let (sender, writes) = mpsc::channel();
+                let mut writer = Writer::start(old.checkpoints.clone());
+                writer.sender = sender;
+                cx.global_mut::<Session>().writer = Some(writer);
+                let windows = restore_windows(restore, &old.checkpoints, &options, cx);
+                (writes, windows, opened)
+            });
+            cx.run_until_parked();
+            assert_eq!(windows.len(), 1, "{case}");
+            assert!(
+                !old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca")
+                    .exists()
+            );
+            let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+            let viewer = handle
+                .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+                .unwrap();
+            let shared = cx.read(|cx| viewer.read(cx).owner().cloned().unwrap());
+            cx.read(|cx| {
+                let shared = shared.read(cx);
+                assert!(shared.dirty() && shared.requires_save_as, "{case}");
+                assert_eq!(shared.published_path(), Some(old.file.as_path()), "{case}");
+            });
+            cx.update(write_checkpoints);
+            cx.run_until_parked();
+            write_queued(&writes, &old.checkpoints);
+            let found = old.checkpoints.read_all().unwrap();
+            assert_eq!(found.len(), 1, "{case}");
+            let stored = found[0].1.as_ref().unwrap().as_ref().unwrap();
+            let named = &stored.workspace.tabs[0];
+            assert_eq!(named.source_ref.as_deref(), old.file.to_str(), "{case}");
+            assert_eq!(named.requires_save_as_on_first_save, Some(true), "{case}");
+            cx.update(quit);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.read(|cx| viewer.read(cx).dialog_kind()),
+                Some("confirm-close"),
+                "{case}"
+            );
+            cx.simulate_keystrokes(handle.window(), "escape");
+            if discard {
+                shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
+                cx.update(write_checkpoints);
+                cx.run_until_parked();
+                write_queued(&writes, &old.checkpoints);
+            }
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+            drop(shared);
+            let restore = old.start();
+            if discard {
+                assert!(restore.recovered.is_empty(), "{case}");
+                assert_eq!(restore.claim.documents(), 0, "{case}");
+            } else {
+                old.assert_unsaved(&restore, 1, case);
+            }
+        }
     }
 }

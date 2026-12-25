@@ -190,6 +190,9 @@ struct Slot {
     replaced: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
+    /// The file is a result in the old app's own folder that the store could not take over. The reader
+    /// never chose that place, so it is unsaved and only Save As writes it.
+    unplaced: AtomicBool,
 }
 
 impl Slot {
@@ -203,12 +206,13 @@ impl Slot {
         source: &Path,
         slot: &Option<DocumentDirectory>,
     ) -> DocumentProjection {
+        let unplaced = self.unplaced.load(Ordering::Relaxed);
         let Some(document) = slot.as_ref() else {
             return DocumentProjection {
                 destination: source.to_owned(),
                 published_destination: true,
                 directory: None,
-                requires_save_as: false,
+                requires_save_as: unplaced,
                 working: None,
                 version: self.fact.clone(),
             };
@@ -222,7 +226,9 @@ impl Slot {
                 .map_or_else(|| source.to_owned(), PathBuf::from),
             published_destination,
             directory: Some(state.id),
-            requires_save_as: !published_destination || state.protected_original.is_some(),
+            requires_save_as: unplaced
+                || !published_destination
+                || state.protected_original.is_some(),
             working,
             version: state.baseline,
         }
@@ -1142,6 +1148,7 @@ impl PilotEdit {
                 changed_since_crash: false,
                 replaced: Default::default(),
                 copied: Default::default(),
+                unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
                 store,
@@ -2165,7 +2172,17 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.unpublished || self.history.dirty()
+        self.unpublished || self.unplaced() || self.history.dirty()
+    }
+
+    /// Whether the document waits in the old app's own folder for a place of its own.
+    pub fn unplaced(&self) -> bool {
+        self.document.unplaced.load(Ordering::Relaxed)
+    }
+
+    /// Keeps a result of the old app unsaved while the store has no copy of it.
+    pub fn set_unplaced(&self) {
+        self.document.unplaced.store(true, Ordering::Relaxed);
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2508,6 +2525,12 @@ impl PilotEdit {
                 "There are no pending edits to save",
             ));
         }
+        if save_as.is_none() && self.unplaced() {
+            return Err(Error::new(
+                "save-as",
+                "Choose a new file name to save a copy.",
+            ));
+        }
         let token = match self.document.directory.lock().unwrap().as_ref() {
             Some(document) => {
                 let state = document.state();
@@ -2584,7 +2607,10 @@ impl PilotEdit {
             history.set_revision(revision);
         }
         match done.outcome {
-            Outcome::Published(_) => self.unpublished = false,
+            Outcome::Published(_) => {
+                self.unpublished = false;
+                self.document.unplaced.store(false, Ordering::Relaxed);
+            }
             Outcome::Working(_) => self.unpublished = true,
             Outcome::Unwritten => {}
         }

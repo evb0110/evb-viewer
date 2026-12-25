@@ -27,6 +27,7 @@ use crate::{
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
+    scan::completed::{Brought, Waiting},
     store::{Store, directory::DocumentDirectory, installed::left_out},
     viewport::{Opened, Options},
 };
@@ -1738,10 +1739,15 @@ struct Restore {
     kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
+#[cfg(test)]
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
+    claim_with(checkpoints, &Waiting::default())
+}
+
+fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    let mut claim = checkpoints.plan_claim()?;
+    let mut claim = checkpoints.plan_claim_with(waiting)?;
     // The claim reads the last published destination before a clean private copy is retired.
     checkpoints.remove_leftovers();
     let mut recovered = BTreeMap::new();
@@ -1751,6 +1757,21 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
+            if claim.uncopied.contains(directory)
+                && let Some(source) = &tab.source_ref
+            {
+                recovered.entry(directory.clone()).or_insert_with(|| {
+                    let source = PathBuf::from(source);
+                    let edits = PilotEdit::new(source.clone(), Some(store.clone()));
+                    edits.set_unplaced();
+                    Ok(Recovered {
+                        edits,
+                        notes: Default::default(),
+                        source,
+                    })
+                });
+                continue;
+            }
             if recovered.contains_key(directory)
                 || (!checkpoint::holds_unsaved_work(root, directory)
                     && !(tab.has_document() && tab.source_ref.is_none()))
@@ -1794,6 +1815,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         return Err("Cannot locate a tab owning an open note".into());
                     }
                     edits.regenerate_previews(page);
+                    if waiting.copies.contains(directory) {
+                        edits.set_unplaced();
+                    }
                     Ok(Recovered {
                         edits,
                         notes,
@@ -1841,10 +1865,10 @@ pub async fn start(
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let kept = profile
+            let Brought { kept, waiting } = profile
                 .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
                 .unwrap_or_default();
-            claim(&checkpoints).map(|mut restore| {
+            claim_with(&checkpoints, &waiting).map(|mut restore| {
                 restore.kept_originals.splice(..0, kept);
                 (restore, checkpoints)
             })

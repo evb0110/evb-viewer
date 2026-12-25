@@ -80,9 +80,35 @@ fn stays(what: &str, error: &dyn std::fmt::Display) {
     stderr_line!("evb-viewer-next: {what} stays for the next start: {error}");
 }
 
-/// Runs before the claim, which then restores each result as any other unsaved document. Whatever cannot
-/// be brought in stays for the next start. Returns what settling an interrupted Save kept.
-pub fn bring_in(profile: &Path, checkpoints: &Checkpoints) -> Vec<KeptOriginal> {
+/// The results a tab shows that could not be brought in, for example on a full disk. The claim keeps them
+/// unsaved in the folder of the old app, so each checkpoint names them again and the next start tries again.
+#[derive(Default)]
+pub struct Waiting {
+    /// Each result, with the document that holds it where only the checkpoint could not be written.
+    pub results: BTreeMap<PathBuf, Option<String>>,
+    /// The copies of the store that still name the result as the file they save to.
+    pub copies: BTreeSet<String>,
+    /// Documents without the bytes of the result their tab shows.
+    pub broken: BTreeSet<String>,
+}
+
+impl Waiting {
+    /// The key in `results` of the file a tab names.
+    pub fn result(&self, source: Option<&str>) -> Option<PathBuf> {
+        let path = Path::new(source?).canonicalize().ok()?;
+        self.results.contains_key(&path).then_some(path)
+    }
+}
+
+#[derive(Default)]
+pub struct Brought {
+    /// What settling an interrupted Save kept.
+    pub kept: Vec<KeptOriginal>,
+    pub waiting: Waiting,
+}
+
+/// Runs before the claim, which then restores each result as any other unsaved document.
+pub fn bring_in(profile: &Path, checkpoints: &Checkpoints) -> Brought {
     bring_in_from(
         profile,
         // Where the old app wrote its results before they had a place in the profile.
@@ -91,20 +117,16 @@ pub fn bring_in(profile: &Path, checkpoints: &Checkpoints) -> Vec<KeptOriginal> 
     )
 }
 
-pub(crate) fn bring_in_from(
-    profile: &Path,
-    temp: &Path,
-    checkpoints: &Checkpoints,
-) -> Vec<KeptOriginal> {
+pub(crate) fn bring_in_from(profile: &Path, temp: &Path, checkpoints: &Checkpoints) -> Brought {
     let mut takeover = Takeover {
         store: &checkpoints.store,
         roots: [profile, temp].map(|base| base.join("scan-cleanup").join("output")),
         copies: BTreeMap::new(),
         brought: BTreeSet::new(),
-        kept: Vec::new(),
+        done: Brought::default(),
     };
     takeover.run(checkpoints);
-    takeover.kept
+    takeover.done
 }
 
 /// What a document of the store is to a result.
@@ -126,8 +148,7 @@ struct Takeover<'a> {
     /// The results whose bytes a document of the store was seen to hold. Only for these does the record of
     /// the old app go.
     brought: BTreeSet<PathBuf>,
-    /// What settling an interrupted Save kept.
-    kept: Vec<KeptOriginal>,
+    done: Brought,
 }
 
 impl Takeover<'_> {
@@ -149,12 +170,20 @@ impl Takeover<'_> {
         // The checkpoints name their directories now: only then may a copy forget which file it was of.
         for (path, ids) in self.copies.clone() {
             for id in ids {
-                match self.leave(&id, &path) {
-                    Ok(true) => {
-                        self.brought.insert(path.clone());
+                // A tab whose checkpoint could not be written finds its copy only by the file.
+                if !self.done.waiting.results.contains_key(&path) {
+                    match self.leave(&id, &path) {
+                        Ok(true) => {
+                            self.brought.insert(path.clone());
+                        }
+                        Ok(false) => {}
+                        Err(error) => stays("an open scan cleanup result", &error),
                     }
-                    Ok(false) => {}
-                    Err(error) => stays("an open scan cleanup result", &error),
+                }
+                let place = manifest_of(self.store, &id).and_then(|found| found.destination);
+                if place.is_some_and(|place| result(Path::new(&place), &self.roots).is_some()) {
+                    self.wait(&path, None);
+                    self.done.waiting.copies.insert(id);
                 }
             }
         }
@@ -163,11 +192,20 @@ impl Takeover<'_> {
         }
     }
 
+    /// Without the old file there is nothing to wait for.
+    fn wait(&mut self, path: &Path, holder: Option<String>) {
+        if path.is_file() {
+            let results = &mut self.done.waiting.results;
+            let known = results.entry(path.to_path_buf()).or_default();
+            *known = known.take().or(holder);
+        }
+    }
+
     fn held(&mut self, id: &str, path: &Path) -> Held {
         let Ok(mut document) = DocumentDirectory::open(self.store, id) else {
             return Held::Broken;
         };
-        self.kept.extend(document.take_kept_originals());
+        self.done.kept.extend(document.take_kept_originals());
         if document.state().damaged {
             Held::Broken
         } else if document.snapshot().destination.is_some() {
@@ -182,7 +220,7 @@ impl Takeover<'_> {
     /// Whether the copy `id` holds the result's bytes on its own now.
     fn leave(&mut self, id: &str, path: &Path) -> Result<bool, StoreError> {
         let mut document = DocumentDirectory::open(self.store, id)?;
-        self.kept.extend(document.take_kept_originals());
+        self.done.kept.extend(document.take_kept_originals());
         // Settling a Save As can have given the document a place of its own.
         let place = document.snapshot().destination.clone();
         if place.is_some_and(|place| result(Path::new(&place), &self.roots).is_some()) {
@@ -244,7 +282,7 @@ impl Takeover<'_> {
         mut stored: Stored,
         checkpoints: &Checkpoints,
     ) -> io::Result<()> {
-        let mut changed = false;
+        let mut given = BTreeMap::new();
         for tab in &stored.workspace.tabs {
             let Some(path) = self.named(&tab.source_ref) else {
                 continue;
@@ -262,13 +300,17 @@ impl Takeover<'_> {
                 if held != Held::Broken || !path.is_file() {
                     continue;
                 }
+                self.done.waiting.broken.insert(id.clone());
             }
             match self.directory(&path) {
                 Ok(id) => {
-                    stored.directories.insert(tab.tab_id.clone(), id);
-                    changed = true;
+                    stored.directories.insert(tab.tab_id.clone(), id.clone());
+                    given.insert(path, id);
                 }
-                Err(error) => stays("a scan cleanup result", &error),
+                Err(error) => {
+                    self.wait(&path, None);
+                    stays("a scan cleanup result", &error);
+                }
             }
         }
         if let Some(entries) = &mut stored.workspace.not_reopened {
@@ -277,16 +319,27 @@ impl Takeover<'_> {
                 let Some(path) = self.named(&entry.source_ref) else {
                     return true;
                 };
-                let made = self.directory(&path);
-                changed |= made.is_ok();
-                made.inspect_err(|error| stays("a scan cleanup result", error))
-                    .is_err()
+                match self.directory(&path) {
+                    Ok(id) => {
+                        given.insert(path, id);
+                        false
+                    }
+                    Err(error) => {
+                        self.wait(&path, None);
+                        stays("a scan cleanup result", &error);
+                        true
+                    }
+                }
             });
         }
-        if changed {
-            checkpoints.write(window, &stored)?;
+        if given.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        checkpoints.write(window, &stored).inspect_err(|_| {
+            for (path, id) in given {
+                self.wait(&path, Some(id));
+            }
+        })
     }
 
     fn named(&self, source: &Option<String>) -> Option<PathBuf> {

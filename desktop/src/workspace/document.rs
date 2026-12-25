@@ -551,6 +551,8 @@ impl SharedDocument {
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
+            // No checkpoint names the discarded result again.
+            self.published_destination &= !edits.unplaced();
             if let Err(error) = edits.retire(true) {
                 stderr_line!(
                     "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"

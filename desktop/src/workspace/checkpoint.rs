@@ -19,6 +19,7 @@
 use super::layout::Node;
 use crate::{
     layout::Anchor,
+    scan::completed::Waiting,
     store::{
         Store,
         directory::DocumentDirectory,
@@ -263,10 +264,16 @@ impl Checkpoints {
         Ok(found)
     }
 
+    #[cfg(test)]
     pub(super) fn plan_claim(&self) -> io::Result<Claim> {
+        self.plan_claim_with(&Waiting::default())
+    }
+
+    pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
         let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
+        let uncopied = self.keep_waiting(&mut found, waiting);
         // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
@@ -278,6 +285,9 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
+                if uncopied.contains(id) || waiting.copies.contains(id) {
+                    continue;
+                }
                 let path = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
                 let Ok(bytes) = fs::read(path) else { continue };
                 let Ok(manifest) = manifest::decode_bytes(&bytes) else {
@@ -305,13 +315,81 @@ impl Checkpoints {
                 tab.source_ref = manifest.destination;
             }
         }
-        let mut claim = plan(found, &|dir| holds_unsaved_work(root, dir), |shown| {
+        let unsaved = |dir: &str| uncopied.contains(dir) || holds_unsaved_work(root, dir);
+        let mut claim = plan(found, &unsaved, |shown| {
             let (recovered, kept) = self.unshown_settled(shown);
             kept_originals = kept;
             recovered
         });
         claim.kept_originals = kept_originals;
+        claim.uncopied = uncopied;
         Ok(claim)
+    }
+
+    /// Gives each tab with a result that waits for its copy the document that holds it: one of the store,
+    /// or else one of the old file, under a new id that the store has nothing under. Returns those ids.
+    /// The tab keeps the file and its Save As state, so the next checkpoint names the result again.
+    fn keep_waiting(&self, found: &mut [Found], waiting: &Waiting) -> BTreeSet<String> {
+        let root = self.store.root();
+        let mut holders = waiting.results.clone();
+        for holder in holders.values_mut() {
+            // A copy without changes says no more than the file, and the claim removes it.
+            holder.take_if(|id| waiting.copies.contains(id) && !holds_unsaved_work(root, id));
+        }
+        let mut uncopied = BTreeSet::new();
+        for (_, stored) in found {
+            let Ok(Some(stored)) = stored else { continue };
+            let workspace = &mut stored.workspace;
+            let mut left_out = workspace.not_reopened.take().unwrap_or_default();
+            left_out.retain(|entry| {
+                let Some(path) = waiting.result(entry.source_ref.as_deref()) else {
+                    return true;
+                };
+                // A document of the store comes back in a tab of its own.
+                if holders[&path].is_none()
+                    && let Some(pane) = workspace.panes.first_mut()
+                {
+                    let tab = super::model::new_id("tab");
+                    pane.tab_ids.push(tab.clone());
+                    pane.active_tab_id.get_or_insert(tab.clone());
+                    workspace.tabs.push(TabState {
+                        file_name: entry.file_name.clone(),
+                        source_ref: entry.source_ref.clone(),
+                        ..TabState::blank(tab, Some(pane.pane_id.clone()))
+                    });
+                    return false;
+                }
+                holders[&path].is_none()
+            });
+            workspace.not_reopened = Some(left_out).filter(|entries| !entries.is_empty());
+            for tab in &mut workspace.tabs {
+                let Some(path) = waiting.result(tab.source_ref.as_deref()) else {
+                    continue;
+                };
+                let own = stored.directories.get(&tab.tab_id);
+                if let Some(id) = own.filter(|id| !waiting.broken.contains(*id)) {
+                    let manifest = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
+                    if manifest.exists()
+                        && (!waiting.copies.contains(id) || holds_unsaved_work(root, id))
+                    {
+                        if waiting.copies.contains(id) {
+                            tab.requires_save_as_on_first_save = Some(true);
+                        }
+                        continue;
+                    }
+                }
+                let holder = holders.get_mut(&path).unwrap().get_or_insert_with(|| {
+                    let id = super::model::new_id("scan-cleanup");
+                    uncopied.insert(id.clone());
+                    id
+                });
+                tab.requires_save_as_on_first_save = Some(true);
+                stored
+                    .directories
+                    .insert(tab.tab_id.clone(), holder.clone());
+            }
+        }
+        uncopied
     }
 
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
@@ -484,6 +562,8 @@ pub struct Claim {
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
     pub kept_originals: Vec<KeptOriginal>,
+    /// Documents of a scan cleanup result that the store has no copy of yet: their tabs name the file.
+    pub uncopied: BTreeSet<String>,
 }
 
 impl Claim {
