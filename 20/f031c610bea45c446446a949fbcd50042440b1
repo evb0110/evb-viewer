@@ -1,0 +1,23 @@
+build/installer.nsh
+  s_e99045235de072::t_83945cac728c23 394-396,414,461,528,531-538,542-548,901-902
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_83945cac728c23 328,336-338
+desktop/scripts/package.test.mjs
+  ai_agent 792-796
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "20f031c610bea45c446446a949fbcd50042440b1",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
