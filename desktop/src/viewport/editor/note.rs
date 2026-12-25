@@ -2110,6 +2110,22 @@ mod tests {
             shrunk.size
         );
 
+        // 4. A grip held while the window loses activation is let go: the box stays as shown.
+        let grip4 = cx.debug_bounds("note-resize-grip").unwrap().center();
+        let held_to = grip4 + point(px(60.), px(40.));
+        cx.simulate_mouse_down(grip4, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(held_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let held = cx.debug_bounds("note-window").unwrap();
+        assert!(held.size.width > shrunk.size.width);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_move(held_to + point(px(90.), px(90.)), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("note-window").unwrap(), held);
+
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -3906,6 +3906,23 @@ mod tests {
             });
         });
 
+        // A drag held while the window loses activation ends the same way.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.bookmark_drag_press(vec![2], point(px(40.), px(140.)), cx);
+                let drag = viewer.outline().and_then(|o| o.drag.as_mut()).unwrap();
+                drag.active = true;
+                drag.target = Some(DropDestination::RootEnd);
+            });
+        });
+        cx.deactivate_window();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.outline().unwrap().drag.is_none())
+            });
+        });
+
         // 3. Inline rename uses the full-width bare inline Field instead of fixed 172 px.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {

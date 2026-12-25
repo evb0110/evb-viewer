@@ -43,6 +43,9 @@ mod overlays;
 mod preview;
 mod rail;
 
+#[cfg(test)]
+mod deactivation_tests;
+
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};

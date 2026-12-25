@@ -718,6 +718,18 @@ mod tests {
         assert_eq!(state(cx), (300.0, false));
         assert_eq!(cx.read(|cx| view.read(cx).committed.len()), commits_before);
 
+        // So does the window losing activation, and a later click commits nothing.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_down(point(px(699.0), px(300.0)), MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(600.0), px(300.0)), left, none);
+        assert_eq!(state(cx), (399.0, true));
+        cx.deactivate_window();
+        assert_eq!(state(cx), (300.0, false));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(point(px(200.0), px(300.0)), none);
+        assert_eq!(state(cx), (300.0, false));
+        assert_eq!(cx.read(|cx| view.read(cx).committed.len()), commits_before);
+
         // Release outside window (mouse move with no button) finishes drag cleanly.
         cx.simulate_mouse_down(point(px(699.0), px(300.0)), MouseButton::Left, none);
         cx.simulate_mouse_move(point(px(600.0), px(300.0)), left, none);
