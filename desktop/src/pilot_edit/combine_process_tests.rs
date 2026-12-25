@@ -799,12 +799,21 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     run("djvm", &args);
     fs::create_dir_all(docs.join("indirect")).unwrap();
     run("djvmcvt", &["-i", "bundled.djvu", "indirect", "index.djvu"]);
+    // The two books hold them now, and 80 large pages fill a small disk.
+    for page in &pages {
+        fs::remove_file(docs.join(page)).unwrap();
+    }
     let book = docs.join("book.pdf");
     pdf(&book, "Book", 2, "", &[]);
 
-    let supervisor = jobs::app().unwrap();
+    // Its own scratch folder: the one of the app also holds the jobs of the tests beside this one.
+    let jobs_root = docs.join("jobs");
+    let supervisor = jobs::Supervisor::new(jobs::Config {
+        root: jobs_root.clone(),
+        ..jobs::Config::for_app().unwrap()
+    });
     let scratch = || {
-        fs::read_dir(jobs::root())
+        fs::read_dir(&jobs_root)
             .into_iter()
             .flatten()
             .flatten()
@@ -816,7 +825,6 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
             })
             .count()
     };
-    let before = scratch();
     for (name, inputs) in [
         ("indirect", vec![docs.join("indirect/index.djvu")]),
         ("mixed", vec![book, docs.join("bundled.djvu")]),
@@ -837,7 +845,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         println!("{name}: stopped in {waited:?}");
         assert!(matches!(ran, Err(None)), "{name} ended before the stop");
         assert!(waited < Duration::from_secs(1), "{name}: {waited:?}");
-        assert_eq!(scratch(), before, "{name} left scratch");
+        assert_eq!(scratch(), 0, "{name} left scratch");
 
         // Left alone, the same conversion ends on its own.
         let started = Instant::now();
@@ -852,9 +860,10 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         .unwrap()
         .output;
         println!("{name}: completed in {:?}", started.elapsed());
+        assert_eq!(scratch(), 1, "{name} works in this folder");
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);
-        assert_eq!(scratch(), before, "{name} left scratch after success");
+        assert_eq!(scratch(), 0, "{name} left scratch after success");
     }
 }
 

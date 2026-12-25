@@ -2447,6 +2447,28 @@ export default {
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
             'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        installNeedsAdministrator:
+            'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
+        installNeedsAdministratorWindows:
+            'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
+        installMisplaced:
+            'Die App kann sich an ihrem jetzigen Ort nicht selbst aktualisieren, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, bewegen Sie sie in den Ordner „Programme“ und öffnen Sie sie dort.',
+        installUpdateFolder:
+            'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        installStillRunning:
+            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+        installUnverified:
+            'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
+        installChanged:
+            'Inzwischen wurde eine andere Version veröffentlicht oder installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
+        installDidNotStart:
+            'Die neue Version ist nicht gestartet, Ihre aktuelle Version funktioniert aber weiter: Starten Sie den Computer neu und suchen Sie dann erneut nach Updates.',
+        installInterrupted:
+            'Ein früheres Update wurde nicht abgeschlossen, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, öffnen Sie sie erneut und suchen Sie nach Updates.',
+        installRestartComputer:
+            'Das Update ist erst nach einem Neustart vollständig: Starten Sie den Computer neu und öffnen Sie dann die App erneut.',
+        installSuppressed:
+            'Diese Version konnte mehrmals nicht installiert werden, Ihre aktuelle Version funktioniert aber weiter: Warten Sie auf die nächste Version.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
@@ -2825,8 +2847,10 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Die Änderungen bleiben erhalten, falls die Arbeitskopie bei einem späteren Start gefunden wird.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            earlierVersionShownDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
-                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',

@@ -276,7 +276,11 @@ fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     fs::write(&replacement, b"unrelated bytes").unwrap();
     fs::rename(&replacement, &files[0].temp).unwrap();
     let mut kept = Vec::new();
-    assert!(files[0].settle(false, &mut kept).is_err());
+    assert!(
+        files[0]
+            .settle(&Looks::default(), false, &mut kept)
+            .is_err()
+    );
     assert!(kept.is_empty());
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"unrelated bytes");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
@@ -424,6 +428,24 @@ fn a_record_that_waits_is_free_while_a_forked_child_shares_its_lock() {
     assert!(!shared.borrow().is_empty());
     settled(&batch.store);
     assert!(!folder.exists());
+}
+
+/// Makes the record one of 0.1.638, which knew no contents.
+fn forget_contents(path: &Path) {
+    let mut files: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for file in files.as_array_mut().unwrap() {
+        let file = file.as_object_mut().unwrap();
+        assert!(file.remove("exported").is_some());
+        assert!(file.remove("approved").is_some());
+        let names: Vec<_> = file.keys().map(String::as_str).collect();
+        assert_eq!(
+            names.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "target", "temp", "backup", "before", "device", "inode", "staged"
+            ])
+        );
+    }
+    fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
 }
 
 /// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
@@ -636,22 +658,7 @@ impl Cut {
 
     /// Makes the record one of 0.1.638, which knew no contents.
     pub fn forget_contents(&self, store: &Path) {
-        let path = Self::record(store).unwrap();
-        let mut files: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for file in files.as_array_mut().unwrap() {
-            let file = file.as_object_mut().unwrap();
-            assert!(file.remove("exported").is_some());
-            assert!(file.remove("approved").is_some());
-            let names: Vec<_> = file.keys().map(String::as_str).collect();
-            assert_eq!(
-                names.into_iter().collect::<BTreeSet<_>>(),
-                BTreeSet::from([
-                    "target", "temp", "backup", "before", "device", "inode", "staged"
-                ])
-            );
-        }
-        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+        forget_contents(&Self::record(store).unwrap());
     }
 
     /// `settled` for such a record. What is under a visible name stays there, and the replaced file beside it.
@@ -1004,6 +1011,52 @@ fn a_hidden_file_that_the_reader_took_back_is_named_no_more() {
     }
 }
 
+/// The process ended after the swap, which leaves the replaced file under the name of the staged one. Another
+/// program wrote to both files since then, so nothing proves whose they are and both stay.
+#[test]
+fn a_hidden_file_that_was_changed_is_named_at_every_start() {
+    let strings = crate::shell::catalog::Strings::default();
+    for bytes in [b"third party".as_slice(), b"another length"] {
+        for is_older in [false, true] {
+            let (batch, files, folder) = abandoned();
+            let file = &files[0];
+            fs::rename(&file.backup, &file.temp).unwrap();
+            fs::write(&file.temp, bytes).unwrap();
+            fs::write(&file.target, b"new work").unwrap();
+            if is_older {
+                forget_contents(&folder.join(PLAN));
+            }
+            for _ in 0..3 {
+                let recovered = recover([batch.store.as_path()]);
+                recovered.told();
+                let notices = recovered.notices(&strings);
+                let hidden = file.temp.file_name().unwrap().to_str().unwrap();
+                assert_eq!(notices.len(), 1, "{is_older}");
+                assert!(notices[0].contains(&format!("one.png → {hidden}")));
+                assert_eq!(fs::read(&file.temp).unwrap(), bytes);
+                assert_eq!(fs::read(&file.target).unwrap(), b"new work");
+            }
+        }
+    }
+}
+
+/// The staged export is ours, also for a record without contents whose drive has another number now. It is not
+/// named, whatever became of the file it was to replace.
+#[test]
+fn a_staged_export_is_not_named_as_a_replaced_file() {
+    let b = Batch::new();
+    let (_journal, mut files) = b.prepare();
+    let file = &mut files[0];
+    fs::write(&file.target, b"new work").unwrap();
+    assert_eq!(file.hidden_original(), None);
+    file.exported = None;
+    assert_eq!(file.hidden_original(), None);
+    let fact = file.staged.take().unwrap();
+    let device = format!(":{}:", file.device);
+    file.staged = Some(fact.replace(&device, &format!(":{}:", file.device + 1)));
+    assert_eq!(file.hidden_original(), None);
+}
+
 /// The drive goes away after the first of its files is settled. Nothing is there for the next one, which looks
 /// settled then.
 #[test]
@@ -1216,7 +1269,7 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             let read: Vec<Entry> =
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
-            read[0].settle(true, &mut kept).unwrap();
+            read[0].settle(&Looks::default(), true, &mut kept).unwrap();
             assert_eq!(kept[0].copy, copy);
         } else {
             let result = chosen.write(&b.store, &|| Ok(()), |out| {
@@ -1478,15 +1531,19 @@ type Change = fn(&Path) -> io::Result<()>;
 /// Another program writes into the replaced file while its bytes are checked, at each check of the export.
 #[test]
 fn a_replaced_file_written_during_its_check_is_kept() {
-    // Longer, as long with another time, and as long with the old time: only the last change tells that one.
-    let changes: [(Change, bool); 5] = [
-        (|path| fs::write(path, b"other's, longer"), true),
-        (|path| fs::write(path, b"other's, longer"), false),
-        (|path| fs::write(path, b"other's!"), true),
-        (|path| fs::write(path, b"other's!"), false),
-        (|path| change_unseen(path, b"other's!"), true),
+    let told = || {};
+    let not_told = || testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+    // Longer, as long with another time, and as long with the old time: only the last change tells that one,
+    // also where the clock is still in the step of the rename.
+    let changes: [(Change, fn()); 6] = [
+        (|path| fs::write(path, b"other's, longer"), told),
+        (|path| fs::write(path, b"other's, longer"), not_told),
+        (|path| fs::write(path, b"other's!"), told),
+        (|path| fs::write(path, b"other's!"), not_told),
+        (|path| change_unseen(path, b"other's!"), told),
+        (|path| change_unseen(path, b"other's!"), testing::slow_clock),
     ];
-    for (change, has_change_time) in changes {
+    for (number, (change, change_time)) in changes.into_iter().enumerate() {
         let mut changed_at = 0;
         for at in 1..=8 {
             let b = Batch::new();
@@ -1497,9 +1554,7 @@ fn a_replaced_file_written_during_its_check_is_kept() {
             old.set_modified(std::time::SystemTime::now() - hour)
                 .unwrap();
             drop(old);
-            if !has_change_time {
-                testing::on("change-time", || Err(io::Error::other(drill::Forced)));
-            }
+            change_time();
             let chosen = b.select("book.docx");
             std::thread::sleep(std::time::Duration::from_millis(20));
             let folder = path.parent().unwrap().to_owned();
@@ -1525,10 +1580,71 @@ fn a_replaced_file_written_during_its_check_is_kept() {
                 continue;
             };
             changed_at += 1;
-            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+            assert!(
+                matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+                "change {number} at check {at}: {result:?}"
+            );
             assert_eq!(fs::read(b.path("book (original).docx")).unwrap(), bytes);
         }
         assert!(changed_at > 0);
+    }
+}
+
+/// The files of one export wait for the clock together.
+#[test]
+fn an_export_of_many_files_waits_once_for_the_clock() {
+    let b = Batch::new();
+    let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+    let mut files = Vec::new();
+    for number in 0..100 {
+        let name = format!("page-{number}.png");
+        fs::write(b.path(&name), b"approved").unwrap();
+        let mut entry = Entry::reserve(b.select(&name)).unwrap();
+        entry.write(|file| file.write_all(b"complete")).unwrap();
+        files.push(entry);
+    }
+    record(journal.path(), &files).unwrap();
+    promote(
+        &files,
+        journal.path(),
+        CancelUntil::CommitRecord,
+        &|| Ok(()),
+    )
+    .unwrap();
+    // One file is written after the first look at it. The others are not disturbed.
+    let hidden = files[0].backup.clone();
+    let mut reads = 0;
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = seen.clone();
+    let waits = std::rc::Rc::new(std::cell::Cell::new(0));
+    let waited = waits.clone();
+    testing::slow_clock();
+    testing::on("clock-wait", move || {
+        waited.set(waited.get() + 1);
+        Ok(())
+    });
+    testing::on("content-read", move || {
+        reads += 1;
+        count.set(reads);
+        if reads == 201 {
+            change_unseen(&hidden, b"other's!")?;
+        }
+        Ok(())
+    });
+    let result = finish(&files, journal.path(), Ok(()));
+    testing::clear();
+    let Err(Failure::Kept(_, kept)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"other's!");
+    // The wait after the first looks, and one for the changed file.
+    assert!(waits.get() <= 2, "{}", waits.get());
+    // Two reads of each file, and those that the change repeats.
+    assert!((400..=404).contains(&seen.get()), "{}", seen.get());
+    for file in &files {
+        assert_eq!(fs::read(&file.target).unwrap(), b"complete");
+        assert!(!file.backup.exists());
     }
 }
 
@@ -1560,7 +1676,11 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     let (_journal, files) = b.prepare();
     let temp = files[0].temp.clone();
     testing::on("content-read", move || fs::write(&temp, b"another length"));
-    assert!(files[0].settle(false, &mut Vec::new()).is_err());
+    assert!(
+        files[0]
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .is_err()
+    );
     testing::clear();
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"another length");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
@@ -1643,7 +1763,11 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     let b = Batch::new();
     let (_journal, files) = b.prepare();
     change_unseen(&files[0].temp, b"other").unwrap();
-    assert!(files[0].settle(false, &mut Vec::new()).is_err());
+    assert!(
+        files[0]
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .is_err()
+    );
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
 }

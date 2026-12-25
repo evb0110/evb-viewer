@@ -110,7 +110,7 @@ impl Drop for Started {
 
 impl Started {
     /// Why pkexec ended without starting the helper.
-    fn refusal(mut self) -> Unprepared {
+    fn refusal(mut self) -> Blocked {
         let Some(mut child) = self.0.take() else {
             return "the installer is gone".into();
         };
@@ -121,14 +121,14 @@ impl Started {
         let code = child.wait().ok().and_then(|status| status.code());
         let reason = format!("pkexec ended with {code:?}: {}", said.trim());
         match code {
-            Some(126) => Unprepared::Blocked(Problem::NotAuthorized, reason),
+            Some(126) => Blocked::new(Problem::NotAuthorized, reason),
             Some(127) if said.contains("No authentication agent") => {
-                Unprepared::Blocked(Problem::NoPasswordDialog, reason)
+                Blocked::new(Problem::NoPasswordDialog, reason)
             }
             Some(127) if said.contains("Not authorized") => {
-                Unprepared::Blocked(Problem::NotAuthorized, reason)
+                Blocked::new(Problem::NotAuthorized, reason)
             }
-            _ => Unprepared::Failed(reason),
+            _ => Blocked::from(reason),
         }
     }
 }
@@ -137,7 +137,7 @@ impl Started {
 fn first_line<R: Read + Send + 'static>(
     mut output: R,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(io::Result<Vec<u8>>, R), Unprepared> {
+) -> Result<(io::Result<Vec<u8>>, R), Blocked> {
     let (answered, answer) = mpsc::channel();
     thread::spawn(move || {
         let line = read_line(&mut output);
@@ -152,14 +152,10 @@ fn first_line<R: Read + Send + 'static>(
     }
 }
 
-fn expect_ready(line: &[u8]) -> Result<(), Unprepared> {
+fn expect_ready(line: &[u8]) -> Result<(), Blocked> {
     match serde_json::from_slice::<Reply>(line).map_err(|e| e.to_string())? {
         Reply::Ready => Ok(()),
-        Reply::Refused {
-            problem: Problem::Other,
-            detail,
-        } => Err(detail.into()),
-        Reply::Refused { problem, detail } => Err(Unprepared::Blocked(problem, detail)),
+        Reply::Refused { problem, detail } => Err(Blocked::new(problem, detail)),
         Reply::Committed | Reply::Installed => Err("the installer did not wait".into()),
     }
 }
@@ -235,17 +231,22 @@ impl Installer for Linux {
         &NoPublisher
     }
 
-    fn by_hand(&self) -> bool {
-        self.handoff.is_none()
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        self.handoff.is_none().then(|| {
+            Blocked::new(
+                Problem::ByHand,
+                "this copy did not come from our package, or polkit is missing",
+            )
+        })
     }
 
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
         linux::take_result(&self.dir)
-            .map(|reply| reply.map(PreviousHandoff::Linux))
+            .map(|result| result.map(|(reply, tag)| (PreviousHandoff::Linux(reply), tag)))
             .map_err(|e| e.to_string())
     }
 
@@ -254,9 +255,9 @@ impl Installer for Linux {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Release, Unprepared> {
-        let failed = |e: io::Error| Unprepared::Failed(e.to_string());
+        attempt: &Attempt,
+    ) -> Result<Release, Blocked> {
+        let failed = |e: io::Error| Blocked::from(e.to_string());
         let handoff = self
             .handoff
             .as_ref()
@@ -290,7 +291,7 @@ impl Installer for Linux {
             io::copy(&mut deb.take(size), &mut stdin)?;
             Ok(stdin)
         });
-        let (line, stdout) = first_line(stdout, cancelled)?;
+        let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;
         let Ok(line) = line else {
             return Err(installing.refusal());
         };
@@ -303,6 +304,7 @@ impl Installer for Linux {
         // It reads the installer's last answer in this app's place. Without it
         // nothing would open the app again, so it has to be ready first.
         let mut child = command(&handoff.relaunch)
+            .arg(stage.tag().to_string())
             .stdin(Stdio::from(stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -311,7 +313,7 @@ impl Installer for Linux {
         let output = child.stdout.take();
         let waiter = Started(Some(child));
         let output = output.ok_or("the restart helper has no pipe")?;
-        let (line, confirmation) = first_line(output, cancelled)?;
+        let (line, confirmation) = first_line(output, &|| attempt.cancelled())?;
         let line = line.map_err(|_| "the restart helper ended without an answer")?;
         expect_ready(&line)?;
 
@@ -323,6 +325,6 @@ impl Installer for Linux {
             stdin,
             _stage: stage,
         };
-        Ok(Box::new(move || prepared.commit()))
+        Ok(Box::new(move || Ok(prepared.commit()?)))
     }
 }
