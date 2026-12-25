@@ -4864,6 +4864,42 @@ fn a_plain_save_keeps_a_signed_original() {
     assert!(kept.iter().all(|(_, kept)| *kept), "{kept:?}");
 }
 
+/// Prints what the question for a signature costs a Save of a large file: one with many bytes, one with many
+/// objects.
+#[test]
+#[ignore = "a measurement; requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn the_signature_check_of_a_large_file() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    for (pages, bytes) in [(5_000, 80_000), (60_000, 100)] {
+        let path = root.join(format!("signature-{pages}.pdf"));
+        let content = " ".repeat(bytes);
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+        ];
+        for i in 0..pages {
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {} 0 R >>",
+                4 + 2 * i
+            ));
+            objects.push(format!(
+                "<< /Length {bytes} >>\nstream\n{content}\nendstream"
+            ));
+        }
+        write_pdf(&path, objects);
+        let size = fs::metadata(&path).unwrap().len() / 1_000_000;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let signed = super::protected::signed(&path);
+            let took = started.elapsed().as_millis();
+            println!("SIGNATURE CHECK {size} MB, {pages} pages: {took} ms");
+            assert_eq!(signed, Some(false));
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]
