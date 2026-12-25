@@ -867,6 +867,13 @@ impl Shared {
             match rx.recv_timeout(POLL) {
                 Ok(Chunk::Bytes(bytes)) => {
                     waited = Instant::now();
+                    if total + bytes.len() as u64 > pin.bytes {
+                        crate::app_log::error(&format!(
+                            "OCR model {code} is larger than its pinned {} bytes",
+                            pin.bytes
+                        ));
+                        return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));
+                    }
                     // A disk that is full fails the attempt; the installed model, if any, stays.
                     file.write_all(&bytes).map_err(|error| {
                         crate::app_log::error(&format!("OCR model {code} write failed: {error}"));

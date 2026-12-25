@@ -12,7 +12,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -54,18 +54,74 @@ pub struct Spec<'a> {
     /// The complete environment; nothing else is inherited.
     pub env: Vec<(OsString, OsString)>,
     pub cwd: &'a Path,
+    /// The run this child belongs to, if its owner may end it from outside.
+    pub within: Option<&'a Children>,
+}
+
+/// The children of runs that end with their owner, such as a catalog check.
+/// Whoever drives a child still waits for it; `end` only kills.
+#[derive(Clone, Default)]
+pub struct Children(Arc<Mutex<Roster>>);
+
+#[derive(Default)]
+struct Roster {
+    ended: bool,
+    trees: Vec<Weak<Tree>>,
+}
+
+impl Children {
+    /// Kills every running tree without waiting and refuses later children.
+    pub fn end(&self) {
+        let mut roster = self.0.lock().unwrap();
+        roster.ended = true;
+        for tree in roster.trees.drain(..).filter_map(|tree| tree.upgrade()) {
+            tree.kill();
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        self.0.lock().unwrap().ended
+    }
+}
+
+/// What ends a child and everything it started, from any thread: its process
+/// group on Unix, the launcher's control pipe on Windows. `None` once reaped.
+struct Tree(Mutex<Option<Root>>);
+#[cfg(unix)]
+type Root = libc::pid_t;
+#[cfg(windows)]
+type Root = std::fs::File;
+
+impl Tree {
+    /// Asks for the end of the tree; never waits for it.
+    fn kill(&self) {
+        let root = self.0.lock().unwrap();
+        #[cfg(unix)]
+        if let Some(group) = *root {
+            // SAFETY: the child leads its own group; this reaches what it started.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        if let Some(mut job) = root.as_ref() {
+            let _ = job.write_all(b"q");
+        }
+    }
 }
 
 pub struct Provider {
     child: Child,
     stdin: Option<ChildStdin>,
-    #[cfg(windows)]
-    job: Option<std::fs::File>,
+    tree: Arc<Tree>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
 }
 
 impl Provider {
     pub fn spawn(spec: Spec, lines: mpsc::Sender<Line>) -> io::Result<Self> {
+        // Held until the child is listed, so `end` never misses one that starts.
+        let mut roster = spec.within.map(|children| children.0.lock().unwrap());
+        if roster.as_ref().is_some_and(|roster| roster.ended) {
+            return Err(io::Error::other("the assistant is closing"));
+        }
         let (mut command, _job) = command(spec.program, &spec.args)?;
         command
             .env_clear()
@@ -75,6 +131,16 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let root = Some(child.id() as libc::pid_t);
+        #[cfg(windows)]
+        let root = _job;
+        let tree = Arc::new(Tree(Mutex::new(root)));
+        if let Some(roster) = &mut roster {
+            roster.trees.retain(|tree| tree.strong_count() > 0);
+            roster.trees.push(Arc::downgrade(&tree));
+        }
+        drop(roster);
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::Builder::new()
@@ -101,8 +167,7 @@ impl Provider {
         Ok(Self {
             stdin: child.stdin.take(),
             child,
-            #[cfg(windows)]
-            job: _job,
+            tree,
             stderr: tail,
         })
     }
@@ -146,23 +211,17 @@ impl Provider {
     }
 
     fn kill_tree(&mut self) {
-        #[cfg(unix)]
-        unsafe {
-            // The child leads its own group; this reaches what it started.
-            libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL);
-        }
+        self.tree.kill();
         #[cfg(windows)]
         {
-            if let Some(mut job) = self.job.take() {
-                let _ = job.write_all(b"q");
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline && self.exited().is_none() {
-                    thread::sleep(Duration::from_millis(5));
-                }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && self.exited().is_none() {
+                thread::sleep(Duration::from_millis(5));
             }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        *self.tree.0.lock().unwrap() = None;
     }
 }
 
@@ -256,6 +315,35 @@ mod tests {
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    fn sleeper(dir: &Path, within: Option<&Children>) -> io::Result<Provider> {
+        Provider::spawn(
+            Spec {
+                program: Path::new("/bin/sleep"),
+                args: vec!["300".into()],
+                env: Vec::new(),
+                cwd: dir,
+                within,
+            },
+            mpsc::channel().0,
+        )
+    }
+
+    #[test]
+    fn ending_a_run_kills_only_its_children_and_refuses_later_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let mut inside = sleeper(dir.path(), Some(&children)).unwrap();
+        let mut outside = sleeper(dir.path(), None).unwrap();
+        children.end();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while inside.exited().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(inside.exited().is_some());
+        assert!(outside.exited().is_none());
+        assert!(sleeper(dir.path(), Some(&children)).is_err());
+    }
+
     #[test]
     fn dropping_the_handle_kills_the_child_and_its_children() {
         let (send, lines) = mpsc::channel();
@@ -266,6 +354,7 @@ mod tests {
                 args: vec!["-c".into(), "sleep 300 & echo $!; wait".into()],
                 env: vec![("PATH".into(), "/bin:/usr/bin".into())],
                 cwd: dir.path(),
+                within: None,
             },
             send,
         )

@@ -10,7 +10,7 @@
 //! program, loads it itself; this app only writes it, byte for byte, into
 //! the profile and passes its path.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec, receive_before};
+use crate::assistant::process::{Children, Line, Provider, Spec, receive_before};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -174,6 +174,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
             args,
             env,
             cwd: start.cwd,
+            within: None,
         },
         lines,
     )
@@ -440,7 +441,11 @@ impl Session for Pi {
 
 /// `get_state` and `get_available_models` from Pi's RPC mode with no
 /// extension, tools or session, as Electron's probe reads them.
-pub fn probe(launch: super::Launch, cwd: &Path) -> Result<super::Report, String> {
+pub fn probe(
+    launch: super::Launch,
+    cwd: &Path,
+    within: &Children,
+) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let mut args: Vec<std::ffi::OsString> = [
         "--mode",
@@ -461,6 +466,7 @@ pub fn probe(launch: super::Launch, cwd: &Path) -> Result<super::Report, String>
             args,
             env: launch.env.clone(),
             cwd,
+            within: Some(within),
         },
         lines,
     )
