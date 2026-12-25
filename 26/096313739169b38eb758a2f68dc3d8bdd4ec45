@@ -1,0 +1,9 @@
+desktop/src/workspace/document.rs
+  ai_agent 1020-1021
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "26096313739169b38eb758a2f68dc3d8bdd4ec45",
+  "prompts": {}
+}
