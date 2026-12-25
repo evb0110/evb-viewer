@@ -154,6 +154,9 @@ pub enum Event {
     InstallFailed(String),
     /// An EVB Viewer that runs is in the way of the move to it.
     Occupied,
+    /// A move to EVB Viewer that was cut cannot be settled. The reason names what
+    /// is damaged and where another version is kept.
+    Unsettled(String),
     /// The new version is not installed for a reason that can be told. The
     /// download stays ready if it is still good.
     InstallBlocked(Problem, String),
@@ -346,6 +349,8 @@ pub struct Progress {
 }
 
 enum Done {
+    /// See [`Event::Unsettled`].
+    Unsettled(String),
     Checked(Box<Selection>, Option<Blocked>),
     Retry(Box<Candidate>, Refusal),
     Staged(Box<Candidate>),
@@ -418,7 +423,7 @@ impl Updates {
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            platform_installer,
+            || platform_installer(profile.clone()),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -702,16 +707,16 @@ impl Updates {
             work: Box::new(move || {
                 // A power cut can have ended the move halfway. Until the EVB
                 // Viewer it left is settled there is nothing to offer.
-                let successor = successor.filter(|successor| {
+                let unsettled = successor.as_ref().and_then(|successor| {
                     match successor.installer.recover(&successor.running) {
-                        Ok(None) => true,
+                        Ok(None) => None,
                         Ok(_) => {
                             log::info!("the last move to EVB Viewer is not finished yet");
-                            false
+                            Some(Err(Refusal::Busy))
                         }
                         Err(error) => {
                             log::warn!("cannot settle the last move to EVB Viewer: {error}");
-                            false
+                            Some(Ok(Done::Unsettled(error)))
                         }
                     }
                 });
@@ -729,7 +734,14 @@ impl Updates {
                         _ => {}
                     }
                 }
-                let selection = engine.updater.check(&engine.request())?;
+                let selection = engine.updater.check(&engine.request());
+                // Only a newer Next goes first. It can bring the repair.
+                if !matches!(selection, Ok(Selection::Available(_)))
+                    && let Some(unsettled) = unsettled
+                {
+                    return unsettled;
+                }
+                let selection = selection?;
                 if let Selection::UpToDate { cohort, .. } = &selection
                     && let Some(mut successor) = successor
                 {
@@ -882,6 +894,10 @@ impl Updates {
         };
         match result? {
             Done::Cancelled => Ok(Event::Stale),
+            Done::Unsettled(reason) => {
+                self.state = State::Idle;
+                Ok(Event::Unsettled(reason))
+            }
             Done::Checked(selection, obstacle) => {
                 self.state = State::Idle;
                 let candidate = match *selection {
@@ -1210,11 +1226,13 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer() -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     #[cfg(windows)]
     {
-        windows::for_this_process()
+        windows::for_this_process(profile)
     }
+    #[cfg(not(windows))]
+    let _ = profile;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
