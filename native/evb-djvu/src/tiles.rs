@@ -66,6 +66,16 @@ impl TileCache {
         self.entries.clear();
     }
 
+    /// Drops the oldest conversions until `budget` bytes are left. The newest
+    /// one stays whatever its size: it is the page on the screen.
+    pub fn trim(&mut self, budget: usize) {
+        let mut retained = self.retained_bytes();
+        while retained > budget && self.entries.len() > 1 {
+            let (_, dropped) = self.entries.remove(0);
+            retained -= dropped.map_or(0, |raster| raster.bytes.len());
+        }
+    }
+
     /// Renders `rect`, measured on the page after a clockwise `rotation` of
     /// 0, 90, 180 or 270 degrees, to RGBA. `page` is called only when no
     /// retained conversion covers the request.
@@ -376,6 +386,15 @@ mod tests {
             assert!(cache.retained_bytes() <= 2 * 20 * 10 * 3);
         }
         // 20 hit once, then 19 and 18 pushed it out, so it converted again.
+        assert_eq!(cache.decodes(), 4);
+        // 18 and 20 are left. Trimming takes the older one, never the newest.
+        cache.trim(38 * 10 * 3);
+        assert_eq!(cache.retained_bytes(), 38 * 10 * 3);
+        for budget in [37 * 10 * 3, 0] {
+            cache.trim(budget);
+            assert_eq!(cache.retained_bytes(), 20 * 10 * 3);
+        }
+        cache.tile(key(20), 0, rect, || Ok(page)).unwrap();
         assert_eq!(cache.decodes(), 4);
         cache.release();
         assert_eq!(cache.retained_bytes(), 0);

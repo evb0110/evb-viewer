@@ -299,7 +299,7 @@ impl View {
             release_prepared_tile_pages();
             self.pdf_reader = None;
             if let Some(session) = &mut self.djvu {
-                session.release();
+                session.reset();
             }
             let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_panic(payload);
             Err(NativeError::new(code, message).into())
@@ -512,7 +512,7 @@ impl View {
                 self.pdf_reader = None;
                 self.interned.clear();
                 if let Some(session) = &mut self.djvu {
-                    session.release();
+                    session.trim();
                 }
                 Ok((Reply::Released, Vec::new()))
             }
