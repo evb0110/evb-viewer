@@ -3996,12 +3996,11 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
         drills::copy(&asked);
     });
     assert!(found.is_none());
-    let mut spellings = vec![source.clone()];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&folder, root.join("other-name")).unwrap();
-        spellings.push(root.join("other-name").join("far.pdf"));
-    }
+    std::os::unix::fs::symlink(&folder, root.join("other-name")).unwrap();
+    let mut spellings = vec![source.clone(), root.join("other-name").join("far.pdf")];
+    // Making a link needs a right on Windows that not every user has.
+    spellings.truncate(if cfg!(unix) { 2 } else { 1 });
     for name in &spellings {
         let refused = save_as_it_is(&edits, Some(name));
         assert_eq!(refused.unwrap_err(), "drive-silent", "{name:?}");
