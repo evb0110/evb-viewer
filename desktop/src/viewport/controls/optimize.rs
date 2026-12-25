@@ -1125,10 +1125,14 @@ impl Viewer {
 
     /// Optimize: unsaved edits are saved first, then the run starts on the saved bytes.
     fn optimize_start(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, dialog)) = self.optimize_dialog()
-            && !dialog.can_optimize()
-        {
-            return;
+        if let Some((_, dialog)) = self.optimize_dialog() {
+            if !dialog.can_optimize() {
+                return;
+            }
+            // A new Optimize attempt never carries an earlier diagnostic.
+            dialog.notice_detail = None;
+            dialog.notice_details_open = false;
+            dialog.reveal_notice.set(false);
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         if dirty {
@@ -2140,7 +2144,9 @@ impl Viewer {
                                 }),
                             }
                         });
-                        let details = dialog.notice_detail.as_ref().map(|message| {
+                        let details = dialog.notice_detail.as_ref()
+                            .filter(|_| *title_key == "optimizePdf.notice.failedTitle")
+                            .map(|message| {
                             let detail_entity = entity.clone();
                             Disclosure::new(
                                 "optimize-notice-details",
