@@ -300,3 +300,22 @@ again, in one line.
   headroom under 10 GiB (Linux-only if both don't fit), and three hosted proof
   runs before enabling PR restores (7a cold-vs-warm neutral PR, 7b deliberate
   type-error PR failing cleanly, 7c `build.rs` input edit rebuilding cleanly).
+
+## Updates of the native app on Linux
+
+The native app installs its own deb after an administrator password (D18 in
+`docs/gpui-migration.md`). It needs no update file, signing key or repository:
+the release entry on GitHub must hold the asset
+`EVB-Viewer-<version>-<amd64|arm64>.deb` (`EVB-Viewer-Next-` for Next) with its
+size and SHA-256 digest, as every release already does. The Debian version must
+be the release version with `~` for the first `-`.
+
+GitHub must be reachable. Unlike macOS and Windows, Linux never uses the digests
+that the website relays, because root would install a deb on their word alone.
+
+Electron versions, up to and including 0.1.637, have no updater on Linux. Their
+users install the first native deb by hand once. Say so in its release notes.
+
+A new dependency is installed with the update. The update never removes a
+package, so a deb that conflicts with an installed package leaves the old
+version in place and asks for an install by hand.

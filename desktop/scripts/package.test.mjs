@@ -12,6 +12,7 @@ import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
@@ -73,7 +74,8 @@ test('Next releases keep a separate install, updater and profile on every target
         assert.equal(plan.packageName, 'evb-viewer-next');
         assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.expected.rehearsal, platform !== 'linux');
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
     }
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -706,6 +708,49 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
     assert.throws(() => linuxFloor('GLIBC_2.35.1', false));
     assert.throws(() => linuxFloor('GLIBC_2.35 GLIBC_2.36', false));
     assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
+});
+
+test('the Linux password dialog allows one program of the package and nothing without a password', () => {
+    for (const [plan, appId, program] of [
+        [rehearsal('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [
+            packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
+            'com.evb.viewer',
+            '/opt/EVB Viewer/evb-update-helper',
+        ],
+    ]) {
+        const { path: file, helper, text } = polkitPolicy(plan);
+        assert.equal(file, `/usr/share/polkit-1/actions/${appId}.update.policy`);
+        assert.equal(helper, program);
+        assert.deepEqual(
+            [...text.matchAll(/<action id="([^"]+)">/gu)].map(([, id]) => id),
+            [`${appId}.update`],
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<allow_\w+>(\w+)</gu)].map(([, answer]) => answer),
+            Array(3).fill('auth_admin'),
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<annotate key="[^"]*\.(\w+)">([^<]+)</gu)].map(([, key, value]) => [key, value]),
+            [
+                ['path', program],
+                ['argv1', '--install'],
+            ],
+        );
+        const messages = [...text.matchAll(/<message(?: xml:lang="(\w+)")?>([^<]+)</gu)];
+        assert.deepEqual(messages.map(([, language]) => language ?? 'en').sort(), [
+            'de',
+            'en',
+            'es',
+            'fr',
+            'it',
+            'nl',
+            'pt',
+            'pt_BR',
+            'ru',
+        ]);
+        assert.ok(messages.every(([, , message]) => message.includes(plan.productName) && !message.includes('{')));
+    }
 });
 
 test('each Next feed describes the actual bytes and one architecture', (t) => {
