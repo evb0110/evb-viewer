@@ -2101,6 +2101,119 @@ fn page_tree_pdf(count: usize, kids: &[&str], pages: &[(u32, &str)]) -> Vec<u8> 
     pdf
 }
 
+/// Opens `input` as the app does: a page table refused as `CorruptXref` leads
+/// to the repaired copy, which must pass the structure check. The widths tell
+/// which pages it has.
+fn open_widths(name: &str, input: &[u8]) -> Vec<f64> {
+    use crate::structure::{execute, Operation};
+    let table = |pdf: &[u8]| crate::read_page_geometry_table(pdf, pdf.len() as u64);
+    let table = table(input).unwrap_or_else(|error| {
+        let code = error.downcast_ref::<NativeError>().map(|error| error.code);
+        assert_eq!(code, Some(NativeErrorCode::CorruptXref), "{name}: {error}");
+        let mut copy = Vec::new();
+        execute(&Operation::ConformanceRepair, &[input], &mut copy)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        execute(&Operation::Check, &[&copy], &mut Vec::new())
+            .unwrap_or_else(|error| panic!("{name}: check: {error}"));
+        table(&copy).unwrap_or_else(|error| panic!("{name}: repaired: {error}"))
+    });
+    let table: serde_json::Value = serde_json::from_slice(&table).unwrap();
+    let pages = table["pages"].as_array().unwrap();
+    pages.iter().map(|page| page["widthPoints"].as_f64().unwrap()).collect()
+}
+
+fn replaced(pdf: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let at = pdf.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+    [&pdf[..at], to.as_bytes(), &pdf[at + from.len()..]].concat()
+}
+
+const WIDE_71: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 71.5 72] /Resources << >> >>";
+const WIDE_72: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72.5 72] /Resources << >> >>";
+
+#[test]
+fn a_file_with_a_damaged_index_opens_through_its_repair() {
+    let sound = page_tree_pdf(2, &["3 0 R", "4 0 R"], &[(3, WIDE_71), (4, WIDE_72)]);
+    let text = String::from_utf8(sound.clone()).unwrap();
+    let shifted = |by: usize| {
+        let (body, index) = text.split_at(text.find("xref\n0 1").unwrap());
+        let index = index
+            .lines()
+            .map(|line| match line.strip_suffix(" 00000 n ") {
+                Some(offset) => format!("{:010} 00000 n \n", offset.parse::<usize>().unwrap() + by),
+                None => format!("{line}\n"),
+            })
+            .collect::<String>();
+        format!("{body}{index}").into_bytes()
+    };
+    let cut = |at: &str| sound[..text.find(at).unwrap()].to_vec();
+    let cases = [
+        ("a sound file", sound.clone()),
+        ("entries one byte off", shifted(1)),
+        ("entries twenty bytes off", shifted(20)),
+        ("sections numbered from one", replaced(&sound, "\n1 1\n", "\n2 1\n")),
+        ("no startxref", cut("startxref")),
+        ("cut before the index", cut("xref\n0 1")),
+        ("cut in the index", cut("trailer")),
+    ];
+    for (name, input) in cases {
+        assert_eq!(open_widths(name, &input), [71.5, 72.5], "{name}");
+    }
+    let stream = [cut("xref\n0 1").as_slice(), b"5 0 obj\n<< /Length 900 >>\nstream\n0 0 m"].concat();
+    assert_eq!(open_widths("cut in a stream", &stream), [71.5, 72.5]);
+}
+
+#[test]
+fn a_file_with_a_damaged_page_tree_opens_with_the_pages_it_has() {
+    let both = [(3, WIDE_71), (4, WIDE_72)];
+    let untyped = WIDE_72.replace("/Type /Page ", "");
+    let inner = "<< /Type /Pages /Parent 2 0 R /Count 7 /Kids [4 0 R] >>";
+    let looped = "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [4 0 R 9 0 R] >>";
+    let cases = [
+        ("a wrong count", page_tree_pdf(5, &["3 0 R", "4 0 R"], &both)),
+        ("a missing page", page_tree_pdf(3, &["3 0 R", "9 0 R", "4 0 R"], &both)),
+        ("a missing last page", page_tree_pdf(3, &["3 0 R", "4 0 R", "9 0 R"], &both)),
+        (
+            "a page of no type",
+            page_tree_pdf(2, &["3 0 R", "4 0 R"], &[(3, WIDE_71), (4, &untyped)]),
+        ),
+        ("a page in the tree itself", page_tree_pdf(2, &["3 0 R", WIDE_72], &both[..1])),
+        (
+            "a wrong inner count",
+            page_tree_pdf(2, &["3 0 R", "5 0 R"], &[(3, WIDE_71), (4, WIDE_72), (5, inner)]),
+        ),
+        (
+            "a node inside itself",
+            page_tree_pdf(2, &["3 0 R", "9 0 R"], &[(3, WIDE_71), (4, WIDE_72), (9, looped)]),
+        ),
+    ];
+    for (name, input) in cases {
+        assert_eq!(open_widths(name, &input), [71.5, 72.5], "{name}");
+    }
+    // Without an index no reader finds an indirect /Length, so only the file
+    // as it is can show the damage in the tree.
+    let drawn = WIDE_71.replace("/Resources", "/Contents 5 0 R /Resources");
+    let stream = "<< /Length 6 0 R >>\nstream\nq Q\nendstream";
+    let objects = [(3, drawn.as_str()), (4, WIDE_72), (5, stream), (6, "3")];
+    let indirect = page_tree_pdf(5, &["3 0 R", "4 0 R"], &objects);
+    assert_eq!(open_widths("a wrong count beside an indirect length", &indirect), [71.5, 72.5]);
+    let twice = page_tree_pdf(3, &["3 0 R", "4 0 R", "3 0 R"], &both);
+    assert_eq!(open_widths("a page listed twice", &twice), [71.5, 72.5, 71.5]);
+    let shared = page_tree_pdf(2, &["5 0 R", "5 0 R"], &[(4, WIDE_72), (5, inner)]);
+    assert_eq!(open_widths("a branch listed twice", &shared), [72.5, 72.5]);
+}
+
+#[test]
+fn a_repair_refuses_ciphertext_whose_trailer_is_lost_and_a_file_of_no_pages() {
+    use crate::structure::{execute, Operation};
+    let refused =
+        |input: &[u8]| execute(&Operation::ConformanceRepair, &[input], &mut Vec::new()).is_err();
+    let security = "<< /Filter /Standard /V 1 /R 2 /O (o) /U (u) /P -4 >>";
+    let sealed = page_tree_pdf(1, &["3 0 R"], &[(3, WIDE_71), (5, security)]);
+    let cut = sealed.windows(8).position(|w| w == b"xref\n0 1").unwrap();
+    assert!(refused(&sealed[..cut]));
+    assert!(refused(&page_tree_pdf(1, &["9 0 R"], &[])));
+}
+
 #[test]
 fn page_edits_refuse_a_damaged_page_tree() {
     const PAGE: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>";
