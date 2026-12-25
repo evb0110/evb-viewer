@@ -39,13 +39,82 @@ const BILEVEL: Kind = Kind {
     colors: 1,
 };
 
+/// Small pictures in every other codec, which the reader decodes itself.
+struct Codec {
+    name: &'static str,
+    side: usize,
+    dict: &'static str,
+    data: &'static [u8],
+    /// In the page's instructions, where a picture has no object of its own.
+    inline: bool,
+}
+
+macro_rules! codec {
+    ($file:literal, $side:literal, $dict:literal) => {
+        Codec {
+            name: $file,
+            side: $side,
+            dict: $dict,
+            data: include_bytes!(concat!("fixtures/codecs/", $file)),
+            inline: false,
+        }
+    };
+}
+
+const CODECS: [Codec; 9] = [
+    codec!(
+        "g4.fax",
+        256,
+        "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 256>>"
+    ),
+    codec!(
+        "g3-1d.fax",
+        256,
+        "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K 0/Columns 256>>"
+    ),
+    codec!(
+        "generic.jb2",
+        256,
+        "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode"
+    ),
+    codec!(
+        "symbols.jb2",
+        256,
+        "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 6 0 R>>"
+    ),
+    codec!(
+        "base.jpg",
+        128,
+        "/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode"
+    ),
+    codec!(
+        "prog.jpg",
+        128,
+        "/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode"
+    ),
+    codec!(
+        "one.jp2",
+        128,
+        "/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/JPXDecode"
+    ),
+    codec!(
+        "tiles.j2k",
+        128,
+        "/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/JPXDecode"
+    ),
+    Codec {
+        name: "inline",
+        side: 128,
+        dict: "/W 128/H 128/BPC 8/CS/RGB/F[/AHx/DCT]",
+        data: include_bytes!("fixtures/codecs/base.jpg"),
+        inline: true,
+    },
+];
+
 const BOTH: [(Kind, &str); 2] = [(COLOR, "color"), (BILEVEL, "bilevel")];
 
 impl Scan {
     fn new(name: &str, kind: Kind, rows: usize) -> Self {
-        let dir = std::env::temp_dir().join(format!("evb-damaged-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir(&dir).unwrap();
         let Kind { side, bits, colors } = kind;
         let mut data = ZlibEncoder::new(Vec::new(), Compression::fast());
         // Vertical stripes, so that a missing row is white and nothing else is.
@@ -58,7 +127,39 @@ impl Scan {
         let data = data.finish().unwrap();
         let space = if colors == 3 { "RGB" } else { "Gray" };
         let points = side * 72 / 600;
-        let content = format!("q {points} 0 0 {points} 0 0 cm /I Do Q");
+        let dict = format!(
+            "/Width {side}/Height {side}/BitsPerComponent {bits}/ColorSpace/Device{space}\
+             /Filter/FlateDecode"
+        );
+        Self::page(name, points, &dict, data, None)
+    }
+
+    /// `part` is how much of the picture's data the file has.
+    fn codec(job: &str, codec: &Codec, part: f64) -> Self {
+        let Codec {
+            name,
+            side,
+            dict,
+            data,
+            inline,
+        } = codec;
+        let data = data[..(data.len() as f64 * part) as usize].to_vec();
+        let job = format!("{job}-{name}-{part}");
+        if *inline {
+            let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+            let picture = format!("BI {dict} ID {hex}>\nEI");
+            return Self::page(&job, *side, "/Width 1/Height 1", data, Some(&picture));
+        }
+        let dict = format!("/Width {side}/Height {side}{dict}");
+        Self::page(&job, *side, &dict, data, None)
+    }
+
+    fn page(name: &str, points: usize, dict: &str, data: Vec<u8>, inline: Option<&str>) -> Self {
+        let dir = std::env::temp_dir().join(format!("evb-damaged-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let picture = inline.unwrap_or("/I Do");
+        let content = format!("q {points} 0 0 {points} 0 0 cm {picture} Q");
         let objects = [
             b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
             b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
@@ -68,13 +169,8 @@ impl Scan {
             )
             .into_bytes(),
             stream("", content.as_bytes()),
-            stream(
-                &format!(
-                    "/Type/XObject/Subtype/Image/Width {side}/Height {side}\
-                     /BitsPerComponent {bits}/ColorSpace/Device{space}/Filter/FlateDecode"
-                ),
-                &data,
-            ),
+            stream(&format!("/Type/XObject/Subtype/Image{dict}"), &data),
+            stream("", include_bytes!("fixtures/codecs/symbols.globals")),
         ];
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
@@ -85,13 +181,13 @@ impl Scan {
             pdf.extend_from_slice(b"\nendobj\n");
         }
         let start = pdf.len();
-        write!(pdf, "xref\n0 6\n0000000000 65535 f \n").unwrap();
+        write!(pdf, "xref\n0 7\n0000000000 65535 f \n").unwrap();
         for offset in offsets {
             writeln!(pdf, "{offset:010} 00000 n ").unwrap();
         }
         write!(
             pdf,
-            "trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+            "trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
         )
         .unwrap();
         fs::write(dir.join("scan.pdf"), pdf).unwrap();
@@ -126,24 +222,35 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
 
 /// From the renderer, and from Scan Cleanup's own decoder of bilevel scans.
 const REFUSALS: [&str; 2] = [
-    "Flate scan does not match its declared row dimensions",
+    "A picture on the page lacks a part of its data",
     "image stream is shorter than its size",
 ];
 
-/// The job succeeds with a whole scan and refuses one that misses its last tenth.
+/// The job succeeds with a whole scan and refuses one that misses its end.
 fn refuses_a_partial_scan(name: &str, kinds: &[(Kind, &str)], job: &Value) {
     let mut wrong = Vec::new();
+    let mut check = |label: &str, whole: &Scan, cut: &Scan| {
+        let event = whole.run(job.clone());
+        if event["type"] != "result" {
+            wrong.push(format!("{label}, whole: {event}"));
+        }
+        let event = cut.run(job.clone());
+        if event["type"] != "error" || event["code"] != "damaged-image" {
+            wrong.push(format!("{label}: {event}"));
+        }
+        event
+    };
     for &(kind, label) in kinds {
         let whole = Scan::new(&format!("{name}-{label}-whole"), kind, kind.side);
-        let event = whole.run(job.clone());
-        assert_eq!(event["type"], "result", "{name} {label}, whole: {event}");
         let cut = Scan::new(&format!("{name}-{label}"), kind, kind.side / 10 * 9);
-        let event = cut.run(job.clone());
-        if event["type"] != "error"
-            || event["code"] != "damaged-image"
-            || !REFUSALS.contains(&event["message"].as_str().unwrap())
-        {
-            wrong.push(format!("{label}: {event}"));
+        let event = check(label, &whole, &cut);
+        let message = event["message"].as_str().unwrap_or_default();
+        assert!(REFUSALS.contains(&message), "{name} {label}: {event}");
+    }
+    for codec in &CODECS {
+        let whole = Scan::codec(name, codec, 1.);
+        for part in [0.9, 0.5] {
+            check(codec.name, &whole, &Scan::codec(name, codec, part));
         }
     }
     assert!(
@@ -230,6 +337,16 @@ fn optimize_keeps_the_original_of_a_partial_scan() {
             "{label}: the samples of the scan changed"
         );
     }
+    for codec in &CODECS {
+        let cut = Scan::codec("optimize", codec, 0.5);
+        let event = cut.run(optimize.clone());
+        assert_eq!(
+            event.pointer("/result/report/diagnostics/replacedPages"),
+            Some(&json!(0)),
+            "{}: {event}",
+            codec.name
+        );
+    }
 }
 
 fn inflated(data: &[u8]) -> Option<Vec<u8>> {
@@ -285,17 +402,27 @@ impl Host for Pdf {
     }
 }
 
+fn ocr_reads(scan: &Scan) -> bool {
+    let host = Pdf(fs::read(scan.dir.join("scan.pdf")).unwrap());
+    let mut session = OcrPdfSession::open(&host).unwrap();
+    session
+        .prepare_page_raster(1, 100.)
+        .and_then(|page| page.into_rgb())
+        .is_ok()
+}
+
 #[test]
 fn ocr_refuses_a_partial_scan() {
     for (kind, label) in BOTH {
         for rows in [kind.side, kind.side / 10 * 9] {
             let scan = Scan::new(&format!("ocr-{label}-{rows}"), kind, rows);
-            let host = Pdf(fs::read(scan.dir.join("scan.pdf")).unwrap());
-            let mut session = OcrPdfSession::open(&host).unwrap();
-            let raster = session
-                .prepare_page_raster(1, 100.)
-                .and_then(|page| page.into_rgb());
-            assert_eq!(raster.is_ok(), rows == kind.side, "{label}, {rows} rows");
+            assert_eq!(ocr_reads(&scan), rows == kind.side, "{label}, {rows} rows");
+        }
+    }
+    for codec in &CODECS {
+        for part in [1., 0.9, 0.5] {
+            let scan = Scan::codec("ocr", codec, part);
+            assert_eq!(ocr_reads(&scan), part == 1., "{}: {part}", codec.name);
         }
     }
 }
