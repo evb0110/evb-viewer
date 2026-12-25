@@ -1315,6 +1315,8 @@
             StrCpy $evbHidden "false"
           ${endIf}
           DetailPrint "Uninstaller of the old version: $R0"
+          ; The function of electron-builder leaves a value of its own on the stack.
+          Pop $R2
           Pop $R2
           Pop $R0
           ReadRegStr $R1 ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation

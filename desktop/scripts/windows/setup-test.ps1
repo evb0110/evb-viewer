@@ -17,6 +17,10 @@ $combine = 'HKCU:\Software\Classes\SystemFileAssociations\image\shell\EVBViewer.
 $root = Join-Path $env:RUNNER_TEMP 'evb setup test'
 $log = Join-Path $env:TEMP 'EVB Viewer-setup.log'
 New-Item -ItemType Directory -Force $root | Out-Null
+trap {
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 | ForEach-Object { Write-Host "log: $_" } }
+    break
+}
 
 function Assert($condition, $text) { if (-not $condition) { throw "Failed: $text" } }
 function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue($name) } }
