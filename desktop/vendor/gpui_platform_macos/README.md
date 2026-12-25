@@ -77,7 +77,7 @@ language, beside the Window menu.
 
 **Scroll log (EVB Viewer).** With `--log`, `src/frame_log.rs` gives the metal layer a subclass
 that times `nextDrawable` and asks each drawable when it was shown. `src/window.rs` stamps
-wheel events and display link ticks. Without the option neither happens.
+wheel events, display link ticks and the moment a finished drawing goes to the renderer. Without the option none of it happens.
 Next's `a_frame_log_holds_the_travel_and_the_position_and_no_name` covers the layer.
 
 Run the vendored tests from `desktop/` with

@@ -2521,8 +2521,8 @@ impl<I> Tiles<I> {
     /// Records that `key` was painted in the current frame. The first paint
     /// charges its GPU copy even if the tile transitioned through `Retained`
     /// (for example after leaving the plan before first paint or via stand-in
-    /// adoption) while its GPU charge was still zero.
-    pub fn painted(&mut self, key: &TileKey, ledger: &mut Ledger) {
+    /// adoption) while its GPU charge was still zero. True for that first paint.
+    pub fn painted(&mut self, key: &TileKey, ledger: &mut Ledger) -> bool {
         let frame = self.frame;
         if let Some(entry) = self.entries.get_mut(key)
             && matches!(
@@ -2531,7 +2531,8 @@ impl<I> Tiles<I> {
             )
         {
             entry.painted = frame;
-            if entry.lease.gpu() == 0 {
+            let first = entry.lease.gpu() == 0;
+            if first {
                 ledger.charge_gpu(&mut entry.lease, key.bytes());
             }
             entry.state = match std::mem::replace(&mut entry.state, State::Reserved) {
@@ -2545,15 +2546,18 @@ impl<I> Tiles<I> {
                 State::Retained(image) if entry.wanted => State::Visible(image),
                 state => state,
             };
-            return;
+            return first;
         }
         if let Some(entry) = self.disk_thumbnails.get_mut(key) {
             entry.painted = frame;
-            if entry.lease.gpu() == 0 {
+            let first = entry.lease.gpu() == 0;
+            if first {
                 ledger.charge_gpu(&mut entry.lease, key.bytes());
             }
             entry.visible = entry.wanted;
+            return first;
         }
+        false
     }
 
     /// Ends a painted frame. Tiles retired before the previous frame are no

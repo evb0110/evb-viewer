@@ -77,14 +77,24 @@ fn a_clipboard_request_reaches_only_its_own_read() {
 /// One test, because the log is one for the whole process.
 #[test]
 fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
-    use frames::{LIMIT, Record, Tick, applied, drawable, frame, now, scroll, shown, take, wheel};
+    use frames::{LIMIT, Record, Tick, View, applied, drawable, frame, now, shown, take, wheel};
     let tick = Tick { at: 1., target: 2. };
+    let view = View {
+        scroll: [0., 40.],
+        placing: 0.002,
+        missing: 3,
+    };
     let one = || {
         wheel(now(), || applied([0., 7.]));
         frame(
             || Some(tick),
             || {
-                scroll([0., 40.]);
+                frames::view(view);
+                frames::painting();
+                frames::painting();
+                frames::uploads(1);
+                frames::uploads(2);
+                frames::sending();
                 drawable(0.001)
             },
         )
@@ -109,8 +119,11 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
     assert_eq!(event.applied, [0., 7.]);
     assert!(before <= event.stamped && event.stamped <= event.arrived);
     assert_eq!((drawn.id, drawn.tick), (id, Some(tick)));
-    assert_eq!((drawn.scroll, drawn.waited), (Some([0., 40.]), Some(0.001)));
-    assert!(event.arrived <= drawn.started && drawn.started <= drawn.ended);
+    assert_eq!((drawn.view, drawn.waited), (Some(view), Some(0.001)));
+    assert_eq!(drawn.uploads, 3);
+    let (painting, sending) = (drawn.painting.unwrap(), drawn.sending.unwrap());
+    let parts = [event.arrived, drawn.started, painting, sending, drawn.ended];
+    assert!(parts.is_sorted(), "{parts:?}");
     assert_eq!(last, Record::Shown { id, at: Some(3.) });
 
     // A refresh without an event is in it too.
@@ -118,7 +131,8 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
     let [Record::Frame(empty)] = take().kept[..] else {
         panic!("the empty refresh");
     };
-    assert_eq!((empty.id, empty.scroll, empty.waited), (id + 1, None, None));
+    assert_eq!((empty.id, empty.view, empty.waited), (id + 1, None, None));
+    assert_eq!((empty.painting, empty.sending), (None, None));
 
     for id in 0..LIMIT as u64 + 5 {
         shown(id, None);

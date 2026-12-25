@@ -2254,6 +2254,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
+        frames::sending();
         if let Some(view_link) = &self.2 {
             view_link.did_present();
         }

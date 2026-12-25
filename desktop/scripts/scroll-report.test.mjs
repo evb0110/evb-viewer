@@ -5,11 +5,13 @@ import { parse, report, text } from './scroll-report.mjs';
 const TICK = 1 / 120;
 
 /** One second at 120 Hz and 6 pt a refresh; `phase(i)` places event `i` inside its refresh. */
-function log(phase, { stall = () => 0, work = 0.002 } = {}) {
+function log(phase, { stall = () => 0, work = 0.002, change = () => ({}) } = {}) {
     const lines = [];
     let sent = 0;
     for (let i = 0; i < 120; i += 1) {
         const started = 100 + i * TICK;
+        const { layout = 0, drawing = 0, screen = 0, ...rest } = change(i);
+        const ended = started + work + layout + drawing + stall(i);
         while (100 + (sent - 1 + phase(sent)) * TICK <= started) {
             const stamped = 100 + (sent - 1) * TICK;
             lines.push({ event: 'wheel', stamped, arrived: stamped + phase(sent) * TICK, applied: [0, 6] });
@@ -22,11 +24,17 @@ function log(phase, { stall = () => 0, work = 0.002 } = {}) {
                 tick: started,
                 target: started + TICK,
                 started,
-                ended: started + work + stall(i),
+                painting: started + work / 2 + layout,
+                sending: started + work + layout + drawing,
+                ended,
                 waited: stall(i),
                 scroll: [0, sent * 6],
+                placing: work / 4,
+                missing: 0,
+                uploads: 0,
+                ...rest,
             },
-            { event: 'shown', id: i, at: started + 2 * TICK + stall(i) },
+            { event: 'shown', id: i, at: started + 2 * TICK + stall(i) + layout + drawing + screen },
         );
     }
     lines.push({ event: 'load', at: 101, minute: 3.5, cores: 12, dropped: 0 });
@@ -57,6 +65,30 @@ test('a stall in the present shows although the work and the ticks are on time',
     assert.deepEqual([result.late.work, result.late.withWait, result.late.shown], [0, 1, 1]);
     assert.ok(result.stepByTick.max < 0.01);
     assert.ok(result.stepShown.max > 5);
+});
+
+test('a late picture names the part of its frame that grew', () => {
+    const slow = {
+        20: { layout: 0.02 },
+        40: { drawing: 0.02, uploads: 4 },
+        60: { screen: 0.02 },
+        80: { missing: 3 },
+    };
+    const result = report(parse(log(() => 0.5, { change: (i) => slow[i] ?? {} })));
+    const found = Object.fromEntries(Object.entries(result.causes).map(([cause, late]) => [cause, late.frames]));
+    assert.deepEqual(found, { layout: 1, drawing: 1, 'waiting for the screen': 1 });
+    assert.equal(result.causes.drawing.uploads, 1);
+    assert.ok(Math.abs(result.causes.layout.longest - 0.02) < 1e-6);
+    // A tile that is not there costs no time: it is counted for itself.
+    assert.deepEqual(result.missing, { frames: 1, most: 3 });
+    const said = text(result);
+    assert.match(said, /late by drawing: 1, at most 20\.0 ms over the usual; 1 with new page pictures/u);
+    assert.match(said, /frames with a missing tile: 1 of \d+, at most 3 tiles/u);
+});
+
+test('a stall in the drawable is a wait and not work', () => {
+    const result = report(parse(log(() => 0.5, { stall: (i) => (i === 60 ? 0.02 : 0) })));
+    assert.deepEqual(Object.keys(result.causes), ['waiting for a drawable']);
 });
 
 test('an empty log says so', () => {

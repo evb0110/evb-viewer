@@ -7,6 +7,9 @@
 // as one smooth line over the times the system stamped them, say how far it should have moved. The
 // difference is what an eye sees as jerks. The line is taken a fixed delay earlier, and the report
 // names the delay that fits best, because a constant one is invisible.
+//
+// Late pictures: one that came more than half a refresh after its turn. Its parts are compared with
+// their usual time in the same log, and the part that grew most is named as the cause.
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -127,6 +130,51 @@ function stepError(pairs) {
     return { ...spread(best.found), delay: best.delay, usual: spread(pairs.map((pair) => Math.abs(pair.moved))).p50 };
 }
 
+/** Where the time of a frame went, in seconds and in order. Parts the log does not know are 0. */
+function parts(frame) {
+    const sending = frame.sending ?? frame.ended;
+    const painting = Math.min(frame.painting ?? sending, sending);
+    const waited = frame.waited ?? 0;
+    const onTime = Math.max(frame.ended, frame.target ?? frame.ended);
+    return {
+        'other work before the frame': frame.started - frame.tick,
+        layout: painting - frame.started,
+        drawing: sending - painting,
+        'sending to the renderer': frame.ended - sending - waited,
+        'waiting for a drawable': waited,
+        'waiting for the screen': typeof frame.shown === 'number' ? Math.max(0, frame.shown - onTime) : 0,
+    };
+}
+
+const NO_CALLBACK = 'no call for a refresh';
+
+/** Counts the late pictures by cause. */
+function causes(scrolls, interval) {
+    const usual = {};
+    const all = scrolls.flatMap(({ frames }) => frames.filter((frame) => frame.waited !== null).map(parts));
+    for (const name of Object.keys(all[0] ?? {})) {
+        usual[name] = spread(all.map((part) => part[name]));
+    }
+    const late = {};
+    for (const { frames } of scrolls) {
+        const drawn = frames.filter((frame) => frame.waited !== null && typeof frame.shown === 'number');
+        drawn.slice(1).forEach((frame, index) => {
+            if (frame.shown - drawn[index].shown <= interval * 1.5) {
+                return;
+            }
+            const grown = Object.entries(parts(frame)).map(([name, time]) => [name, time - usual[name].p50]);
+            const [name, by] = grown.reduce((most, next) => (next[1] > most[1] ? next : most));
+            const cause = by > interval / 4 ? name : NO_CALLBACK;
+            late[cause] ??= { frames: 0, longest: 0, uploads: 0, missing: 0 };
+            late[cause].frames += 1;
+            late[cause].longest = Math.max(late[cause].longest, by);
+            late[cause].uploads += frame.uploads > 0 ? 1 : 0;
+            late[cause].missing += frame.missing > 0 ? 1 : 0;
+        });
+    }
+    return { usual, causes: late };
+}
+
 export function report(log) {
     const way = (axis) => log.wheels.reduce((sum, wheel) => sum + Math.abs(wheel.applied[axis]), 0);
     const axis = way(0) > way(1) ? 0 : 1;
@@ -195,6 +243,12 @@ export function report(log) {
             of: frames.length,
             shownOf: answered.length,
         },
+        ...causes(scrolls, interval),
+        placing: spread(frames.map((frame) => frame.placing).filter((time) => typeof time === 'number')),
+        missing: {
+            frames: frames.filter((frame) => frame.missing > 0).length,
+            most: frames.reduce((most, frame) => Math.max(most, frame.missing ?? 0), 0),
+        },
         stepByTick: stepError(steps(scrolls, axis, 'tick')),
         stepShown: stepError(steps(scrolls, axis, 'shown')),
         load: spread(log.loads.map((load) => load.minute).filter((minute) => minute !== null)),
@@ -223,8 +277,16 @@ export function text(result) {
         line('event age at its frame', result.ageAtFrame, ms, 'ms'),
         line('event age when shown', result.ageShown, ms, 'ms'),
         line('main-thread work', result.work, ms, 'ms'),
-        line('wait for a drawable', result.waited, ms, 'ms'),
         `late frames: ${late.work} of ${late.of} by work, ${late.withWait} with the wait; ${late.shown} of ${late.shownOf} shown late, ${late.dropped} not shown`,
+        ...Object.entries(result.causes)
+            .toSorted((a, b) => b[1].frames - a[1].frames)
+            .map(
+                ([cause, found]) =>
+                    `  late by ${cause}: ${found.frames}, at most ${ms(found.longest).toFixed(1)} ms over the usual; ${found.uploads} with new page pictures, ${found.missing} with a missing tile`,
+            ),
+        `frames with a missing tile: ${result.missing.frames} of ${late.of}, at most ${result.missing.most} tiles`,
+        ...Object.entries(result.usual).map(([name, found]) => line(`part ${name}`, found, ms, 'ms')),
+        line('  of the layout, placing the pages', result.placing, ms, 'ms'),
         result.load
             ? `load of the last minute: ${result.load.p50.toFixed(1)} (max ${result.load.max.toFixed(1)}) on ${result.cores} cores`
             : 'load: not in the log',

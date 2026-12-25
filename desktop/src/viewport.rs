@@ -592,6 +592,8 @@ struct Frame {
     area: Option<Bounds<Pixels>>,
     /// A visible page still waits for its sharp picture.
     waiting: bool,
+    /// Tiles in sight without their sharp picture.
+    missing: usize,
     /// The strip over the page column while pages pass too fast to draw.
     strip: Option<quiet::Strip>,
 }
@@ -3102,9 +3104,6 @@ impl Viewer {
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
         let moving = self.motion().moving;
-        if moving {
-            evb_pointer::frames::scroll([self.scroll.left, self.scroll.top]);
-        }
         let driven = self.dragging_pages() || moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
@@ -3183,7 +3182,15 @@ impl Viewer {
         {
             shown.places = places;
         }
-        self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        let placing = prepare_started.elapsed().as_secs_f64();
+        self.last_prepare_ms = placing * 1000.0;
+        if moving {
+            evb_pointer::frames::view(evb_pointer::frames::View {
+                scroll: [self.scroll.left, self.scroll.top],
+                placing,
+                missing: frame.missing,
+            });
+        }
         frame
     }
 
@@ -4255,6 +4262,7 @@ impl Viewer {
                         .into_iter()
                         .map(|(k, img)| (k.clone(), img.clone()))
                         .collect();
+                    frame.missing += page_keys.len() - sharp.len();
                     if sharp.len() < page_keys.len() {
                         all_complete = false;
                         frame.waiting = true;
@@ -4267,6 +4275,7 @@ impl Viewer {
                 PageReveal::StandIns(stand_ins) => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::StandIns(
                         stand_ins
                             .into_iter()
@@ -4277,6 +4286,7 @@ impl Viewer {
                 PageReveal::Shell => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::Shell
                 }
             };
@@ -4394,9 +4404,11 @@ impl Viewer {
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
         if let Some(document) = self.document.as_mut() {
+            let mut first = 0;
             for key in keys {
-                document.tiles.painted(key, &mut self.ledger);
+                first += u32::from(document.tiles.painted(key, &mut self.ledger));
             }
+            evb_pointer::frames::uploads(first);
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             dropped.append(&mut document.dropped_stand_ins);
         }
@@ -5210,6 +5222,7 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
+                        evb_pointer::frames::painting();
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {

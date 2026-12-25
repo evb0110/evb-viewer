@@ -64,8 +64,11 @@ fn line(record: &Record) -> Value {
             "event": "frame", "id": frame.id,
             "tick": frame.tick.map(|tick| round(tick.at)),
             "target": frame.tick.map(|tick| round(tick.target)),
-            "started": round(frame.started), "ended": round(frame.ended),
-            "waited": frame.waited.map(round), "scroll": frame.scroll,
+            "started": round(frame.started), "painting": frame.painting.map(round),
+            "sending": frame.sending.map(round), "ended": round(frame.ended),
+            "waited": frame.waited.map(round), "scroll": frame.view.map(|view| view.scroll),
+            "placing": frame.view.map(|view| round(view.placing)),
+            "missing": frame.view.map(|view| view.missing), "uploads": frame.uploads,
         }),
         Record::Shown { id, at } => json!({"event": "shown", "id": id, "at": at.map(round)}),
     }

@@ -993,6 +993,14 @@ mod tests {
         assert_eq!(wheels.len(), 1, "{text}");
         assert_eq!(wheels[0]["applied"][1].as_f64(), Some(top - before));
         assert_eq!(drawn[0]["scroll"][1].as_f64(), Some(top));
+        assert_eq!(
+            drawn[0]["missing"], 1,
+            "the page has no picture yet: {text}"
+        );
+        assert_eq!(drawn[0]["uploads"], 0);
+        let part = |name: &str| drawn[0][name].as_f64().expect(name);
+        assert!(part("placing") <= part("painting") - part("started"));
+        assert!(part("painting") <= part("ended"));
         assert_eq!(loads[0]["dropped"], 0);
         #[cfg(target_os = "macos")]
         assert!(drawn[1]["waited"].is_number(), "{text}");

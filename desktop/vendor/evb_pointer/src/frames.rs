@@ -31,13 +31,27 @@ pub struct Tick {
 pub struct Frame {
     pub id: u64,
     pub tick: Option<Tick>,
-    /// The main thread's part, with the wait for a drawable in it.
+    /// The main thread's part, with the wait for a drawable in it. It lays out until `painting`,
+    /// draws until `sending`, then hands the drawing to the renderer.
     pub started: f64,
+    pub painting: Option<f64>,
+    pub sending: Option<f64>,
     pub ended: f64,
     /// That wait. `None` when the frame drew nothing.
     pub waited: Option<f64>,
-    /// Where the moving view stood in the picture.
-    pub scroll: Option<[f64; 2]>,
+    pub view: Option<View>,
+    /// Page pictures drawn for the first time, which copies them to the GPU.
+    pub uploads: u32,
+}
+
+/// The view that the wheel moves, in one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub scroll: [f64; 2],
+    /// Seconds of the layout that went into choosing and placing its pages.
+    pub placing: f64,
+    /// Tiles in sight that were not there yet.
+    pub missing: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,9 +172,12 @@ pub fn frame<T>(tick: impl FnOnce() -> Option<Tick>, draw: impl FnOnce() -> T) -
         id,
         tick: tick(),
         started,
+        painting: None,
+        sending: None,
         ended: started,
         waited: None,
-        scroll: None,
+        view: None,
+        uploads: 0,
     }));
     let result = draw();
     if let Some(frame) = FRAME.take() {
@@ -172,26 +189,39 @@ pub fn frame<T>(tick: impl FnOnce() -> Option<Tick>, draw: impl FnOnce() -> T) -
     result
 }
 
-/// Where the frame being drawn puts the view that the wheel moves.
-pub fn scroll(position: [f64; 2]) {
-    if on()
-        && let Some(frame) = FRAME.get()
-    {
-        FRAME.set(Some(Frame {
-            scroll: Some(position),
-            ..frame
-        }));
-    }
+/// Changes the frame being drawn, if the log has one.
+fn update(change: impl FnOnce(&mut Frame)) -> Option<u64> {
+    let mut frame = FRAME.get()?;
+    change(&mut frame);
+    FRAME.set(Some(frame));
+    Some(frame.id)
+}
+
+/// What the frame being drawn shows of the view that the wheel moves.
+pub fn view(view: View) {
+    update(|frame| frame.view = Some(view));
+}
+
+/// The layout is done and the first page area draws.
+pub fn painting() {
+    update(|frame| {
+        frame.painting.get_or_insert_with(now);
+    });
+}
+
+/// `count` page pictures were drawn for the first time.
+pub fn uploads(count: u32) {
+    update(|frame| frame.uploads += count);
+}
+
+/// The drawing is complete and goes to the renderer.
+pub fn sending() {
+    update(|frame| frame.sending = Some(now()));
 }
 
 /// The frame being drawn waited this long for its drawable. Returns the frame to report as shown.
 pub fn drawable(waited: f64) -> Option<u64> {
-    let frame = FRAME.get()?;
-    FRAME.set(Some(Frame {
-        waited: Some(waited),
-        ..frame
-    }));
-    Some(frame.id)
+    update(|frame| frame.waited = Some(waited))
 }
 
 /// From any thread, once the display showed or dropped a frame.
