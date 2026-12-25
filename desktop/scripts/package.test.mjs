@@ -357,6 +357,46 @@ test('nothing starts by itself with administrator rights', () => {
     }
 });
 
+test('the last page says in every setup language that the version of the user is still there', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const { createAddLangsMacro, LangConfigurator } = builder('./targets/nsis/nsisLang.js');
+    let languages;
+    createAddLangsMacro(
+        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
+        new LangConfigurator({}),
+    );
+    const page = readFileSync(
+        path.join(path.dirname(builder.resolve('app-builder-lib/package.json')), 'templates/nsis/assistedInstaller.nsh'),
+        'utf8',
+    );
+    const startApp = (text) => text.match(/Function StartApp[\s\S]*?FunctionEnd/u)[0].replace(/^\s+/gmu, '');
+    for (const macros of setupMacros()) {
+        const messages = [...macros.evbMessages.matchAll(/LangString evbOwnStays \$\{LANG_(\w+)\} "([^"]+)"/gu)];
+        assert.deepEqual(messages.map(([, language]) => language).sort(), [...languages].sort());
+        assert.equal(new Set(messages.map(([, , text]) => text)).size, messages.length);
+        for (const [, language, text] of messages) {
+            assert.ok(text.includes('$evbOwnName') && text.length < 320, language);
+        }
+        // The page of electron-builder is replaced, so its function must stay the same.
+        assert.equal(startApp(macros.customFinishPage), startApp(page));
+        inOrder(macros.customFinishPage, ['MUI_PAGE_CUSTOMFUNCTION_SHOW evbShowOwnVersion', 'MUI_PAGE_FINISH']);
+        // Only for a version the person at the computer had, and still has.
+        inOrder(macros.customHeader, [
+            'Function evbShowOwnVersion',
+            '${if} $evbUserFolder != ""',
+            'ReadRegStr $R0 HKU "$evbUser\\${INSTALL_REGISTRY_KEY}" InstallLocation',
+            '${if} $R0 != ""',
+            '$(evbOwnStays)',
+            'FunctionEnd',
+        ]);
+        assert.doesNotMatch(
+            macros.customHeader.match(/Function evbShowOwnVersion[\s\S]*?FunctionEnd/u)[0],
+            /MessageBox|SetErrorLevel|Quit/u,
+        );
+    }
+});
+
 test('setup touches the Combine command only where it is registered or for its own folder', () => {
     const [electron, native] = setupMacros();
     assert.match(native.customInstall, /WriteRegStr SHELL_CONTEXT "\$\{EVB_COMBINE_KEY\}\\command"/u);
