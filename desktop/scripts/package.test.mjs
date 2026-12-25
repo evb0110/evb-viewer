@@ -155,14 +155,19 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage',
             'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside ',
             '!insertmacro evbFlushRegistry',
+            '${if} $evbFlushed == "false"\n    Goto evbNotArmed',
             'kernel32::CreateDirectory',
             'Nsis7z::Extract',
             '${if} $R0 < $R1\n    Goto evbUnpackFailed',
             'File "/oname=$evbStage\\${UNINSTALL_FILENAME}"',
             'IfErrors evbUnpackFailed',
             'Call evbFlushFolder',
+            '${if} $evbFlushed == "false"\n    Goto evbUnpackFailed',
             'WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}"',
             '!insertmacro evbFlushRegistry',
+            'ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}"',
+            '${orIf} $evbFlushed == "false"',
+            'Goto evbNotArmed',
             'Rename "$INSTDIR" "$evbAside"',
             'Rename "$evbStage" "$INSTDIR"',
             'IfErrors 0 evbMoved',
@@ -205,7 +210,34 @@ test('a repair restores a moved folder, respects a removal and leaves another us
         ]);
         assert.match(macros.customReplace, /\$evbUserFolder != ""[\s\S]*uninstallOldVersion HKEY_CURRENT_USER/u);
         assert.match(macros.customUnInstall, /!insertmacro evbCancelRepair\n/u);
-        assert.match(macros.customAfterReplace, /evbFlushRegistry\n\s*!insertmacro evbForgetRepair\n/u);
+        inOrder(macros.customAfterReplace, [
+            'evbFlushFile "$INSTDIR\\${UNINSTALL_FILENAME}"',
+            'evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"',
+            '!insertmacro evbFlushRegistry',
+            '${if} $evbFlushed == "true"\n    !insertmacro evbForgetRepair\n',
+        ]);
+    }
+});
+
+// "type source output" takes the output without a dot. A dot after a source, with
+// or without a space, makes the System plugin drop the result without an error.
+const droppedOutputs = (script) =>
+    [...script.matchAll(/^\s*System::Call (['"`])(.*)\1/gmu)]
+        .flatMap(([, , call]) => call.slice(call.indexOf('(') + 1).split(/[,()]/u))
+        .filter((value) => /^\s*[*&]?[a-z@]\s*[^\s.].*\./iu.test(value.replace(/"[^"]*"/gu, 'text')));
+
+test('setup reads every result of a Windows call', () => {
+    for (const broken of ['*p 0 .R3', '*p 0.R3', 'i R1 .R2', 't "a" .R2']) {
+        assert.equal(droppedOutputs(`System::Call 'a::B(i 0, ${broken}) i .R0'`).length, 1, broken);
+    }
+    for (const sound of ['*p .R3', '*p.R3', '*p 0 R3', 't "a.b"', 'i 0x20119']) {
+        assert.deepEqual(droppedOutputs(`System::Call 'a::B(i 0, ${sound}) i .R0'`), [], sound);
+    }
+    for (const file of ['../../build/installer.nsh', './windows/stable.nsh']) {
+        assert.deepEqual(droppedOutputs(readFileSync(new URL(file, import.meta.url), 'utf8')), []);
+    }
+    for (const { evbFlushKey } of setupMacros()) {
+        inOrder(evbFlushKey, ['RegOpenKeyEx', '*p .R3) i .R4', 'RegFlushKey(p R3) i .R4', '${if} $R4 != 0', '"false"']);
     }
 });
 

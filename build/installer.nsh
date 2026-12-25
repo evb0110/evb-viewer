@@ -46,23 +46,25 @@
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
 !define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
-; Writes a file, and with it the NTFS log up to now, through to the disk.
-!macro evbFlushFile FILE
-  StrCpy $R4 "${FILE}"
-  System::Call 'kernel32::CreateFile(t R4, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
-  ${if} $R3 != -1
-    System::Call 'kernel32::FlushFileBuffers(p R3)'
-    System::Call 'kernel32::CloseHandle(p R3)'
+; Every failed flush sets $evbFlushed to "false". Setup then keeps the version or
+; the repair it would have removed.
+;
+; In System::Call, "type source output" takes the output without a dot. The dot
+; stands for a missing source: "*p 0 .R3" and "*p 0.R3" drop the result.
+!macro evbFlushKey ROOT KEY
+  ; 0x20119 reads the 64-bit view, which setup writes to on 64-bit Windows.
+  System::Call 'advapi32::RegOpenKeyEx(p ${ROOT}, t "${KEY}", i 0, i 0x20119, *p .R3) i .R4'
+  ${if} $R4 == 0
+    System::Call 'advapi32::RegFlushKey(p R3) i .R4'
+    System::Call 'advapi32::RegCloseKey(p R3)'
+  ${endIf}
+  ${if} $R4 != 0
+    DetailPrint "Not written to the disk: ${KEY} ($R4)"
+    StrCpy $evbFlushed "false"
   ${endIf}
 !macroend
 
 ; Flushing a root key itself need not reach the file that holds its subkeys.
-!macro evbFlushKey ROOT KEY
-  System::Call 'advapi32::RegOpenKeyEx(p ${ROOT}, t "${KEY}", i 0, i 0x20019, *p 0 .R3)'
-  System::Call 'advapi32::RegFlushKey(p R3)'
-  System::Call 'advapi32::RegCloseKey(p R3)'
-!macroend
-
 !macro evbFlushRegistry
   ${if} $installMode == "all"
     !insertmacro evbFlushKey 0x80000002 "Software"
@@ -70,6 +72,11 @@
     !insertmacro evbFlushKey 0x80000001 "Software"
     !insertmacro evbFlushKey 0x80000001 "Software\Classes"
   ${endIf}
+!macroend
+
+!macro evbFlushFile FILE
+  Push "${FILE}"
+  Call evbFlushFile
 !macroend
 
 ; What cannot be deleted now stays recorded for the next setup.
@@ -121,6 +128,7 @@
 !macroend
 
 !macro customHeader
+  Var evbFlushed
   !ifndef BUILD_UNINSTALLER
     Var packageArch
     Var evbRepair
@@ -131,12 +139,43 @@
     Var evbUserFolder
     Var evbUserReplaced
 
-    Function evbFlushFolder
+    ; Writes a file, and with it the NTFS log up to now, through to the disk. A
+    ; virus scanner can hold a new file for a moment.
+    Function evbFlushFile
       Exch $R0
       Push $R1
       Push $R2
       Push $R3
-      Push $R4
+
+      StrCpy $R1 0
+      ${Do}
+        System::Call 'kernel32::CreateFile(t R0, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
+        ${if} $R3 != -1
+          System::Call 'kernel32::FlushFileBuffers(p R3) i .R2'
+          System::Call 'kernel32::CloseHandle(p R3)'
+          ${if} $R2 != 0
+            ${ExitDo}
+          ${endIf}
+        ${endIf}
+        IntOp $R1 $R1 + 1
+        ${if} $R1 >= 10
+          DetailPrint "Not written to the disk: $R0"
+          StrCpy $evbFlushed "false"
+          ${ExitDo}
+        ${endIf}
+        Sleep 500
+      ${Loop}
+
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Pop $R0
+    FunctionEnd
+
+    Function evbFlushFolder
+      Exch $R0
+      Push $R1
+      Push $R2
 
       FindFirst $R1 $R2 "$R0\*.*"
       ${DoWhile} $R2 != ""
@@ -153,8 +192,6 @@
       ${Loop}
       FindClose $R1
 
-      Pop $R4
-      Pop $R3
       Pop $R2
       Pop $R1
       Pop $R0
@@ -281,11 +318,15 @@
       StrCpy $R1 "1"
     ${endIf}
   ${endIf}
+  StrCpy $evbFlushed "true"
   WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
   WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage "$evbStage"
   WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside "$evbAside"
   WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" AsideIsOurs "$R1"
   !insertmacro evbFlushRegistry
+  ${if} $evbFlushed == "false"
+    Goto evbNotArmed
+  ${endIf}
 
   !ifdef COMPRESS
     SetCompress off
@@ -323,9 +364,12 @@
   IfErrors evbUnpackFailed
   Push "$evbStage"
   Call evbFlushFolder
+  ${if} $evbFlushed == "false"
+    Goto evbUnpackFailed
+  ${endIf}
 
-  ; Windows ignores an entry of 260 characters or more. The moves below stay
-  ; safe without the entry: some app is always complete, except between them.
+  ; Without a repair on the disk, an installed version is not touched. Windows
+  ; ignores an entry of 260 characters or more.
   StrCpy $R1 "/currentuser"
   ${if} $installMode == "all"
     StrCpy $R1 "/allusers"
@@ -341,6 +385,13 @@
     WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
   ${endIf}
   !insertmacro evbFlushRegistry
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  ${if} $R1 != $R2
+  ${orIf} $evbFlushed == "false"
+    ${if} ${FileExists} "$INSTDIR\*.*"
+      Goto evbNotArmed
+    ${endIf}
+  ${endIf}
 
   StrCpy $R1 0
   evbMove:
@@ -372,6 +423,10 @@
     Goto evbMove
   ${endIf}
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY evbMove
+  Goto evbStop
+
+  evbNotArmed:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not prepare a repair in case of a power cut. The installed version was not changed." /SD IDOK
   Goto evbStop
 
   evbUnpackFailed:
@@ -414,11 +469,27 @@
   !insertmacro customUnInstallCheck
 !macroend
 
+; The record and the old version go only when everything they protect is on the
+; disk. Otherwise the repair finishes at the next sign-in.
 !macro customAfterReplace
-  !insertmacro evbFlushFile "$newStartMenuLink"
-  !insertmacro evbFlushFile "$newDesktopLink"
+  StrCpy $evbFlushed "true"
+  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"
+  ${if} ${FileExists} "$newStartMenuLink"
+    !insertmacro evbFlushFile "$newStartMenuLink"
+  ${endIf}
+  ${if} ${FileExists} "$newDesktopLink"
+    !insertmacro evbFlushFile "$newDesktopLink"
+  ${endIf}
+  ${if} $installMode == "all"
+    !insertmacro evbFlushKey 0x80000002 "${UNINSTALL_REGISTRY_KEY}"
+  ${else}
+    !insertmacro evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"
+  ${endIf}
   !insertmacro evbFlushRegistry
-  !insertmacro evbForgetRepair
+  ${if} $evbFlushed == "true"
+    !insertmacro evbForgetRepair
+  ${endIf}
 !macroend
 
 ; Next shares the graceful shutdown check but never owns the Electron shell command.
