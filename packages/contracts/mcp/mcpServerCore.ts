@@ -2,17 +2,16 @@ import type { IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentCommand } from '
 import { parseTabId, type TTabId } from '@contracts/windowTabs';
 import { parseAgentResourceUri } from '@contracts/agentResourceUri';
 import { isRecord } from '@contracts/runtimeGuards';
-import type { IAgentDocumentPageReadOptions, IAgentDocumentSearchOptions } from '@electron/features/agent/documentText';
-import { getErrorMessage } from '@electron/utils/error';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     ASSISTANT_BOOKMARK_WORKFLOW,
     ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW,
     ASSISTANT_LARGE_DOCUMENT_WORKFLOW,
     ASSISTANT_OCR_READINESS_WORKFLOW,
     ASSISTANT_PAGE_NUMBER_WORKFLOW,
-} from '@electron/features/agent/assistantPresetWorkflows';
-import { createErrorResponse, createResultResponse, getJsonRpcId, type IJsonRpcResponse } from '@electron/features/agent/mcp/mcpJsonRpc';
-import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
+} from '@contracts/mcp/assistantPresetWorkflows';
+import { createErrorResponse, createResultResponse, getJsonRpcId, type IJsonRpcResponse } from '@contracts/mcp/mcpJsonRpc';
+import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@contracts/mcp/mcpRequestParams';
 import {
     describeAgentCapability,
     getCapabilityTemplate,
@@ -20,30 +19,32 @@ import {
     getRequiredCapabilityId,
     isAgentDocumentTab,
     listAgentCapabilities,
-} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
+} from '@contracts/mcp/mcpCapabilityDescriptors';
 import {
     MCP_PROMPTS,
     MCP_RESOURCE_TEMPLATES,
     MCP_TOOLS,
     createMcpToolsForCaller,
     validateMcpToolArguments,
-} from '@electron/features/agent/mcp/mcpToolDefinitions';
-import type { IMcpResourceDefinition } from '@electron/features/agent/mcp/mcpDefinitionTypes';
+} from '@contracts/mcp/mcpToolDefinitions';
+import type { IMcpResourceDefinition } from '@contracts/mcp/mcpDefinitionTypes';
 import {
     MAX_READ_DOCUMENT_PAGES_PER_REQUEST,
     getDocumentSearchPages,
     normalizePageNumber,
     planDocumentPageRead,
-} from '@electron/features/agent/mcp/mcpPageSelection';
-import { createMcpToolExecutionErrorResult, createMcpToolResult } from '@electron/features/agent/mcp/createMcpToolResult';
-import type { ILocalMcpServerIdentity, IProcessMcpRequestOptions, TMcpCallerKind } from '@electron/features/agent/mcp/mcpServerCoreTypes';
-import { enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind } from '@electron/features/agent/mcp/mcpToolPolicy';
-export { ASSISTANT_MCP_TOOL_HANDLER_NAMES } from '@electron/features/agent/mcp/mcpToolPolicy';
-export type {
-    ILocalMcpServerDescriptor,
+} from '@contracts/mcp/mcpPageSelection';
+import { createMcpToolExecutionErrorResult, createMcpToolResult } from '@contracts/mcp/createMcpToolResult';
+import type {
+    IAgentDocumentPageReadOptions,
+    IAgentDocumentSearchOptions,
     ILocalMcpServerIdentity,
     IProcessMcpRequestOptions,
-} from '@electron/features/agent/mcp/mcpServerCoreTypes';
+    TMcpCallerKind,
+} from '@contracts/mcp/mcpServerCoreTypes';
+import { enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind } from '@contracts/mcp/mcpToolPolicy';
+export { ASSISTANT_MCP_TOOL_HANDLER_NAMES } from '@contracts/mcp/mcpToolPolicy';
+export type { ILocalMcpServerDescriptor, ILocalMcpServerIdentity, IProcessMcpRequestOptions } from '@contracts/mcp/mcpServerCoreTypes';
 
 const MCP_PROTOCOL_VERSION = '2025-11-25';
 
