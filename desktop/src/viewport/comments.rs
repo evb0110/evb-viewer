@@ -3,7 +3,7 @@
 //!
 //! Live annotations are ordered by page, creation time, then PDF reference or annotation ID
 //! (`compareAnnotationCommentSummaries`). Each row shows its kind, page, colour
-//! chip, shape style preview (for shapes without text), text, author, formatted
+//! chip, shape style preview (for shapes without text), text, marked words, author, formatted
 //! timestamp, replies, and search-match highlights. Edits keep the list's scroll
 //! position while changing the filter resets it to the top.
 use super::{Viewer, tab::Panel};
@@ -62,6 +62,8 @@ struct Row {
     color: Option<[u8; 3]>,
     shape_style: Option<ShapeStyle>,
     text: String,
+    /// The words of the page under a text mark, once they are read.
+    words: String,
     author: String,
     created_at_ms: i64,
     display_ms: Option<i64>,
@@ -79,6 +81,8 @@ pub(super) struct NoteList {
     language: usize,
     /// Uncommitted sticky-note draft key `(id, text, color)` when not yet in `edits`.
     draft_key: Option<(String, String, Option<[u8; 3]>)>,
+    /// The marked words the rows were prepared with.
+    words: Option<super::marked_words::Key>,
     rows: Rc<Vec<Row>>,
     focuses: RowFocusMap,
     state: ListState,
@@ -120,14 +124,19 @@ impl Row {
     /// separate accessibility nodes, including the lines hidden by clamping.
     fn accessible_name(&self, heading: &str, time_label: &str) -> String {
         let mut name = heading.to_owned();
-        for part in [self.text.as_str(), self.author.as_str(), time_label]
-            .into_iter()
-            .chain(
-                self.replies
-                    .iter()
-                    .flat_map(|(author, text)| [author.as_str(), text.as_str()]),
-            )
-            .filter(|part| !part.is_empty())
+        for part in [
+            self.text.as_str(),
+            self.words.as_str(),
+            self.author.as_str(),
+            time_label,
+        ]
+        .into_iter()
+        .chain(
+            self.replies
+                .iter()
+                .flat_map(|(author, text)| [author.as_str(), text.as_str()]),
+        )
+        .filter(|part| !part.is_empty())
         {
             name.push_str(" · ");
             name.push_str(part);
@@ -358,6 +367,7 @@ fn row(entity: &Entity) -> Row {
         })),
         shape_style,
         text,
+        words: String::new(),
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         created_at_ms,
         display_ms: display_timestamp_ms(entity),
@@ -390,6 +400,7 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
         .as_ref()
         .is_some_and(|style| has(&style.label(strings)));
     has(&row.text)
+        || has(&row.words)
         || shape_matches
         || row
             .replies
@@ -466,12 +477,20 @@ impl Viewer {
             && list.generation == generation
             && list.language == language
             && list.draft_key == draft_key
+            && list.words.as_ref() == sidebar.marked_words.shown_key()
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
+        let words = sidebar.marked_words.shown();
         let mut rows: Vec<Row> = edits
             .live()
-            .map(row)
+            .map(|entity| {
+                let mut row = row(entity);
+                if let Some(words) = words.and_then(|words| words.get(&row.id)) {
+                    words.clone_into(&mut row.words);
+                }
+                row
+            })
             .chain(live_draft.as_ref().map(|(_, entity)| row(entity)))
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
@@ -504,6 +523,7 @@ impl Viewer {
             query: query.to_owned(),
             language,
             draft_key,
+            words: sidebar.marked_words.shown_key().copied(),
             rows: rows.clone(),
             focuses: focuses.clone(),
             state: state.clone(),
@@ -670,6 +690,7 @@ impl Viewer {
         };
         let field = sidebar.notes_filter(cx);
         let normalized_query = field.read(cx).text(cx).trim().to_lowercase();
+        self.read_marked_words(cx);
         let rows = self.note_rows(&normalized_query, cx);
         let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
         let filtered = !normalized_query.is_empty();
@@ -1067,11 +1088,25 @@ impl Viewer {
                                 )),
                         ),
                 );
-            } else if !row.text.is_empty() {
-                let mut preview = div().text_sm().line_clamp(3);
-                row.decorate_preview(preview.text_style(), theme.text);
+            }
+            // The user's own note comes first, then the words it is about, drawn as they are marked.
+            for (text, lines, marked) in
+                [(&row.text, 3, row.words.is_empty()), (&row.words, 2, true)]
+            {
+                if text.is_empty() {
+                    continue;
+                }
+                let mut preview = div()
+                    .text_sm()
+                    .line_clamp(lines)
+                    .when(crate::ocr::review::paragraph_rtl(text, false), |d| {
+                        d.text_right()
+                    });
+                if marked {
+                    row.decorate_preview(preview.text_style(), theme.text);
+                }
                 body = body.child(preview.child(highlighted_text(
-                    row.text.clone(),
+                    text.clone(),
                     &query_for_rows,
                     highlight_bg,
                 )));
@@ -1608,6 +1643,57 @@ mod tests {
                 viewer.commit_edits(edits, cx);
                 assert_eq!(viewer.note_rows("absent", cx).unwrap().0.len(), 1);
             })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_highlight_shows_the_words_it_marks_and_the_filter_finds_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("marked-words", cx);
+        cx.simulate_accessibility_activation();
+        let mark = |id: &str, contents: &str, left: f64| {
+            let quad = json!({"left": left, "top": 0.08, "width": 0.1, "height": 0.05});
+            let mut mark = entity(
+                id,
+                0,
+                Kind::TextMarkup,
+                json!({"subtype": "Highlight", "contents": contents, "color": "#ffd400",
+                    "opacity": 0.5, "quadPoints": [quad]}),
+            );
+            mark.identity.pdf_ref = Some(format!("{} 0 R", id.len()));
+            mark
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                // The page reads "A😀".
+                let marks = vec![mark("noted", "Check", 0.15), mark("bare", "", 0.18)];
+                edits.import(marks, "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.document.as_mut().unwrap().text =
+                    crate::selection::tests::linked_page(json!([]));
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.read_marked_words(cx);
+                let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
+                    let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
+                    let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
+                    let mut words: Vec<_> = rows.iter().map(words).collect();
+                    words.sort();
+                    words
+                };
+                let bare = ("bare".to_owned(), String::new(), "😀".to_owned());
+                let noted = ("noted".to_owned(), "Check".to_owned(), "A😀".to_owned());
+                assert_eq!(words(viewer, "", cx), [bare, noted.clone()]);
+                assert_eq!(words(viewer, "a😀", cx), [noted]);
+            })
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Page 1 · Highlight · Check · A😀"), "{tree}");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
