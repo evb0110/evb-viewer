@@ -2710,6 +2710,8 @@ export default {
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Work from an earlier session is also in a second place, which the app did not open. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
+            keptOriginalsLeftOut:
+                'The list of earlier PDF versions kept beside your files was damaged. Versions it named may still be there. The damaged list is kept in {path}.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
             secretsNotCarried:

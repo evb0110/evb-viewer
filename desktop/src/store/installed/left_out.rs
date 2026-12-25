@@ -5,7 +5,8 @@
 //! window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
-//! second store of the same profile stays in its own place, and only its path is noted.
+//! second store of the same profile stays in its own place, and only its path is noted. So does a damaged list
+//! of kept originals, which lies beside the store.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
@@ -20,7 +21,7 @@ use super::inspection::{self, Checked};
 use crate::{
     shell::catalog::Strings,
     store::{
-        drill, fsio,
+        drill, fsio, kept_notices,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
@@ -621,6 +622,14 @@ pub(crate) fn untold(root: &Path) -> Untold {
             ..Untold::default()
         }
     });
+    // A Save can have set it aside since the last start.
+    let lists = fsio::list(above(root)).unwrap_or_default();
+    let told = load(root).unwrap_or_default().folders;
+    untold.folders.extend(
+        lists
+            .into_iter()
+            .filter(|name| kept_notices::is_aside(name) && !told.contains_key(name)),
+    );
     for store in stores_aside(root).unwrap_or_default() {
         untold.folders.push(listed_name(root, &store));
     }
@@ -684,6 +693,8 @@ impl Untold {
                 "errors.workspace.storeLeftOut"
             } else if name.contains(REPLACED) {
                 "errors.workspace.windowLeftOut"
+            } else if kept_notices::is_aside(name) {
+                "errors.workspace.keptOriginalsLeftOut"
             } else {
                 "errors.workspace.folderLeftOut"
             };

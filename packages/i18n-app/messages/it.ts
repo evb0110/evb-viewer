@@ -2765,6 +2765,8 @@ export default {
             storeLeftOut:
                 'Il lavoro di una sessione precedente si trova anche in un secondo percorso, che l’app non ha aperto. È conservato in {path}.',
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
+            keptOriginalsLeftOut:
+                'L’elenco delle versioni precedenti dei PDF conservate accanto ai tuoi file era danneggiato. Le versioni che indicava possono essere ancora lì. L’elenco danneggiato è conservato in {path}.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
             secretsNotCarried:

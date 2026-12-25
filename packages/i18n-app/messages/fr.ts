@@ -2779,6 +2779,8 @@ export default {
                 'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            keptOriginalsLeftOut:
+                'La liste des versions précédentes de PDF conservées à côté de vos fichiers était endommagée. Les versions qu’elle mentionnait peuvent toujours s’y trouver. La liste endommagée est conservée dans {path}.',
             protectionLeftOut:
                 'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
             secretsNotCarried:

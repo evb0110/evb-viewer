@@ -8,6 +8,7 @@
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
+    bounded_json::shown,
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
@@ -538,10 +539,8 @@ impl Viewer {
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    shown(&name.to_string_lossy()).into_owned()
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
@@ -575,7 +574,7 @@ impl Viewer {
                     .map(|path| path.to_string_lossy().into_owned()),
                 file_name: source
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned()),
+                    .map(|name| shown(&name.to_string_lossy()).into_owned()),
                 requires_save_as_on_first_save: shared
                     .as_ref()
                     .filter(|s| s.read(cx).requires_save_as)

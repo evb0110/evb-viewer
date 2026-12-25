@@ -155,6 +155,9 @@ impl Entry {
     /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
         let path = Path::new(&self.original_path);
+        let text = |path: &Path| {
+            bounded_json::shown(&path.to_string_lossy()).replace(std::path::MAIN_SEPARATOR, "/")
+        };
         let parent = path.parent().unwrap_or(path);
         for ancestor in parent.ancestors().skip(2) {
             let suffix = parent.strip_prefix(ancestor).unwrap();
@@ -165,14 +168,10 @@ impl Entry {
                         .parent()
                         .is_some_and(|p| p.ends_with(suffix))
             }) {
-                return suffix
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
+                return text(suffix);
             }
         }
-        parent
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
+        text(parent)
     }
 }
 

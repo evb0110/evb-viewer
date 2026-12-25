@@ -80,6 +80,20 @@ pub fn normalize_key(path: &Path) -> String {
     }
 }
 
+/// Sets a damaged file aside, so that the start can name its place (`left_out::untold`).
+pub(crate) fn check(profile: &Path) -> io::Result<()> {
+    let _held = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    read_to_change(&path(profile)).map(drop)
+}
+
+/// Whether `name` is a damaged file of notices that was set aside.
+pub(super) fn is_aside(name: &str) -> bool {
+    name.strip_prefix(FILE_NAME)
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".corrupt"))
+}
+
 /// Reads the notice map to change it. A damaged file is set aside and starts empty, as the old app
 /// starts over; one that cannot be read fails, so an update never overwrites its notices.
 fn read_to_change(file: &Path) -> io::Result<BTreeMap<String, String>> {
@@ -99,7 +113,7 @@ fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
         Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
         Err(error) => return Err(error),
     };
-    let parsed: Value = crate::bounded_json::from_slice(&bytes)
+    let parsed: Value = crate::bounded_json::places_from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let Some(object) = parsed.as_object() else {
         return Err(io::Error::new(

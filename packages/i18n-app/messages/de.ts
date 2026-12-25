@@ -2803,6 +2803,8 @@ export default {
                 'Arbeit aus einer früheren Sitzung liegt noch an einem zweiten Ort, den die App nicht geöffnet hat. Sie bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            keptOriginalsLeftOut:
+                'Die Liste früherer PDF-Fassungen, die neben Ihren Dateien aufbewahrt wurden, war beschädigt. Die darin genannten Fassungen können noch vorhanden sein. Die beschädigte Liste liegt in {path}.',
             protectionLeftOut:
                 'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
             secretsNotCarried:

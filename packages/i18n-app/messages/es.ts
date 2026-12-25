@@ -2750,6 +2750,8 @@ export default {
             storeLeftOut:
                 'Hay trabajo de una sesión anterior también en otro lugar, que la aplicación no ha abierto. Se conserva en {path}.',
             folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
+            keptOriginalsLeftOut:
+                'La lista de versiones anteriores de PDF conservadas junto a tus archivos estaba dañada. Las versiones que mencionaba pueden seguir ahí. La lista dañada se conserva en {path}.',
             protectionLeftOut:
                 'El registro que protege un archivo firmado estaba dañado. Al guardar ese documento, EVB Viewer pedirá un archivo nuevo. El registro se conserva en {path}.',
             secretsNotCarried:

@@ -45,46 +45,149 @@ fn depth(bytes: &[u8]) -> Result<usize, serde_json::Error> {
     Ok(peak)
 }
 
-/// `bytes` with U+FFFD for each stray byte and each escaped half of a surrogate pair, or `None` without any.
-/// The old app cuts texts between the halves, and Windows allows a lone half in a file name.
+/// The fields that name a file or folder. An item of a list counts as the field that holds the list.
+const PLACES: &[&str] = &[
+    "after",
+    "binaryPath",
+    "destination",
+    "from",
+    "homePath",
+    "lookupPath",
+    "originalPath",
+    "outputPdfPath",
+    "rawPath",
+    "realPath",
+    "shadowHomePath",
+    "sourceRef",
+    "temp",
+    "workingCopyRef",
+];
+
+/// What stands for something that is no character: its digits between two of these. No system takes this
+/// character in a path, so a marked path reaches no file, and two different ones stay different.
+const MARK: char = '\0';
+
+/// Whether `path` names a file. One with a mark does not: its real name cannot be told.
+pub(crate) fn is_place(path: &str) -> bool {
+    !path.contains(MARK)
+}
+
+/// `text` for the reader, with U+FFFD for each mark.
+pub(crate) fn shown(text: &str) -> Cow<'_, str> {
+    if is_place(text) {
+        return Cow::Borrowed(text);
+    }
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(MARK) {
+        out.push_str(before);
+        rest = match after.split_once(MARK) {
+            Some((digits, rest))
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                out.push('\u{fffd}');
+                rest
+            }
+            _ => {
+                out.push(MARK);
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// `bytes` with a mark for each run of stray bytes and each escaped half of a surrogate pair, or `None`
+/// without any. The old app cuts texts between the halves, and Windows allows a lone half in a file name.
 fn mended(bytes: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(bytes);
-    let unit = |at: usize| {
+    let unit = |text: &str, at: usize| {
         let hex = text.as_bytes().get(at..at + 6)?.strip_prefix(br"\u")?;
         let hex = std::str::from_utf8(hex).ok()?;
         hex.bytes()
             .all(|digit| digit.is_ascii_hexdigit())
             .then(|| u16::from_str_radix(hex, 16).ok())?
     };
-    let (mut out, mut copied, mut at) = (String::new(), 0, 0);
-    while let Some(found) = text.as_bytes().get(at..).and_then(|rest| {
-        let next = rest.iter().position(|&byte| byte == b'\\')?;
-        Some(at + next)
-    }) {
-        at = found;
-        match unit(at) {
-            Some(0xD800..=0xDBFF) if matches!(unit(at + 6), Some(0xDC00..=0xDFFF)) => at += 12,
-            Some(0xD800..=0xDFFF) => {
-                out.push_str(&text[copied..at]);
-                out.push_str(r"\ufffd");
-                at += 6;
-                copied = at;
+    let mark = |out: &mut String, lost: &[u8]| {
+        out.push_str(r"\u0000");
+        out.extend(lost.iter().map(|byte| format!("{byte:02x}")));
+        out.push_str(r"\u0000");
+    };
+    let (mut out, mut marked) = (String::new(), false);
+    for chunk in bytes.utf8_chunks() {
+        let text = chunk.valid();
+        let (mut copied, mut at) = (0, 0);
+        while let Some(found) = text.as_bytes().get(at..).and_then(|rest| {
+            let next = rest.iter().position(|&byte| byte == b'\\')?;
+            Some(at + next)
+        }) {
+            at = found;
+            match unit(text, at) {
+                Some(0xD800..=0xDBFF) if matches!(unit(text, at + 6), Some(0xDC00..=0xDFFF)) => {
+                    at += 12;
+                }
+                Some(half @ 0xD800..=0xDFFF) => {
+                    out.push_str(&text[copied..at]);
+                    mark(&mut out, &half.to_be_bytes());
+                    marked = true;
+                    at += 6;
+                    copied = at;
+                }
+                Some(_) => at += 6,
+                None => at += 2,
             }
-            Some(_) => at += 6,
-            None => at += 2,
+        }
+        out.push_str(&text[copied..]);
+        if !chunk.invalid().is_empty() {
+            if at > text.len() {
+                // A stray byte is no escape.
+                return None;
+            }
+            mark(&mut out, chunk.invalid());
+            marked = true;
         }
     }
-    if copied == 0 && matches!(text, Cow::Borrowed(_)) {
-        return None;
-    }
-    out.push_str(&text[copied..]);
-    Some(out)
+    marked.then_some(out)
 }
 
+/// Leaves marks only in the names of fields, which identify something, and in `PLACES`.
+fn show_texts(value: &mut Value, place: bool) {
+    match value {
+        Value::String(text) if !place && !is_place(text) => *text = shown(text).into_owned(),
+        Value::Array(items) => items.iter_mut().for_each(|item| show_texts(item, place)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                show_texts(value, PLACES.contains(&name.as_str()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reads `bytes`. A text that is not whole Unicode has U+FFFD where it is not, and a path there has a mark:
+/// it counts as unknown (`is_place`), as U+FFFD could make it the name of another file.
 pub(crate) fn from_slice<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    decode(bytes).or_else(|error| match mended(bytes) {
-        Some(text) => decode(text.as_bytes()),
-        None => Err(error),
+    read(bytes, false)
+}
+
+/// `from_slice` for a file in which every text is a path.
+pub(crate) fn places_from_slice<T: DeserializeOwned + Send>(
+    bytes: &[u8],
+) -> Result<T, serde_json::Error> {
+    read(bytes, true)
+}
+
+fn read<T: DeserializeOwned + Send>(
+    bytes: &[u8],
+    only_places: bool,
+) -> Result<T, serde_json::Error> {
+    with_stack(bytes, || {
+        decode(bytes).or_else(|error| {
+            let mut value: Value = decode(mended(bytes).ok_or(error)?.as_bytes())?;
+            if !only_places {
+                show_texts(&mut value, false);
+            }
+            decode(&serde_json::to_vec(&value)?)
+        })
     })
 }
 
@@ -95,25 +198,31 @@ pub(crate) fn usable<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
-fn decode<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+/// Only for JSON whose depth `with_stack` has checked.
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    decoder.disable_recursion_limit();
+    let value = T::deserialize(&mut decoder)?;
+    decoder.end()?;
+    Ok(value)
+}
+
+/// Runs `work` where the stack is large enough for `bytes`.
+fn with_stack<T: Send>(
+    bytes: &[u8],
+    work: impl FnOnce() -> Result<T, serde_json::Error> + Send,
+) -> Result<T, serde_json::Error> {
     // Counts JSON containers, including unknown fields, without recursive
     // traversal or allocations. Serde still validates all syntax.
     if depth(bytes)? <= 120 {
-        return serde_json::from_slice(bytes);
+        return work();
     }
     thread::scope(|scope| {
-        let decoder = thread::Builder::new()
+        thread::Builder::new()
             .name("evb-outline-json".into())
             .stack_size(DEEP_STACK)
-            .spawn_scoped(scope, || {
-                let mut decoder = serde_json::Deserializer::from_slice(bytes);
-                decoder.disable_recursion_limit();
-                let value = T::deserialize(&mut decoder)?;
-                decoder.end()?;
-                Ok(value)
-            })
-            .map_err(invalid)?;
-        decoder
+            .spawn_scoped(scope, work)
+            .map_err(invalid)?
             .join()
             .map_err(|_| invalid("outline JSON decoder panicked"))?
     })
