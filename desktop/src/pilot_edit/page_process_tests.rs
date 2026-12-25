@@ -4605,7 +4605,7 @@ fn a_value_set_back_after_a_page_move_survives_a_crash() {
 
 /// A bookmark, label or opening page changed twice, once under a page change and once over it, and then a
 /// Save that fails or is cut at each of its points, or an undo past it. Whichever bytes the next start
-/// opens, the drafts over them hold the rest.
+/// opens, the drafts over them hold the rest. `EVB_ALL_CUT_SAVES` runs all 150 cases instead of 15.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past_it() {
@@ -4651,19 +4651,25 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
         "s4-replaced",
         "s5-before-acknowledge",
     ];
+    let ends = [
+        ("cut", 0),
+        ("failed", 0),
+        ("failed", 1),
+        ("failed", 2),
+        ("failed", 3),
+    ];
+    let all = std::env::var_os("EVB_ALL_CUT_SAVES").is_some();
     // What the next start opens, by the revision its drafts were written over.
     let mut opened = std::collections::BTreeMap::<(bool, bool), u32>::new();
     let mut failures = Vec::new();
     let mut runs = 0;
-    for part in ["bookmarks", "labels", "opening"] {
-        for point in points {
-            for (end, steps) in [
-                ("cut", 0),
-                ("failed", 0),
-                ("failed", 1),
-                ("failed", 2),
-                ("failed", 3),
-            ] {
+    for (nth_part, part) in ["bookmarks", "labels", "opening"].into_iter().enumerate() {
+        for (nth_point, point) in points.into_iter().enumerate() {
+            for (nth_end, (end, steps)) in ends.into_iter().enumerate() {
+                // Every part with every end, and every point at least once.
+                if !all && nth_point != (5 + 3 * nth_part + 4 * nth_end) % points.len() {
+                    continue;
+                }
                 let case = format!("cut-save-{part}-{point}-{end}-{steps}");
                 let mut check = check_pdf(&case, linked_book);
                 reread(&mut check);
@@ -4749,6 +4755,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
         failures.len()
     );
     assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
@@ -4959,49 +4966,6 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             } else {
                 undo(&mut check);
                 assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
-            }
-        }
-    }
-}
-
-/// Another program writes the same bytes again as a new file with the same time, as `cp -p` with a
-/// rename or a sync program does. Nothing the reader has differs.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn review_same_bytes_under_a_new_id() {
-    use crate::history::ledger::Direction;
-    let replace = |path: &Path, same_time: bool| {
-        let bytes = fs::read(path).unwrap();
-        let time = fs::metadata(path).unwrap().modified().unwrap();
-        let other = path.with_extension("tmp");
-        fs::write(&other, bytes).unwrap();
-        if same_time {
-            fs::File::options().write(true).open(&other).unwrap().set_modified(time).unwrap();
-        }
-        fs::rename(&other, path).unwrap();
-    };
-    for same_time in [false, true] {
-        for first_saved in [false, true] {
-            let case = format!("review-id-{same_time}-{first_saved}");
-            let mut check = check(&case, 3);
-            run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
-            reread(&mut check);
-            if first_saved {
-                save(&mut check);
-                run(&mut check, PageOp::Rotate { pages: vec![0], angle: 90 }).unwrap();
-                reread(&mut check);
-            }
-            replace(&check.source, same_time);
-            let pages = boxes(&check);
-            let result = check.edits.save(None, &check.revision, &pages);
-            eprintln!("H2 {case}: save={result:?}");
-            let again = check.edits.save(None, &check.revision, &pages);
-            eprintln!("H2 {case}: again={again:?}");
-            if result.is_ok() {
-                reread(&mut check);
-                replace(&check.source, same_time);
-                let step = check.edits.step(Direction::Undo, false);
-                eprintln!("H2 {case}: undo={step:?}");
             }
         }
     }
