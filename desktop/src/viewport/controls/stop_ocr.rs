@@ -62,7 +62,7 @@ impl Viewer {
     }
 
     /// The OCR run of this document now.
-    fn ocr_now(&self, cx: &gpui::App) -> Option<Job> {
+    pub(in crate::viewport) fn ocr_now(&self, cx: &gpui::App) -> Option<Job> {
         let jobs = self.shared()?.read(cx).running_jobs();
         jobs.into_iter()
             .map(|(job, _)| job)
@@ -135,7 +135,9 @@ impl Viewer {
             return self.stop_ocr_cancelled(question, cx);
         }
         self.controls.dialog = question.under.map(|dialog| *dialog);
-        if question.run.is_some()
+        // A step stops OCR itself, once it has started.
+        if !matches!(question.after, AfterOcr::Step { .. })
+            && question.run.is_some()
             && question.run == self.ocr_now(cx)
             && let Some(shared) = self.shared().cloned()
         {
@@ -144,7 +146,7 @@ impl Viewer {
         match question.after {
             AfterOcr::Pages(op, generation) => self.run_page_op(op, generation, cx),
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
-            AfterOcr::Step { redo, .. } => self.history(redo, cx),
+            AfterOcr::Step { redo, .. } => self.history_stopping_ocr(redo, question.run, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -393,6 +395,26 @@ mod tests {
         answer(cx);
         assert!(untouched(&view, cx));
         view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+
+        // A picture is being placed in another view, so the step cannot run. OCR goes on.
+        ask(cx);
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        let picture = shared.update(cx, |shared, cx| {
+            let generation = shared.generation;
+            shared.reserve_picture(generation, cx).unwrap()
+        });
+        answer(cx);
+        assert!(untouched(&view, cx));
+        drop(picture);
+
+        // The answer comes while the result is being stored. The result stays.
+        ask(cx);
+        shared.update(cx, |shared, _| shared.ocr.status = Status::Applying);
+        answer(cx);
+        cx.read(|cx| {
+            let shared = shared.read(cx);
+            assert!(shared.ocr.applying() && !shared.ocr.stopping && !shared.paging);
+        });
 
         // OCR ends and adds its result.
         ask(cx);
