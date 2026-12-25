@@ -194,8 +194,23 @@ pub(super) fn decode_dictionary_with_pool(
                 dict.push(cbm.crop_and_recycle(pool));
             }
 
-            // 9 — required-dict-or-reset (ignored in dict streams)
-            9 => {}
+            // 9 — reset, as in a page stream
+            9 => {
+                for ctx in [
+                    &mut record_type_ctx,
+                    &mut image_size_ctx,
+                    &mut symbol_width_ctx,
+                    &mut symbol_height_ctx,
+                    &mut inherit_dict_size_ctx,
+                    &mut symbol_index_ctx,
+                    &mut symbol_width_diff_ctx,
+                    &mut symbol_height_diff_ctx,
+                    &mut comment_length_ctx,
+                    &mut comment_octet_ctx,
+                ] {
+                    ctx.reset();
+                }
+            }
 
             // 10 — comment: skip bytes
             10 => {

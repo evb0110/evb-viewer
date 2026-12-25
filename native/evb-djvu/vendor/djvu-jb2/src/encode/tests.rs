@@ -1708,3 +1708,84 @@ fn extract_ccs_matches_per_pixel_scan() {
         }
     }
 }
+
+/// Six different symbols in a page or dictionary stream, with record 9 and
+/// fresh number contexts after every second one.
+fn stream_with_resets(page: Option<(i32, i32)>, symbols: &[Bitmap]) -> Vec<u8> {
+    let mut zp = ZpEncoder::new();
+    let (mut direct_ctx, mut offset_type, mut flag) = (vec![0u8; 1024], 0u8, 0u8);
+    let new = || std::array::from_fn::<_, 6, _>(|_| NumContext::new());
+    let [
+        mut kind,
+        mut size,
+        mut width,
+        mut height,
+        mut hoff,
+        mut voff,
+    ] = new();
+    let (page_width, page_height) = page.unwrap_or_default();
+    encode_num(&mut zp, &mut kind, 0, 11, 0);
+    encode_num(&mut zp, &mut size, 0, 262142, page_width);
+    encode_num(&mut zp, &mut size, 0, 262142, page_height);
+    zp.encode_bit(&mut flag, false);
+    for (i, symbol) in symbols.iter().enumerate() {
+        if i > 0 && i % 2 == 0 {
+            encode_num(&mut zp, &mut kind, 0, 11, 9);
+            [kind, size, width, height, hoff, voff] = new();
+        }
+        encode_num(
+            &mut zp,
+            &mut kind,
+            0,
+            11,
+            if page.is_some() { 1 } else { 2 },
+        );
+        encode_num(&mut zp, &mut width, 0, 262142, symbol.width as i32);
+        encode_num(&mut zp, &mut height, 0, 262142, symbol.height as i32);
+        encode_bitmap_direct(&mut zp, &mut direct_ctx, symbol);
+        if page.is_some() {
+            // Each symbol starts a line 20 pixels right of the last one's.
+            zp.encode_bit(&mut offset_type, true);
+            let right = if i == 0 { 1 } else { 20 };
+            let up = if i == 0 {
+                0
+            } else {
+                symbols[i - 1].height as i32 - 1
+            };
+            encode_num(&mut zp, &mut hoff, -262143, 262142, right);
+            encode_num(&mut zp, &mut voff, -262143, 262142, up);
+        }
+    }
+    encode_num(&mut zp, &mut kind, 0, 11, 11);
+    zp.finish()
+}
+
+#[test]
+fn a_reset_record_starts_the_number_contexts_anew() {
+    let symbols: Vec<_> = (0..6u32)
+        .map(|i| {
+            make_bitmap(9 + i, 14 - i, |x, y| {
+                (x * 3 + y * 5 + i) % 7 < 4 || x == 0 || y == 0
+            })
+        })
+        .collect();
+    let stream = stream_with_resets(Some((140, 30)), &symbols);
+    let page = make_bitmap(140, 30, |x, y| {
+        let (i, x) = ((x / 20) as usize, x % 20);
+        symbols
+            .get(i)
+            .is_some_and(|s| x < s.width && y < s.height && s.get(x, y))
+    });
+    assert_eq!(crate::decode(&stream, None).unwrap(), page);
+    assert_eq!(crate::decode_indexed(&stream, None).unwrap().0, page);
+
+    // The same symbols from a shared dictionary, placed by a page of copies.
+    let dict = crate::decode_dict(&stream_with_resets(None, &symbols), None).unwrap();
+    assert_eq!(dict.symbols.len(), 6);
+    for (symbol, source) in dict.symbols.iter().zip(&symbols) {
+        assert_eq!(
+            (symbol.width, symbol.height),
+            (source.width as i32, source.height as i32)
+        );
+    }
+}

@@ -43,6 +43,12 @@ impl NumContext {
         NumContext { nodes }
     }
 
+    /// Forget everything learned, as record 9 asks after the start of an image.
+    pub(crate) fn reset(&mut self) {
+        self.nodes.clear();
+        self.nodes.extend([EMPTY_NODE; 2]);
+    }
+
     #[inline(always)]
     pub(crate) fn root(&self) -> usize {
         1
