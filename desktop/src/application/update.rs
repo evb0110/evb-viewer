@@ -941,6 +941,18 @@ fn taking(owner: &Owner) -> Command {
     }
 }
 
+/// The other way, where there are two.
+pub(crate) fn second_offer(cx: &App) -> Option<Command> {
+    second_way(cx.try_global::<Owner>()?)
+}
+
+fn second_way(owner: &Owner) -> Option<Command> {
+    match owner.way() {
+        Way::Offered { administrator } => Some(both_ways(administrator)[1]),
+        _ => None,
+    }
+}
+
 /// The ways to install without the rights, the likelier one first.
 fn both_ways(administrator: bool) -> [Command; 2] {
     let mut ways = [Command::DownloadForMe, Command::DownloadForAdministrator];
@@ -1016,8 +1028,7 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
                 item.label = strings.text(command.default_label()).to_owned();
             }
         }
-        if let Way::Offered { administrator } = owner.way() {
-            let other = both_ways(administrator)[1];
+        if let Some(other) = second_way(owner) {
             let last = dialog.actions.len().saturating_sub(1);
             dialog.actions.insert(
                 last,
@@ -2919,6 +2930,7 @@ mod tests {
                 cx,
             );
             assert_eq!(offer(cx), Command::DownloadForAdministrator);
+            assert_eq!(second_offer(cx), Some(Command::DownloadForMe));
             assert_eq!(
                 actions(cx),
                 ways(Command::DownloadForMe, Command::DownloadForAdministrator)
