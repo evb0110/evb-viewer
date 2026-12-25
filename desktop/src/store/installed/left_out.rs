@@ -236,11 +236,19 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
     Ok(Some(windows))
 }
 
-/// What the list of `root` names outside of it that nobody was told about yet. The list goes away with `root`.
-fn untold_places(root: &Path) -> io::Result<Vec<String>> {
-    let mut names = due(load(root)?.folders, |name| above(root).join(name));
-    names.retain(|name| !above(root).join(name).starts_with(root));
-    Ok(names)
+/// What the list of `root` says of places outside of it: the ones nobody was told about yet, and the damaged
+/// lists of kept originals the reader knows of. The list goes away with `root`.
+fn outside(root: &Path) -> io::Result<LeftOut> {
+    let left = load(root)?;
+    let mut folders = due(left.folders, |name| above(root).join(name));
+    folders.retain(|name| !above(root).join(name).starts_with(root));
+    let is_due = |names: Vec<String>| names.into_iter().map(|name| (name, Notice::Due)).collect();
+    Ok(LeftOut {
+        folders: is_due(folders),
+        publishes: is_due(due(left.publishes, |_| root.to_owned())),
+        told_lists: left.told_lists,
+        ..LeftOut::default()
+    })
 }
 
 /// Whether a document in `root` was saved to a file that is out of reach now, or may have other bytes. So may
@@ -303,7 +311,7 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     let new = aside_name(root, REPLACED);
     let only_copies = holds_only_copies(root);
-    let mut places = untold_places(root)?;
+    let mut passed_on = outside(root)?;
     let (written, all) = carry_windows(&store, windows);
     let undo = |error| {
         for record in &written {
@@ -313,14 +321,17 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     if only_copies {
         // By its whole path it is named as a place with work in it.
-        places.push(new.to_string_lossy().into_owned());
+        let place = new.to_string_lossy().into_owned();
+        passed_on.folders.insert(place, Notice::Due);
     } else if !all {
-        places.push(listed_name(root, &new));
+        let place = listed_name(root, &new);
+        passed_on.folders.insert(place, Notice::Due);
     }
-    if !places.is_empty() {
+    if passed_on != LeftOut::default() {
         let named = load(&store).and_then(|mut left| {
-            left.folders
-                .extend(places.into_iter().map(|name| (name, Notice::Due)));
+            left.folders.extend(passed_on.folders);
+            left.publishes.extend(passed_on.publishes);
+            left.told_lists.extend(passed_on.told_lists);
             save(&store, &left)
         });
         if let Err(error) = named {
