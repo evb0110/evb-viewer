@@ -1834,6 +1834,10 @@ export default {
             one: 'Se omitió {count} archivo no compatible.',
             other: 'Se omitieron {count} archivos no compatibles.',
         }),
+        notAdded: plural({
+            one: 'No se pudo añadir {count} archivo. Abra la aplicación e inténtelo de nuevo.',
+            other: 'No se pudieron añadir {count} archivos. Abra la aplicación e inténtelo de nuevo.',
+        }),
         discardPending: 'Descartar resultado pendiente',
         leaveWhileRunning: 'Cancele la combinación o espere a que termine.',
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',

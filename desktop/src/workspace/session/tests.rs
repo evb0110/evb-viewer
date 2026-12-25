@@ -7636,7 +7636,7 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
 #[gpui::test]
 fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let pictures: Vec<_> = ["a.png", "b.jpg", "c.tif"]
+    let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]
         .iter()
         .map(|name| dir.path().join(name))
         .collect();
@@ -7662,7 +7662,7 @@ fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
             .into_iter()
             .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
             .collect();
-        assert_eq!(lists, [["a.png", "b.jpg", "c.tif"]]);
+        assert_eq!(lists, [["1.tif", "2.jpg", "10.png"]]);
     });
 }
 

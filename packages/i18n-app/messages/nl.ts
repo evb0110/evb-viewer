@@ -1843,6 +1843,10 @@ export default {
             one: '{count} niet-ondersteund bestand is overgeslagen.',
             other: '{count} niet-ondersteunde bestanden zijn overgeslagen.',
         }),
+        notAdded: plural({
+            one: '{count} bestand kon niet worden toegevoegd. Open de app en probeer het opnieuw.',
+            other: '{count} bestanden konden niet worden toegevoegd. Open de app en probeer het opnieuw.',
+        }),
         discardPending: 'Wachtend resultaat verwijderen',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
         matchImagePageWidths: "Afbeeldingspagina's even breed maken",

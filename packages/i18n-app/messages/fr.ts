@@ -1847,6 +1847,10 @@ export default {
             one: '{count} fichier non pris en charge a été ignoré.',
             other: '{count} fichiers non pris en charge ont été ignorés.',
         }),
+        notAdded: plural({
+            one: '{count} fichier n’a pas pu être ajouté. Ouvrez l’application et réessayez.',
+            other: '{count} fichiers n’ont pas pu être ajoutés. Ouvrez l’application et réessayez.',
+        }),
         discardPending: 'Ignorer le résultat en attente',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: "Donner la même largeur aux pages d'images",

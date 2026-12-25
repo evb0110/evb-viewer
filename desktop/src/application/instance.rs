@@ -3,7 +3,7 @@
 //! No network listener, periodic timer or stored document list is needed.
 mod predecessor;
 use crate::store::fsio;
-use futures::channel::mpsc::Sender;
+use futures::channel::mpsc::UnboundedSender;
 #[cfg(unix)]
 use std::os::unix::{
     fs::DirBuilderExt,
@@ -27,6 +27,8 @@ use super::{Activation, MAX_FILES};
 
 const LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Explorer starts a process for every selected picture at once, and one of them has to start the app.
+const COMBINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Instance {
     predecessor: Option<predecessor::Claim>,
@@ -55,13 +57,13 @@ fn socket_path(base: &Path, id: &str) -> PathBuf {
     path
 }
 
-fn deadline(stream: &UnixStream) -> io::Result<()> {
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))
+fn deadline(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))
 }
 
-fn receive(mut stream: UnixStream, sender: &mut Sender<Activation>) -> io::Result<()> {
-    deadline(&stream)?;
+fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
+    deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
     #[cfg(unix)]
@@ -81,7 +83,9 @@ fn receive(mut stream: UnixStream, sender: &mut Sender<Activation>) -> io::Resul
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
     }
-    sender.try_send(activation).map_err(io::Error::other)?;
+    sender
+        .unbounded_send(activation)
+        .map_err(io::Error::other)?;
     stream.write_all(b"ok")
 }
 
@@ -111,6 +115,7 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     if bytes.len() > LIMIT {
         return Err(io::Error::other("activation too large"));
     }
+    let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
     let start = Instant::now();
     let mut stream = loop {
         // The first process can still be creating its socket. Once connected,
@@ -123,11 +128,11 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
         });
         match opened {
             Ok(stream) => break stream,
-            Err(error) if start.elapsed() >= TIMEOUT => return Err(error),
+            Err(error) if start.elapsed() >= timeout => return Err(error),
             Err(_) => thread::sleep(Duration::from_millis(25)),
         }
     };
-    deadline(&stream)?;
+    deadline(&stream, timeout)?;
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
     stream.write_all(&bytes)?;
     let mut ack = [0; 2];
@@ -149,7 +154,7 @@ impl Instance {
         profile: &Path,
         paths: &[PathBuf],
         combine: bool,
-        mut sender: Sender<Activation>,
+        sender: UnboundedSender<Activation>,
     ) -> io::Result<Option<Self>> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -196,11 +201,15 @@ impl Instance {
             .name("evb-activation".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    let Ok(stream) = stream else { break };
                     if stopping.load(Ordering::Acquire) || sender.is_closed() {
                         break;
                     }
-                    let _ = receive(stream, &mut sender);
+                    // Windows reports a process that gave up while it waited here.
+                    let Ok(stream) = stream else {
+                        thread::sleep(Duration::from_millis(25));
+                        continue;
+                    };
+                    let _ = receive(stream, &sender);
                 }
             })?;
         Ok(Some(owner))
@@ -250,14 +259,14 @@ mod tests {
     #[test]
     fn an_oversized_invocation_delivers_only_the_distinct_count_to_the_owner() {
         let profile = crate::store::testing::scratch("oversized-activation");
-        let (tx, mut rx) = mpsc::channel(2);
+        let (tx, mut rx) = mpsc::unbounded();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let count = MAX_FILES + 5;
         let paths = (0..count)
             .flat_map(|i| std::iter::repeat_n(profile.join(format!("{i}.pdf")), 2))
             .collect();
         let input = super::super::distinct(paths);
-        let (tx, _) = mpsc::channel(1);
+        let (tx, _) = mpsc::unbounded();
         let forwarded = Instance::claim(&profile, &input, false, tx);
         drop(first);
         fs::remove_dir_all(profile).unwrap();
@@ -271,18 +280,25 @@ mod tests {
     }
 
     #[test]
-    fn pictures_sent_one_process_each_arrive_for_the_combine_list() {
+    fn pictures_sent_one_process_each_all_arrive_while_the_owner_starts() {
         let profile = crate::store::testing::scratch("combine-activation");
-        // The owner is still starting: nothing reads the channel yet.
-        let (tx, mut rx) = mpsc::channel(MAX_FILES);
+        // Nothing reads the channel yet, and the processes come many at a time.
+        let (tx, mut rx) = mpsc::unbounded();
         let first = Instance::claim(&profile, &[], true, tx).unwrap().unwrap();
-        let pictures: Vec<_> = (0..40)
+        let mut pictures: Vec<_> = (0..300)
             .map(|i| profile.join(format!("scan {i}.png")))
             .collect();
-        for picture in &pictures {
-            let (tx, _) = mpsc::channel(1);
-            let one = std::slice::from_ref(picture);
-            assert!(Instance::claim(&profile, one, true, tx).unwrap().is_none());
+        for batch in pictures.chunks(50) {
+            thread::scope(|scope| {
+                for picture in batch {
+                    let profile = &profile;
+                    scope.spawn(move || {
+                        let (tx, _) = mpsc::unbounded();
+                        let one = std::slice::from_ref(picture);
+                        assert!(Instance::claim(profile, one, true, tx).unwrap().is_none());
+                    });
+                }
+            });
         }
         let mut received = Vec::new();
         while let Ok(Activation::Combine { combine }) = rx.try_recv() {
@@ -290,13 +306,15 @@ mod tests {
         }
         drop(first);
         fs::remove_dir_all(&profile).unwrap();
+        pictures.sort();
+        received.sort();
         assert_eq!(received, pictures);
     }
 
     #[test]
     fn malformed_limit_markers_are_never_delivered_or_acknowledged() {
         let profile = crate::store::testing::scratch("invalid-activation");
-        let (tx, mut rx) = mpsc::channel(2);
+        let (tx, mut rx) = mpsc::unbounded();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         for payload in [
             serde_json::json!({"attempted": MAX_FILES}),
@@ -310,7 +328,7 @@ mod tests {
         ] {
             let bytes = serde_json::to_vec(&payload).unwrap();
             let mut stream = UnixStream::connect(&first.endpoint).unwrap();
-            deadline(&stream).unwrap();
+            deadline(&stream, TIMEOUT).unwrap();
             stream
                 .write_all(&(bytes.len() as u32).to_le_bytes())
                 .unwrap();
@@ -325,14 +343,14 @@ mod tests {
     #[test]
     fn another_invocation_transfers_one_ordered_batch_and_cannot_become_a_writer() {
         let profile = crate::store::testing::scratch("instance");
-        let (tx, mut rx) = mpsc::channel(2);
+        let (tx, mut rx) = mpsc::unbounded();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let input = [
             profile.join("a #1.pdf"),
             PathBuf::new(),
             profile.join("ܫܠܡܐ.djvu"),
         ];
-        let (tx, _) = mpsc::channel(1);
+        let (tx, _) = mpsc::unbounded();
         assert!(
             Instance::claim(&profile, &input, false, tx)
                 .unwrap()
@@ -352,7 +370,7 @@ mod tests {
         #[cfg(unix)]
         let _inherited = first.lock.try_clone().unwrap();
         drop(first);
-        let (tx, _) = mpsc::channel(1);
+        let (tx, _) = mpsc::unbounded();
         assert!(Instance::claim(&profile, &[], false, tx).unwrap().is_some());
         fs::remove_dir_all(profile).unwrap();
     }

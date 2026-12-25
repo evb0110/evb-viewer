@@ -1,6 +1,12 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
-use crate::{shell::catalog::Strings, workspace::session::Trace};
-use std::{io, path::Path};
+use crate::{shell::catalog::Strings, store::fsio, workspace::session::Trace};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write as _},
+    path::Path,
+    thread,
+    time::Duration,
+};
 
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
 
@@ -29,6 +35,67 @@ pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
         }));
     }
     dialog(title, description);
+}
+
+/// Says once how many files did not reach the Combine list. Explorer starts one process for each.
+pub(super) fn not_added(profile: &Path, files: usize) -> io::Result<()> {
+    count_missed(profile, files, Duration::from_secs(3), |files| {
+        // Another process owns the settings: read the language, change nothing.
+        let settings: serde_json::Value = fs::read(profile.join("settings.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let code = settings["locale"].as_str().unwrap_or_default();
+        let strings = Strings::new(crate::shell::catalog::language(code));
+        dialog(
+            strings.text("combinePdf.title"),
+            &strings.count("combinePdf.notAdded", files),
+        );
+    })
+}
+
+/// Adds `files` to the count that all these processes share. The one that gets the lock waits until
+/// the count rests for `quiet` and tells it; the others end.
+fn count_missed(
+    profile: &Path,
+    files: usize,
+    quiet: Duration,
+    mut tell: impl FnMut(usize),
+) -> io::Result<()> {
+    let count = profile.join("native-combine-missed");
+    let lock = profile.join("native-combine-missed.lock");
+    fsio::assert_no_symlink(&count)?;
+    fsio::assert_no_symlink(&lock)?;
+    let missed = || fs::metadata(&count).map_or(0, |file| file.len() as usize);
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&count)?
+        .write_all(&vec![b'.'; files])?;
+    // Looks again after unlocking: a process that came while the lock was held has ended.
+    while missed() > 0 {
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let mut seen = 0;
+        while seen != missed() {
+            seen = missed();
+            thread::sleep(quiet);
+        }
+        if seen > 0 {
+            fs::remove_file(&count)?;
+            tell(seen);
+        }
+        lock.unlock()?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -147,6 +214,23 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processes_that_reach_no_app_share_one_message() {
+        let profile = tempfile::tempdir().unwrap();
+        let told = std::sync::Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..40 {
+                scope.spawn(|| {
+                    count_missed(profile.path(), 2, Duration::from_secs(1), |files| {
+                        told.lock().unwrap().push(files);
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(told.into_inner().unwrap(), [80]);
+    }
 
     #[test]
     fn installing_notice_releases_profile_and_sends_without_waiting() {

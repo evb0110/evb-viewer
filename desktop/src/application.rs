@@ -611,7 +611,7 @@ pub fn run(
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
     // Explorer can start as many processes as there are selected pictures while this one starts.
-    let (mut tx, mut rx) = mpsc::channel(MAX_FILES);
+    let (tx, mut rx) = mpsc::unbounded();
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
         || options.log.is_some()
@@ -622,8 +622,14 @@ pub fn run(
     if !diagnostic {
         paths = distinct(paths);
         let dir = profile_root()?;
-        let Some(instance) = instance::Instance::claim(&dir, &paths, combine, tx.clone())? else {
-            return Ok(());
+        let instance = match instance::Instance::claim(&dir, &paths, combine, tx.clone()) {
+            Ok(Some(instance)) => instance,
+            Ok(None) => return Ok(()),
+            Err(error) if combine => {
+                stderr_line!("evb-viewer-next: {error}");
+                return startup::not_added(&dir, paths.len()).map_err(|_| error.into());
+            }
+            Err(error) => return Err(error.into()),
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
         crate::app_log::init_default();
@@ -656,14 +662,12 @@ pub fn run(
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
-    let mut reopen = tx.clone();
+    let reopen = tx.clone();
     app.on_open_urls(move |urls| {
-        if tx.try_send(Activation::Urls(urls)).is_err() {
-            stderr_line!("open queue is full");
-        }
+        let _ = tx.unbounded_send(Activation::Urls(urls));
     });
     app.on_reopen(move |_| {
-        let _ = reopen.try_send(Activation::Reopen);
+        let _ = reopen.unbounded_send(Activation::Reopen);
     });
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
@@ -846,7 +850,7 @@ mod tests {
         let config = fsio::resolve_linked_directory(alias.join("config")).unwrap();
         assert_eq!(config, real.join("config"));
         let profile = config.join(crate::version::product_name());
-        let (tx, _rx) = futures::channel::mpsc::channel(1);
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
         drop(
             instance::Instance::claim(&profile, &[], false, tx)
                 .unwrap()
@@ -854,7 +858,7 @@ mod tests {
         );
         fs::remove_dir_all(&profile).unwrap();
         symlink(&real, &profile).unwrap();
-        let (tx, _rx) = futures::channel::mpsc::channel(1);
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
         assert!(instance::Instance::claim(&profile, &[], false, tx).is_err());
     }
 
@@ -878,9 +882,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().canonicalize().unwrap().join("profile");
         let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
-        let (tx, mut rx) = futures::channel::mpsc::channel(1);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let owner = instance::Instance::claim(&profile, &[], false, tx).unwrap();
-        let (tx, _) = futures::channel::mpsc::channel(1);
+        let (tx, _) = futures::channel::mpsc::unbounded();
         assert!(
             instance::Instance::claim(&profile, std::slice::from_ref(&bad), false, tx)
                 .unwrap()

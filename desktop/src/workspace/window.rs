@@ -856,7 +856,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(viewer) = self.show_combine_page(true, window, cx) {
-            viewer.update(cx, |viewer, cx| viewer.combine_add_paths(paths, cx));
+            viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
         }
     }
 
