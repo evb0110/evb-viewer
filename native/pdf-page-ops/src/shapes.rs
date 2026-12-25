@@ -830,13 +830,13 @@ impl<'a> ShapeConsumptionState<'a> {
             .filter(|(_, index)| !self.consumed[*index])
             .filter(|(key, index)| {
                 // A copied page keeps the keys of its shapes. The entry then belongs to the copy it names.
-                !self.shapes[*index]
+                self.shapes[*index]
                     .annotation_id
                     .as_deref()
                     .and_then(parse_pdf_object_ref)
                     .filter(|id| format_pdf_object_ref(*id) != annotation_id)
                     .and_then(|id| document.dictionary(id).ok())
-                    .is_some_and(|dict| read_shape_stable_key(dict).as_ref() == Some(*key))
+                    .is_none_or(|dict| read_shape_stable_key(dict).as_ref() != Some(*key))
             })
             .map(|(_, index)| index)
             .or_else(|| {
