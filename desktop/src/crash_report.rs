@@ -541,7 +541,7 @@ fn question(cx: &mut App) -> Option<WeakEntity<ui::ToastHost>> {
         .ok()
         .map(|window| window.toasts())?;
     let strings = &cx.global::<Settings>().active.strings;
-    let text = |key: &str| strings.text(key).to_owned();
+    let text = |key: &'static str| strings.text(key).to_owned();
     let item = ui::ToastItem::new(
         QUESTION,
         ui::ToastTone::Info,
