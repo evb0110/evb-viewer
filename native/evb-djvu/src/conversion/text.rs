@@ -654,6 +654,48 @@ mod tests {
     }
 
     #[test]
+    fn numbers_in_right_to_left_text_do_not_turn_the_page() {
+        for rotation in ROTATIONS {
+            for texts in [
+                &["אבג", "12"][..],
+                &["אבג", "12", "34"],
+                &["12", "אבג", "ab"],
+                &["سلام", "١٢"],
+            ] {
+                // Each word stands to the left of the one before it, and a row of numbers below too.
+                let place = |at: usize, top: i64| {
+                    let left = 400 - 150 * at as i64;
+                    stored([left, top, left + 100, top + 20], rotation)
+                };
+                let mut zones: Vec<_> = texts
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &text)| ("word", 1, text, place(at, 80)))
+                    .collect();
+                zones.push(("word", 2, "56", place(0, 200)));
+                zones.push(("word", 2, "78", place(1, 200)));
+                let page = page(&format!("{}\n56 78", texts.join(" ")), &zones);
+                let angles: Vec<_> = lines(&page, rotation).iter().map(|l| l.angle).collect();
+                assert_eq!(angles, [None, None], "{texts:?} {rotation}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_alone_show_how_the_page_runs() {
+        let page = page(
+            "12 34",
+            &[
+                ("word", 1, "12", [100, 500, 160, 520]),
+                ("word", 1, "34", [180, 500, 240, 520]),
+            ],
+        );
+        for rotation in ROTATIONS {
+            assert_eq!(lines(&page, rotation)[0].angle, angle_of(rotation));
+        }
+    }
+
+    #[test]
     fn hebrew_saved_in_the_order_it_is_seen_is_not_upside_down() {
         let page = page(
             "דהו אבג",
