@@ -11394,7 +11394,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             let write = {
                 let (during, edits) = (ticket.during(), edits.clone());
                 move || {
-                    during.update(edits.clone(), notes.clone());
+                    let _ = during.update(edits.clone(), notes.clone());
                     assert!(during.write());
                 }
             };

@@ -1025,14 +1025,16 @@ impl SharedDocument {
         if self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        during.update(
+        let needs_writer = during.update(
             with_pictures(edits, &wanted.pictures, cx),
             wanted.notes.clone(),
         );
         self.drafts.stored = Some(wanted);
-        cx.background_executor()
-            .spawn(async move { during.write() })
-            .detach();
+        if needs_writer {
+            cx.background_executor()
+                .spawn(async move { during.write() })
+                .detach();
+        }
     }
 
     /// A worker result belongs to one permit and byte generation. A newer
@@ -1179,7 +1181,8 @@ impl SharedDocument {
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
-                during.update(
+                // The Save's worker writes it as soon as it has the directory.
+                let _ = during.update(
                     with_pictures(edits, &wanted.pictures, cx),
                     wanted.notes.clone(),
                 );

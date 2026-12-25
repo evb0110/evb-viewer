@@ -4760,7 +4760,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
 
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
 fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
-    during.update(edits.clone(), notes.clone());
+    let _ = during.update(edits.clone(), notes.clone());
     during.write();
 }
 
