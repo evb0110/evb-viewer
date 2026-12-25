@@ -350,7 +350,7 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
 
 /// One user's app, with what the system says about the package.
 struct Desk {
-    probe: Probe,
+    probe: Arc<Probe>,
     server: Server,
 }
 
