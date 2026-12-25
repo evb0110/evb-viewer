@@ -1,0 +1,27 @@
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_dd2d4ad2f18bf9::t_e3ffdc5701a2a0 315,1306,1313,1329,1397,1401,1450-1514,2798,2804
+  ai_agent 2150,2162,2341
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 140
+scripts/ci/classify-changed-areas.mjs
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 25,501-508,994-998,2048,2062,2086
+.github/workflows/ci.yml
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 138,739-767,2587,2684
+scripts/ci/lanes.ts
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 80-102,277-285,818,830-831
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "dedf2cac884b6c9ca91a4fe677dc35343c7366fb",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
