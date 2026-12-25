@@ -2089,7 +2089,17 @@ fn finish_next_import(cx: &mut App) {
     let Some(notice) = cx.global_mut::<Session>().next_import.take() else {
         return;
     };
-    let moved = matches!(notice, crate::store::installed::next::Notice::Moved(_));
+    tell_about_next(notice, cx);
+}
+
+/// Once there is a window to tell it in.
+pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+}
+
+fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    use crate::store::installed::next::{self, Notice};
+    let told = notice.clone();
     let shown = front(cx)
         .or_else(|| workspaces(cx).into_iter().next())
         .is_some_and(|handle| {
@@ -2099,12 +2109,15 @@ fn finish_next_import(cx: &mut App) {
                 })
                 .is_ok()
         });
-    if moved
-        && shown
-        && let Some(profile) = profile(cx)
-    {
+    if shown && let Some(profile) = profile(cx) {
         cx.background_executor()
-            .spawn(async move { crate::store::installed::next::acknowledge(&profile) })
+            .spawn(async move {
+                match told {
+                    Notice::Moved(_) => next::acknowledge(&profile),
+                    Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
+                    Notice::Later | Notice::Full | Notice::Shared(_) | Notice::Linked(_) => {}
+                }
+            })
             .detach();
     }
 }

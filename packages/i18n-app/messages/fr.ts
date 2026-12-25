@@ -2935,5 +2935,8 @@ export default {
             '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
         linkedDescription:
             'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next est toujours installé',
+        appKeptDescription:
+            'Son dossier {path} contient aussi des fichiers qui ne font pas partie de l’application, donc rien n’y a été supprimé. Déplacez vos fichiers ailleurs, et EVB Viewer supprimera l’ancienne application lors d’un prochain démarrage.',
     },
 };

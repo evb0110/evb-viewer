@@ -2,21 +2,22 @@
 //! `EVB Viewer Next.app` from EVB Viewer. Both move whole bundles in one step
 //! on one volume, so an interruption leaves an app that works.
 
-use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
 
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::staging_beside;
 use super::install::{LaunchServices, Launcher, bundle_idle, check_target};
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
-use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange};
+use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange, write_durable};
 use super::{Error, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
-use crate::successor::{Native, Place};
+use crate::successor::{Native, NextApp, Place};
 use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 const APPLICATIONS: &str = "/Applications";
@@ -27,10 +28,6 @@ fn app_name(identity: Identity) -> String {
 
 fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
-}
-
-fn is_product(app: &Path, identity: Identity) -> bool {
-    bundle::info(app).is_ok_and(|info| info.identifier == identity.bundle_id())
 }
 
 pub(crate) struct Successor {
@@ -182,72 +179,112 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 
-pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<bool, Error> {
+pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
     let name = app_name(Identity::Next);
-    let mut gone = true;
+    let mut left = NextApp::Gone;
     for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        gone &= remove_app(&dir.join(&name), Identity::Next, record)?;
+        match remove_app(&dir.join(&name), Identity::Next, record)? {
+            NextApp::Gone => {}
+            other => left = other,
+        }
     }
-    Ok(gone)
+    Ok(left)
+}
+
+/// The app that is being deleted. Written before it moves, so that it is known
+/// again by more than its path.
+#[derive(Serialize, Deserialize)]
+struct Removal {
+    aside: PathBuf,
+    folder: Folder,
+}
+
+/// Which folder it is, under any name. The device is left out because its
+/// number can change when the computer restarts.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Folder {
+    inode: u64,
+    created: SystemTime,
+}
+
+impl Folder {
+    /// `None` only if nothing has this name.
+    fn at(path: &Path) -> io::Result<Option<Self>> {
+        match path.symlink_metadata() {
+            Ok(metadata) => Ok(Some(Self {
+                inode: metadata.ino(),
+                created: metadata.created()?,
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Takes the app out of sight first, so that a cut never leaves half an app
 /// under its name. `record` names it from before that until it is deleted, and
-/// nothing else is ever deleted. Returns whether no such app is left there.
-fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<bool, Error> {
+/// nothing else is ever deleted.
+fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<NextApp, Error> {
     let failed = |error| Error::io("removing EVB Viewer Next", error);
     let hidden = format!(".{}.removed-", identity.bundle_id());
     finish_removal(record, &hidden).map_err(failed)?;
-    let Some(parent) = app.parent() else {
-        return Ok(true);
+    let Some(folder) = Folder::at(app).map_err(failed)? else {
+        return Ok(NextApp::Gone);
     };
-    let is_dir = app
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_dir());
-    if !is_dir || !is_product(app, identity) {
-        return Ok(true);
+    let is_dir = app.symlink_metadata().map_err(failed)?.is_dir();
+    if !is_dir || bundle::info(app)?.identifier != identity.bundle_id() {
+        return Ok(NextApp::Gone);
     }
     if !bundle_idle(app) {
-        return Ok(false);
+        return Ok(NextApp::Later);
     }
+    let parent = app.parent().expect("the app has a folder");
     let aside = (0u32..)
         .map(|number| parent.join(format!("{hidden}{number}")))
         .find(|path| !exists(path))
         .expect("some name is free");
-    write_record(record, &aside).map_err(failed)?;
-    if let Err(error) = fs::rename(app, &aside) {
+    let removal = Removal { aside, folder };
+    write_record(record, &removal).map_err(failed)?;
+    if let Err(error) = fs::rename(app, &removal.aside) {
         let _ = fs::remove_file(record);
         return Err(failed(error));
     }
+    if Folder::at(&removal.aside).map_err(failed)?.as_ref() != Some(&removal.folder) {
+        // Another app took its place in between, so that one goes back.
+        fs::rename(&removal.aside, app).map_err(failed)?;
+        fs::remove_file(record).map_err(failed)?;
+        return Ok(NextApp::Later);
+    }
+    sync_dir(parent).map_err(failed)?;
     finish_removal(record, &hidden).map_err(failed)?;
-    Ok(true)
+    Ok(NextApp::Gone)
 }
 
-fn write_record(record: &Path, aside: &Path) -> io::Result<()> {
+fn write_record(record: &Path, removal: &Removal) -> io::Result<()> {
     if let Some(dir) = record.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut file = fs::File::create(record)?;
-    file.write_all(aside.as_os_str().as_bytes())?;
-    file.sync_all()
+    write_durable(record, &serde_json::to_vec(removal)?)
 }
 
-/// Deletes the app that `record` names. A record that a cut left incomplete
-/// was written before its app moved, so it names nothing.
+/// Deletes the app that `record` names, if the folder there is still that app.
+/// Any other folder stays. So does the record if the folder cannot be looked at.
 fn finish_removal(record: &Path, hidden: &str) -> io::Result<()> {
-    let aside = match fs::read(record) {
-        Ok(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+    let bytes = match fs::read(record) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let is_ours = aside.is_absolute()
-        && aside
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix(hidden))
-            .is_some_and(|number| number.parse::<u32>().is_ok());
-    if is_ours && exists(&aside) {
-        fs::remove_dir_all(&aside)?;
+    if let Ok(Removal { aside, folder }) = serde_json::from_slice(&bytes) {
+        let is_ours = aside.is_absolute()
+            && aside
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(hidden))
+                .is_some_and(|number| number.parse::<u32>().is_ok());
+        if is_ours && Folder::at(&aside)? == Some(folder) {
+            fs::remove_dir_all(&aside)?;
+        }
     }
     fs::remove_file(record)
 }
@@ -361,7 +398,7 @@ mod tests {
         let gone = remove_app(&next, Identity::Next, &case.record());
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(!gone.unwrap());
+        assert_eq!(gone.unwrap(), NextApp::Later);
         assert_eq!(mark(&next), "next");
     }
 
@@ -370,13 +407,22 @@ mod tests {
         let case = case();
         let next = case.apps.join("EVB Viewer Next.app");
         app(&next, "org.example.other", "other");
-        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
         assert_eq!(mark(&next), "other");
         fs::remove_dir_all(&next).unwrap();
         app(&next, "com.evb.viewer.next", "next");
-        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
         assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
-        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
     }
 
     #[test]
@@ -388,25 +434,86 @@ mod tests {
             app(&hidden(end), "org.example.other", "other");
         }
         app(&next, "com.evb.viewer.next", "next");
-        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
         assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
 
         // A cut after the app moved aside, with half of it deleted.
         fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
-        write_record(&case.record(), &hidden("-1")).unwrap();
-        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        write_record(&case.record(), &removal(&hidden("-1"), &hidden("-1"))).unwrap();
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
         assert!(!exists(&hidden("-1")) && !case.record().exists());
 
-        // A cut while the record was written, before the app moved.
-        for torn in [case.apps.clone(), hidden(""), hidden("-"), hidden("-mine")] {
+        // A record that does not name an app we hid.
+        for path in [case.apps.clone(), hidden(""), hidden("-"), hidden("-mine")] {
             app(&next, "com.evb.viewer.next", "next");
-            write_record(&case.record(), &torn).unwrap();
-            assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+            write_record(&case.record(), &removal(&path, &case.apps)).unwrap();
+            assert_eq!(
+                remove_app(&next, Identity::Next, &case.record()).unwrap(),
+                NextApp::Gone
+            );
             assert!(!exists(&next) && !case.record().exists());
         }
         for end in ["", "-0", "-mine"] {
             assert_eq!(mark(&hidden(end)), "other");
         }
+    }
+
+    fn removal(aside: &Path, folder: &Path) -> Removal {
+        Removal {
+            aside: aside.to_owned(),
+            folder: Folder::at(folder).unwrap().unwrap(),
+        }
+    }
+
+    #[test]
+    fn another_folder_at_the_recorded_path_stays() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        let aside = case.apps.join(".com.evb.viewer.next.removed-0");
+        // The app was gone, and something else has its name now. The first
+        // folder still exists, so the second cannot have its number.
+        app(&next, "com.evb.viewer.next", "next");
+        write_record(&case.record(), &removal(&aside, &next)).unwrap();
+        app(&aside, "com.evb.viewer.next", "mine");
+        finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
+        assert_eq!(mark(&aside), "mine");
+        assert_eq!(mark(&next), "next");
+        assert!(!case.record().exists());
+
+        // A record that says less than that names nothing.
+        for bytes in [aside.as_os_str().as_encoded_bytes(), b"", b"{\"aside\":"] {
+            fs::write(case.record(), bytes).unwrap();
+            finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
+            assert_eq!(mark(&aside), "mine");
+            assert!(!case.record().exists());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_neither_deleted_nor_forgotten() {
+        use std::os::unix::fs::PermissionsExt;
+        let case = case();
+        let closed = case.apps.join("closed");
+        let aside = closed.join(".com.evb.viewer.next.removed-0");
+        app(&aside, "com.evb.viewer.next", "next");
+        write_record(&case.record(), &removal(&aside, &aside)).unwrap();
+        let next = closed.join("EVB Viewer Next.app");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = remove_app(&next, Identity::Next, &case.record());
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(mark(&aside), "next");
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert!(!exists(&aside) && !case.record().exists());
     }
 
     #[test]

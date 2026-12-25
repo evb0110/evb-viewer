@@ -17,6 +17,18 @@ pub struct Native {
     pub version: Option<ReleaseTag>,
 }
 
+/// What an attempt to remove the EVB Viewer Next app came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextApp {
+    /// This user has no such app.
+    Gone,
+    /// It is still there: it runs, or its uninstaller has only just started.
+    Later,
+    /// This folder of the app also holds something that no release installed.
+    /// All of it stays.
+    Kept(PathBuf),
+}
+
 /// Where EVB Viewer belongs on this system.
 pub trait Place: PublisherVerifier + Send + Sync {
     /// The staging directory, apart from the one of Next's own updates.
@@ -44,12 +56,11 @@ pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
 
 /// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
 /// profile stays. Does nothing while Next runs or where the package manager
-/// owns it. Returns whether no such app of this user is left: a Next that runs
-/// is, and so is one whose uninstaller has only just started.
+/// owns it. An error says nothing about whether the app is still there.
 ///
 /// `record` names the app while macOS deletes it, so that the next call can
 /// finish what was cut.
-pub fn remove_next(record: &Path) -> Result<bool, String> {
+pub fn remove_next(record: &Path) -> Result<NextApp, String> {
     #[cfg(windows)]
     {
         let _ = record;
@@ -63,7 +74,7 @@ pub fn remove_next(record: &Path) -> Result<bool, String> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = record;
-        Ok(true)
+        Ok(NextApp::Gone)
     }
 }
 

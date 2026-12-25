@@ -2901,5 +2901,8 @@ export default {
             '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y su trabajo sigue en EVB Viewer Next. Dé a cada aplicación su propia carpeta y vuelva a iniciar EVB Viewer.',
         linkedDescription:
             'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Ponga la carpeta real en lugar del enlace y vuelva a iniciar EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next sigue instalado',
+        appKeptDescription:
+            'Su carpeta {path} también contiene archivos que no son de la aplicación, así que no se ha borrado nada en ella. Mueva sus archivos a otro lugar y EVB Viewer quitará la aplicación antigua en un inicio posterior.',
     },
 };

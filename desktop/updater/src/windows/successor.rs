@@ -9,21 +9,23 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
     Timeouts,
 };
-use crate::successor::{NEXT_CACHES, Native, Place};
+use crate::successor::{NEXT_CACHES, Native, NextApp, Place};
 use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
-fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
+/// `None` only if there is no such value.
+fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<String>> {
     let wide = |text: &str| -> Vec<u16> { OsStr::new(text).encode_wide().chain([0]).collect() };
     let (key, value) = (wide(key), wide(value));
     let mut buffer = vec![0u16; 4096];
@@ -40,14 +42,21 @@ fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
             &mut bytes,
         )
     };
-    if status != ERROR_SUCCESS {
-        return None;
+    match status {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+        error => return Err(io::Error::from_raw_os_error(error as i32)),
     }
     // The size counts the terminating NUL.
     let length = (bytes as usize / size_of::<u16>()).saturating_sub(1);
     String::from_utf16(&buffer[..length])
-        .ok()
-        .filter(|text| !text.is_empty())
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let text = registry_value(root, key, value).ok()??;
+    (!text.is_empty()).then_some(text)
 }
 
 fn installed(root: HKEY, key: &str, identity: Identity) -> Option<PathBuf> {
@@ -150,23 +159,31 @@ impl Place for Successor {
     }
 }
 
-/// The uninstaller removes the program folder, its shortcuts and its registry
-/// keys. It leaves the profile, and an installation for all users is not ours
-/// to remove without asking. It works on after this returns, so only the next
-/// call sees that the app is gone.
-pub(crate) fn remove_next() -> io::Result<bool> {
-    let Some(app) = installed(HKEY_CURRENT_USER, NEXT_KEY, Identity::Next) else {
-        return Ok(true);
+/// The uninstaller of every Next release deletes the program folder with all
+/// that is in it. So it runs only if nothing else is there than what our setups
+/// have installed. It also removes the shortcuts and the registry keys, but not
+/// the profile. An installation for all users is not ours to remove without
+/// asking. The uninstaller works on after this returns, so only the next call
+/// sees that its registry key, which goes last, is gone.
+pub(crate) fn remove_next() -> io::Result<NextApp> {
+    let key = format!(r"Software\{NEXT_KEY}");
+    let Some(dir) = registry_value(HKEY_CURRENT_USER, &key, "InstallLocation")? else {
+        return Ok(NextApp::Gone);
     };
-    let uninstaller =
-        app.with_file_name(format!("Uninstall {}.exe", Identity::Next.product_name()));
-    let dir = app.parent().expect("the app has a folder");
-    if !uninstaller.is_file() || !WindowsPlatform.processes_inside(dir)?.is_empty() {
-        return Ok(false);
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() {
+        return Err(io::Error::other("Next's setup recorded no folder"));
+    }
+    let uninstaller = dir.join(shipped::uninstaller(Identity::Next));
+    if !uninstaller.try_exists()? || !WindowsPlatform.processes_inside(&dir)?.is_empty() {
+        return Ok(NextApp::Later);
+    }
+    if shipped::foreign(&dir, Identity::Next)?.is_some() {
+        return Ok(NextApp::Kept(dir));
     }
     Command::new(uninstaller)
         .args(["/currentuser", "/S"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
-    Ok(false)
+    Ok(NextApp::Later)
 }

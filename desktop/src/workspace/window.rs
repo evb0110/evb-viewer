@@ -1805,12 +1805,18 @@ impl WorkspaceWindow {
     ) {
         use crate::store::installed::next::Notice;
         let strings = &cx.global::<Settings>().active.strings;
-        let blocked = |key, path: &std::path::Path| {
+        let with_path = |title, key, path: &std::path::Path| {
             let path = format!("\u{2068}{}\u{2069}", path.display());
             (
-                strings.text("nextImport.laterTitle"),
+                strings.text(title),
                 strings.text(key).replace("{path}", &path),
             )
+        };
+        let blocked = |key, path| with_path("nextImport.laterTitle", key, path);
+        // Apart from the others, because it can come after one of them.
+        let id = match notice {
+            Notice::AppKept(_) => "next-app-notice",
+            _ => "next-import-notice",
         };
         let (title, description) = match notice {
             Notice::Moved(left) => {
@@ -1836,8 +1842,13 @@ impl WorkspaceWindow {
             ),
             Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
             Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
+            Notice::AppKept(path) => with_path(
+                "nextImport.appKeptTitle",
+                "nextImport.appKeptDescription",
+                &path,
+            ),
         };
-        let item = ui::ToastItem::new("next-import-notice", ui::ToastTone::Info, title.to_owned())
+        let item = ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
             .description(description)
             .lifetime(ui::ToastLifetime::Persistent);
         self.toasts.update(cx, |host, cx| host.push(item, cx));

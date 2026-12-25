@@ -14,6 +14,7 @@ use crate::{
     },
     workspace::recent::{self, ReadingView, Recent},
 };
+use evb_updater::successor::NextApp;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1079,35 +1080,170 @@ fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
     assert_eq!(fs::read(pair.board()).unwrap(), vec![b'n'; 300 * 1024]);
 }
 
+fn later(minutes: u64) -> SystemTime {
+    SystemTime::now() + Duration::from_secs(minutes * 60)
+}
+
+/// How often a start after the import asked for the removal of the Next app, and what came of it.
+fn retire(pair: &Pair) -> (io::Result<Option<Notice>>, u32) {
+    let removals = std::cell::Cell::new(0);
+    let told = retire_app_at(&pair.next, &pair.profile, &pair.state, later(11), || {
+        removals.set(removals.get() + 1);
+        Ok(NextApp::Gone)
+    });
+    (told, removals.get())
+}
+
 #[test]
 fn the_next_app_goes_once_at_a_later_start() {
     let pair = Pair::filled();
     assert!(pair.run().unwrap());
     let removals = std::cell::Cell::new(0);
-    let tidy = |minutes: u64, answer: Result<bool, &str>| {
-        let now = SystemTime::now() + Duration::from_secs(minutes * 60);
-        retire_app_at(&pair.next, &pair.profile, now, || {
-            removals.set(removals.get() + 1);
-            answer.map_err(io::Error::other)
-        })
+    let tidy = |minutes: u64, answer: Result<NextApp, &str>| {
+        retire_app_at(
+            &pair.next,
+            &pair.profile,
+            &pair.state,
+            later(minutes),
+            || {
+                removals.set(removals.get() + 1);
+                answer.clone().map_err(io::Error::other)
+            },
+        )
     };
     // Not while the start that moved the work still runs, and not while Next is in use again.
-    tidy(0, Ok(true)).unwrap();
+    tidy(0, Ok(NextApp::Gone)).unwrap();
     fs::create_dir_all(&pair.next).unwrap();
-    tidy(11, Ok(true)).unwrap();
+    tidy(11, Ok(NextApp::Gone)).unwrap();
     assert_eq!(removals.get(), 0);
     fs::remove_dir_all(&pair.next).unwrap();
     assert!(tidy(11, Err("a file is in use")).is_err());
     assert_eq!(pair.records()[0]["appRemoved"], false);
     // It runs, or its uninstaller has only just started: the app is still there.
-    tidy(12, Ok(false)).unwrap();
+    tidy(12, Ok(NextApp::Later)).unwrap();
     assert_eq!(pair.records()[0]["appRemoved"], false);
-    tidy(13, Ok(true)).unwrap();
+    tidy(13, Ok(NextApp::Gone)).unwrap();
     assert_eq!(pair.records()[0]["appRemoved"], true);
     // A Next the user installs after that stays.
-    tidy(14, Ok(true)).unwrap();
+    tidy(14, Ok(NextApp::Gone)).unwrap();
     assert_eq!(removals.get(), 3);
     assert_eq!(pair.asides().len(), 1);
+}
+
+#[test]
+fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
+    let empty = |pair: &Pair| {
+        fs::remove_dir_all(&pair.root).unwrap();
+        fs::create_dir_all(pair.root.join("documents")).unwrap();
+    };
+    let torn = |pair: &Pair| {
+        let records = pair.root.join("next-imports");
+        for name in fsio::list(&records).unwrap() {
+            fs::write(records.join(name), b"{ torn").unwrap();
+        }
+    };
+    // The listing of the records fails.
+    let unreadable = |pair: &Pair| {
+        fs::remove_dir_all(pair.root.join("next-imports")).unwrap();
+        fs::write(pair.root.join("next-imports"), b"").unwrap();
+    };
+    let gone = |pair: &Pair| fs::remove_dir_all(&pair.root).unwrap();
+    let cases: [(&str, &dyn Fn(&Pair)); 4] = [
+        ("empty", &empty),
+        ("gone", &gone),
+        ("torn", &torn),
+        ("unreadable", &unreadable),
+    ];
+    for (name, damage) in cases {
+        let pair = Pair::filled();
+        assert!(pair.run().unwrap());
+        damage(&pair);
+        let (told, removals) = retire(&pair);
+        assert!(!matches!(told, Ok(Some(_))), "{name}");
+        assert_eq!(removals, 0, "{name}");
+        assert_eq!(pair.records()[0]["appRemoved"], false, "{name}");
+        // The draft of the user is in the old folder all the time.
+        let draft = pair.asides()[0].join("document-store/documents/board");
+        assert!(draft.is_dir(), "{name}");
+    }
+}
+
+#[test]
+fn one_import_the_store_does_not_hold_keeps_the_next_app() {
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    let first = fsio::list(&pair.root.join("next-imports")).unwrap();
+    fs::create_dir_all(&pair.next).unwrap();
+    write(&pair.next.join("Whiteboards/new.pdf"), b"%PDF-1.7 new");
+    pair.run().unwrap();
+    let record = pair.root.join("next-imports").join(&first[0]);
+    let bytes = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    assert_eq!(retire(&pair).1, 0);
+    fs::write(&record, bytes).unwrap();
+    assert_eq!(retire(&pair).1, 1);
+}
+
+/// What the user closed since the move is not missing, and neither is the work of a backup that
+/// was skipped because the store has it under the record of the first import.
+#[test]
+fn work_the_user_went_on_with_still_counts_as_taken_over() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    fs::remove_dir_all(pair.root.join("documents/book")).unwrap();
+    copy_tree(&backup, &pair.next);
+    pair.run().unwrap();
+    assert_eq!(pair.records().len(), 2);
+    assert_eq!(retire(&pair).1, 1);
+    for record in pair.records() {
+        assert_eq!(record["appRemoved"], true);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_next_profile_that_cannot_be_looked_at_keeps_the_app() {
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    // A link to itself: the system answers with an error that does not mean "not there".
+    let circle = pair.base.join("circle");
+    std::os::unix::fs::symlink(&circle, &circle).unwrap();
+    let hidden = Pair {
+        next: circle.join(crate::version::NEXT_NAME),
+        ..Pair::at(pair.base.clone())
+    };
+    let (told, removals) = retire(&hidden);
+    assert!(told.is_err());
+    assert_eq!(removals, 0);
+    std::mem::forget(hidden);
+}
+
+#[test]
+fn an_app_folder_with_files_of_the_user_stays_and_is_told_once() {
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    let folder = pair.base.join("Programs/evb-viewer-next");
+    let tidy = |answer: NextApp| {
+        retire_app_at(&pair.next, &pair.profile, &pair.state, later(11), || {
+            Ok(answer.clone())
+        })
+        .unwrap()
+    };
+    // Again until a window showed it.
+    for _ in 0..2 {
+        assert_eq!(
+            tidy(NextApp::Kept(folder.clone())),
+            Some(Notice::AppKept(folder.clone()))
+        );
+    }
+    acknowledge_kept_app(&pair.profile, &folder);
+    assert_eq!(tidy(NextApp::Kept(folder.clone())), None);
+    assert_eq!(pair.records()[0]["appRemoved"], false);
+    // The user moved the files out.
+    assert_eq!(tidy(NextApp::Gone), None);
+    assert_eq!(pair.records()[0]["appRemoved"], true);
 }
 
 #[test]

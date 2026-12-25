@@ -36,6 +36,8 @@ use crate::{
     Updater,
 };
 
+#[cfg(any(windows, test))]
+mod shipped;
 #[cfg(windows)]
 pub(crate) mod successor;
 #[cfg(windows)]

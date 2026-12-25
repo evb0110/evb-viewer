@@ -2954,5 +2954,8 @@ export default {
             '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
         linkedDescription:
             'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
+        appKeptTitle: 'EVB Viewer Next ist noch installiert',
+        appKeptDescription:
+            'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
     },
 };

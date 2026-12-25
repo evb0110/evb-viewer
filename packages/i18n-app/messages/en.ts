@@ -2861,5 +2861,8 @@ export default {
             '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
         linkedDescription:
             'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
+        appKeptTitle: 'EVB Viewer Next is still installed',
+        appKeptDescription:
+            'Its folder {path} also holds files that are not part of the app, so nothing in it was deleted. Move your files out of it, and EVB Viewer removes the old app at a later start.',
     },
 } as const;
