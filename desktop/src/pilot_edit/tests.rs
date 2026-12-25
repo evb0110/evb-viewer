@@ -854,6 +854,29 @@ fn a_comment_edits_and_discards_contents_without_removing_its_host() {
 }
 
 #[test]
+fn a_new_sticky_note_stands_around_the_clicked_place_and_stays_on_the_page() {
+    let page = page();
+    let [left, bottom, right, top] = page.view_box;
+    let half = 10. / page.user_unit;
+    let middle = |at| {
+        let rect = NoteDraft::sticky(0, page, at, "#f59e0b")
+            .unwrap()
+            .marker()
+            .unwrap();
+        let place = |x: f64, y: f64| {
+            geometry::Rect::from_pdf(page, [x - half, y - half, x + half, y + half]).unwrap()
+        };
+        (rect, place)
+    };
+    let (rect, place) = middle([100., 100.]);
+    assert_eq!(rect, place(100., 100.));
+    let (rect, place) = middle([left, top]);
+    assert_eq!(rect, place(left + half, top - half));
+    let (rect, place) = middle([right, bottom]);
+    assert_eq!(rect, place(right - half, bottom + half));
+}
+
+#[test]
 fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();
