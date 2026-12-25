@@ -843,17 +843,9 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
         doc.trailer.set("Root", catalog);
         let bytes = save_pdf(&mut doc);
-        // Contents that contain themselves are left out, and the page says so.
-        let cyclic =
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap();
-        let cyclic = Document::load_mem(&cyclic).unwrap();
-        let page = cyclic
-            .get_dictionary(cyclic.page_iter().next().unwrap())
-            .unwrap();
-        assert!(page.has(b"EVBPartial"));
-        assert!(cyclic
-            .get_page_contents(cyclic.page_iter().next().unwrap())
-            .is_empty());
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+        );
     }
 
     // 4. Crypt-filtered stream
@@ -976,9 +968,17 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         assert!(
             read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
         );
-        assert!(
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
-        );
+        // Contents that contain themselves are left out, and the page says so.
+        let cyclic =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap();
+        let cyclic = Document::load_mem(&cyclic).unwrap();
+        let page = cyclic
+            .get_dictionary(cyclic.page_iter().next().unwrap())
+            .unwrap();
+        assert!(page.has(b"EVBPartial"));
+        assert!(cyclic
+            .get_page_contents(cyclic.page_iter().next().unwrap())
+            .is_empty());
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
         let marker_pos = find_subslice(&bytes, b"OVERSIZED_STREAM_BODY_MARKER_").unwrap() as u64;
