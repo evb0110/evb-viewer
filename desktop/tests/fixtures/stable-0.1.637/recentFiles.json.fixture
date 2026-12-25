@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "originalPath": "/BOOKS/third.pdf",
+      "backend": "electron",
+      "fileName": "third.pdf",
+      "timestamp": 1798209665752,
+      "fileSize": 19,
+      "modifiedAt": 1798209665750,
+      "readingView": {
+        "currentPage": 12,
+        "pageCount": 80,
+        "zoom": 1.25,
+        "zoomMode": "custom",
+        "viewMode": "single",
+        "continuousScroll": true,
+        "viewRotation": 0,
+        "anchor": {
+          "page": 12,
+          "pageXFraction": 0.5,
+          "pageYFraction": 0.25,
+          "viewportXFraction": 0.5,
+          "viewportYFraction": 0,
+          "affinity": "start"
+        },
+        "sourceSize": 19,
+        "sourceModifiedAtMs": 1780000000123.4
+      }
+    },
+    {
+      "originalPath": "/BOOKS/second.pdf",
+      "backend": "electron",
+      "fileName": "second.pdf",
+      "timestamp": 1798209665747,
+      "fileSize": 20,
+      "modifiedAt": 1798209665744,
+      "readingView": {
+        "currentPage": 12,
+        "pageCount": 80,
+        "zoom": 1.25,
+        "zoomMode": "custom",
+        "viewMode": "single",
+        "continuousScroll": true,
+        "viewRotation": 0,
+        "anchor": {
+          "page": 12,
+          "pageXFraction": 0.5,
+          "pageYFraction": 0.25,
+          "viewportXFraction": 0.5,
+          "viewportYFraction": 0,
+          "affinity": "start"
+        },
+        "sourceSize": 20,
+        "sourceModifiedAtMs": 1780000000123.4
+      }
+    },
+    {
+      "originalPath": "/BOOKS/first.pdf",
+      "backend": "electron",
+      "fileName": "first.pdf",
+      "timestamp": 1798209665729,
+      "fileSize": 19,
+      "modifiedAt": 1798209665720,
+      "readingView": {
+        "currentPage": 12,
+        "pageCount": 80,
+        "zoom": 1.25,
+        "zoomMode": "custom",
+        "viewMode": "single",
+        "continuousScroll": true,
+        "viewRotation": 0,
+        "anchor": {
+          "page": 12,
+          "pageXFraction": 0.5,
+          "pageYFraction": 0.25,
+          "viewportXFraction": 0.5,
+          "viewportYFraction": 0,
+          "affinity": "start"
+        },
+        "sourceSize": 19,
+        "sourceModifiedAtMs": 1780000000123.4
+      }
+    }
+  ]
+}

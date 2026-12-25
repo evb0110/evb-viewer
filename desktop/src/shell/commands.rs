@@ -27,6 +27,9 @@ actions!(
         CheckForUpdates,
         About,
         Acknowledgements,
+        Guide,
+        KeyboardShortcuts,
+        ReportProblem,
         TaskManager,
         ShowLog,
         SaveLog,
@@ -34,6 +37,7 @@ actions!(
         HideOthers,
         ShowAll,
         Minimize,
+        ZoomWindow,
         CloseWindow,
         BringAllToFront,
         Save,
@@ -242,6 +246,8 @@ pub struct Focus {
     /// A new annotation may be made while the original PDF is being read.
     pub can_annotate: bool,
     pub has_selection: bool,
+    /// Next and Previous Match can step now (`Viewer::can_step_match`).
+    pub can_step_match: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,
@@ -1232,6 +1238,8 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "search.previousMatch"
         } else if action.is::<Minimize>() {
             "menu.minimizeWindow"
+        } else if action.is::<Guide>() {
+            "menu.guide"
         } else if let Some(command) = Action::from_gpui_action(binding.action()) {
             command.descriptor().1
         } else {
@@ -1405,6 +1413,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
+        load_binding("f1", Guide, context, cx),
         // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
@@ -2293,6 +2302,7 @@ mod tests {
                     find_keys("menu.closeWindow"),
                     Some(format!("{primary}+{shift}+W"))
                 );
+                assert_eq!(find_keys("menu.guide"), Some("F1".to_owned()));
             }
         });
     }
