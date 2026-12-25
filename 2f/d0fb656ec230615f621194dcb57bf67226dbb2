@@ -1,0 +1,9 @@
+desktop/src/ui/search_field.rs
+  ai_agent 53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2fd0fb656ec230615f621194dcb57bf67226dbb2",
+  "prompts": {}
+}
