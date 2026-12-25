@@ -129,6 +129,19 @@ pub fn seeds(
     documents: &Path,
     cx: &App,
 ) -> Vec<Seed> {
+    // A linked tab takes the name of its target, which can be in another window. A target with
+    // another file is no link.
+    let mut links: HashMap<&str, String> = HashMap::new();
+    let tabs = &stored.workspace.tabs;
+    for tab in tabs {
+        let link = tab.linked_to_tab_id.as_deref().filter(|link| {
+            let target = tabs.iter().find(|target| target.tab_id == *link);
+            target.is_none_or(|target| target.source_ref == tab.source_ref)
+        });
+        let link = link.unwrap_or(&tab.tab_id);
+        let name = links.get(link).cloned().unwrap_or_else(|| link.into());
+        links.insert(&tab.tab_id, name);
+    }
     stored
         .workspace
         .tabs
@@ -145,6 +158,7 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
+                    link: links.get(&*tab.tab_id).cloned(),
                     note: document
                         .as_ref()
                         .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
@@ -4147,9 +4161,9 @@ impl WorkspaceWindow {
     }
 
     /// The window graph as a checkpoint: tabs in layout order, each naming its document's directory.
-    fn capture(&self, cx: &mut Context<Self>) -> Stored {
+    pub(super) fn capture(&self, cx: &mut Context<Self>) -> Stored {
         let mut directories = BTreeMap::new();
-        let mut first_view: HashMap<u64, String> = HashMap::new();
+        let mut first_view: HashMap<String, String> = HashMap::new();
         let mut tabs = Vec::new();
         for pane in &self.model.panes {
             for tab in &pane.tabs {
@@ -4162,11 +4176,15 @@ impl WorkspaceWindow {
                     if let Some(directory) = shared.directory() {
                         directories.insert(tab.clone(), directory);
                     }
-                    match first_view.get(&shared.key) {
-                        Some(first) => state.linked_to_tab_id = Some(first.clone()),
-                        None => {
-                            first_view.insert(shared.key, tab.clone());
-                        }
+                }
+                let links = viewer.read(cx).links(cx);
+                let first = links.iter().find_map(|link| first_view.get(link));
+                // The first tab of a document in this window can share it with another window.
+                let link = first.or(links.first()).filter(|link| *link != tab);
+                if state.has_document() {
+                    state.linked_to_tab_id = link.cloned();
+                    for link in links {
+                        first_view.entry(link).or_insert_with(|| tab.clone());
                     }
                 }
                 if let Some(incoming) = self.incoming.get(tab) {

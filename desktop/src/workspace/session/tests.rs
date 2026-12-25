@@ -7,6 +7,7 @@ use crate::{
 use gpui::AppContext;
 
 mod ahead;
+mod linked_tabs;
 mod pictures;
 mod scan_results;
 

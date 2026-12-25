@@ -90,6 +90,8 @@ pub struct SharedDocument {
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
     views: usize,
+    /// What the tabs of this document call it, the first one's name first.
+    links: Vec<String>,
     notes: NoteDrafts,
     pictures: Vec<std::sync::Weak<()>>,
     drafts: Drafts,
@@ -196,6 +198,7 @@ impl SharedDocument {
             partial_saves: 0,
             failed_save: None,
             views: 0,
+            links: Vec::new(),
             notes: NoteDrafts::new(),
             pictures: Vec::new(),
             drafts: Drafts::default(),
@@ -514,6 +517,16 @@ impl SharedDocument {
 
     pub fn views(&self) -> usize {
         self.views
+    }
+
+    pub fn links(&self) -> &[String] {
+        &self.links
+    }
+
+    pub fn name_link(&mut self, link: &str) {
+        if !self.links.iter().any(|known| known == link) {
+            self.links.push(link.to_owned());
+        }
     }
 
     pub fn attach(&mut self) {
@@ -1108,6 +1121,14 @@ pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDoc
     session::documents(cx).find(|document| {
         let document = document.read(cx);
         (!from_disk || !document.dirty()) && document.shows(grant)
+    })
+}
+
+/// The open document that tabs linked under `link` share, with whatever edits it has.
+pub fn linked(link: &str, cx: &App) -> Option<Entity<SharedDocument>> {
+    session::documents(cx).find(|document| {
+        let links = document.read(cx).links();
+        links.iter().any(|known| known == link)
     })
 }
 

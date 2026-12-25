@@ -77,6 +77,8 @@ pub struct TabSeed {
     /// The generation of the shared document whose pages the rest of this seed names, when it was
     /// taken from a view. The document can move on before the new view joins it.
     pub generation: Option<u64>,
+    /// The tab whose document this one shows, when a checkpoint links them.
+    pub link: Option<String>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
@@ -412,6 +414,8 @@ pub(super) struct Tab {
     pub id: String,
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
+    /// The name of its document among tabs that share one: the first tab's id.
+    link: String,
     from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
@@ -510,10 +514,11 @@ impl Viewer {
         let TabSeed {
             tab_id,
             initial,
-            path,
+            mut path,
             from_disk,
-            shared,
-            generation,
+            mut shared,
+            mut generation,
+            link,
             mut view,
             note,
             cold_checkpoint,
@@ -524,10 +529,7 @@ impl Viewer {
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
-        let path = match &shared {
-            Some(shared) => Some(shared.read(cx).view_path()),
-            None => path,
-        };
+        viewer.tab.link = link.unwrap_or_else(|| viewer.tab.id.clone());
         if super::pool_tier(cx) == Tier::Constrained
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
             && path.is_file()
@@ -550,6 +552,15 @@ impl Viewer {
             viewer.tab.from_disk = from_disk;
             viewer.tab.settled = true;
             return viewer;
+        }
+        if shared.is_none() && path.is_some() {
+            shared = document::linked(&viewer.tab.link, cx);
+            // The checkpoint was written before this session changed the document.
+            generation = shared.as_ref().map(|_| 0);
+        }
+        if let Some(shared) = &shared {
+            path = Some(shared.read(cx).view_path());
+            shared.update(cx, |shared, _| shared.name_link(&viewer.tab.link));
         }
         if let Some(shared) = shared.as_ref().map(|shared| shared.read(cx)) {
             // Pages read now are those of now, so the view goes to where its page is.
@@ -737,9 +748,21 @@ impl Viewer {
 
     /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
     pub fn resume_if_cold(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(cold) = self.tab.cold.take() else {
+        let Some(mut cold) = self.tab.cold.take() else {
             return false;
         };
+        if self.tab.shared.is_none()
+            && let Some(shared) = document::linked(&self.tab.link, cx)
+        {
+            let owner = shared.read(cx);
+            // The checkpoint was written before this session changed the document.
+            if let Ok(Some(map)) = owner.moves_since(0) {
+                Self::follow(&mut cold.view, &map);
+            }
+            cold.path = owner.view_path();
+            self.tab.joins_at = Some(owner.generation);
+            self.tab.shared = Some(shared);
+        }
         let page = cold.view.page;
         let zoom = cold.zoom_scale;
         self.tab.history = cold.view.history.clone();
@@ -758,6 +781,14 @@ impl Viewer {
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
     pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref()
+    }
+
+    /// The names of the document this tab shows or will show: a tab with one of them shares it.
+    pub fn links(&self, cx: &gpui::App) -> Vec<String> {
+        match self.owner() {
+            Some(shared) => shared.read(cx).links().to_vec(),
+            None => vec![self.tab.link.clone()],
+        }
     }
 
     /// The document the next open joins: the working copy an open prepared (M18).
@@ -969,6 +1000,7 @@ impl Viewer {
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
             path,
+            link: Some(self.tab.link.clone()),
             shared,
             generation: Some(self.tab.generation),
             view,
@@ -1138,7 +1170,10 @@ impl Viewer {
     /// Joins the shared document with the pages this view has read. When the document moved on since,
     /// the view follows as every other view does.
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
-        shared.update(cx, |shared, _| shared.attach());
+        shared.update(cx, |shared, _| {
+            shared.name_link(&self.tab.link);
+            shared.attach();
+        });
         let current = shared.read(cx).generation;
         self.tab.generation = self.tab.joins_at.take().unwrap_or(current);
         if self.tab.generation != current {
@@ -1179,6 +1214,13 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
+                .or_else(|| {
+                    // It opened while this tab read the file, so it can have changed since.
+                    let linked = document::linked(&self.tab.link, cx)
+                        .filter(|linked| linked.read(cx).shows(&grant))?;
+                    self.tab.joins_at = Some(0);
+                    Some(linked)
+                })
                 .or_else(|| {
                     // A linked view can still show the old version.
                     (!replaced)
@@ -1628,6 +1670,8 @@ impl Viewer {
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
             shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+            // What this tab opens next is another document than the one its links name.
+            self.tab.link = crate::workspace::model::new_id("tab");
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;
