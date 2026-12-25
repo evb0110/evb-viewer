@@ -262,16 +262,6 @@ export async function publishReleaseMirror({
                     tag: releaseTag,
                 });
             }
-            if (!drill && channel === 'stable') {
-                prunedTags = await pruneOldReleases(
-                    client,
-                    bucket,
-                    releaseTag,
-                    mirrorPaths.releasePrefix,
-                    acceptsTag,
-                    RETAINED_RELEASE_COUNT,
-                );
-            }
         } catch (error) {
             if (
                 previousChannel &&
@@ -300,6 +290,19 @@ export async function publishReleaseMirror({
                 console.error(`Mirror publication failed; ${channel} channel rolled back to ${previousChannel.tag}.`);
             }
             throw error;
+        }
+        if (!drill && channel === 'stable') {
+            // The release is live from here on. Old files are only cleaned up
+            // now, and no failure of that may take the release back.
+            const wayBack = [previousChannel?.tag, transaction?.transaction.previousChannel?.tag].filter((tag) => tag !== undefined);
+            try {
+                prunedTags = await pruneOldReleases(client, bucket, releaseTag, wayBack, mirrorPaths.releasePrefix, acceptsTag);
+            } catch (error) {
+                console.warn(
+                    `::warning::${releaseTag} is live on the mirror, but old releases were not removed: ${getCliErrorMessage(error)} ` +
+                        'The next release removes them.',
+                );
+            }
         }
         console.log(`Mirror published ${releaseTag} to ${channel}${prunedTags.length ? ` and pruned ${prunedTags.join(', ')}` : ''}`);
     } else {
@@ -1835,8 +1838,14 @@ async function restoreMirrorChannel(
     await verifyUpload(client, bucket, channelKey, previousChannel.size, previousChannel.sha256, retryDelayMs, bodyReadTimeouts);
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} protectedTag @param {string} releasePrefix @param {(tag: string) => boolean} acceptsTag @param {number} count @returns {Promise<string[]>} */
-async function pruneOldReleases(client, bucket, protectedTag, releasePrefix, acceptsTag, count) {
+/**
+ * Keeps the newest releases, and always the live one, those before it that a
+ * failed publication goes back to, and the last one of the version line below,
+ * which the website may still offer while it moves users over step by step.
+ * @param {TMirrorClient} client @param {string} bucket @param {string} liveTag @param {string[]} wayBack
+ * @param {string} releasePrefix @param {(tag: string) => boolean} acceptsTag @returns {Promise<string[]>}
+ */
+async function pruneOldReleases(client, bucket, liveTag, wayBack, releasePrefix, acceptsTag) {
     const objects = await listAllReleaseObjects(client, bucket, releasePrefix);
     const tags = [
         ...new Set(
@@ -1849,11 +1858,13 @@ async function pruneOldReleases(client, bucket, protectedTag, releasePrefix, acc
             }),
         ),
     ]
-        .filter((tag) => acceptsTag(tag) && compareSemverTags(tag, protectedTag) <= 0)
+        .filter((tag) => acceptsTag(tag) && compareSemverTags(tag, liveTag) <= 0)
         .sort(compareSemverTags)
         .reverse();
-    const retainedTags = new Set(tags.slice(0, count));
-    retainedTags.add(protectedTag);
+    /** @param {string} tag */
+    const line = (tag) => tag.split('.').slice(0, 2).join('.');
+    const lineBefore = tags.find((tag) => line(tag) !== line(liveTag));
+    const retainedTags = new Set([...tags.slice(0, RETAINED_RELEASE_COUNT), liveTag, ...wayBack, ...(lineBefore ? [lineBefore] : [])]);
     const staleTags = tags.filter((tag) => !retainedTags.has(tag));
     const staleKeys = objects.flatMap((object) => {
         const key = object.Key;

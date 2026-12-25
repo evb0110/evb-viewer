@@ -1,94 +1,48 @@
 #!/usr/bin/env node
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-import {
-    assertPublishUpdaterMetadataPolicy,
-    assertPublishUpdaterMetadataReferences,
-    assertUpdaterMetadataVersion,
-    parseUpdaterMetadataFileUrls,
-    parseUpdaterMetadataPath,
-} from './policy.mjs';
-import { assertMacUpdaterMetadataHashes } from './notarize-macos-dmgs.mjs';
+import { assertPublishUpdaterMetadataPolicy } from './policy.mjs';
 import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
-import { assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader } from './assert-updater-artifact-integrity.mjs';
+import { builtDesktopApp, optionalDesktopFiles, readDesktopFeed, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
+import { hashFile } from './release-hash.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
 const version = process.argv[3] ?? JSON.parse(readFileSync('package.json', 'utf8')).version;
 const files = readdirSync(artifactsDir);
 const signedMac = process.argv[4] !== 'false';
-const expected = [
-    `EVB-Viewer-${version}-arm64.dmg`,
-    `EVB-Viewer-${version}-arm64.zip`,
-    `EVB-Viewer-${version}-x64-setup.exe`,
-    `EVB-Viewer-${version}-arm64-setup.exe`,
-    `EVB-Viewer-${version}-amd64.deb`,
-    `EVB-Viewer-${version}-arm64.deb`,
-    ...(signedMac ? ['latest-mac.yml'] : []),
-    'latest-win-x64.yml',
-    'latest-win-arm64.yml',
-];
-for (const name of expected) {
+const app = builtDesktopApp(version, files);
+const ordered = process.env.EVB_RELEASE_DESKTOP;
+if (ordered && ordered !== app) {
+    throw new Error(`This release was ordered with the ${ordered} desktop app, but its files are those of the ${app} app`);
+}
+const required = requiredDesktopFiles(version, app, signedMac);
+for (const name of required) {
     if (!files.includes(name)) {
         throw new Error(`Missing final release asset: ${name}`);
     }
 }
+const androidTag = `v${version}`;
+const allowed = new Set([
+    ...required,
+    ...optionalDesktopFiles(version, app),
+    ...Object.values(androidAssetNames(androidTag)),
+    'release-shared-build.tar',
+    'SHA256SUMS',
+]);
+const unexpected = files.filter((name) => !allowed.has(name));
+if (unexpected.length) {
+    throw new Error(`Unexpected final release asset: ${unexpected.join(', ')}`);
+}
 assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac) });
-/** @param {string} name */
-const readMetadata = (name) => readFileSync(path.join(artifactsDir, name), 'utf8');
-assertPublishUpdaterMetadataReferences(files, readMetadata);
-assertUpdaterMetadataVersion(files, readMetadata, version);
-if (process.env.EVB_RELEASE_CHANNEL === 'nightly') {
-    // Finalize runs without node_modules. Accept only electron-builder's block
-    // layout so an inline list or another mapping cannot hide a second URL.
-    for (const arch of ['x64', 'arm64']) {
-        const name = `latest-win-${arch}.yml`;
-        const installer = `EVB-Viewer-${version}-${arch}-setup.exe`;
-        const text = readMetadata(name);
-        const lines = text.split(/\r?\n/u).filter(Boolean);
-        const list = lines.indexOf('files:');
-        const keys = new Set([
-            'version',
-            'files',
-            '  - url',
-            '    sha512',
-            '    size',
-            '    blockMapSize',
-            '    isAdminRightsRequired',
-            'path',
-            'sha512',
-            'size',
-            'releaseDate',
-        ]);
-        const urls = parseUpdaterMetadataFileUrls(name, text);
-        if (
-            list < 0 ||
-            !lines[list + 1]?.startsWith('  - url:') ||
-            !lines.every((line) => keys.delete(line.split(':', 1)[0] ?? '')) ||
-            urls.length !== 1 ||
-            urls[0] !== installer ||
-            parseUpdaterMetadataPath(name, text) !== installer
-        ) {
-            throw new Error(`${name} must list only ${installer} in files[] and path`);
+for (const feed of required.filter((name) => name.endsWith('.yml'))) {
+    for (const entry of readDesktopFeed(feed, readFileSync(path.join(artifactsDir, feed), 'utf8'), version, app)) {
+        const file = path.join(artifactsDir, entry.url);
+        if (entry.size !== statSync(file).size || entry.sha512 !== (await hashFile(file, 'sha512', 'base64'))) {
+            throw new Error(`${feed} does not have the sha512 and size of ${entry.url}`);
         }
     }
 }
-const readArtifactInfo = createCachedArtifactInfoReader(artifactsDir);
-assertUpdaterArtifactIntegrity({
-    artifactNames: files,
-    artifactsDir,
-    readArtifactInfo,
-    readMetadataText: readMetadata,
-});
-if (signedMac) {
-    assertMacUpdaterMetadataHashes({
-        artifactNames: files,
-        artifactsDir,
-        readArtifactInfo,
-        readMetadataText: readMetadata,
-    });
-}
-const androidTag = `v${version}`;
 const actualAndroid = files.filter((file) => /^EVB-Viewer-.+-android-/u.test(file));
 if (process.env.EVB_RELEASE_REQUIRE_ANDROID === 'true' || actualAndroid.length) {
     const wanted = Object.values(androidAssetNames(androidTag)).sort();

@@ -8,7 +8,8 @@ import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
-import { nativeInstallerNames, windowsFloor } from '../../scripts/release/nativeArtifacts.ts';
+import { windowsFloor } from '../../scripts/release/desktopReleaseFiles.mjs';
+import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
