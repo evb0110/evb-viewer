@@ -585,6 +585,14 @@ fn match_stable_font_smoothing() {
     unsafe { defaults.setVolatileDomain_forName(&arguments, domain) };
 }
 
+/// The initial supervisor is resolved off the UI thread, including its first-use sweep.
+pub(crate) fn start_jobs(
+    ready: impl Future<Output = Option<crate::jobs::Supervisor>> + 'static,
+    cx: &App,
+) {
+    cx.spawn(async move |_| drop(ready.await)).detach();
+}
+
 pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
@@ -663,9 +671,8 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
-            cx.background_executor()
-                .spawn(async { drop(crate::jobs::app()) })
-                .detach();
+            let ready = cx.background_executor().spawn(async { crate::jobs::app().ok() });
+            start_jobs(ready, cx);
         }
         update::observe_session(cx);
         crate::shell::install(cx);
