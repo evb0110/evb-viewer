@@ -1,0 +1,24 @@
+desktop/src/workspace/checkpoint.rs
+  s_fb7e263c258a8e::t_7bbf66530397df 140-143,189-208,270
+desktop/src/shell/settings.rs
+  ai_agent 1633-1685,882
+  s_fb7e263c258a8e::t_7bbf66530397df 878-881,883-884,896,902-903,906,953,955-960,967-969
+desktop/src/store/installed.rs
+  s_fb7e263c258a8e::t_7bbf66530397df 15,108,125-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fab03127a1f83efe9cb924505adc90faead29e22",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
