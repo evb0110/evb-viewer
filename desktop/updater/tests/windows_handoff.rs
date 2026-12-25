@@ -203,7 +203,11 @@ impl Platform for FakePlatform {
 
     fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
         let mut residual = self.residual.borrow_mut();
-        Ok(!residual.is_empty() && residual.remove(0).iter().any(|image| image.file_name() == app_exe.file_name()))
+        Ok(!residual.is_empty()
+            && residual
+                .remove(0)
+                .iter()
+                .any(|image| image.file_name() == app_exe.file_name()))
     }
 
     fn end_proxies(&self, app_exe: &Path) {
