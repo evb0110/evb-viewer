@@ -17,6 +17,8 @@ permissions:
 env:
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  EXPORTS: later_failure_and_cancellation a_stream_accepts_cancel cancellation_on_either_side skip_taken_names
+  NEW_EXPORTS: a_move_that_gives_another_id an_interrupted_export_with_another_id an_export_whose_swap_lost
 
 jobs:
   tools:
@@ -188,11 +190,20 @@ jobs:
           done
           mount | grep -iE 'fat' || true
           echo "EVB_REVIEW_VOLUMES=$volumes" >> "$GITHUB_ENV"
-      - name: A Samba share, and what macOS answers there
+      - name: FAT32 before the repair
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           GH_TOKEN: ${{ github.token }}
           OLD_RUN: '51784745737'
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" "$RUNNER_TEMP/fat32/old" "$RUNNER_TEMP/fat32/old-exports"
+          gh run download "$OLD_RUN" -R "$GITHUB_REPOSITORY" -n program-macOS -D "$RUNNER_TEMP/old"
+          chmod +x "$RUNNER_TEMP/old/review-tests"
+          old="$RUNNER_TEMP/old/review-tests"
+          { EVB_REVIEW_VOLUMES="fat32=$RUNNER_TEMP/fat32/old" "$old" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80
+            TMPDIR="$RUNNER_TEMP/fat32/old-exports" "$old" $EXPORTS --test-threads=1 2>&1 | tail -80; } | sed 's/^/BEFORE THE REPAIR: /' | tee "$RUNNER_TEMP/logs/fat32-before.txt" || true
+      - name: A Samba share, and what macOS answers there
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           brew install --quiet samba
           at="$RUNNER_TEMP/smb"; mkdir -p "$at"/{data,run,mount}
@@ -201,6 +212,7 @@ jobs:
             server role = standalone server
             map to guest = Bad User
             guest account = $(id -un)
+            unix password sync = no
             smb ports = 4450
             interfaces = 127.0.0.1
             bind interfaces only = yes
@@ -216,12 +228,11 @@ jobs:
             path = $at/data
             guest ok = yes
             read only = no
-            force user = $(id -un)
           CONF
           smbd="$(ls "$(brew --prefix samba)"/sbin/*smbd | head -1)"; "$smbd" --version
-          sudo "$smbd" -D -s "$at/smb.conf"
+          "$smbd" -D -s "$at/smb.conf"
           for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 4450 && break; sleep 1; done
-          mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" || { sudo tail -40 "$at"/run/log*; echo "NO VOLUME samba"; exit 1; }
+          mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" || { tail -40 "$at"/run/log*; echo "NO VOLUME samba"; exit 1; }
           mount | grep smbfs
           mkdir -p "$at/mount/review"
           python3 - "$at/mount/review" <<'PY' | tee "$RUNNER_TEMP/logs/samba.txt"
@@ -240,11 +251,9 @@ jobs:
           PY
           echo "EVB_REVIEW_VOLUMES=$EVB_REVIEW_VOLUMES;samba=$at/mount/review" >> "$GITHUB_ENV"
           # The program without the repair, on the same share. Its failure is the expected answer.
-          mkdir -p "$RUNNER_TEMP/old" "$at/mount/old"
-          if gh run download "$OLD_RUN" -R "$GITHUB_REPOSITORY" -n program-macOS -D "$RUNNER_TEMP/old"; then
-            chmod +x "$RUNNER_TEMP/old/review-tests"
-            mkdir -p "$RUNNER_TEMP/fat32/old"
-            EVB_REVIEW_VOLUMES="samba=$at/mount/old;fat32=$RUNNER_TEMP/fat32/old" "$RUNNER_TEMP/old/review-tests" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80 | sed 's/^/BEFORE THE REPAIR: /' | tee -a "$RUNNER_TEMP/logs/samba.txt" || true
+          mkdir -p "$at/mount/old"
+          if [ -x "$RUNNER_TEMP/old/review-tests" ]; then
+            EVB_REVIEW_VOLUMES="samba=$at/mount/old" "$RUNNER_TEMP/old/review-tests" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80 | sed 's/^/BEFORE THE REPAIR: /' | tee -a "$RUNNER_TEMP/logs/samba.txt" || true
           fi
       - name: Volumes of other kinds
         if: ${{ !cancelled() && runner.os == 'Windows' }}
@@ -279,6 +288,16 @@ jobs:
         run: |
           set -o pipefail
           "$BIN" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/volumes.txt"
+      - name: Exports on each volume
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          set -o pipefail; bad=0
+          IFS=';' read -ra all <<< "$EVB_REVIEW_VOLUMES"
+          for volume in "${all[@]}"; do
+            mkdir -p "${volume#*=}/exports"
+            TMPDIR="${volume#*=}/exports" "$BIN" $EXPORTS $NEW_EXPORTS --test-threads=1 2>&1 | sed "s/^/EXPORT ${volume%%=*}: /" | tee -a "$RUNNER_TEMP/logs/exports.txt" || bad=1
+          done
+          exit $bad
       - name: Review tests
         if: ${{ !cancelled() }}
         env:
