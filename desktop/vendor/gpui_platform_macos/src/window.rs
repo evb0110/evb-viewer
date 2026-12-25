@@ -1097,14 +1097,13 @@ impl MacWindow {
 
             let display = display_id
                 .and_then(MacDisplay::find_by_id)
-                .unwrap_or_else(MacDisplay::primary);
+                .or_else(MacDisplay::primary);
 
             let mut target_screen = None;
             let screens = NSScreen::screens(marker);
             for screen in screens.iter() {
-                if display_id_for_screen(Retained::as_ptr(&screen).cast_mut().cast())
-                    == Some(display.0)
-                {
+                let id = display_id_for_screen(Retained::as_ptr(&screen).cast_mut().cast());
+                if id.is_some() && id == display.as_ref().map(|display| display.0) {
                     target_screen = Some(screen);
                 }
             }

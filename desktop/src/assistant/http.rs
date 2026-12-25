@@ -317,15 +317,18 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         cancel.cancel();
     }
     // A client that closes its end cancels the request it sent.
-    let watcher = stream.try_clone().ok().map(|watch| {
+    // Without a thread for this, the request simply runs to its end.
+    let watcher = stream.try_clone().ok().and_then(|watch| {
         let cancel = cancel.clone();
-        thread::spawn(move || {
-            let _ = watch.set_read_timeout(None);
-            let mut probe = [0u8; 1];
-            if matches!(watch.peek(&mut probe), Ok(0) | Err(_)) {
-                cancel.cancel();
-            }
-        })
+        crate::worker::builder("evb-mcp-watch")
+            .spawn(move || {
+                let _ = watch.set_read_timeout(None);
+                let mut probe = [0u8; 1];
+                if matches!(watch.peek(&mut probe), Ok(0) | Err(_)) {
+                    cancel.cancel();
+                }
+            })
+            .ok()
     });
     let response = handler.handle(request, &cancel);
     if !cancel.is_cancelled() {

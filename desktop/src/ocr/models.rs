@@ -15,7 +15,10 @@
 //! A download fetches model bytes only (11.1 item 7): no document, path or
 //! page leaves the machine, and errors name the model code, never a path.
 use super::registry;
-use crate::store::{fsio, replace};
+use crate::{
+    store::{fsio, replace},
+    worker,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -298,9 +301,16 @@ impl Models {
         drop(inner);
         let shared = self.shared.clone();
         let running = task.clone();
-        thread::spawn(move || {
+        worker::run("evb-ocr-model", move |refused| {
             let abort = lock(&running).abort.clone();
-            let result = shared.provide(code, &abort, &running);
+            let result = match refused {
+                None => shared.provide(code, &abort, &running),
+                // A download needs its thread; an installed model does not.
+                Some(_) => match shared.verify(code, &Cancel::default()) {
+                    Ok(true) => Ok(()),
+                    _ => Err(ModelError::new(code, "DOWNLOAD_FAILED", true)),
+                },
+            };
             let mut inner = shared.lock();
             lock(&running).result = Some(result);
             if inner
@@ -664,7 +674,8 @@ impl Shared {
         let (tx, rx) = mpsc::channel();
         let agent = self.agent.clone();
         let url = pin.url.clone();
-        thread::spawn(move || {
+        // Without its thread the sender is gone, and the download goes on unchecked.
+        let _ = worker::builder("evb-ocr-precheck").spawn(move || {
             let _ = tx.send(
                 agent
                     .head(&url)
@@ -780,7 +791,8 @@ impl Shared {
         let agent = self.agent.clone();
         let url = pin.url.clone();
         // The body is read on its own thread, so a stall or a stop never waits on the socket.
-        thread::spawn(move || {
+        // Without the thread the sender is gone, which fails this attempt below.
+        let _ = worker::builder("evb-ocr-download").spawn(move || {
             let response = match agent.get(&url).call() {
                 Ok(response) => response,
                 Err(error) => {

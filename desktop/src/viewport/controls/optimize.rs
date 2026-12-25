@@ -1203,10 +1203,11 @@ impl Viewer {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let run_choice = choice.clone();
         let run_stop = stop.clone();
-        std::thread::spawn(move || {
+        crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
             let progress = tx.clone();
-            let result = jobs::app()
+            let result = refused
+                .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     optimize::optimize(

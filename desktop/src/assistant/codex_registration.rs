@@ -134,15 +134,23 @@ impl Codex {
             .map_err(|e| format!("Codex could not start: {e}"))?;
         let collect = |reader: Box<dyn Read + Send>| {
             let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            crate::worker::builder("evb-codex-output").spawn(move || {
                 let mut buffer = Vec::new();
                 let _ = reader.take(MAX_OUTPUT as u64).read_to_end(&mut buffer);
                 let _ = sender.send(buffer);
-            });
-            receiver
+            })?;
+            Ok::<_, std::io::Error>(receiver)
         };
         let stdout = collect(Box::new(child.stdout.take().expect("piped")));
         let stderr = collect(Box::new(child.stderr.take().expect("piped")));
+        let (stdout, stderr) = match (stdout, stderr) {
+            (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+            (Err(error), _) | (_, Err(error)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Codex output cannot be read: {error}"));
+            }
+        };
         let status = loop {
             if Instant::now() >= deadline {
                 let _ = child.kill();
@@ -427,5 +435,18 @@ mod tests {
             assert!(!text.contains("ELECTRON_RUN_AS_NODE"), "{text}");
             assert!(!text.contains("app.asar"), "{text}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_thread_fails_the_command_and_ends_it() {
+        let codex = Codex {
+            program: "/bin/sleep".into(),
+            env: Vec::new(),
+        };
+        let started = Instant::now();
+        let error = crate::worker::refusal::during(|| codex.run_for(&["30"], TIMEOUT).err());
+        assert!(error.unwrap().contains("cannot be read"));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 }

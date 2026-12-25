@@ -22,12 +22,10 @@ use crate::{
     engine,
     jobs::{self, Spec, Supervisor},
     store::drill,
+    worker,
 };
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    thread,
-};
+use std::path::{Path, PathBuf};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -233,8 +231,11 @@ pub fn start(
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
-    thread::spawn(move || {
-        let finish = recognize(&request, &models, &supervisor, &run, &events);
+    worker::run("evb-ocr", move |refused| {
+        let finish = match refused {
+            None => recognize(&request, &models, &supervisor, &run, &events),
+            Some(error) => failed("io", engine_outline(Some(error.into()))),
+        };
         let finish = if run.cancelled() {
             Finish::Cancelled
         } else {
@@ -532,6 +533,7 @@ mod tests {
             env, fs,
             os::unix::fs::PermissionsExt,
             process::Command,
+            thread,
             time::{Duration, Instant},
         };
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
@@ -616,5 +618,34 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn refused_thread_finishes_the_run_once_as_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::new(jobs::Config {
+            engine: dir.path().join("no-engine"),
+            root: dir.path().join("jobs"),
+            max_running: 1,
+            inactivity_timeout: std::time::Duration::from_secs(5),
+        });
+        let request = Request {
+            input: dir.path().join("input.pdf"),
+            pages: Pages::All { count: 1 },
+            settings: Settings::default(),
+            owner: 7,
+        };
+        let models = Models::new(dir.path().join("models"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::worker::refusal::during(|| {
+            start(request, models, supervisor, move |event| {
+                tx.send(event).unwrap()
+            })
+        });
+        let events: Vec<_> = rx.iter().collect();
+        assert!(matches!(
+            events[..],
+            [Event::Finished(Finish::Failed { .. })]
+        ));
     }
 }

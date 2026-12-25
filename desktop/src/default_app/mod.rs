@@ -520,20 +520,31 @@ pub(super) fn run_command_with_timeout(
         .map_err(|error| format!("failed to spawn {:?}: {error}", command.get_program()))?;
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || {
+    let stdout_thread = crate::worker::builder("evb-command-out").spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = stdout_pipe.take() {
             let _ = pipe.read_to_end(&mut buf);
         }
         buf
     });
-    let stderr_thread = std::thread::spawn(move || {
+    let stderr_thread = crate::worker::builder("evb-command-err").spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = stderr_pipe.take() {
             let _ = pipe.read_to_end(&mut buf);
         }
         buf
     });
+    let (stdout_thread, stderr_thread) = match (stdout_thread, stderr_thread) {
+        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+        (Err(error), _) | (_, Err(error)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "cannot read the output of {:?}: {error}",
+                command.get_program()
+            ));
+        }
+    };
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -803,5 +814,18 @@ mod tests {
             refresh_on_activation(false, cx);
             assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 3);
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_thread_fails_the_command_and_ends_it() {
+        let started = std::time::Instant::now();
+        let mut command = std::process::Command::new("sleep");
+        let error = crate::worker::refusal::during(|| {
+            run_command_with_timeout(command.arg("30"), std::time::Duration::from_secs(60))
+        })
+        .unwrap_err();
+        assert!(error.contains("cannot read the output"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 }

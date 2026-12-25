@@ -17,6 +17,7 @@ use crate::{
     application::grant::Grant,
     djvu,
     engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
+    worker,
 };
 use futures::channel::mpsc as channel;
 use serde::{Deserialize, de::IgnoredAny};
@@ -843,19 +844,12 @@ impl Worker<'_> {
             let wave_results: Vec<Result<ExtractedBatch, Error>> = if wave_batches.len() == 1 {
                 vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar)]
             } else {
-                thread::scope(|scope| {
-                    let handles: Vec<_> = wave_batches
-                        .iter()
-                        .map(|batch| scope.spawn(|| self.extract_pdf_batch(path, batch, &sidecar)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join()
-                                .unwrap_or_else(|_| Err(Error::new("search", "worker panicked")))
-                        })
-                        .collect()
+                worker::each("evb-search-batch", &wave_batches, |batch| {
+                    self.extract_pdf_batch(path, batch, &sidecar)
                 })
+                .into_iter()
+                .map(|batch| batch.unwrap_or_else(|_| Err(Error::new("search", "worker panicked"))))
+                .collect()
             };
             for (batch, res) in wave_batches.into_iter().zip(wave_results) {
                 let (mut decoded, mut texts, reported_count) = res?;

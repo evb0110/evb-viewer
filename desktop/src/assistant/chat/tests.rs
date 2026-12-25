@@ -1574,3 +1574,27 @@ fn identified_tool_results_settle_only_the_matching_call() {
     );
     assert_eq!(conversation.tool, None);
 }
+
+#[test]
+fn refused_thread_fails_the_turn_and_still_stops_the_provider() {
+    use crate::worker::refusal;
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    let guard = rig.guard("tab-a");
+    refusal::during(|| rig.chats.send(&key, &instance, 1, guard, say("one", None))).unwrap();
+    rig.settle(&key);
+    let error = rig.chats.get(&key).unwrap().messages.last().unwrap();
+    assert_ne!(error.role, Role::Assistant, "{}", error.text);
+
+    // The next turn gets its thread, and the conversation works.
+    let guard = rig.guard("tab-a");
+    rig.chats
+        .send(&key, &instance, 1, guard, say("two", None))
+        .unwrap();
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: two"));
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+    refusal::during(|| rig.chats.discard(&key));
+    assert!(gone(pid), "the discarded chat's provider survived");
+}

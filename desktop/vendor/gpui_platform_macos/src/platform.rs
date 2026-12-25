@@ -800,7 +800,7 @@ impl Platform for MacPlatform {
     }
 
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        Some(Rc::new(MacDisplay::primary()))
+        MacDisplay::primary().map(|screen| Rc::new(screen) as Rc<_>)
     }
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {

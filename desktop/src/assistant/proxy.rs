@@ -13,11 +13,11 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     sync::{Arc, Mutex, mpsc},
-    thread,
     time::Duration,
 };
 
 use super::limits::{MAX_MESSAGE_BYTES as MAX_MESSAGE, TOOL_CALL_TIMEOUT as TIMEOUT};
+use crate::worker;
 
 const SUFFIX: &str = "app.asar/scripts/evb-mcp-proxy.mjs";
 /// Native CLI argument that starts the stdio-to-loopback MCP proxy without
@@ -305,7 +305,7 @@ impl Proxy {
         }
     }
 
-    fn dispatch(self: &Arc<Self>, message: Vec<u8>) {
+    fn dispatch(&self, message: Vec<u8>) {
         let parsed: Option<serde_json::Value> = serde_json::from_slice(&message).ok();
         if let Some(parsed) = &parsed {
             self.cancel_listed(parsed);
@@ -314,35 +314,27 @@ impl Proxy {
             && !items.is_empty()
             && items.len() <= MAX_BATCH
         {
-            let handles: Vec<_> = items
-                .iter()
-                .cloned()
-                .map(|item| {
-                    let proxy = self.clone();
-                    thread::spawn(move || {
-                        if item.is_array() {
-                            return Some(serde_json::json!({"jsonrpc": "2.0", "id": null,
+            let responses: Vec<serde_json::Value> = worker::each("evb-proxy-item", items, |item| {
+                if item.is_array() {
+                    return Some(serde_json::json!({"jsonrpc": "2.0", "id": null,
                                 "error": {"code": -32600, "message": "Invalid Request"}}));
-                        }
-                        let ids = Self::ids(Some(&item));
-                        let id = ids.first().cloned();
-                        let flight = proxy.track(&ids);
-                        let outcome = proxy.forward(item.to_string().as_bytes(), &flight);
-                        let cancelled = flight.lock().unwrap().cancelled;
-                        proxy.release(&flight);
-                        match outcome {
-                            _ if cancelled => None,
-                            Ok(body) if body.is_empty() => None,
-                            Ok(body) => serde_json::from_slice(&body).ok(),
-                            Err(detail) => id.map(|id| proxy.unavailable(id, &detail)),
-                        }
-                    })
-                })
-                .collect();
-            let responses: Vec<serde_json::Value> = handles
-                .into_iter()
-                .filter_map(|h| h.join().ok().flatten())
-                .collect();
+                }
+                let ids = Self::ids(Some(item));
+                let id = ids.first().cloned();
+                let flight = self.track(&ids);
+                let outcome = self.forward(item.to_string().as_bytes(), &flight);
+                let cancelled = flight.lock().unwrap().cancelled;
+                self.release(&flight);
+                match outcome {
+                    _ if cancelled => None,
+                    Ok(body) if body.is_empty() => None,
+                    Ok(body) => serde_json::from_slice(&body).ok(),
+                    Err(detail) => id.map(|id| self.unavailable(id, &detail)),
+                }
+            })
+            .into_iter()
+            .filter_map(|response| response.ok().flatten())
+            .collect();
             if !responses.is_empty() {
                 self.write(serde_json::Value::Array(responses).to_string().as_bytes());
             }
@@ -436,7 +428,8 @@ pub fn serve(
                 let proxy = proxy.clone();
                 let done = done.clone();
                 workers += 1;
-                thread::spawn(move || {
+                // Without a thread the frame is answered here, before the next one is read.
+                worker::run("evb-proxy-request", move |_| {
                     proxy.dispatch(message);
                     let _ = done.send(());
                 });
@@ -541,7 +534,7 @@ mod tests {
         let edits = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let document = edits.clone();
         let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit"}}"#;
-        let peer = thread::spawn(move || {
+        let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
             let mut header = String::new();
@@ -602,5 +595,43 @@ mod tests {
             Some(Frame::Bad(_))
         ));
         assert!(next_frame(&mut input).unwrap().is_none());
+    }
+
+    #[test]
+    fn refused_threads_leave_every_frame_answered() {
+        #[derive(Clone, Default)]
+        struct Out(Arc<Mutex<Vec<u8>>>);
+        impl Write for Out {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            "\n",
+            r#"[{"jsonrpc":"2.0","id":2,"method":"a"},{"jsonrpc":"2.0","id":3,"method":"b"}]"#,
+            "\n",
+        );
+        let out = Out::default();
+        // Nothing listens on port 1, so each request gets the ordinary "not reachable" answer.
+        let env = |name: &str| (name == "EVB_MCP_URL").then(|| "http://127.0.0.1:1".to_owned());
+        let output = Box::new(out.clone());
+        let code = worker::refusal::during(|| serve(input.as_bytes(), output, &env));
+        assert_eq!(code, 0);
+        let written = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        let replies: Vec<serde_json::Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2, "{written}");
+        assert_eq!(replies[0]["id"], 1);
+        assert!(replies[0]["error"].is_object());
+        assert_eq!(
+            (&replies[1][0]["id"], &replies[1][1]["id"]),
+            (&2.into(), &3.into())
+        );
     }
 }

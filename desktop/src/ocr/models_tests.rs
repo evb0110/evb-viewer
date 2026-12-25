@@ -811,3 +811,15 @@ fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
         "{text}"
     );
 }
+
+#[test]
+fn refused_thread_keeps_an_installed_model_and_fails_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(9);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let refused = || crate::worker::refusal::during(|| ensure(&store, "eng").0);
+    assert_eq!(refused().unwrap_err().code, "DOWNLOAD_FAILED");
+    ensure(&store, "eng").0.unwrap();
+    refused().unwrap();
+}
