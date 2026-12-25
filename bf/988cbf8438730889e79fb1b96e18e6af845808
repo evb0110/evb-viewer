@@ -1,0 +1,40 @@
+desktop/src/updates/macos.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 121,123,133-135,143-145
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 657
+desktop/src/updates.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 106-108,126
+desktop/updater/src/macos/opening.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 1-261
+desktop/updater/src/macos/own_copy.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 10,13,15,77-78,91-95,129-130,134,140-155,215-228
+desktop/updater/src/macos/successor.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 534,541
+desktop/updater/src/macos.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 43,65
+desktop/updater/tests/macos_handoff.rs
+  s_1f15482e47b125::t_de538b94301f0a 525-548
+desktop/updater/src/macos/image.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 11,78,184,190
+desktop/updater/src/macos/install.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 609,611-612,616-622,630-637,694-695,702,707,713
+  s_1f15482e47b125::t_de538b94301f0a 599-604,607-608
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_7f341eb39bbdd6 856
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "bf988cbf8438730889e79fb1b96e18e6af845808",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
