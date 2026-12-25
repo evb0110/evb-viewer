@@ -922,6 +922,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_match_found_while_another_window_was_drawn_is_scrolled_to(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-two-displays", cx);
+        panel(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let select = |index, cx: &mut VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.select_match(index, cx);
+                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
+                sidebar.focuses.scroll.offset().y
+            })
+        };
+        let own = select(3000, cx);
+        assert!(own < px(-1000.));
+        select(0, cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        other.update(|window, cx| Settings::follow_display(window, cx));
+        assert_eq!(select(3000, cx), own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn page_keys_turn_pages_from_the_results(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-page-keys", cx);
         panel(&view, cx);
