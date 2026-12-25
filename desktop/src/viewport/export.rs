@@ -1206,7 +1206,9 @@ impl Viewer {
                 let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })?;
-                crate::print::queues(&cancel, &executor).await.map(|queues| (prepared, queues))
+                crate::print::queues(&cancel, &executor)
+                    .await
+                    .map(|queues| (prepared, queues))
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);

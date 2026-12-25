@@ -125,17 +125,29 @@ fn comparison_to_original_keeps_valid_output_larger_than_repaired_input() -> Res
     let root = std::env::temp_dir().join(format!("optimize-comparison-{}", std::process::id()));
     fs::create_dir(&root)?;
     let options = serde_json::from_value(json!({"preset":"lossless"}))?;
-    let original = include_bytes!("../../../../tests/fixtures/optimize-searchable-ccitt.pdf").to_vec();
-    let first = Fixture { bytes: original.clone(), root: root.clone() };
+    let original =
+        include_bytes!("../../../../tests/fixtures/optimize-searchable-ccitt.pdf").to_vec();
+    let first = Fixture {
+        bytes: original.clone(),
+        root: root.clone(),
+    };
     let initial = optimize(&first, &options)?;
     assert_eq!(initial.outcome, OptimizeOutcome::Ready);
     let repaired = first.scratch("output")?.unwrap();
     first.remove("output")?;
-    let host = Fixture { bytes: repaired, root: root.clone() };
+    let host = Fixture {
+        bytes: repaired,
+        root: root.clone(),
+    };
     let ordinary = optimize(&host, &options)?;
-    assert_eq!(ordinary.outcome, OptimizeOutcome::NotSmaller, "{ordinary:?}");
+    assert_eq!(
+        ordinary.outcome,
+        OptimizeOutcome::NotSmaller,
+        "{ordinary:?}"
+    );
     assert!(ordinary.optimized_bytes < original.len() as u64);
-    let compared = serde_json::from_value(json!({"preset":"lossless","comparisonBytes":original.len()}))?;
+    let compared =
+        serde_json::from_value(json!({"preset":"lossless","comparisonBytes":original.len()}))?;
     let result = optimize(&host, &compared)?;
     assert_eq!(result.outcome, OptimizeOutcome::Ready);
     assert_eq!(result.optimized_bytes, ordinary.optimized_bytes);
@@ -282,6 +294,7 @@ fn parallel_raster_replace_matches_sequential_bytes_and_keeps_progress_monotonic
             ..Default::default()
         }),
         remove_pdfa: None,
+        comparison_bytes: None,
     };
 
     let mut outputs = Vec::new();

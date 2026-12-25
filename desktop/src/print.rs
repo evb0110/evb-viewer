@@ -262,7 +262,8 @@ mod platform {
                 executor.timer(std::time::Duration::from_millis(20)).await;
             }
             Err(Error::new("cancelled", "the print job was cancelled"))
-        }).await?;
+        })
+        .await?;
         if stop.stopped() {
             return Err(Error::new("cancelled", "the print job was cancelled"));
         }
@@ -289,7 +290,10 @@ mod platform {
         Ok(queues)
     }
 
-    fn queue_listing(mut command: Command, stop: &crate::jobs::Stop) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
+    fn queue_listing(
+        mut command: Command,
+        stop: &crate::jobs::Stop,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
         use std::{fs, process::Stdio, time::Duration};
         let cancelled = || Error::new("cancelled", "the print job was cancelled");
         if stop.stopped() {
@@ -334,7 +338,10 @@ mod platform {
         stop.stop();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf x > \"$1\"", "sh"]).arg(&marker);
-        assert_eq!(queue_listing(command, &stop).err().unwrap().code, "cancelled");
+        assert_eq!(
+            queue_listing(command, &stop).err().unwrap().code,
+            "cancelled"
+        );
         assert!(!marker.exists());
     }
 
@@ -344,7 +351,9 @@ mod platform {
         let marker = root.path().join("started");
         let stop = crate::jobs::Stop::default();
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"]).arg(&marker);
+        command
+            .args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"])
+            .arg(&marker);
         let cancel = stop.clone();
         let running = std::thread::spawn(move || queue_listing(command, &cancel));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
