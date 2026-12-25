@@ -100,9 +100,12 @@ impl Mending<'_> {
             .get_deref(b"Kids", self.doc)
             .and_then(Object::as_array)
             .cloned();
-        let is_page = dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Page")
-            || dict.has(b"Contents")
-            || dict.has(b"MediaBox");
+        // A node without its kids can still hold the MediaBox they inherited.
+        let is_page = match dict.get(b"Type").and_then(Object::as_name) {
+            Ok(b"Page") => true,
+            Ok(b"Pages") => dict.has(b"Contents"),
+            _ => dict.has(b"Contents") || dict.has(b"MediaBox"),
+        };
         if kids.is_err() && !is_page {
             return Ok(None);
         }

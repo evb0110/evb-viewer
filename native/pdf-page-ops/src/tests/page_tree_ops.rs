@@ -2167,6 +2167,7 @@ fn a_file_with_a_damaged_page_tree_opens_with_the_pages_it_has() {
     let both = [(3, WIDE_71), (4, WIDE_72)];
     let untyped = WIDE_72.replace("/Type /Page ", "");
     let inner = "<< /Type /Pages /Parent 2 0 R /Count 7 /Kids [4 0 R] >>";
+    let kidless = "<< /Type /Pages /Parent 2 0 R /Count 1 /MediaBox [0 0 9 9] >>";
     let looped = "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [4 0 R 9 0 R] >>";
     let cases = [
         ("a wrong count", page_tree_pdf(5, &["3 0 R", "4 0 R"], &both)),
@@ -2180,6 +2181,10 @@ fn a_file_with_a_damaged_page_tree_opens_with_the_pages_it_has() {
         (
             "a wrong inner count",
             page_tree_pdf(2, &["3 0 R", "5 0 R"], &[(3, WIDE_71), (4, WIDE_72), (5, inner)]),
+        ),
+        (
+            "a node without its kids",
+            page_tree_pdf(3, &["3 0 R", "5 0 R", "4 0 R"], &[both[0], both[1], (5, kidless)]),
         ),
         (
             "a node inside itself",

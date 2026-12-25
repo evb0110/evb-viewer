@@ -881,17 +881,21 @@ fn load_document(
     let doc = match loaded {
         Ok(doc) if !damaged => doc,
         Err(error) if !damaged => return Err(error),
-        // A rebuild that finds no document says less than the first refusal,
-        // and a damaged page tree is what the repair can still mend.
-        loaded => match (parse(&recovery::without_index(bytes)), loaded) {
-            (Ok(doc), _) => doc,
-            (Err(rebuild), Err(first))
-                if !rebuild.is::<NativeError>() || is_page_tree_error(first.as_ref()) =>
-            {
-                return Err(first)
+        loaded => {
+            // Keeps the refusal only: two parsed copies of a large file are too much.
+            let first = loaded.err();
+            match (parse(&recovery::without_index(bytes)), first) {
+                (Ok(doc), _) => doc,
+                // A rebuild that finds no document says less than the first refusal,
+                // and a damaged page tree is what the repair can still mend.
+                (Err(rebuild), Some(first))
+                    if !rebuild.is::<NativeError>() || is_page_tree_error(first.as_ref()) =>
+                {
+                    return Err(first)
+                }
+                (Err(rebuild), _) => return Err(rebuild),
             }
-            (Err(rebuild), _) => return Err(rebuild),
-        },
+        }
     };
     if doc.is_encrypted() || is_encrypted_trailer(&doc.trailer) {
         return Err(encrypted_error());
