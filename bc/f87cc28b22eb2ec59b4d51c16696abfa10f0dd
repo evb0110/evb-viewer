@@ -1,0 +1,25 @@
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_f9954250f1535e 823-844,852-872,876
+  s_e99045235de072::t_fffb605b8f494a 17-18,323-326,742-745
+  s_e99045235de072::t_f6b28e1bb86edf 149-151,155,160,786,795,806,817
+build/installer.nsh
+  s_e99045235de072::t_f9954250f1535e 1303-1310,1797-1801,1855-1862
+desktop/scripts/package.test.mjs
+  s_e99045235de072::t_f9954250f1535e 520-522,566-578
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "bcf87cc28b22eb2ec59b4d51c16696abfa10f0dd",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
