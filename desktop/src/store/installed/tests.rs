@@ -1155,3 +1155,20 @@ fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
     assert_eq!(due(), [third]);
     assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), None);
 }
+
+/// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
+    use crate::store::drill::testing;
+    let copy = Copy::new();
+    copy.document("book");
+    let drafts = copy.base.join("drafts-1.json");
+    fs::write(&drafts, b"unsaved").unwrap();
+    testing::full_sync_answers(testing::ENOTSUP);
+    let keep = || left_out::keep_changes(&copy.root, "book", "drafts-1.json", &drafts).unwrap();
+    let (first, second) = (keep(), keep());
+    testing::clear();
+    assert_eq!(first, second);
+    assert_eq!(fs::read(first).unwrap(), b"unsaved");
+}

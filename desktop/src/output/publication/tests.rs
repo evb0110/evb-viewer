@@ -793,7 +793,7 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
             assert!(plan.contains("\"device\":77,") && plan.contains(":77:"));
             fs::write(abandoned.join(PLAN), plan).unwrap();
         }
-        assert!(recover(&b.store).unwrap().is_empty(), "{stop}");
+        assert!(settled(&b.store).is_empty(), "{stop}");
         assert!(!abandoned.exists());
         let expected: &[u8] = if stop == "export-committed" {
             b"complete"

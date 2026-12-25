@@ -482,7 +482,7 @@ fn holds(target: &Path, bytes: &[u8]) -> io::Result<bool> {
         .read(true)
         .write(true)
         .open(target)?;
-    file.sync_all()?;
+    fsio::sync_file(&file)?;
     target.parent().map_or(Ok(()), fsio::sync_dir)?;
     Ok(true)
 }
