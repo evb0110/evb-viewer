@@ -825,6 +825,16 @@ impl Viewer {
                 .is_some_and(|path| grant.names(std::path::Path::new(path)))
     }
 
+    /// Whether this tab comes back after a restart to a file that other tabs can have open. A chosen file
+    /// was asked about before it got its tab.
+    pub(super) fn is_restored(&self) -> bool {
+        self.tab.shared.is_none() && self.tab.restoring.is_some() && self.tab.pending_view.is_some()
+    }
+
+    pub(super) fn wakes(&self) -> bool {
+        self.tab.slept_at.is_some()
+    }
+
     /// Whether this tab shows only what it read from the chosen file, which can have changed since without
     /// a trace. It then reads the file anew. One in the middle of something keeps what it shows.
     pub(crate) fn is_unproved(&self, grant: &Grant, cx: &gpui::App) -> bool {

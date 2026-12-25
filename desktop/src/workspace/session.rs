@@ -9,7 +9,8 @@
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
 mod identity;
-pub(crate) use identity::cannot_read_again;
+use identity::Settled;
+pub(crate) use identity::{cannot_read_again, read_anew_elsewhere, rejoin};
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
@@ -1238,8 +1239,14 @@ pub(crate) fn present_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    identity::settle(opened.grant().clone(), target.clone(), cx, move |cx| {
-        present_settled(opened, new_tab, target, cx)
+    let grant = opened.grant().clone();
+    identity::settle(grant, false, target.clone(), cx, move |settled, cx| {
+        let path = opened.path.clone();
+        match settled {
+            Settled::Known => present_settled(opened, new_tab, target, cx),
+            Settled::Rewritten => crate::application::submit_again(path, target, new_tab, cx),
+            Settled::Cancelled => {}
+        }
     });
 }
 
@@ -1293,7 +1300,7 @@ fn present_settled(
             })
             .unwrap_or(false)
     });
-    identity::read_anew_elsewhere(&opened, cx);
+    read_anew_elsewhere(&opened, cx);
     if read_anew {
         return;
     }
@@ -1337,9 +1344,18 @@ pub(crate) fn open_prepared_in(
     let Some(grant) = grant else {
         return open_prepared_settled(path, None, new_tab, target, cx);
     };
-    identity::settle(grant.clone(), target.clone(), cx, move |cx| {
-        open_prepared_settled(path, Some(grant), new_tab, target, cx)
-    });
+    let asked = target.clone();
+    identity::settle(
+        grant.clone(),
+        false,
+        asked,
+        cx,
+        move |settled, cx| match settled {
+            Settled::Known => open_prepared_settled(path, Some(grant), new_tab, target, cx),
+            Settled::Rewritten => crate::application::submit_again(path, target, new_tab, cx),
+            Settled::Cancelled => {}
+        },
+    );
 }
 
 fn open_prepared_settled(
