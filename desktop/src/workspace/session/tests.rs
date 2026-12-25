@@ -4700,6 +4700,31 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     assert!(!launched(None, Reason::Graceful, cx), "no engine");
     crate::engine::ANSWERED_HERE.set(true);
 
+    // Traces that hang use up the time of the end. The start was confirmed before.
+    for finish_quit in [None, Some(true)] {
+        paint(&mut view);
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (confirmed, at_traces) = (asked.clone(), asked);
+        let (saw, seen) = std::sync::mpsc::channel();
+        let (go_on, hanging) = std::sync::mpsc::channel::<()>();
+        let reason = move || {
+            confirmed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Reason::Graceful
+        };
+        let traces = move || {
+            let _ = saw.send(at_traces.load(std::sync::atomic::Ordering::SeqCst));
+            let _ = hanging.recv();
+        };
+        cx.update(|cx| shutdown::leave(finish_quit, reason, std::time::Instant::now(), traces, cx));
+        cx.run_until_parked();
+        assert!(
+            seen.recv_timeout(Duration::from_secs(20)).unwrap(),
+            "{finish_quit:?}: the traces came first"
+        );
+        assert!(cx.read(test_support::launched), "{finish_quit:?}");
+        drop(go_on);
+    }
+
     paint(&mut view);
     assert!(launched(None, Reason::Graceful, cx), "last window closed");
     paint(&mut view);
