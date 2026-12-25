@@ -40,22 +40,22 @@ jobs:
           D=$RUNNER_TEMP/drill; mkdir -p "$D/old" "$D/new" "$D/out"
           gh release download v0.1.637 -R "$GITHUB_REPOSITORY" -D "$D/old" -p 'EVB-Viewer-0.1.637-arm64.dmg'
           gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
-          curl -sf https://evb-viewer.com/api/releases/latest | sed 's/0\.1\.637/0.1.638/g' > "$D/latest.json"
+          curl -sf https://evb-viewer.com/api/releases/latest | sed "s/0\.1\.637/$NEW_VERSION/g" > "$D/latest.json"; grep -q "$NEW_VERSION" "$D/latest.json"
           shasum -a 256 "$D"/old/* "$D"/new/* | tee "$D/out/packages.sha256"
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q qpdf; qpdf --version | head -1
           swiftc drill/ui.swift -o "$D/ui"; swiftc drill/assoc.swift -o "$D/assoc"
       - name: Redirect the update addresses to this runner
         run: |
-          D=$RUNNER_TEMP/drill; bash drill/tls.sh "$D/tls"
+          . drill/run.env; D=$RUNNER_TEMP/drill; bash drill/tls.sh "$D/tls"
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$D/tls/ca.pem"
           echo '{}' > "$D/out/control.json"
-          sudo nohup "$(command -v node)" drill/feed.mjs "$D/new" "$D/latest.json" "$D/tls/leaf.pem" "$D/tls/leaf.key" "$D/out/feed.log" "$D/out/control.json" 443 > "$D/out/feed.err" 2>&1 &
+          sudo env NEW_VERSION="$NEW_VERSION" nohup "$(command -v node)" drill/feed.mjs "$D/new" "$D/latest.json" "$D/tls/leaf.pem" "$D/tls/leaf.key" "$D/out/feed.log" "$D/out/control.json" 443 > "$D/out/feed.err" 2>&1 &
           sleep 2
           echo '127.0.0.1 evb-viewer.com github.com vps-420c0bae.vps.ovh.net' | sudo tee -a /etc/hosts
           dscacheutil -flushcache; cat "$D/out/feed.err"
           security verify-cert -c "$D/tls/leaf.pem" -p ssl -s evb-viewer.com
           curl -sS --cacert "$D/tls/ca.pem" https://evb-viewer.com/api/releases/latest | head -c 200
-          curl -sS https://github.com/evb0110/evb-viewer/releases/download/v0.1.638/latest-mac.yml
+          curl -sS https://github.com/evb0110/evb-viewer/releases/download/v$NEW_VERSION/latest-mac.yml
           launchctl setenv EVB_USAGE_PING_DISABLED 1
       - name: Drill
         run: |

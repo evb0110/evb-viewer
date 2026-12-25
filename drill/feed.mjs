@@ -5,6 +5,10 @@ import { createServer } from 'node:https';
 import { appendFileSync, createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 const [files, latest, cert, key, logFile, control, port] = process.argv.slice(2);
+const version = process.env.NEW_VERSION;
+if (!version) {
+    throw new Error('NEW_VERSION is not set');
+}
 const log = (line) => appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
 const rules = () => {
     try {
@@ -30,8 +34,8 @@ const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }
         return;
     }
     const release =
-        /^(?:\/evb0110\/evb-viewer\/releases\/download|\/api\/mss-backend\/api\/evb-viewer\/releases)\/v0\.1\.638\/([\w.-]+)$/u.exec(path);
-    const file = release && join(files, basename(release[1]));
+        /^(?:\/evb0110\/evb-viewer\/releases\/download|\/api\/mss-backend\/api\/evb-viewer\/releases)\/v([\d.]+)\/([\w.-]+)$/u.exec(path);
+    const file = release?.[1] === version && join(files, basename(release[2]));
     if (!file || !existsSync(file)) {
         done(404);
         res.writeHead(404);
