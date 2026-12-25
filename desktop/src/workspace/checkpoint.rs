@@ -23,6 +23,7 @@
 //!   document that stops the viewer cannot do it again on every start.
 use super::layout::Node;
 use crate::{
+    bounded_json,
     layout::Anchor,
     scan::completed::Waiting,
     store::{
@@ -75,7 +76,11 @@ pub struct TabState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rotation: Option<u16>,
     /// Native: the semantic place inside the page, finer than `currentPage`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchor: Option<Anchor>,
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,7 +178,7 @@ impl Stored {
     /// `Err` when the file is not a checkpoint envelope at all (kept as evidence), `Ok(None)` when the
     /// envelope is sound but its window graph is not (taken by a claim, as the old app does).
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
         }
@@ -231,7 +236,8 @@ pub struct Checkpoints {
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
-/// exists but cannot be read counts: it is kept for a later start.
+/// exists but cannot be read counts: it is kept for a later start. Without a manifest there is nothing to
+/// give back yet, and `DocumentDirectory::remove_leftover` keeps what may still be work.
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
     match fs::read(&path) {
@@ -482,8 +488,8 @@ impl Checkpoints {
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
     /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
     /// not outlive their session. They go before a start restores anything, while no view holds a
-    /// document. A directory without a manifest goes only when every checkpoint was read and none names
-    /// it, as in the old app. Nothing that waits for a place of its own goes.
+    /// document. A directory without a manifest goes only when it holds no work, every checkpoint was read
+    /// and none names it. Nothing that waits for a place of its own goes.
     pub fn remove_leftovers_but(&self, waiting: &Waiting) {
         let root = self.store.root();
         let found = self.read_all().ok();
@@ -1005,6 +1011,27 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_place_or_half_a_character_does_not_cost_the_window() {
+        let old = window(5, &[("tab-a", Some("doc-1"), None)]);
+        let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
+        // A place that is not a number is written as null.
+        for odd in [
+            Value::Null,
+            json!("text"),
+            json!({"page": 1, "pageYFraction": null}),
+        ] {
+            value["layout"]["checkpoint"]["tabs"][0]["anchor"] = odd.clone();
+            let stored = Stored::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
+            assert_eq!(stored.as_ref(), Some(&old), "{odd}");
+        }
+        value["layout"]["checkpoint"]["tabs"][0]["fileName"] = json!("half HALF.pdf");
+        let text = value.to_string().replace("HALF", r"\ud83d");
+        let stored = Stored::decode(text.as_bytes()).ok().flatten();
+        let name = stored.and_then(|stored| stored.workspace.tabs[0].file_name.clone());
+        assert_eq!(name.as_deref(), Some("half \u{fffd}.pdf"));
+    }
+
+    #[test]
     fn the_format_round_trips_and_matches_the_old_app_envelope() {
         let stored = window(5, &[("tab-a", Some("doc-1"), None)]);
         let bytes = stored.encode();
@@ -1344,7 +1371,8 @@ mod tests {
     }
 
     /// A crash after a Save or an undo leaves a private copy with nothing unsaved, one during the copy
-    /// leaves bytes without a manifest. The next start removes both and keeps everything it cannot judge.
+    /// can leave a directory without a manifest. The next start removes the first, and the second when it
+    /// is empty. It keeps everything it cannot judge.
     #[test]
     fn a_start_removes_leftover_private_copies_and_keeps_unsaved_work() {
         use crate::store::directory::{DocumentDirectory, DraftGuard, Init, Name};
@@ -1374,6 +1402,7 @@ mod tests {
             fs::create_dir_all(documents.join(id)).unwrap();
             fs::write(documents.join(id).join("r1.pdf"), b"%PDF-1.7 part").unwrap();
         }
+        fs::create_dir(documents.join("empty")).unwrap();
         fs::write(documents.join("unreadable").join(MANIFEST_NAME), b"{").unwrap();
         let mut stored = window(
             1,
@@ -1404,10 +1433,11 @@ mod tests {
         let torn = root.join(WORKSPACES_DIR).join("w-2.json");
         fs::write(&torn, b"{").unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "cut-short", "named", "unreadable"]));
+        let stays = [&*edited, "cut-short", "named", "unreadable"];
+        assert_eq!(left(), &kept(&stays) | &kept(&["empty"]));
         fs::remove_file(torn).unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "named", "unreadable"]));
+        assert_eq!(left(), kept(&stays));
         assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
         fs::remove_dir_all(root).unwrap();
     }
