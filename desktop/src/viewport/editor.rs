@@ -1036,13 +1036,13 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy() => tool,
             _ => return false,
         };
-        if tool == Tool::Note
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.note_entity_at(position))
-                .is_some()
-        {
+        // What the tool made before is taken up again, not covered by a new one.
+        if self.document.as_ref().is_some_and(|doc| match tool {
+            Tool::Note => doc.note_entity_at(position).is_some(),
+            _ => doc
+                .entity_at_with_selection(position, &[])
+                .is_some_and(|entity| entity.kind == Kind::TextBox),
+        }) {
             return false;
         }
         let text_size = cx.global::<Settings>().active.annotation_styles.text_size;

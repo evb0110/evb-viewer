@@ -611,6 +611,44 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn the_text_tool_takes_up_the_box_under_the_click() {
+        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
+        let mut app = gpui::TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            crate::field::test_text_system(),
+        );
+        let (dir, view, cx) = editable_tab("label-on-label", &mut app);
+        let mut at = Default::default();
+        for text in ["First", ""] {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+            cx.run_until_parked();
+            if !text.is_empty() {
+                at = cx.read(|cx| {
+                    let doc = view.read(cx).document.as_ref().unwrap();
+                    let page = doc.text.placement(1).unwrap().bounds;
+                    page.origin + point(page.size.width * 0.2, page.size.height * 0.15)
+                });
+            }
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            if !text.is_empty() {
+                cx.simulate_input(text);
+                at = cx.debug_bounds("label-editor").unwrap().center();
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            }
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.label_draft().is_none(), "a box over the first one");
+            assert!(!viewer.editor.selected.is_empty());
+        });
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Lines at the bottom edge push the box up. Saving them must not make that its new place.
     #[test]
     fn a_growing_label_returns_to_its_place_after_a_save_of_more_lines() {
