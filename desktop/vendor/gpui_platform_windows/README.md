@@ -7,12 +7,10 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
-`src/events.rs` carries four patches.
-
-**Window placement.** Ignore `WM_MOVE` for a minimized window before its
+**Window placement.** `src/events.rs` ignores `WM_MOVE` for a minimized window before its
 deferred visibility notification can reach bounds observers.
 
-**Tablet input.** Dispatch pen contact and hover from `WM_POINTER*` with
+**Tablet input.** `src/events.rs` dispatches pen contact and hover from `WM_POINTER*` with
 the current tool, barrel button and coalesced positions in logical client
 coordinates. Windows still promotes touch to mouse events, which carry
 their source through `GetCurrentInputMessageSource`. The viewer uses that
@@ -47,9 +45,34 @@ on the new device.
 process before drafts and checkpoints finish flushing. `deferred_end_session_skips_gpui_quit_and_exit`
 covers it.
 
+**Upstream fixes made after 0.3.0.** Each is the upstream change, fitted to this copy:
+
+- [#358](https://github.com/zed-industries/gpui/pull/358): the frame thread leaves windows that cannot be
+  seen alone. `a_minimized_window_is_not_painted` covers it.
+- [#326](https://github.com/zed-industries/gpui/pull/326): `MouseExited` when the pointer leaves the
+  window, so hover ends. `a_pointer_that_leaves_the_window_is_reported` covers it.
+- [#549](https://github.com/zed-industries/gpui/pull/549): an unused Alt+letter no longer beeps or looks
+  for a menu. `unused_alt_letters_never_reach_the_system_menu` covers it.
+- [#290](https://github.com/zed-industries/gpui/pull/290): sleep, wake, power mode and display callbacks
+  run from the message loop, not inside whatever the app was doing.
+  `test_broadcasts_run_callbacks_from_message_loop` covers it.
+- [#988](https://github.com/zed-industries/gpui/pull/988): an input method's error code is no longer taken
+  for a buffer size, which ended the app. `ime_tests` covers it.
+- [#607](https://github.com/zed-industries/gpui/pull/607): each move asks which monitor the window is on.
+  It needs two monitors, so no test covers it.
+
+**Size after minimizing.** `handle_size_msg` in `src/events.rs` did not resize the drawing surface of a
+window that came back at another size, as with Maximize in the taskbar menu.
+`a_window_minimized_at_one_size_and_shown_at_another_draws_at_the_new_one` covers it. Not fixed upstream.
+
+**Save As in a network folder.** `src/platform.rs` gave the shell a `\\?\UNC\` folder it cannot parse and
+then showed no dialog at all. It now keeps the plain spelling, and a folder that cannot be found only loses
+the start folder. `the_save_dialog_can_start_in_a_network_folder` covers it. Not fixed upstream.
+
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
-`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests vsync`.
+`cargo test --locked -p evb-desktop -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests
+ime_tests window_tests vsync test_broadcasts the_save_dialog --test-threads=1`. The window tests need a desktop.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
