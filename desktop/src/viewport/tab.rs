@@ -2474,19 +2474,25 @@ pub(super) mod tests {
         profile: Option<PathBuf>,
         store: Option<crate::store::Store>,
     ) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            crate::application::install_test_workspace(cx);
-            session::install(
-                profile,
-                store,
-                Recent::load(None, false).unwrap(),
-                test_options(),
-                (900.0, 672.0),
-                cx,
-            );
-        });
+        cx.update(|cx| install_app(profile, store, cx));
+    }
+
+    pub(in crate::viewport) fn install_app(
+        profile: Option<PathBuf>,
+        store: Option<crate::store::Store>,
+        cx: &mut gpui::App,
+    ) {
+        cx.set_global(Settings::load(None));
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        session::install(
+            profile,
+            store,
+            Recent::load(None, false).unwrap(),
+            test_options(),
+            (900.0, 672.0),
+            cx,
+        );
     }
 
     pub(in crate::viewport) fn test_tab(

@@ -23,7 +23,6 @@ mod controls;
 mod editor;
 mod export;
 mod figures;
-#[cfg(test)]
 pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
@@ -573,6 +572,8 @@ struct Frame {
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
+    highlights: Vec<annotations::PageMark>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.
@@ -721,6 +722,8 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    multiplied: annotations::Multiplied,
+    label_pictures: annotations::LabelPictures,
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
@@ -925,6 +928,8 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            multiplied: Default::default(),
+            label_pictures: Default::default(),
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
@@ -1934,6 +1939,8 @@ impl Viewer {
             return;
         };
         drop(document.session);
+        self.multiplied.clear();
+        self.label_pictures.clear();
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
         document.tiles.lost_in_flight(&mut self.ledger);
@@ -4926,6 +4933,7 @@ impl Render for Viewer {
         self.commit_open_if_ready(cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
+        self.load_label_pictures(cx);
         if self.controls.take_menu_stale() {
             self.commit_inline_editors(window, cx);
             self.close_menu(window, cx);
@@ -5079,6 +5087,7 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
                                 {
@@ -5134,6 +5143,9 @@ impl Render for Viewer {
                         }
                         for (page, label) in &frame.shell_labels {
                             paint_shell_page_label(*page, _area, label, window, cx);
+                        }
+                        for highlight in &frame.highlights {
+                            highlight.paint_on_paper(window);
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.

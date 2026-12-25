@@ -61,7 +61,7 @@ fn unchanged(edits: &PilotEdit, entity: &Entity) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         tiles::Delivery,
@@ -78,6 +78,16 @@ mod tests {
 
     /// Delivers every visible tile the view asked for.
     fn deliver(viewer: &mut Viewer) {
+        deliver_drawn(viewer, |_, key| {
+            image::RgbaImage::new(key.rect[2], key.rect[3])
+        });
+    }
+
+    /// As `deliver`, with the BGRA pixels `draw` makes.
+    pub(in crate::viewport::annotations) fn deliver_drawn(
+        viewer: &mut Viewer,
+        mut draw: impl FnMut(&Document, &crate::tiles::TileKey) -> image::RgbaImage,
+    ) {
         let doc = viewer.document.as_mut().unwrap();
         let mut generation = 1u64 << 63;
         loop {
@@ -94,7 +104,7 @@ mod tests {
             }
             if let Delivery::Ready(key) = doc.tiles.delivered(generation, true, &mut viewer.ledger)
             {
-                let pixels = image::RgbaImage::new(key.rect[2], key.rect[3]);
+                let pixels = draw(doc, &key);
                 let image = crate::viewport::page_picture(pixels).unwrap();
                 doc.tiles.uploaded(&key, image, &mut viewer.ledger);
             }

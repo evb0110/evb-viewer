@@ -402,6 +402,8 @@ impl Viewer {
             return;
         }
         let before = self.ledger.cpu();
+        self.multiplied.clear();
+        self.label_pictures.clear();
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
         let images = document.tiles.release_hidden(&mut self.ledger);

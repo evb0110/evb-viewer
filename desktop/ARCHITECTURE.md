@@ -48,12 +48,12 @@ A save can change the bytes both panes read while the user continues editing.
 **Gaps**
 - Gesture termination spans input and tool code. Let `viewport::input` route termination once and the active tool settle its payload.
 - Predicted and measured page bounds can differ. Keep pane subdivision in `WorkspaceWindow` and one page-area calculation in `Viewer`.
-- Canceled image drafts can leave decoded images in `viewport::figures::Rasters`. That cache should bound and retire its own entries.
 
 ## Text, changes and persistence
 
 - `selection::layer::Layer` owns per-view text reads, placement, links and selection. Use its hit and copy paths. `selection::Inventory` supplies text semantics. `search::Pool` belongs to the shared document. Each view's `search::Search` owns its query stream.
 - `viewport::editor::Editor` owns the active tool and transient intent. Commit through `SharedDocument` and its `pilot_edit::PilotEdit`. The view's copy paints previews. `viewport::annotations::Settling` keeps appearances across a save until replacement pixels arrive.
+- GPUI has no blend modes. `viewport::annotations::Multiplied` multiplies unsaved highlights into copies of the page pictures they touch and keeps the copies of the last frame. `viewport::annotations::LabelPictures` keeps the pixels of the selected labels, so a drag shows their text. `viewport::figures::Rasters` does the same for placed pictures and retires what no view paints.
 - `Viewer::finish_note` finishes an open note, label or picture before a command. It applies a picture through `Viewer::finish_image`, which tab changes, moves and closing call too. Only Escape and Cancel throw a picture away. `Editor::busy` means a running job, never an open editor.
 - `history::document::DocumentHistory` orders commands through `history::ledger::Ledger` over annotations, metadata and file checkpoints. Use `history::pages::PageMap` for structural changes. Apply undo once to the shared history.
 - `PilotEdit::dirty` includes unpublished work. `SharedDocument::unsaved` includes note drafts too. Close accounts for the particular note and surviving views. Never infer changed state from the tab title.

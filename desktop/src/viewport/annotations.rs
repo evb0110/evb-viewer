@@ -24,11 +24,17 @@ use gpui::{
 use serde_json::{Value, json};
 
 mod eraser;
+mod label_pictures;
+mod multiply;
+#[cfg(test)]
+mod page_tests;
 mod placement;
 mod settling;
 #[path = "../../../packages/contracts/text_markup_stroke.rs"]
 mod strokes;
 pub(super) use eraser::Eraser;
+pub(super) use label_pictures::LabelPictures;
+pub(super) use multiply::{Multiplied, PageMark};
 pub(super) use settling::Settling;
 
 /// A press that moves less is a click.
@@ -629,19 +635,17 @@ impl Viewer {
         let Some(carry) = self.editor.carry.as_mut() else {
             return false;
         };
-        let Some(doc) = &mut self.document else {
-            return false;
-        };
         if let Some(press) = carry.press {
             let delta = position - press;
             if f32::from(delta.x).hypot(f32::from(delta.y)) < DRAG_START {
                 return true;
             }
             carry.press = None;
-            if carry.movable && carry.inline.is_none() && self.editor.image.is_none() {
-                doc.refresh_slices(Some(&self.editor.selected));
-            }
+            self.hide_carried();
         }
+        let (Some(carry), Some(doc)) = (self.editor.carry.as_mut(), &self.document) else {
+            return false;
+        };
         if !carry.movable {
             return true;
         }
@@ -1080,7 +1084,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(window, doc, entity, Some(places), self.rotation)
+            if self.label_pictures.paint(window, doc, entity, Some(places))
+                || paint_raster(window, doc, entity, Some(places), self.rotation)
                 || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
@@ -1117,7 +1122,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(window, doc, entity, None, self.rotation)
+            if self.label_pictures.paint(window, doc, entity, None)
+                || paint_raster(window, doc, entity, None, self.rotation)
                 || paint_entity(window, doc, entity, None, 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
@@ -1165,7 +1171,9 @@ impl Viewer {
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(window, doc, &moved, None, self.rotation) {
+            if !self.label_pictures.paint(window, doc, &moved, None)
+                && !paint_raster(window, doc, &moved, None, self.rotation)
+            {
                 paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
             outline(
@@ -1550,6 +1558,8 @@ fn paint_entity(
         .and_then(Value::as_f64)
         .unwrap_or(1.0) as f32;
     window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
+        // `multiply_highlights` put it into the page picture.
+        Kind::TextMarkup if multiply::is_highlight(entity) => {}
         Kind::TextMarkup => {
             let lines: Vec<Rect> =
                 serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap_or_default();
@@ -1557,12 +1567,6 @@ fn paint_entity(
             let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
                 return;
             };
-            if !matches!(subtype, "Underline" | "StrikeOut" | "Squiggly") {
-                for line in lines {
-                    fill(window, &placed.corners(line), ink);
-                }
-                return;
-            }
             let quads = lines.into_iter().map(|r| {
                 let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
                 [[l, t], [right, t], [l, bottom], [right, bottom]].map(|p| {

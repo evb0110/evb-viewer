@@ -58,7 +58,7 @@ pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
-mod page_process_tests;
+pub(crate) mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
@@ -126,6 +126,13 @@ pub struct Appearance {
     pub document: String,
 }
 
+impl Appearance {
+    /// What a slice calls it, once the engine holds it.
+    fn name(&self) -> String {
+        format!("sha256:{}", self.digest)
+    }
+}
+
 /// A FreeText note as the accessible page reads it: one-based page, PDF rectangle.
 #[derive(Clone)]
 pub struct Note {
@@ -149,6 +156,20 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
         "0" => format!("{object}R"),
         _ => format!("{object}R{generation}"),
     })
+}
+
+/// Puts the preview at `index` of a slice's documents in place of its saved label, or adds a new one.
+fn preview_entry(label: &Entity, index: usize) -> Value {
+    let saved = label
+        .identity
+        .pdf_ref
+        .as_deref()
+        .and_then(compact_reference);
+    let (action, id) = match saved {
+        Some(reference) => ("replace", reference),
+        None => ("append", label.identity.id.clone()),
+    };
+    json!({"action":action, "id":id, "appearanceDocument":index, "appearanceIndex":0})
 }
 
 /// What one Save did, for the user.
@@ -2259,6 +2280,20 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
+    /// The page with nothing on it but `label` as it is now, and the preview that slice names.
+    /// None while the label waits for its preview.
+    pub(crate) fn label_slice(&self, label: &Entity) -> Option<(Value, Option<Arc<Appearance>>)> {
+        if !label.is_dirty() {
+            let id = compact_reference(label.identity.pdf_ref.as_deref()?)?;
+            return Some((json!({"intent":"display", "annotationId":id}), None));
+        }
+        let pdf = self.preview(label)?;
+        let entry = preview_entry(label, 0);
+        let slice = json!({"intent":"display", "annotationId":entry["id"],
+            "edits":{"documents":[pdf.name()], "entries":[entry]}});
+        Some((slice, Some(pdf.clone())))
+    }
+
     /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
     /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
@@ -2293,7 +2328,7 @@ impl PilotEdit {
                 }
                 continue;
             };
-            let name = format!("sha256:{}", pdf.digest);
+            let name = pdf.name();
             let index = documents
                 .iter()
                 .position(|known| *known == name)
@@ -2301,12 +2336,7 @@ impl PilotEdit {
                     documents.push(name);
                     documents.len() - 1
                 });
-            let (action, id) = match saved {
-                Some(reference) => ("replace", reference),
-                None => ("append", entity.identity.id.clone()),
-            };
-            entries.push(json!({"action":action, "id":id,
-                "appearanceDocument":index, "appearanceIndex":0}));
+            entries.push(preview_entry(entity, index));
         }
         (!entries.is_empty()).then(|| {
             json!({"intent":"display",
@@ -2543,10 +2573,14 @@ pub(crate) fn label_height(lines: usize) -> f64 {
 // The history fingerprint intentionally rounds geometry and excludes imported
 // appearance data. Neither is interchangeable when adopting a display PDF.
 fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
-    current.page_index == prepared.page_index
+    same_label_fields(current, prepared)
         && current.author == prepared.author
+        && current.fields.get("rect") == prepared.fields.get("rect")
+}
+
+fn same_label_fields(current: &Entity, prepared: &Entity) -> bool {
+    current.page_index == prepared.page_index
         && [
-            "rect",
             "rotation",
             "text",
             "fontSize",
@@ -2556,6 +2590,16 @@ fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
         ]
         .iter()
         .all(|&key| current.fields.get(key) == prepared.fields.get(key))
+}
+
+/// Whether two states of a label differ at most in where on the page it stands.
+pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
+    same_label_fields(a, b)
+        && kinds::bounds(a)
+            .zip(kinds::bounds(b))
+            .is_some_and(|(a, b)| {
+                (a.width - b.width).abs() < 1e-6 && (a.height - b.height).abs() < 1e-6
+            })
 }
 
 /// The same portable shaper that writes the PDF supplies the line count and
