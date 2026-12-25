@@ -173,6 +173,11 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
     let mut ids = BTreeSet::new();
     let mut refused = BTreeSet::new();
     for id in fsio::list(&documents)? {
+        // Work lives in directories only. A file here came from outside the app (`.DS_Store`).
+        if documents.join(&id).symlink_metadata()?.is_file() {
+            stderr_line!("evb-viewer-next: recovery skips a file that is not a document: {id:?}");
+            continue;
+        }
         if !manifest::is_store_id(&id) {
             return Err(fsio::invalid("unrecognized document directory"));
         }
@@ -220,9 +225,17 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
         let stored = Stored::decode(&bytes)
             .map_err(fsio::invalid)?
             .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
-        if stored.directories.values().any(|id| !ids.contains(id)) {
+        for id in stored.directories.values().filter(|id| !ids.contains(*id)) {
+            // The old app removes a discarded document before it rewrites the window record. A
+            // directory that is still there may hold work, so only one that is gone is skipped.
+            if let Err(error) = documents.join(id).symlink_metadata()
+                && fsio::is_missing(&error)
+            {
+                stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
+                continue;
+            }
             return Err(fsio::invalid(
-                "workspace references a missing document directory",
+                "workspace references a document directory that cannot be read",
             ));
         }
         checked.checkpoints += 1;

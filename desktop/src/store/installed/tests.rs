@@ -96,6 +96,37 @@ impl Copy {
         fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
         dir
     }
+
+    /// A window record with one tab for each of `directories`.
+    fn window(&self, name: &str, directories: &[&str]) {
+        let tabs: serde_json::Map<_, _> = directories
+            .iter()
+            .map(|id| (format!("tab-{id}"), json!({"directory": id, "view": null})))
+            .collect();
+        let record = json!({"version":1,"tabs":tabs,
+            "layout":{"checkpoint":{"version":1,"capturedAt":2,"activePaneId":null,
+                "activeTabId":null,"layout":null,"panes":[],"tabs":[]}}});
+        let file = self.root.join("workspaces").join(format!("{name}.json"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, record.to_string()).unwrap();
+    }
+
+    /// Every file under the old app's `documents` and `workspaces`, with its bytes.
+    fn files(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut dirs = vec![self.root.join("documents"), self.root.join("workspaces")];
+        while let Some(dir) = dirs.pop() {
+            for name in fsio::list(&dir).unwrap() {
+                let path = dir.join(name);
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
 }
 
 impl Drop for Copy {
@@ -239,15 +270,69 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
     fs::write(&signed, br#"{"version":7}"#).unwrap();
     assert!(copy.open().is_err());
     fs::remove_file(&signed).unwrap();
-    let window = copy.root.join("workspaces/one.json");
-    fs::create_dir_all(window.parent().unwrap()).unwrap();
-    let checkpoint = json!({"version":1,"tabs":{"tab":{"directory":"missing","view":null}},
-        "layout":{"checkpoint":{"version":1,"capturedAt":2,"activePaneId":null,"activeTabId":null,
-            "layout":null,"panes":[],"tabs":[]}}})
-    .to_string();
-    fs::write(&window, &checkpoint).unwrap();
-    assert!(copy.open().is_err());
-    assert_eq!(fs::read_to_string(&window).unwrap(), checkpoint);
+    // A directory that is there without a readable manifest may be unsaved work.
+    let unread = copy.root.join("documents/unread");
+    fs::create_dir(&unread).unwrap();
+    fs::write(unread.join("r2.pdf"), b"unsaved bytes").unwrap();
+    copy.window("one", &["unread"]);
+    let before = copy.files();
+    assert!(copy.start().is_err());
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
+fn a_window_naming_a_directory_that_is_gone_carries_the_rest_over() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["gone", "book"]);
+    copy.window("two", &["gone"]);
+    let before = copy.files();
+    copy.open().unwrap().unwrap().ready(1).unwrap();
+    let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
+    assert_eq!(receipt.documents_checked, 1);
+    assert_eq!(copy.files(), before);
+    let checkpoints = crate::workspace::checkpoint::Checkpoints::new(Store {
+        root: copy.root.clone(),
+        refused: BTreeSet::new().into(),
+        owner: None,
+    });
+    let found = checkpoints.read_all().unwrap();
+    assert_eq!(found.len(), 2);
+    let first = found[0].1.as_ref().unwrap().as_ref().unwrap();
+    assert!(first.directories.values().any(|id| id == "book"));
+}
+
+#[test]
+fn a_foreign_file_among_the_documents_is_skipped_and_kept() {
+    let copy = Copy::new();
+    copy.document("book");
+    // One name no document can have, and one that a document could.
+    fs::write(copy.root.join("documents/.DS_Store"), b"finder").unwrap();
+    fs::write(copy.root.join("documents/desktop"), b"foreign").unwrap();
+    let before = copy.files();
+    copy.open().unwrap().unwrap().ready(1).unwrap();
+    let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
+    assert_eq!(receipt.documents_checked, 1);
+    assert_eq!(copy.files(), before);
+    // A directory with such a name is not known to be harmless.
+    fs::create_dir(copy.root.join("documents/not a document")).unwrap();
+    assert!(copy.start().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_directory_that_cannot_be_read_stops_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    copy.window("one", &["book"]);
+    let before = copy.files();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_as_root = fs::read_dir(&dir).is_ok();
+    let started = copy.start();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(readable_as_root || started.is_err());
+    assert_eq!(copy.files(), before);
 }
 
 #[test]
