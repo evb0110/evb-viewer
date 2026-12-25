@@ -1,0 +1,9 @@
+desktop/src/store/tests.rs
+  ai_agent 2393-2397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5751cc15d525ff3691517c702acdf6a5fed6e9a3",
+  "prompts": {}
+}
