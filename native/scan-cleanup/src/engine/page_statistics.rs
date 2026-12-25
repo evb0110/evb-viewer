@@ -61,8 +61,8 @@ pub(crate) fn derive_page_ink_contexts_with_prior(
         .collect()
 }
 
-pub(crate) fn dimensions_within_tolerance(left: usize, right: usize) -> bool {
-    left.abs_diff(right) as f64 / left.max(right).max(1) as f64 <= 0.02
+pub(crate) fn dimensions_within_tolerance(left: f64, right: f64) -> bool {
+    (left - right).abs() / left.max(right).max(1.0) <= 0.02
 }
 pub(crate) fn classification_bucket(classification: LayoutClassification) -> usize {
     match classification {

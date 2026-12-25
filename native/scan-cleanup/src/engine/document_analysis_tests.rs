@@ -41,6 +41,7 @@ pub(crate) fn metadata(
         source_cleanup_geometry: None,
         rotated_width: 240,
         rotated_height: 200,
+        rotated_dpi: 150.0,
         candidate_cutter_ratio: Some(0.5),
         whitespace_score: 0.9,
         reconciliation_eligible: true,

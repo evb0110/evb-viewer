@@ -6,6 +6,7 @@ use crate::engine::page_statistics::{
 use crate::engine::page_workflow::PageResultMetadata;
 use crate::split::{CutterCorridor, DocumentPrior, LayoutClassification, LayoutDecisionBasis};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 /// A page's first-pass layout verdict, kept as provenance when reconciliation
 /// analyzes the page again under the document prior.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +54,7 @@ pub(crate) struct ReconciliationCandidate {
     pub(crate) whitespace_score: f64,
     pub(crate) rotated_width: usize,
     pub(crate) rotated_height: usize,
+    pub(crate) rotated_dpi: f64,
     pub(crate) calibration_stroke_width_px: Option<f64>,
     pub(crate) calibration_x_height_px: Option<f64>,
     pub(crate) reconciliation_eligible: bool,
@@ -73,6 +75,7 @@ impl ReconciliationCandidate {
             whitespace_score: metadata.whitespace_score,
             rotated_width: metadata.rotated_width,
             rotated_height: metadata.rotated_height,
+            rotated_dpi: metadata.rotated_dpi,
             calibration_stroke_width_px: metadata.calibration_stroke_width_px,
             calibration_x_height_px: metadata.calibration_x_height_px,
             reconciliation_eligible: metadata.reconciliation_eligible,
@@ -80,6 +83,24 @@ impl ReconciliationCandidate {
             document_prior: metadata.document_prior,
             tier1_basis: metadata.layout_decision_basis.unwrap_or_default(),
         }
+    }
+
+    /// Pixels of `other`'s raster per pixel of this one, for equal paper.
+    fn scale_to(&self, other: &Self) -> f64 {
+        other.rotated_dpi / self.rotated_dpi
+    }
+
+    /// Whether both sheets are the same paper size, whatever resolution each
+    /// was analyzed at.
+    fn shares_paper_size(&self, other: &Self) -> bool {
+        let scale = self.scale_to(other);
+        dimensions_within_tolerance(
+            self.rotated_width as f64 * scale,
+            other.rotated_width as f64,
+        ) && dimensions_within_tolerance(
+            self.rotated_height as f64 * scale,
+            other.rotated_height as f64,
+        )
     }
 
     /// Puts back the reconciliation inputs a page's metadata file does not
@@ -91,6 +112,7 @@ impl ReconciliationCandidate {
             whitespace_score: self.whitespace_score,
             rotated_width: self.rotated_width,
             rotated_height: self.rotated_height,
+            rotated_dpi: self.rotated_dpi,
             calibration_stroke_width_px: self.calibration_stroke_width_px,
             calibration_x_height_px: self.calibration_x_height_px,
             reconciliation_eligible: self.reconciliation_eligible,
@@ -104,6 +126,7 @@ impl ReconciliationCandidate {
         metadata.whitespace_score = self.whitespace_score;
         metadata.rotated_width = self.rotated_width;
         metadata.rotated_height = self.rotated_height;
+        metadata.rotated_dpi = self.rotated_dpi;
         metadata.calibration_stroke_width_px = self.calibration_stroke_width_px;
         metadata.calibration_x_height_px = self.calibration_x_height_px;
         metadata.reconciliation_eligible = self.reconciliation_eligible;
@@ -195,24 +218,31 @@ pub(crate) fn reconcile_classification_batch(
         .filter(|(_, result)| result.reconciliation_eligible && result.document_prior.is_none())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    let mut clusters: Vec<Vec<usize>> = Vec::new();
-    for index in eligible {
-        let metadata = results[index];
-        if let Some(cluster) = clusters.iter_mut().find(|cluster| {
-            let representative = results[cluster[0]];
-            dimensions_within_tolerance(metadata.rotated_width, representative.rotated_width)
-                && dimensions_within_tolerance(
-                    metadata.rotated_height,
-                    representative.rotated_height,
-                )
-        }) {
-            cluster.push(index);
-        } else {
-            clusters.push(vec![index]);
-        }
+    // Sheets of one size share a cohort: every sheet whose paper matches that
+    // size. A cohort built from its own reader has no first member, so the
+    // order of the other sheets cannot move a sheet into another one.
+    let mut sizes = BTreeMap::<_, Vec<usize>>::new();
+    for &index in &eligible {
+        let page = &results[index];
+        sizes
+            .entry((
+                page.rotated_width,
+                page.rotated_height,
+                page.rotated_dpi.to_bits(),
+            ))
+            .or_default()
+            .push(index);
     }
 
-    for cluster in clusters {
+    for readers in sizes.into_values() {
+        let reader = &results[readers[0]];
+        let cluster = eligible
+            .iter()
+            .copied()
+            .filter(|&index| results[index].shares_paper_size(reader))
+            .collect::<Vec<_>>();
+        // The prior is stated in the reading sheet's pixels.
+        let scaled = |index: usize, px: f64| px * results[index].scale_to(reader);
         // A whole-sheet fallback never voted: it looked for a spread and
         // could not decide, so it is no evidence for a single page.
         let confident = cluster
@@ -285,23 +315,22 @@ pub(crate) fn reconcile_classification_batch(
             (consensus * (0.65 + 0.25 * mean_confidence) * cutter_consistency).clamp(0.0, 0.95);
         let mut widths = cluster
             .iter()
-            .map(|&index| results[index].rotated_width as f64)
+            .map(|&index| scaled(index, results[index].rotated_width as f64))
             .collect::<Vec<_>>();
         let mut heights = cluster
             .iter()
-            .map(|&index| results[index].rotated_height as f64)
+            .map(|&index| scaled(index, results[index].rotated_height as f64))
             .collect::<Vec<_>>();
         widths.sort_by(f64::total_cmp);
         heights.sort_by(f64::total_cmp);
-        let document_stroke_width_px = robust_typographic_median(
-            cluster
-                .iter()
-                .filter_map(|&index| results[index].calibration_stroke_width_px),
-        );
+        let document_stroke_width_px =
+            robust_typographic_median(cluster.iter().filter_map(|&index| {
+                Some(scaled(index, results[index].calibration_stroke_width_px?))
+            }));
         let document_x_height_px = robust_typographic_median(
             cluster
                 .iter()
-                .filter_map(|&index| results[index].calibration_x_height_px),
+                .filter_map(|&index| Some(scaled(index, results[index].calibration_x_height_px?))),
         );
         let prior = crate::split::DocumentPrior {
             dominant_layout,
@@ -329,7 +358,7 @@ pub(crate) fn reconcile_classification_batch(
             })
             .filter(|(p10, p90)| p90 - p10 <= CORRIDOR_MAX_SCATTER);
 
-        for index in cluster {
+        for index in readers {
             let metadata = results[index];
             let prior = corridor_band.map_or(prior, |band| DocumentPrior {
                 cutter_corridor: Some(page_corridor(&anchors, index, band, confident.len())),
