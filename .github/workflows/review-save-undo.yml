@@ -3,7 +3,7 @@ name: Review Save and Undo
 # TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
 # the pull request can never pass the merge gate.
 concurrency:
-  group: ${{ format('samba-probe-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  group: ${{ format('third-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
   cancel-in-progress: true
 
 on:
@@ -21,49 +21,6 @@ env:
   NEW_EXPORTS: a_move_that_gives_another_id a_move_that_shows_another_time an_interrupted_export_with_another_id an_export_whose_swap_lost
 
 jobs:
-  samba:
-    name: Samba on macOS
-    runs-on: macos-15
-    timeout-minutes: 12
-    steps:
-      - shell: bash {0}
-        run: |
-          brew install --quiet samba
-          smbd="$(ls "$(brew --prefix samba)"/sbin/*smbd | head -1)"; "$smbd" --version
-          port=4450
-          for how in user root-force; do for where in "$RUNNER_TEMP" /private/tmp; do
-            port=$((port+1)); at="$where/smb-$how"; mkdir -p "$at"/{data,run,mount}; chmod 777 "$at/data"
-            force=""; sudo=""; [ "$how" = root-force ] && { force="force user = $(id -un)"; sudo="sudo"; }
-            cat > "$at/smb.conf" <<CONF
-          [global]
-            server role = standalone server
-            map to guest = Bad User
-            guest account = $(id -un)
-            log level = 3
-            smb ports = $port
-            interfaces = 127.0.0.1
-            bind interfaces only = yes
-            disable netbios = yes
-            lock directory = $at/run
-            state directory = $at/run
-            cache directory = $at/run
-            private dir = $at/run
-            pid directory = $at/run
-            ncalrpc dir = $at/run/rpc
-            log file = $at/run/log
-          [review]
-            path = $at/data
-            guest ok = yes
-            read only = no
-            $force
-          CONF
-            $sudo "$smbd" -D -s "$at/smb.conf"
-            for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 $port && break; sleep 1; done
-            mount_smbfs -N -o nobrowse "//guest@127.0.0.1:$port/review" "$at/mount"
-            ls -lde "$at/data" "$at/mount"
-            if mkdir "$at/mount/x"; then echo "SAMBA $how $where: writable"; else echo "SAMBA $how $where: refused"; $sudo grep -iE "denied|error|fail|NT_STATUS" "$at"/run/log* | tail -25; fi
-          done; done
-
   tools:
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -75,7 +32,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    if: false # probe only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,7 +90,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_PROFILE_DEV_DEBUG: '0'
-    if: false # probe only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +138,7 @@ jobs:
   review:
     name: Review tests (${{ matrix.os }})
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -193,7 +149,6 @@ jobs:
       run:
         shell: bash
         working-directory: desktop
-    if: false # probe only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -374,6 +329,7 @@ jobs:
   pages:
     name: Engine tests (${{ matrix.os }})
     needs: [tools, build]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -384,7 +340,6 @@ jobs:
       run:
         shell: bash
         working-directory: desktop
-    if: false # probe only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
