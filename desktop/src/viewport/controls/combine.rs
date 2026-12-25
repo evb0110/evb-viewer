@@ -19,7 +19,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
+    ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     workspace::{
         close::{Job, JobKind},
         document, session,
@@ -782,11 +782,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();
@@ -901,7 +897,7 @@ impl Viewer {
             .child(
                 div()
                     .id("combine-drop-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(t("combinePdf.dropTitle"))
                     .when(!has_files, |d| {
                         d.font_family(ui::display_font(cx))
@@ -1073,7 +1069,7 @@ impl Viewer {
                             div()
                                 .id("combine-list-title")
                                 .debug_selector(|| "combine-list-title".into())
-                                .role(Role::Heading)
+                                .heading(2)
                                 .aria_label(list_title.clone())
                                 .font_family(ui::display_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))

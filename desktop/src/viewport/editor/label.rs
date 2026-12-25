@@ -266,11 +266,7 @@ impl Viewer {
         field.update(cx, |f, _| f.set_label_layout(content, em, ink));
         let view = cx.entity();
         let settings = &cx.global::<Settings>().active;
-        let palette = if settings.dark {
-            &tokens::DARK
-        } else {
-            &tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(settings.dark);
         let border = gpui::rgba(palette.toolbar_focus_ring);
         let editor = div()
             .on_children_prepainted(move |bounds, _, cx| {

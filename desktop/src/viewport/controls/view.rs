@@ -9,7 +9,9 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
+use crate::ui::{
+    Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
+};
 use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
@@ -113,7 +115,7 @@ impl FileTypeKind {
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
 pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
             palette.file_icon_pdf_fill,
@@ -2830,7 +2832,7 @@ impl Viewer {
             .child(
                 div()
                     .id("recent-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(title.clone())
                     .font_family(crate::ui::display_font(cx))
                     .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))

@@ -1810,7 +1810,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
@@ -3650,7 +3650,7 @@ fn render_alert(
     scale: f32,
 ) -> AnyElement {
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let s = |v: f32| px(v * scale);
 
     let accent: Hsla = match tone {

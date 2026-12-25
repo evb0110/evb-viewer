@@ -145,6 +145,8 @@ pub struct Note {
 pub(crate) struct NoteEdits {
     pub added: Vec<Note>,
     pub removed: Vec<(usize, String)>,
+    /// The annotations that are no text boxes, which the view names in its language.
+    pub remarks: Vec<crate::selection::layer::Remark>,
 }
 
 /// The compact reference the view engine's edit slices name (`12R`, `12R1`).
@@ -2294,7 +2296,11 @@ impl PilotEdit {
                 })
             })
             .collect();
-        NoteEdits { added, removed }
+        NoteEdits {
+            added,
+            removed,
+            remarks: Vec::new(),
+        }
     }
 
     /// Only the page that owns an annotation may receive its edit slice.
