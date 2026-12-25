@@ -1648,6 +1648,7 @@ mod viewer_source {
             apply_actual_text: true,
             include_annotation_text: true,
             omit_unmapped_text: false,
+            count_unmapped_glyphs: false,
             include_char_metrics: false,
         };
         let raw = crate::viewer_text::read_page_text(&pdf, resolved_id, &opts).unwrap();
@@ -1683,6 +1684,7 @@ mod viewer_source {
             apply_actual_text: true,
             include_annotation_text: true,
             omit_unmapped_text: false,
+            count_unmapped_glyphs: false,
             include_char_metrics: false,
         };
         let expected: &[(&str, u32, &str)] = &[
