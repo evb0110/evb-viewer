@@ -278,6 +278,16 @@ fn body(spans: &mut [Span], syr: usize, passes: &[Reading]) {
             .get(i.wrapping_sub(1))
             .map_or(0., |n| confidence(n, other))
             .max(spans.get(i + 1).map_or(0., |n| confidence(n, other)));
+        // A Latin word with a number is a reference if Latin read it clearly
+        // better. A misread Syriac word scores about the same in both.
+        let reference = passes[other].script == Script::Latin
+            && score >= 60.
+            && score >= s.scores[&syr] + 10.
+            && s.kept()
+                .any(|p| p.owned() && p.word.text.chars().any(number));
+        if reference {
+            continue;
+        }
         if score.min(neighbor) < 75. || score.max(neighbor) < 85. {
             spans[i].winner = Some(syr)
         }
