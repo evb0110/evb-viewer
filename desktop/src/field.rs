@@ -12,7 +12,7 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WindowTextSystem, actions, div, fill, font, point,
     prelude::*, px, rgba, size,
 };
-use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -45,6 +45,12 @@ actions!(
         End,
         SelectHome,
         SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordBefore,
+        DeleteWordAfter,
         SelectAll,
         Newline,
         Copy,
@@ -59,6 +65,8 @@ const CONTEXT: &str = "TextField";
 pub(crate) const FONT_SIZE: f32 = 20.0;
 pub(crate) const LINE_HEIGHT: f32 = 30.0;
 const VISIBLE_LINES: usize = 5;
+/// Forward, a step by words ends at the end of a word on macOS and at the start of the next one elsewhere.
+const WORD_STEP_ENDS_AT_END: bool = cfg!(target_os = "macos");
 
 fn freetext_fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
@@ -80,6 +88,16 @@ pub fn install(cx: &mut App) {
         log::warn!(target: "probe", "cannot load the FreeText fonts: {error:#}");
     }
     let context = Some(CONTEXT);
+    // The key that makes an arrow or a deletion go by words.
+    macro_rules! by_word {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("alt-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
     // GPUI resolves "secondary" only for keymaps parsed with an OS.
     macro_rules! secondary {
         ($key:literal) => {
@@ -107,6 +125,12 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("end", End, context),
         KeyBinding::new("shift-home", SelectHome, context),
         KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new(by_word!("left"), WordLeft, context),
+        KeyBinding::new(by_word!("right"), WordRight, context),
+        KeyBinding::new(by_word!("shift-left"), SelectWordLeft, context),
+        KeyBinding::new(by_word!("shift-right"), SelectWordRight, context),
+        KeyBinding::new(by_word!("backspace"), DeleteWordBefore, context),
+        KeyBinding::new(by_word!("delete"), DeleteWordAfter, context),
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("enter", CommitPage, Some("PageNumber")),
         KeyBinding::new("escape", CancelPage, Some("PageNumber")),
@@ -1173,6 +1197,104 @@ impl Field {
             .unwrap_or(self.text.len())
     }
 
+    /// The words of the text, without the spaces and signs between them.
+    fn words(&self) -> impl Iterator<Item = Range<usize>> {
+        self.text
+            .split_word_bound_indices()
+            .filter(|(_, word)| word.chars().any(char::is_alphanumeric))
+            .map(|(start, word)| start..start + word.len())
+    }
+
+    /// Where a deletion by words from `offset` ends. It follows the text, not the screen, as
+    /// Backspace and Delete do. Hidden text shows no words and is one step.
+    fn word_step(&self, offset: usize, forward: bool) -> usize {
+        let edge = if forward { self.text.len() } else { 0 };
+        if self.mode == Mode::Password {
+            return edge;
+        }
+        if forward {
+            self.words()
+                .map(|word| {
+                    if WORD_STEP_ENDS_AT_END {
+                        word.end
+                    } else {
+                        word.start
+                    }
+                })
+                .find(|stop| *stop > offset)
+        } else {
+            self.words()
+                .map(|word| word.start)
+                .take_while(|stop| *stop < offset)
+                .last()
+        }
+        .unwrap_or(edge)
+    }
+
+    /// Moves by words to the side the arrow points to, as the plain arrow does: on screen, so that a
+    /// word of the other direction inside a line is crossed the way it is read there.
+    fn by_word(&mut self, right: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.current_layout(window) else {
+            return;
+        };
+        let (mut offset, mut affinity) = (self.head, self.affinity);
+        if self.mode == Mode::Password {
+            // Hidden text shows no words.
+            offset = if right { self.text.len() } else { 0 };
+        } else {
+            let words: Vec<_> = self.words().collect();
+            // Lines of opposite directions can lead into each other for ever.
+            let mut seen = HashSet::from([(offset, affinity)]);
+            loop {
+                let next = layout.move_visually(offset, affinity, right);
+                if !seen.insert(next) {
+                    break;
+                }
+                let crossed = offset.min(next.0)..offset.max(next.0);
+                (offset, affinity) = next;
+                let at_start = words.iter().any(|word| word.start == offset);
+                let stops = if self.text[crossed].contains('\n') {
+                    at_start && !WORD_STEP_ENDS_AT_END
+                } else if affinity == Affinity::Downstream {
+                    at_start
+                } else {
+                    // The caret went forward in the text, to the end of a cluster.
+                    let at_end = words.iter().any(|word| word.end == offset);
+                    // Where the line changes direction the next word's start is elsewhere.
+                    let turns = || {
+                        let (after, side) = layout.move_visually(offset, affinity, right);
+                        side == Affinity::Downstream && after < offset
+                    };
+                    if WORD_STEP_ENDS_AT_END {
+                        at_end
+                    } else {
+                        at_start || (at_end && turns())
+                    }
+                };
+                if stops {
+                    break;
+                }
+            }
+        }
+        self.goal_x = None;
+        self.set_caret(offset, affinity, extend, window, cx);
+    }
+
+    fn delete_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.read_only {
+            return;
+        }
+        let mut range = self.selection();
+        if range.is_empty() {
+            let stop = self.word_step(self.head, forward);
+            range = stop.min(self.head)..stop.max(self.head);
+        }
+        if !range.is_empty() {
+            self.typing = false;
+            self.edit(range, "", window, cx);
+        }
+    }
+
     fn horizontal(
         &mut self,
         right: bool,
@@ -1274,6 +1396,47 @@ impl Field {
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.line_edge(true, true, window, cx);
         self.write_primary(cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(false, false, window, cx);
+    }
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(true, false, window, cx);
+    }
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.by_word(false, true, window, cx);
+        self.write_primary(cx);
+    }
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.by_word(true, true, window, cx);
+        self.write_primary(cx);
+    }
+    fn delete_word_before(
+        &mut self,
+        _: &DeleteWordBefore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_word(false, window, cx);
+    }
+    fn delete_word_after(
+        &mut self,
+        _: &DeleteWordAfter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_word(true, window, cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -2194,6 +2357,12 @@ impl Render for Field {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_before))
+            .on_action(cx.listener(Self::delete_word_after))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::copy))
@@ -3348,6 +3517,152 @@ mod tests {
                 assert!(f.text().is_empty());
                 assert!(f.undo.is_empty());
                 assert!(f.redo.is_empty());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_word_keys_move_select_and_delete_by_words(cx: &mut TestAppContext) {
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        let mac = cfg!(target_os = "macos");
+        let key = |key: &str| format!("{}-{key}", if mac { "alt" } else { "ctrl" });
+        let fill = |value: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| field.set_text(value, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let press = |name: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(&key(name));
+            cx.run_until_parked();
+            cx.update(|_, cx| field.read(cx).caret())
+        };
+
+        // Bytes: "one" 0..3, "два" 5..11, "three" 12..17.
+        fill("one, два three", cx);
+        cx.simulate_keystrokes("end");
+        assert_eq!(press("left", cx), (12, 12));
+        assert_eq!(press("left", cx), (5, 5));
+        assert_eq!(press("left", cx), (0, 0));
+        assert_eq!(press("left", cx), (0, 0));
+        let stops = if mac { [3, 11, 17] } else { [5, 12, 17] };
+        for stop in stops {
+            assert_eq!(press("right", cx), (stop, stop));
+        }
+        press("shift-left", cx);
+        assert_eq!(
+            cx.update(|_, cx| field.read(cx).selection()),
+            12..17,
+            "Shift selects the word"
+        );
+        press("backspace", cx);
+        assert_eq!(text(&field, cx), "one, два ");
+        press("backspace", cx);
+        assert_eq!(text(&field, cx), "one, ");
+        cx.simulate_keystrokes("home");
+        press("delete", cx);
+        assert_eq!(text(&field, cx), if mac { ", " } else { "" });
+
+        // In a right-to-left line the left arrow goes forward. Bytes: 0..8, 9..17.
+        fill("שלום עולם", cx);
+        cx.simulate_keystrokes("home");
+        let stop = if mac { 8 } else { 9 };
+        assert_eq!(press("left", cx), (stop, stop));
+        assert_eq!(press("left", cx), (17, 17));
+        assert_eq!(press("right", cx), (9, 9));
+        assert_eq!(press("right", cx), (0, 0));
+        press("delete", cx);
+        assert_eq!(text(&field, cx), if mac { " עולם" } else { "עולם" });
+
+        // Hebrew words inside a left-to-right line. Bytes: "ab" 0..2, "שלום" 3..11, "עולם" 12..20,
+        // "cd" 21..23. On screen the second Hebrew word stands left of the first.
+        fill("ab שלום עולם cd", cx);
+        cx.simulate_keystrokes("home");
+        let right: &[usize] = if mac {
+            &[2, 12, 3, 23]
+        } else {
+            &[3, 12, 3, 21, 23]
+        };
+        for stop in right {
+            assert_eq!(press("right", cx).1, *stop, "right to {stop}");
+        }
+        let left: &[usize] = if mac {
+            &[21, 3, 11, 20, 0]
+        } else {
+            &[21, 3, 12, 20, 0]
+        };
+        for stop in left {
+            assert_eq!(press("left", cx).1, *stop, "left to {stop}");
+        }
+
+        // Shift keeps the start of the selection, also inside the other direction.
+        cx.simulate_keystrokes("home");
+        press("right", cx);
+        let anchor = right[0];
+        assert_eq!(press("shift-right", cx), (anchor, 12));
+        assert_eq!(press("shift-right", cx), (anchor, 3));
+
+        // A step crosses the end of a line.
+        fill("one\ntwo", cx);
+        cx.simulate_keystrokes("end");
+        assert_eq!(press("right", cx).1, if mac { 7 } else { 4 });
+        cx.simulate_keystrokes("home");
+        assert_eq!(press("left", cx).1, 0);
+
+        // Two lines of opposite directions without a word lead into each other. The step ends
+        // before it comes to a place again.
+        for (lines, name, stop) in [("-\n؟", "right", 2), ("؟\n-", "left", 3)] {
+            for (name, anchor) in [(name.to_owned(), stop), (format!("shift-{name}"), 0)] {
+                fill(lines, cx);
+                cx.update(|window, cx| {
+                    field.update(cx, |field, cx| {
+                        field.set_caret(0, Affinity::Downstream, false, window, cx);
+                    });
+                });
+                assert_eq!(press(&name, cx), (anchor, stop), "{lines:?} {name}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_word_step_right_after_a_change_uses_the_changed_text(cx: &mut TestAppContext) {
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                field.set_text("a long selection", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        // All in one update: nothing is painted between the change and the step.
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("one two".into()));
+            field.update(cx, |field, cx| {
+                field.select_all(&SelectAll, window, cx);
+                field.paste_from_clipboard(window, cx);
+                assert_eq!(field.text, "one two");
+                field.by_word(true, false, window, cx);
+                assert_eq!(field.caret(), (7, 7));
+                field.by_word(false, false, window, cx);
+                assert_eq!(field.caret(), (4, 4));
+                field.replace_and_mark_text_in_range(Some(0..7), "語", None, window, cx);
+                field.by_word(true, false, window, cx);
+                assert_eq!(field.caret(), (3, 3));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_word_keys_tell_nothing_about_hidden_text(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::password("Password".to_owned(), cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "two words", window, cx);
+                assert_eq!(field.word_step(9, false), 0);
+                assert_eq!(field.word_step(0, true), 9);
             });
         });
     }

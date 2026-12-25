@@ -81,6 +81,7 @@ export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_N
 export const PACKAGING_SCRIPT_INPUTS = [
     'desktop/scripts/**',
     'desktop/assets/next/**',
+    'desktop/src/assistant/proxy.rs',
     'desktop/Cargo.toml',
     'desktop/updater/src/**',
     'build/**',

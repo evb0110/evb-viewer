@@ -1410,6 +1410,7 @@ fn interrupted_staging_never_reaches_the_destination() {
 fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
     let mut points = vec![
         ("save", "s4-replaced"),
+        ("save", "s5-set-aside"),
         ("save", "s5-before-acknowledge"),
         ("save-sequence", "s4-replaced"),
     ];
@@ -1458,6 +1459,26 @@ fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
             "{point}: no second publish"
         );
     }
+}
+
+/// A computer that stops can leave the replaced file of a Save that was done, and no record names it. The next
+/// Save cannot know what it is: it keeps it under a name the reader sees, and goes on.
+#[test]
+fn a_replaced_file_that_was_left_does_not_stop_the_next_save() {
+    let fixture = Fixture::new("left-replaced");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let left = publication::displaced_path(&book);
+    fs::write(&left, EXTERNAL).unwrap();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+    let kept = fixture.files.join("Book (original).pdf");
+    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
 }
 
 /// The original moved aside and the copy not yet linked in: recovery puts the original back.
@@ -2124,6 +2145,44 @@ fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
             .join(format!("{}.pdf", "b".repeat(length - 4)));
         assert_saved(&save_as(&mut doc, &target).unwrap());
         assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+/// A volume that takes names of 143 bytes, as an encrypted home folder: what a Save has to keep gets a
+/// name that fits, and the next Save works.
+#[test]
+fn a_kept_original_gets_a_name_a_volume_with_short_names_takes() {
+    for name in [
+        format!("{}.pdf", "a".repeat(139)),
+        format!("{}.pdf", "я".repeat(69)),
+    ] {
+        let fixture = Fixture::new("short-names");
+        let pdf = fixture.file(&name, ORIGINAL);
+        let mut doc = fixture.open_from(&pdf);
+        append(&mut doc, EDIT_A);
+        hooks::names_up_to(143);
+        for (copy, end) in [" (original).pdf", " (original 2).pdf"]
+            .into_iter()
+            .enumerate()
+        {
+            // An interrupted Save left another program's version aside.
+            let displaced = super::publication::displaced_path(&pdf);
+            fs::write(&displaced, EXTERNAL).unwrap();
+            let saved = save(&mut doc);
+            assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+            assert!(!displaced.exists());
+            let kept: Vec<String> = fixture
+                .beside()
+                .into_iter()
+                .filter(|beside| beside.ends_with(end))
+                .collect();
+            assert_eq!(kept.len(), 1, "{:?}", fixture.beside());
+            assert!(kept[0].len() <= 143);
+            assert_eq!(fs::read(fixture.files.join(&kept[0])).unwrap(), EXTERNAL);
+            assert_eq!(fixture.beside().len(), copy + 2);
+            append(&mut doc, EDIT_B);
+        }
+        hooks::clear();
     }
 }
 
