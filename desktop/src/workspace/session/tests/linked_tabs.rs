@@ -108,10 +108,8 @@ fn edit(id: &str, cx: &mut gpui::TestAppContext) -> Entity<SharedDocument> {
             draft.text = "Unsaved edit".into();
             edits.accept_sticky(draft).unwrap();
             let map = PageMap::reorder(&[3, 0, 1, 2]).unwrap();
-            shared.advance_generation(Some(&map));
-            shared.moved(Some(map.into()), None);
+            shared.commit_pages_for_test(map, vec![], cx);
             assert!(shared.dirty());
-            cx.notify();
         });
     });
     cx.run_until_parked();
