@@ -2384,7 +2384,10 @@ mod tests {
             stored
                 .store_drafts(&revision, &Default::default(), &writer)
                 .unwrap();
+            // Whether this machine's disk has room for the copy does not matter here.
+            crate::store::ROOM.set(Some(true));
             edits.clone().keep_copy();
+            crate::store::ROOM.set(None);
 
             let (copy, _) = doc.scan_basis().unwrap();
             assert_ne!(copy.input, opened.input, "the note made a private copy");
