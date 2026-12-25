@@ -150,9 +150,7 @@ impl PageMap {
     pub fn not_as_before(&self) -> Vec<u32> {
         (0u32..)
             .zip(&self.pages)
-            .filter(|(page, slot)| {
-                matches!(slot, Slot::Inserted) || self.touched.binary_search(page).is_ok()
-            })
+            .filter(|(page, slot)| matches!(slot, Slot::Inserted) || self.redrawn(*page))
             .map(|(page, _)| page + 1)
             .collect()
     }
