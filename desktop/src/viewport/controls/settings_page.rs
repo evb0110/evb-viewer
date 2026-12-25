@@ -3029,8 +3029,10 @@ mod tests {
                 "settings.defaultViewerAlreadyDefault",
             ] {
                 assert!(
-                    strings.text(next_key).contains("EVB Viewer Next"),
-                    "{code} {next_key} must name EVB Viewer Next: {}",
+                    strings
+                        .text(next_key)
+                        .contains(crate::version::product_name()),
+                    "{code} {next_key} must name the app: {}",
                     strings.text(next_key)
                 );
             }

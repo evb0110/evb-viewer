@@ -2324,6 +2324,8 @@ export default {
         downloadStorageFailed:
             'No se pudo guardar la actualización, pero su versión actual sigue funcionando: libere espacio en el disco e inténtelo de nuevo.',
         installFailed: 'No se pudo instalar la actualización. Descargue la versión manualmente.',
+        installNotConfirmed:
+            'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intente actualizar de nuevo o descargue la versión manualmente.',
         installPermissionDenied:
             'No tiene permiso para actualizar esta aplicación. Pida al administrador que instale la actualización o use una copia en su carpeta Aplicaciones.',
         installPreparationFailed: 'No se pudo preparar la actualización para su instalación. Inténtelo de nuevo más tarde.',
@@ -2633,6 +2635,8 @@ export default {
             }),
             sessionRestoreDescription:
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
+            documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
+            windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
             documentNotReopenedTitle: 'Documento no reabierto',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',

@@ -753,6 +753,16 @@ fn page_output_options(
     items
 }
 
+fn margin_side_grid([top, bottom, left, right]: [gpui::Div; 4], gap: Pixels) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(gap)
+        .child(div().flex().w_full().gap(gap).child(top).child(bottom))
+        .child(div().flex().w_full().gap(gap).child(left).child(right))
+}
+
 fn margin_field_config() -> NumberFieldConfig {
     NumberFieldConfig::range(0.0, MARGIN_MAX_MM, 1.0)
         .precision(0)
@@ -3016,45 +3026,27 @@ impl Viewer {
                         )
                         .child(doc_margins_link_btn),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .gap(s(tokens::SPACE_SM))
-                                .child(make_side_cell(
-                                    &handles.doc_margin_top,
-                                    "scan-doc-margin-top",
-                                    Side::Top,
-                                ))
-                                .child(make_side_cell(
-                                    &handles.doc_margin_bottom,
-                                    "scan-doc-margin-bottom",
-                                    Side::Bottom,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .gap(s(tokens::SPACE_SM))
-                                .child(make_side_cell(
-                                    &handles.doc_margin_left,
-                                    "scan-doc-margin-left",
-                                    Side::Left,
-                                ))
-                                .child(make_side_cell(
-                                    &handles.doc_margin_right,
-                                    "scan-doc-margin-right",
-                                    Side::Right,
-                                )),
+                .child(margin_side_grid(
+                    [
+                        make_side_cell(&handles.doc_margin_top, "scan-doc-margin-top", Side::Top),
+                        make_side_cell(
+                            &handles.doc_margin_bottom,
+                            "scan-doc-margin-bottom",
+                            Side::Bottom,
                         ),
-                )
+                        make_side_cell(
+                            &handles.doc_margin_left,
+                            "scan-doc-margin-left",
+                            Side::Left,
+                        ),
+                        make_side_cell(
+                            &handles.doc_margin_right,
+                            "scan-doc-margin-right",
+                            Side::Right,
+                        ),
+                    ],
+                    s(tokens::SPACE_SM),
+                ))
                 .into_any_element()
         };
 
@@ -4071,45 +4063,27 @@ impl Viewer {
                         .child(div().flex_1().min_w_0().child(page_margins_label))
                         .child(page_margins_link_btn),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .gap(s(tokens::SPACE_SM))
-                                .child(make_side_cell(
-                                    &handles.page_margin_top,
-                                    "scan-page-margin-top",
-                                    Side::Top,
-                                ))
-                                .child(make_side_cell(
-                                    &handles.page_margin_bottom,
-                                    "scan-page-margin-bottom",
-                                    Side::Bottom,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .gap(s(tokens::SPACE_SM))
-                                .child(make_side_cell(
-                                    &handles.page_margin_left,
-                                    "scan-page-margin-left",
-                                    Side::Left,
-                                ))
-                                .child(make_side_cell(
-                                    &handles.page_margin_right,
-                                    "scan-page-margin-right",
-                                    Side::Right,
-                                )),
+                .child(margin_side_grid(
+                    [
+                        make_side_cell(&handles.page_margin_top, "scan-page-margin-top", Side::Top),
+                        make_side_cell(
+                            &handles.page_margin_bottom,
+                            "scan-page-margin-bottom",
+                            Side::Bottom,
                         ),
-                )
+                        make_side_cell(
+                            &handles.page_margin_left,
+                            "scan-page-margin-left",
+                            Side::Left,
+                        ),
+                        make_side_cell(
+                            &handles.page_margin_right,
+                            "scan-page-margin-right",
+                            Side::Right,
+                        ),
+                    ],
+                    s(tokens::SPACE_SM),
+                ))
                 .into_any_element()
         };
 

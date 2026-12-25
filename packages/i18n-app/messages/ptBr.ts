@@ -2338,6 +2338,8 @@ export default {
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
         installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installNotConfirmed:
+            'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
             'Você não tem permissão para atualizar este aplicativo. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicativos.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
@@ -2647,6 +2649,8 @@ export default {
                 other: 'O aplicativo foi fechado inesperadamente. {count} abas foram restauradas.',
             }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
+            documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
+            windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
