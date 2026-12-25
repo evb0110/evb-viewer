@@ -1546,6 +1546,8 @@ struct Computer {
     running: AtomicBool,
     broken_setup: AtomicBool,
     starts: AtomicUsize,
+    /// Called when the setup begins to change the computer.
+    setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Computer {
@@ -1586,6 +1588,9 @@ impl Place for Computer {
     }
     fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+        if let Some(meanwhile) = self.setting_up.lock().unwrap().take() {
+            meanwhile();
+        }
         if self.broken_setup.load(Ordering::SeqCst) {
             return Err("the disk is full".into());
         }
@@ -1830,4 +1835,31 @@ fn a_move_that_fails_leaves_next_as_it_was() {
     moving.computer.broken_setup.store(false, Ordering::SeqCst);
     moving.ready();
     assert_eq!(moving.install(), Event::Exit);
+}
+
+/// The setup cannot be taken back, so Cancel either comes before it or not at all.
+#[test]
+fn a_cancelled_move_never_installs_or_starts_evb_viewer() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let (entered, setting_up) = std::sync::mpsc::channel();
+    let (go_on, paused) = std::sync::mpsc::channel::<()>();
+    *moving.computer.setting_up.lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        paused.recv().unwrap();
+    }));
+    let ticket = moving.app.begin_install().unwrap();
+    let job = preserved(&mut moving.app, ticket);
+    let worker = std::thread::spawn(move || job.run());
+    setting_up.recv().unwrap();
+    let cancelled = moving.app.cancel_install();
+    go_on.send(()).unwrap();
+    let event = moving.app.finish(worker.join().unwrap());
+    let replaced = moving.computer.native().is_some();
+    assert!(
+        !cancelled || (!replaced && moving.starts() == 0),
+        "cancelled, but replaced: {replaced}, starts: {}, {event:?}",
+        moving.starts()
+    );
+    assert_eq!(event, Event::Exit);
 }
