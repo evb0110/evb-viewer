@@ -171,7 +171,10 @@ impl ColorPicker {
                     }
                 }),
                 cx.on_blur(&hex_focus, window, |this: &mut Self, window, cx| {
-                    this.commit_if_editing(window, cx);
+                    // A press on a slider takes the focus, and the choice is not made yet.
+                    if !this.focus.contains_focused(window, cx) {
+                        this.commit_if_editing(window, cx);
+                    }
                 }),
             ];
 
@@ -929,6 +932,21 @@ mod tests {
             cx.read(|cx| host.read(cx).picker.read(cx).value.clone()),
             Some("#11aa22".into())
         );
+    }
+
+    #[gpui::test]
+    fn leaving_the_hex_field_for_a_slider_chooses_nothing_yet(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(Some("#3b82f6"), cx);
+        let picker = cx.read(|cx| host.read(cx).picker.clone());
+        cx.update(|window, cx| picker.update(cx, |p, cx| p.focus_hex_input(window, cx)));
+        redraw(cx);
+        cx.simulate_input("#11aa22");
+        redraw(cx);
+        // A press on a bar moves the focus to its slider, as Tab does.
+        cx.update(|window, cx| window.focus_next(cx));
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(seen.borrow().iter().all(|e| !e.starts_with("committed:")));
     }
 
     #[gpui::test]
