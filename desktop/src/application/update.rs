@@ -347,11 +347,16 @@ struct Owner {
 impl Owner {
     fn summary(&self) -> StateSummary {
         match &self.source {
-            Source::Live(updates) if updates.download_stopping() => StateSummary::Stopping,
+            Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
             Source::Live(updates) => StateSummary::from(updates.state()),
             #[cfg(test)]
             Source::Mock(mock) => mock.state.clone(),
         }
+    }
+
+    /// An automatic check is running. The user can take it over.
+    fn checking_quietly(&self) -> bool {
+        self.check_origin == Origin::Auto && self.summary() == StateSummary::Checking
     }
 
     fn accepts_mutations(&self) -> bool {
@@ -438,13 +443,13 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         _ => {}
     }
     let report = updates.startup_report()?;
-    startup_report_toast(report, ReleaseTag::this_build().as_ref())
+    if let Some(note) = &report.outdated_marker {
+        crate::app_log::info(note);
+    }
+    startup_report_toast(report)
 }
 
-fn startup_report_toast(
-    report: &updates::StartupReport,
-    running: Option<&ReleaseTag>,
-) -> Option<UpdateToastKind> {
+fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKind> {
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
@@ -477,14 +482,9 @@ fn startup_report_toast(
         .as_ref()
         .filter(|legacy| !legacy.installation_applied)
         .filter(|legacy| {
-            use evb_updater::health::{STARTUP_FAILURE_THRESHOLD, normalize_version};
+            use evb_updater::health::STARTUP_FAILURE_THRESHOLD;
             let marker = &legacy.marker;
-            let newer = running
-                .zip(ReleaseTag::parse_version(normalize_version(
-                    &marker.pending_version,
-                )))
-                .is_some_and(|(running, pending)| running > &pending);
-            let hidden = newer || marker.startup_attempts > f64::from(STARTUP_FAILURE_THRESHOLD);
+            let hidden = marker.startup_attempts > f64::from(STARTUP_FAILURE_THRESHOLD);
             if hidden {
                 crate::app_log::info(&format!(
                     "historical update marker: requested {}, running {}, startup attempt {}",
@@ -886,11 +886,10 @@ fn project_status(
     match state {
         StateSummary::Disabled => None,
         StateSummary::Idle | StateSummary::Suppressed => Some(idle()),
-        // A background check stays quiet, as in Stable, but offers no Check that would be refused.
+        // A background check stays quiet, as in Stable. Check takes it over.
         StateSummary::Checking if check_origin == Origin::Auto => Some(StatusPresentation {
             kind: StatusKind::Checking,
             tooltip: strings.text("updates.checkingStatus").to_owned(),
-            action: None,
             ..idle()
         }),
         StateSummary::Checking => {
@@ -1706,8 +1705,11 @@ impl Command {
     }
 
     pub(crate) fn enabled(self, cx: &App) -> bool {
-        cx.try_global::<Owner>()
-            .is_some_and(|owner| !owner.changing && self.admitted_summary(&owner.summary()))
+        cx.try_global::<Owner>().is_some_and(|owner| {
+            !owner.changing
+                && (self.admitted_summary(&owner.summary())
+                    || self == Self::Check && owner.checking_quietly())
+        })
     }
 
     #[cfg(test)]
@@ -1847,6 +1849,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             };
             if let Some(job) = job {
                 let owner = cx.global_mut::<Owner>();
+                owner.check_origin = Origin::Manual;
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
                 owner.last_up_to_date = None;
@@ -1869,7 +1872,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                     }
                 })
                 .detach();
-                run(job, Origin::Manual, cx);
+                run(job, cx);
             }
         }
         Command::Install => begin_install(cx),
@@ -1889,14 +1892,11 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
 }
 
 fn check(origin: Origin, cx: &mut App) {
-    let job = {
-        let owner = cx.global_mut::<Owner>();
-        let Some(updates) = owner.source.live_mut() else {
-            return;
-        };
-        updates.check()
-    };
-    if let Some(job) = job {
+    let owner = cx.global_mut::<Owner>();
+    // The running check answers the user, a second one would tell no more.
+    let taken_over = origin == Origin::Manual && owner.checking_quietly();
+    let job = owner.source.live_mut().and_then(Updates::check);
+    if taken_over || job.is_some() {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
         owner.download_failed = false;
@@ -1917,7 +1917,9 @@ fn check(origin: Origin, cx: &mut App) {
         // Automatic polls bypass perform(), so invalidate the status
         // presentation as soon as this check has been admitted.
         cx.refresh_windows();
-        run(job, origin, cx);
+        if let Some(job) = job {
+            run(job, cx);
+        }
     }
 }
 
@@ -2043,7 +2045,10 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
                     version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
                 });
         }
-        InstallStep::Recheck(job) => run(job, Origin::Manual, cx),
+        InstallStep::Recheck(job) => {
+            cx.global_mut::<Owner>().check_origin = Origin::Manual;
+            run(job, cx);
+        }
     }
     cx.refresh_windows();
 }
@@ -2088,11 +2093,13 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn run(job: Job, origin: Origin, cx: &mut App) {
+/// Whether the result is shown depends on who wants it when it arrives.
+fn run(job: Job, cx: &mut App) {
     let work = cx.background_executor().spawn(async move { job.run() });
     cx.spawn(async move |cx| {
         let completion = work.await;
         cx.update(|cx| {
+            let origin = cx.global::<Owner>().check_origin;
             let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
                 let Some(updates) = owner.source.live_mut() else {
@@ -2317,25 +2324,16 @@ mod tests {
             }),
             candidate: CandidateStatus::NotTracked,
             previous_handoff: None,
+            outdated_marker: None,
         }
     }
 
     #[test]
-    fn newer_running_release_hides_only_the_legacy_marker() {
-        let running = ReleaseTag::parse_version("0.1.637").unwrap();
-        let report = startup_marker_report("v0.1.626+build", 1.0);
-        assert!(startup_report_toast(&report, Some(&running)).is_none());
-        let report = startup_marker_report("0.1.637-nightly.20261223.2", 1.0);
-        assert!(startup_report_toast(&report, Some(&running)).is_none());
-    }
-
-    #[test]
     fn legacy_marker_warns_through_three_attempts_then_logs_only() {
-        let running = ReleaseTag::parse_version("0.1.610").unwrap();
         for count in [1.0, 3.0] {
             let report = startup_marker_report("0.1.626", count);
             assert!(matches!(
-                startup_report_toast(&report, Some(&running)),
+                startup_report_toast(&report),
                 Some(UpdateToastKind::Error {
                     key: "updates.installFailed",
                     ..
@@ -2343,24 +2341,12 @@ mod tests {
             ));
         }
         let report = startup_marker_report("0.1.626", 4.0);
-        assert!(startup_report_toast(&report, Some(&running)).is_none());
-    }
-
-    #[test]
-    fn unreadable_running_or_pending_version_remains_visible() {
-        let running = ReleaseTag::parse_version("0.1.637").unwrap();
-        let report = startup_marker_report("unreadable", 1.0);
-        assert!(startup_report_toast(&report, Some(&running)).is_some());
-        let report = startup_marker_report("0.1.626", 1.0);
-        assert!(startup_report_toast(&report, None).is_some());
-        let report = startup_marker_report("0.1.637", 1.0);
-        assert!(startup_report_toast(&report, Some(&running)).is_some());
+        assert!(startup_report_toast(&report).is_none());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn cancelled_macos_quit_is_not_install_failure() {
-        let running = ReleaseTag::parse_version("0.1.637").unwrap();
         let mut report = startup_marker_report("0.1.626", 1.0);
         report.legacy = None;
         report.previous_handoff = Some(PreviousHandoff::Mac(
@@ -2369,19 +2355,18 @@ mod tests {
                 detail: "the app cancelled its quit".into(),
             },
         ));
-        assert!(startup_report_toast(&report, Some(&running)).is_none());
+        assert!(startup_report_toast(&report).is_none());
         report.previous_handoff = Some(PreviousHandoff::Mac(
             evb_updater::macos::Outcome::NotApplied {
                 reason: evb_updater::macos::Reason::Unavailable,
                 detail: "release service unavailable".into(),
             },
         ));
-        assert!(startup_report_toast(&report, Some(&running)).is_some());
+        assert!(startup_report_toast(&report).is_some());
     }
 
     #[test]
     fn hidden_marker_does_not_hide_an_independent_handoff_failure() {
-        let running = ReleaseTag::parse_version("0.1.637").unwrap();
         let mut report = startup_marker_report("0.1.626", 4.0);
         report.previous_handoff = Some(PreviousHandoff::Windows {
             outcome: "installer-failed".into(),
@@ -2393,7 +2378,7 @@ mod tests {
             version,
             reason,
             ..
-        }) = startup_report_toast(&report, Some(&running))
+        }) = startup_report_toast(&report)
         else {
             panic!("handoff failure disappeared");
         };
@@ -2412,7 +2397,7 @@ mod tests {
             relaunched: Some(true),
             raw: String::new(),
         });
-        assert_eq!(startup_report_toast(&report, None), None);
+        assert_eq!(startup_report_toast(&report), None);
     }
 
     #[gpui::test]
@@ -2639,7 +2624,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_checking_does_not_offer_an_unadmitted_check_action() {
+    fn an_automatic_check_offers_check_in_the_status_bar() {
         let strings = Strings::new(0);
         let automatic = project_status(
             &StateSummary::Checking,
@@ -2649,13 +2634,39 @@ mod tests {
             &strings,
         )
         .unwrap();
-        assert!(!Command::Check.admitted_summary(&StateSummary::Checking));
         assert_eq!(automatic.kind, StatusKind::Checking);
-        assert_eq!(automatic.action, None);
+        assert_eq!(automatic.action, Some(StatusAction::Check));
         let idle =
             project_status(&StateSummary::Idle, Origin::Auto, false, false, &strings).unwrap();
         assert!(Command::Check.admitted_summary(&StateSummary::Idle));
         assert_eq!(idle.action, Some(StatusAction::Check));
+    }
+
+    #[gpui::test]
+    fn check_during_an_automatic_check_is_answered_with_its_result(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Checking, cx);
+            assert!(Command::Check.enabled(cx));
+            check(Origin::Manual, cx);
+            assert!(!Command::Check.enabled(cx), "one click is enough");
+            let status = status_presentation(cx).unwrap();
+            assert!(status.announcement.is_some(), "the check is now visible");
+            // The next automatic poll does not make it quiet again.
+            check(Origin::Auto, cx);
+            let origin = cx.global::<Owner>().check_origin;
+            assert_eq!(origin, Origin::Manual);
+            test_support::simulate_event(
+                Event::UpToDate(ReleaseTag::parse_version(APP_VERSION)),
+                StateSummary::Idle,
+                origin,
+                false,
+                false,
+                false,
+                cx,
+            );
+            assert!(toast(cx).is_some());
+        });
     }
 
     #[gpui::test]

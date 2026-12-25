@@ -2036,7 +2036,9 @@ impl Viewer {
                     update::Command::Cancel,
                 ));
             } else {
-                let label = if checking {
+                // A click during an automatic check turns it into the user's.
+                let enabled = update::Command::Check.enabled(cx);
+                let label = if checking && !enabled {
                     t("updates.checkingAction")
                 } else {
                     check_updates_label
@@ -2045,7 +2047,7 @@ impl Viewer {
                     "settings-check-updates",
                     label,
                     false,
-                    !checking && update::Command::Check.enabled(cx),
+                    enabled,
                     update::Command::Check,
                 ));
             }

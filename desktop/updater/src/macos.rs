@@ -57,7 +57,7 @@ pub const JOURNAL_FILE: &str = "journal.json";
 /// Written by the new version when it starts ([`acknowledge_launch`]).
 pub const ACK_FILE: &str = "launch-ack.json";
 /// The selector's staging lock, shared with the helper.
-pub const LOCK_FILE: &str = ".lock";
+pub use crate::STAGE_LOCK_FILE as LOCK_FILE;
 /// The selector's private scratch directory; the bundle is extracted below it.
 pub const SCRATCH_DIR: &str = "scratch";
 
