@@ -487,7 +487,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::DidNotStart => ("updates.installDidNotStart", Command::Check),
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
-        Problem::Incomplete => ("updates.installIncomplete", Command::DownloadPage),
+        Problem::Incomplete => ("updates.installIncomplete", Command::Check),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
