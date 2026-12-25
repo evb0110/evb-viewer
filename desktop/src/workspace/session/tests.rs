@@ -10765,7 +10765,7 @@ fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppCo
 }
 
 /// Another program replaces the PDF between the two answers: the second shows the new file, not
-/// the version the first opened.
+/// the version the first opened, even where only the file itself differs: not its size, not its time.
 #[gpui::test]
 fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("replaced-between-passwords", &[], cx);
@@ -10774,7 +10774,10 @@ fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestA
     let viewers = two_password_questions(&root, handle, &mut view);
     let first = answer_password(&viewers[0], &path, &mut view);
     let replacement = root.join("replacement.pdf");
-    std::fs::write(&replacement, b"%PDF-1.4\n% new\n").unwrap();
+    std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&replacement);
+    file.unwrap().set_modified(time).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
     let second = answer_password(&viewers[1], &path, &mut view);

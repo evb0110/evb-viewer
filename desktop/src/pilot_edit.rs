@@ -484,12 +484,12 @@ fn changed() -> Error {
 }
 
 /// Some volumes renumber files, so the size and time decide where only the file id differs.
-pub(crate) fn is_version(fact: &str, baseline: &str) -> bool {
+fn is_version(fact: &str, baseline: &str) -> bool {
     store::witness::same(Some(fact), Some(baseline))
         || store::witness::renumbered(Some(fact), Some(baseline))
 }
 
-pub(crate) fn holds(path: &Path, baseline: &str) -> bool {
+fn holds(path: &Path, baseline: &str) -> bool {
     matches!(store::witness::path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
 }
 

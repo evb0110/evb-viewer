@@ -166,9 +166,10 @@ impl PilotEdit {
             DocumentDirectory::create(store, Name::File(&name), None, Init::Prepared(source, kind))
                 .map_err(store_error)?;
         // Another program can replace the file while the engine reads it. A Save would then take the
-        // new one for the version this copy is of.
+        // new one for the version this copy is of. Another file id is another version here, whatever its
+        // size and time.
         let baseline = directory.snapshot().baseline.clone().unwrap_or_default();
-        if !version.is_some_and(|version| super::is_version(&version, &baseline)) {
+        if !witness::same(version.as_deref(), Some(&baseline)) {
             let _ = directory.remove();
             return Err(Error::new(
                 "revision",
@@ -272,7 +273,16 @@ mod secret_tests {
         std::fs::write(&source, b"%PDF-1.4\n").unwrap();
         std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
         let version = witness::path_fact(&source).unwrap();
-        std::fs::write(&source, b"%PDF-1.4\n% new\n").unwrap();
+        // Same size and time: another file is another version all the same.
+        let (time, new) = (
+            std::fs::metadata(&source).unwrap().modified().unwrap(),
+            dir.join("new.pdf"),
+        );
+        std::fs::write(&new, b"%PDF-1.5\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        std::fs::rename(&new, &source).unwrap();
         let open = |version| {
             PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
         };

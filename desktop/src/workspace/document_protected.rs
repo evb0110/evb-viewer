@@ -4,9 +4,9 @@
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, session};
 use crate::{
-    pilot_edit::{self, PilotEdit},
+    pilot_edit::PilotEdit,
     shell::settings::Settings,
-    store::fsio,
+    store::{fsio, witness},
 };
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
@@ -42,20 +42,18 @@ impl SharedDocument {
     }
 
     /// Whether the file at `path` is this document's and still the version it was opened from or
-    /// saved as: another program can have replaced it.
+    /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
+    /// a file its volume renumbered gets a second document, but a new file never shows the old one.
     pub fn holds_file(&self, path: &Path) -> bool {
         self.names(path)
-            && self
-                .version
-                .as_deref()
-                .is_none_or(|version| pilot_edit::holds(path, version))
+            && self.version.as_deref().is_none_or(|version| {
+                matches!(witness::path_fact(path), Ok(fact) if witness::same(fact.as_deref(), Some(version)))
+            })
     }
 
     /// Whether this document was opened from `version` of the file at `path`.
     fn opened(&self, path: &Path, version: Option<&str>) -> bool {
-        self.names(path)
-            && matches!((self.version.as_deref(), version),
-                (Some(own), Some(version)) if pilot_edit::is_version(version, own))
+        self.names(path) && witness::same(self.version.as_deref(), version)
     }
 
     /// Whether a Save must ask before it writes the file without its protection.
