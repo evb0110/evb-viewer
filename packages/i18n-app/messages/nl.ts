@@ -2364,6 +2364,8 @@ export default {
         availableTitle: 'Update beschikbaar',
         availableDescription: 'Versie {version} is beschikbaar. Op de achtergrond downloaden?',
         offerDescription: 'Versie {version} is beschikbaar.',
+        byHandDescription:
+            'Versie {version} is beschikbaar. Deze kopie van EVB Viewer kan zichzelf niet bijwerken: download de nieuwe versie en installeer deze.',
         toolbarAvailableTooltip: 'Update {version} is beschikbaar. Klik om te downloaden.',
         toolbarDownloadFailedTooltip: 'Downloaden van {version} mislukt. Klik om opnieuw te proberen.',
         toolbarReadyTooltip: 'Versie {version} is gereed. Klik om te installeren en te herstarten.',
@@ -2392,6 +2394,15 @@ export default {
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
             'U hebt geen toestemming om deze app bij te werken. Vraag uw beheerder de update te installeren of gebruik een kopie in uw eigen map Apps.',
+        installPasswordReason: 'Het beheerderswachtwoord is nodig om {name} bij te werken.',
+        installNotAuthorized:
+            'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
+        noPasswordDialog:
+            'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        packagesBusy:
+            'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
+        dependenciesMissing:
+            'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
         storeUpdates: 'Updates voor deze versie worden geleverd via Microsoft Store.',
         signedBuildRequired: 'Updates vereisen een ondertekende, verpakte applicatieversie.',
@@ -2408,6 +2419,7 @@ export default {
         systemInstalling: 'Update wordt geïnstalleerd…',
         installAction: 'Installeren en herstarten',
         downloadAction: 'Downloaden',
+        downloadPageAction: 'Downloadpagina openen',
         deferAction: 'Later',
         skipAction: 'Deze versie overslaan',
         checkingAction: 'Controleren...',
@@ -2665,8 +2677,9 @@ export default {
             inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
             markupFragments:
                 'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
-            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF- of BMP-afbeelding.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP- of SVG-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
+            imageHtml: 'Deze SVG bevat HTML-tekst die niet kan worden geplaatst. Exporteer het bestand als PNG-afbeelding.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
