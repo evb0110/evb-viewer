@@ -2897,6 +2897,7 @@ export default {
         movedTitle: 'EVB Viewer Next is nu EVB Viewer',
         movedDescription:
             'Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen staan hier. U kunt EVB Viewer Next verwijderen.',
+        leftDescription: 'Sommige items zijn in de oude map gebleven en worden daar bewaard: {path}',
         laterTitle: 'EVB Viewer Next is nog niet overgezet',
         laterDescription: 'Er is niets verloren. EVB Viewer probeert het bij de volgende start opnieuw.',
     },

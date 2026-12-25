@@ -1,15 +1,21 @@
 use super::{inspection, next::*, resolve, space, tests::kill_child_at};
-use crate::store::{
-    drill::testing as hooks,
-    fsio, kept_notices,
-    manifest::{self, Manifest, Revision},
-    signed,
-    testing::scratch,
-    witness,
+use crate::{
+    stable_import,
+    store::{
+        Store,
+        directory::DocumentDirectory,
+        drill::testing as hooks,
+        fsio, kept_notices,
+        manifest::{self, Manifest, Revision},
+        signed,
+        testing::scratch,
+        witness,
+    },
+    workspace::recent::{self, ReadingView, Recent},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -81,11 +87,13 @@ impl Pair {
         pair
     }
 
+    /// Whether this start took anything over.
     fn run(&self) -> io::Result<bool> {
-        self.run_with(space::available)
+        let notice = self.run_with(space::available)?;
+        Ok(matches!(notice, Some(Notice::Moved(_))))
     }
 
-    fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<bool> {
+    fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<Option<Notice>> {
         run_in(&self.next, &self.profile, &self.state, free)
     }
 
@@ -317,7 +325,8 @@ fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_compl
         let pair = Pair::filled();
         let before = files(&pair.next);
         hooks::on(step, || Err(io::ErrorKind::StorageFull.into()));
-        assert!(pair.run().is_err(), "{step}");
+        // By the last one everything is in place, so the reader is not told to wait.
+        assert_eq!(pair.run().is_err(), step != "next-finished", "{step}");
         hooks::clear();
         if pair.next.exists() {
             assert_eq!(files(&pair.next), before, "{step}");
@@ -394,18 +403,278 @@ fn a_disk_without_links_gets_copies_that_the_drafts_still_match() {
 }
 
 #[test]
-fn both_apps_keep_their_drafts_of_one_file() {
+fn a_disk_that_fills_after_the_commit_shows_nothing_half_done() {
+    for failing in 1..=4 {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        let own = files(&pair.root);
+        let mut seen = 0;
+        hooks::on("next-placed", move || {
+            seen += 1;
+            if seen == failing {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        });
+        let error = pair.run().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{failing}");
+        hooks::clear();
+        // This start opens EVB Viewer's own work. No window waits for a document that is missing.
+        assert!(!pair.next.exists());
+        assert_eq!(files(&pair.root), own, "{failing}");
+        assert_eq!(files(&pair.asides()[0]), before, "{failing}");
+        assert!(pair.run().unwrap(), "{failing}");
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn both_apps_keep_their_different_drafts_of_one_file() {
     let pair = Pair::new();
     let file = pair.base.join("shared.pdf");
     write(&file, b"%PDF-1.7 shared");
-    draft(&pair.root, "ours", &file);
-    draft(&pair.next.join("document-store"), "theirs", &file);
-    let ours = files(&pair.root.join("documents/ours"));
-    let theirs = files(&pair.next.join("document-store/documents/theirs"));
+    let from = pair.next.join("document-store");
+    for (store, id, page) in [(&pair.root, "ours", 1), (&from, "theirs", 2)] {
+        draft(store, id, &file);
+        let drafts = store.join("documents").join(id).join("drafts-abc.json");
+        let mut record = json(&drafts);
+        record["metadata"]["openingPage"]["page"] = page.into();
+        fs::write(&drafts, record.to_string()).unwrap();
+        window(store, &format!("w-{id}"), &[(id, &text(&file))]);
+    }
+    let ours = files(&pair.root);
+    let theirs = files(&from.join("documents/theirs"));
     assert!(pair.run().unwrap());
-    assert_eq!(files(&pair.root.join("documents/ours")), ours);
+    let after = files(&pair.root);
+    assert!(ours.iter().all(|(path, bytes)| after[path] == *bytes));
     assert_eq!(files(&pair.root.join("documents/theirs")), theirs);
     assert!(pair.refused().is_empty());
+    assert_eq!(fs::read(&file).unwrap(), b"%PDF-1.7 shared");
+    // Each window still shows the file with its own unsaved work.
+    let store = Store::open(&pair.root).unwrap();
+    for (id, page) in [("ours", 1), ("theirs", 2)] {
+        let record = json(&pair.root.join("workspaces").join(format!("w-{id}.json")));
+        let tab = &record["tabs"][format!("tab-{id}")];
+        assert_eq!(tab["directory"], id);
+        assert_eq!(tab["source"], text(&file));
+        let document = DocumentDirectory::open(&store, id).unwrap();
+        assert!(document.state().dirty && !document.state().damaged);
+        let drafts = document.drafts().unwrap().unwrap();
+        assert_eq!(drafts["metadata"]["openingPage"]["page"], page);
+    }
+}
+
+#[test]
+fn whiteboards_in_folders_move_with_their_tabs_drafts_and_recents() {
+    let pair = Pair::new();
+    let store = pair.next.join("document-store");
+    let from = pair.next.join("Whiteboards");
+    let to = pair.profile.join("Whiteboards");
+    let deep = Path::new("Work").join("2026").join(BOARD);
+    let taken = Path::new("Work").join("plan.pdf");
+    let blocked = Path::new("Home").join("list.pdf");
+    for (id, file) in [("deep", &deep), ("taken", &taken), ("blocked", &blocked)] {
+        write(&from.join(file), format!("%PDF-1.7 {id}").as_bytes());
+        draft(&store, id, &from.join(file));
+    }
+    // EVB Viewer has a folder of one name with another file in it, and a file of the other name.
+    write(&to.join(&taken), b"%PDF-1.7 another plan");
+    write(&to.join("Home"), b"a file");
+    let shown = text(&from.join(&deep));
+    window(&store, "w-next", &[("deep", &shown)]);
+    recents(&pair.next, &[&from.join(&deep)]);
+    let before = files(&pair.next);
+    assert_eq!(
+        pair.run_with(space::available).unwrap(),
+        Some(Notice::Moved(None))
+    );
+    for (id, file) in [
+        ("deep", to.join(&deep)),
+        ("taken", to.join("Work").join("plan (2).pdf")),
+        ("blocked", to.join("Home (2)").join("list.pdf")),
+    ] {
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            format!("%PDF-1.7 {id}").as_bytes()
+        );
+        assert_eq!(
+            pair.manifest(id).destination.as_deref(),
+            Some(text(&file).as_str())
+        );
+    }
+    assert!(pair.refused().is_empty(), "{:?}", pair.refused());
+    assert_eq!(fs::read(to.join(&taken)).unwrap(), b"%PDF-1.7 another plan");
+    assert_eq!(fs::read(to.join("Home")).unwrap(), b"a file");
+    let window = json(&pair.root.join("workspaces/w-next.json"));
+    assert_eq!(window["tabs"]["tab-deep"]["source"], text(&to.join(&deep)));
+    let recent = json(&pair.profile.join(recent::FILE));
+    assert_eq!(recent["files"][0]["originalPath"], text(&to.join(&deep)));
+    assert_eq!(files(&pair.asides()[0]), before);
+    assert_eq!(pair.records()[0]["left"], json!([]));
+}
+
+#[test]
+fn every_recent_file_moves_with_the_place_it_was_left_at() {
+    let pair = Pair::new();
+    let own = pair.base.join("own.pdf");
+    write(&own, b"%PDF-1.7 own");
+    let place = |page| ReadingView {
+        current_page: page,
+        page_count: 80,
+        zoom: 1.5,
+        zoom_mode: "custom".into(),
+        view_mode: "single".into(),
+        continuous_scroll: true,
+        view_rotation: 0,
+        anchor: None,
+    };
+    let mut there = Recent::load(Some(&pair.next), false).unwrap();
+    let mut expected = BTreeSet::from([text(&own)]);
+    for page in 1..=12 {
+        let file = pair.next.join("Whiteboards").join(format!("{page}.pdf"));
+        write(&file, format!("%PDF-1.7 {page}").as_bytes());
+        there.opened(&file).unwrap();
+        there.remember(&file, place(page)).unwrap();
+        let file = pair.profile.join("Whiteboards").join(format!("{page}.pdf"));
+        expected.insert(text(&file));
+    }
+    assert!(pair.next.join(recent::OLDER_FILE).exists());
+    let mut here = Recent::load(Some(&pair.profile), false).unwrap();
+    here.opened(&own).unwrap();
+    assert!(pair.run().unwrap());
+    let here = Recent::load(Some(&pair.profile), false).unwrap();
+    let found = here.entries();
+    assert_eq!(found.len(), 13);
+    assert_eq!(
+        found
+            .iter()
+            .map(|entry| entry.original_path.clone())
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert!(found.is_sorted_by_key(|entry| std::cmp::Reverse(entry.timestamp())));
+    for page in [1, 12] {
+        let file = pair.profile.join("Whiteboards").join(format!("{page}.pdf"));
+        assert_eq!(Recent::view(found, &file), Some(place(page)));
+    }
+}
+
+#[test]
+fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
+    let pair = Pair::new();
+    let settings = |profile: &Path, value: Value| {
+        write(&profile.join("settings.json"), value.to_string().as_bytes());
+    };
+    let models = |profile: &Path, value: Value| {
+        write(
+            &profile.join("assistant/preferences.json"),
+            value.to_string().as_bytes(),
+        );
+    };
+    settings(
+        &pair.next,
+        json!({"version": 2, "usageCountEnabled": false, "agentMcpEnabled": true}),
+    );
+    settings(
+        &pair.profile,
+        json!({"version": 2, "agentMcpEnabled": false}),
+    );
+    models(
+        &pair.next,
+        json!({"version": 1,
+            "choices": {"one": {"model": "theirs", "effort": null, "fast": false},
+                "two": {"model": "theirs", "effort": null, "fast": true}},
+            "favorites": {"one": ["a", "b"]}}),
+    );
+    models(
+        &pair.profile,
+        json!({"version": 1,
+            "choices": {"one": {"model": "ours", "effort": null, "fast": false}},
+            "favorites": {"one": ["b", "c"]}}),
+    );
+    assert!(pair.run().unwrap());
+    let settings = json(&pair.profile.join("settings.json"));
+    assert_eq!(settings["usageCountEnabled"], false);
+    assert_eq!(settings["agentMcpEnabled"], false);
+    let models = json(&pair.profile.join("assistant/preferences.json"));
+    assert_eq!(models["choices"]["one"]["model"], "ours");
+    assert_eq!(models["choices"]["two"]["model"], "theirs");
+    assert_eq!(models["favorites"]["one"], json!(["b", "c", "a"]));
+}
+
+/// The rule behind the import: what is not carried is named and stays, or is worth nothing.
+#[test]
+fn every_file_of_next_is_carried_or_named_or_only_its_own() {
+    let pair = Pair::filled();
+    let next = |name: &str| pair.next.join(name);
+    for name in OWN {
+        let file = if name == "preview-cache" {
+            "preview-cache/ab.png"
+        } else {
+            name
+        };
+        write(&next(file), b"x");
+    }
+    for name in stable_import::PROFILE_FILES {
+        if !next(name).exists() {
+            write(&next(name), b"{ torn");
+        }
+    }
+    write(
+        &next("assistant/native-secrets.json"),
+        br#"{"version":1,"profile":"p","entries":[
+            {"instance":"one","field":"apiKey","generation":1,"state":"active"}]}"#,
+    );
+    let mut named = vec![
+        recent::OLDER_FILE,
+        crate::scan::preferences::FILE_NAME,
+        "assistant/providers.json",
+        "assistant/preferences.json",
+        "assistant/native-secrets.json",
+    ];
+    for name in [
+        "settings.json.corrupt-1",
+        "assistant/cwd/plan.md",
+        "assistant/later.json",
+        "assistant/pi/notes.txt",
+        "agent-mcp/later",
+        "tessdata/my-own.traineddata",
+        "document-store/later",
+        "later-folder/note.txt",
+    ] {
+        write(&next(name), b"mine");
+        named.push(name.strip_suffix("/note.txt").unwrap_or(name));
+    }
+    // A download that was cut, a write that was cut.
+    write(&next("tessdata/eng.traineddata.part"), b"x");
+    write(&next(".settings.json.tmp"), b"x");
+    let before = files(&pair.next);
+    let notice = pair.run_with(space::available).unwrap();
+    let aside = pair.asides()[0].clone();
+    assert_eq!(notice, Some(Notice::Moved(Some(aside.clone()))));
+    let records = pair.records();
+    let left: BTreeSet<_> = records[0]["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(left, named.into_iter().collect());
+    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
+    tidy_at(&pair.next, &pair.profile, later).unwrap();
+    assert_eq!(files(&aside), before);
+}
+
+#[test]
+fn a_key_reference_that_was_deleted_holds_nothing_back() {
+    let pair = Pair::filled();
+    write(
+        &pair.next.join("assistant/native-secrets.json"),
+        br#"{"version":1,"profile":"p","entries":[
+            {"instance":"one","field":"apiKey","generation":2,"state":"revoked"}]}"#,
+    );
+    assert!(pair.run().unwrap());
+    assert_eq!(pair.records()[0]["left"], json!([]));
 }
 
 #[test]
@@ -500,7 +769,10 @@ fn a_running_next_is_left_alone() {
     let lock = File::create(pair.next.join("native-instance.lock")).unwrap();
     lock.try_lock().unwrap();
     let before = files(&pair.next);
-    assert!(!pair.run().unwrap());
+    assert_eq!(
+        pair.run_with(space::available).unwrap(),
+        Some(Notice::Later)
+    );
     assert_eq!(files(&pair.next), before);
     assert!(pair.records().is_empty());
     drop(lock);
@@ -570,16 +842,12 @@ fn what_could_not_move_keeps_the_renamed_profile_for_good() {
         &store.join("signed-originals/board.json"),
         br#"{"version":7}"#,
     );
-    write(&pair.next.join("Whiteboards/folder/note.txt"), b"mine");
+    write(&pair.next.join("diary.txt"), b"mine");
     write(&store.join("documents/book/later-format.bin"), b"unknown");
     assert!(pair.run().unwrap());
     assert_eq!(
         pair.records()[0]["left"],
-        json!([
-            "Whiteboards/folder",
-            "signed-originals/board.json",
-            "documents/book"
-        ])
+        json!(["signed-originals/board.json", "documents/book", "diary.txt"])
     );
     // The document this version does not understand is there, only not opened.
     assert_eq!(pair.refused(), ["book"]);
@@ -588,8 +856,7 @@ fn what_could_not_move_keeps_the_renamed_profile_for_good() {
     let aside = pair.asides()[0].clone();
     let later = SystemTime::now() + Duration::from_secs(400 * DAY);
     tidy_at(&pair.next, &pair.profile, later).unwrap();
-    let note = aside.join("Whiteboards/folder/note.txt");
-    assert_eq!(fs::read(note).unwrap(), b"mine");
+    assert_eq!(fs::read(aside.join("diary.txt")).unwrap(), b"mine");
 }
 
 #[test]

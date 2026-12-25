@@ -2896,6 +2896,7 @@ export default {
         movedTitle: 'EVB Viewer Next ora è EVB Viewer',
         movedDescription:
             'I documenti aperti, le modifiche non salvate, le lavagne e le impostazioni sono qui. Puoi rimuovere EVB Viewer Next.',
+        leftDescription: 'Alcuni elementi sono rimasti nella vecchia cartella e sono conservati lì: {path}',
         laterTitle: 'EVB Viewer Next non è ancora stato trasferito',
         laterDescription: 'Nulla è andato perso. EVB Viewer riproverà al prossimo avvio.',
     },

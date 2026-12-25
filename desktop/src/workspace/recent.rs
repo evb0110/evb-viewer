@@ -23,8 +23,8 @@ use std::{
 pub const LIMIT: usize = 50;
 /// Retain reading positions for up to 200 files while showing at most `LIMIT` in Recent Files.
 pub const RETAIN_LIMIT: usize = 200;
-const FILE: &str = "recentFiles.json";
-const OLDER_FILE: &str = "recentFiles.older.json";
+pub(crate) const FILE: &str = "recentFiles.json";
+pub(crate) const OLDER_FILE: &str = "recentFiles.older.json";
 /// `RECENT_FILES_LIMIT` of Electron.
 const SHARED_LIMIT: usize = 10;
 const MAX_BYTES: u64 = 4 << 20;
@@ -219,6 +219,43 @@ fn join_older(path: &Path, entries: &mut Vec<Entry>) {
     }
 }
 
+/// Whether the older list of `profile` is absent or can be read.
+pub(crate) fn reads_older(profile: &Path) -> bool {
+    read(&profile.join(OLDER_FILE)).map_or_else(|error| fsio::is_missing(&error), |_| true)
+}
+
+/// Adds the files in the lists of `from` to those of `profile`, each at its place in time, and the
+/// reading positions that `profile` lacks. `None` when either list cannot be read.
+pub(crate) fn merge(from: &Path, profile: &Path) -> io::Result<Option<bool>> {
+    let (source, mut recent) = (
+        Recent::load(Some(from), false)?,
+        Recent::load(Some(profile), false)?,
+    );
+    if !source.writable || !recent.writable {
+        return Ok(None);
+    }
+    let before = recent.entries.clone();
+    for entry in source.entries {
+        let known = recent
+            .entries
+            .iter_mut()
+            .find(|known| known.original_path == entry.original_path);
+        if let Some(known) = known {
+            if known.reading_view.is_none() {
+                known.reading_view = entry.reading_view;
+            }
+            continue;
+        }
+        recent.insert_in_time(entry);
+    }
+    recent.entries.truncate(RETAIN_LIMIT);
+    if recent.entries == before {
+        return Ok(Some(false));
+    }
+    recent.save()?;
+    Ok(Some(true))
+}
+
 pub struct Recent {
     path: Option<PathBuf>,
     entries: Vec<Entry>,
@@ -349,6 +386,15 @@ impl Recent {
         Ok(true)
     }
 
+    fn insert_in_time(&mut self, entry: Entry) {
+        let place = self
+            .entries
+            .iter()
+            .position(|other| other.timestamp < entry.timestamp)
+            .unwrap_or(self.entries.len());
+        self.entries.insert(place, entry);
+    }
+
     /// Puts back what `remove_gone` took out, each at its place in time.
     pub(super) fn restore_removed(&mut self) -> io::Result<()> {
         if self.removed.is_empty() {
@@ -364,12 +410,7 @@ impl Recent {
             {
                 continue;
             }
-            let place = self
-                .entries
-                .iter()
-                .position(|other| other.timestamp < entry.timestamp)
-                .unwrap_or(self.entries.len());
-            self.entries.insert(place, entry.clone());
+            self.insert_in_time(entry.clone());
         }
         self.entries.truncate(RETAIN_LIMIT);
         if let Err(error) = self.save() {

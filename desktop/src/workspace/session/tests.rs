@@ -7379,7 +7379,11 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        set_next_import(crate::store::installed::next::Notice::Moved, cx);
+        let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
+        set_next_import(
+            crate::store::installed::next::Notice::Moved(Some(kept)),
+            cx,
+        );
         options
     });
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
@@ -7391,6 +7395,9 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
         assert_eq!(host.ids().len(), 1);
         let item = host.item_for_test("next-import-notice").unwrap();
         assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
+        // What did not move is named, so the reader can find it.
+        let description = item.description.as_ref().unwrap();
+        assert!(description.contains("EVB Viewer Next moved 1"));
     });
     assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }

@@ -2916,6 +2916,7 @@ export default {
         movedTitle: 'EVB Viewer Next devient EVB Viewer',
         movedDescription:
             'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici. Vous pouvez supprimer EVB Viewer Next.',
+        leftDescription: 'Certains éléments sont restés dans l’ancien dossier et y sont conservés : {path}',
         laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
         laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
     },

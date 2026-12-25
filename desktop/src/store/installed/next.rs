@@ -6,6 +6,8 @@
 //! stays for thirty days, and for good when anything in it was not taken over.
 use super::{inspection, private, resolve, space};
 use crate::{
+    assistant::secrets,
+    ocr::registry,
     stable_import,
     store::{
         drill, fsio, guard, kept_notices, lease,
@@ -38,11 +40,30 @@ const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
+/// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
+/// profile and neither here nor carried over may be the user's, so it is left and named.
+pub(super) const OWN: [&str; 13] = [
+    LOCK,
+    "native-instance",
+    HANDOVER,
+    TOKEN,
+    stable_import::MARKER_FILE,
+    evb_updater::health::LEGACY_MARKER_FILE,
+    evb_updater::health::CANDIDATE_RECORD_FILE,
+    ".last-panic",
+    ".graphics-start",
+    "preview-cache",
+    // EVB Viewer has its own address and token, and writes its own extension for Pi.
+    "agent-mcp/bearer-token",
+    "assistant/pi/evb-pi-mcp-extension.mjs",
+    ".DS_Store",
+];
 
 /// What the user is told, at most once per start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
-    Moved,
+    /// With the folder that keeps what could not be taken over, if anything.
+    Moved(Option<PathBuf>),
     /// Nothing is lost. The next start tries again.
     Later,
 }
@@ -76,8 +97,10 @@ impl Receipt {
         fsio::write_atomic(&self.path(profile), &serde_json::to_vec(self)?)
     }
 
-    fn moved_anything(&self) -> bool {
-        self.documents + self.windows + self.files.len() > 0 || self.choices
+    fn notice(&self, next: &Path) -> Option<Notice> {
+        let left = (!self.left.is_empty()).then(|| aside(next, &self.id));
+        let moved = self.documents + self.windows + self.files.len() > 0 || self.choices;
+        (moved || left.is_some()).then_some(Notice::Moved(left))
     }
 }
 
@@ -90,13 +113,10 @@ pub(crate) fn run(profile: &Path) -> Option<Notice> {
     let moved = guard::installed_state(&guard::Environment::current())
         .ok_or_else(|| fsio::invalid("no local application state folder"))
         .and_then(|state| run_in(&next, profile, &state, space::available));
-    match moved {
-        Ok(moved) => moved.then_some(Notice::Moved),
-        Err(error) => {
-            log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
-            Some(Notice::Later)
-        }
-    }
+    moved.unwrap_or_else(|error| {
+        log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
+        Some(Notice::Later)
+    })
 }
 
 pub(super) fn run_in(
@@ -104,24 +124,24 @@ pub(super) fn run_in(
     profile: &Path,
     state: &Path,
     free: fn(&Path) -> io::Result<u64>,
-) -> io::Result<bool> {
+) -> io::Result<Option<Notice>> {
     let pending: Vec<_> = receipts(profile)?
         .into_iter()
         .filter(|receipt| !receipt.placed)
         .collect();
     let present = next.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     if pending.is_empty() && !present {
-        return Ok(false);
+        return Ok(None);
     }
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
     let staging = namespace.join(STAGING);
-    let mut moved = false;
+    let mut moved = None;
     for receipt in pending {
         if token(next).as_deref() == Some(receipt.id.as_str()) {
             fsio::remove(&receipt.path(profile))?;
         } else {
-            moved |= receipt.moved_anything();
+            moved = receipt.notice(next).or(moved);
             finish(receipt, profile, &staging, &root)?;
         }
     }
@@ -131,7 +151,8 @@ pub(super) fn run_in(
         return Ok(moved);
     }
     let Some(lock) = claim(next)? else {
-        return Ok(moved);
+        log::warn!("EVB Viewer Next is open, so its work moves at a later start");
+        return Ok(Some(Notice::Later));
     };
     // Next's work must not enter a store that this start could not open.
     inspection::inspect(&root)?;
@@ -141,7 +162,7 @@ pub(super) fn run_in(
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
     drill::point("next-committed")?;
-    moved |= receipt.moved_anything();
+    moved = receipt.notice(next).or(moved);
     finish(receipt, profile, &staging, &root)?;
     Ok(moved)
 }
@@ -240,14 +261,24 @@ fn prepare(
         .chain([&kept_notices::FILE_NAME])
     {
         let source = next.join(name);
-        if source.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-            fsio::write_atomic(&choices.join(name), &rewritten(&fs::read(source)?, &names))?;
+        match source.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                fsio::write_atomic(&choices.join(name), &rewritten(&fs::read(source)?, &names))?;
+            }
+            Ok(_) => left.push((*name).to_owned()),
+            Err(error) if fsio::is_missing(&error) => {}
+            Err(error) => return Err(error),
         }
     }
     let merged = stable_import::merge_profile(&choices, profile)?;
+    left.extend(merged.refused.iter().map(|name| (*name).to_owned()));
     if let Err(error) = kept_notices::merge(&choices, profile) {
         log::warn!("kept-original notices stay with EVB Viewer Next: {error}");
         left.push(kept_notices::FILE_NAME.to_owned());
+    }
+    leave_unknown(next, &mut left)?;
+    if !left.is_empty() {
+        log::warn!("only the set-aside profile of EVB Viewer Next keeps {left:?}");
     }
     drill::point("next-merged")?;
 
@@ -263,7 +294,7 @@ fn prepare(
         documents: checked.documents,
         windows: checked.checkpoints,
         files,
-        choices: merged,
+        choices: merged.any,
         left,
         placed: false,
         cleared: false,
@@ -303,33 +334,55 @@ fn discard(next: &Path, profile: &Path, staging: &Path, id: &str) {
     }
 }
 
-/// Puts what was committed into the store. Windows go first: one that names a document still
-/// on its way only waits for it, but a document no window names is offered as recovered.
+/// Puts what was committed into the store.
 fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> io::Result<()> {
     let staged = staging.join(&receipt.id);
+    let mut placed = Vec::new();
+    if let Err(error) = place(&staged, root, &mut placed) {
+        // The start goes on without this work, so it must not show windows whose documents are
+        // missing, nor offer documents whose windows are. The next start places it all.
+        for (from, to) in placed.iter().rev() {
+            if let Err(error) = fsio::retry_windows(|| fs::rename(to, from)) {
+                log::warn!("{} is in the store already: {error}", to.display());
+            }
+        }
+        return Err(error);
+    }
+    // All of it is here now. A record that cannot be written only makes the next start look again.
+    receipt.placed = true;
+    let recorded = fsio::remove(&staged)
+        .and_then(|()| receipt.write(profile))
+        .and_then(|()| drill::point("next-finished"));
+    if let Err(error) = recorded {
+        log::warn!("the finished import is recorded at the next start: {error}");
+    }
+    let _ = fs::remove_dir(staging);
+    Ok(())
+}
+
+/// Windows go first: after a crash, one that names a document still on its way only waits for it,
+/// but a document no window names is offered as recovered.
+fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
     for dir in [WORKSPACES_DIR, signed::DIR, DOCUMENTS_DIR] {
         let (from, to) = (staged.join(dir), root.join(dir));
         fsio::ensure_dir(&to)?;
         let mut names = fsio::list(&from)?;
         names.sort();
         for name in names {
-            let target = to.join(&name);
+            let (source, target) = (from.join(&name), to.join(&name));
             if target.symlink_metadata().is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("{} is already in the store", target.display()),
                 ));
             }
-            fsio::retry_windows(|| fs::rename(from.join(&name), &target))?;
+            fsio::retry_windows(|| fs::rename(&source, &target))?;
+            placed.push((source, target));
             drill::point("next-placed")?;
         }
         fsio::sync_dir(&to)?;
     }
-    fsio::remove(&staged)?;
-    let _ = fs::remove_dir(staging);
-    receipt.placed = true;
-    receipt.write(profile)?;
-    drill::point("next-finished")
+    Ok(())
 }
 
 /// After the start: takes the OCR models over and drops a renamed profile after its time.
@@ -381,6 +434,59 @@ fn entries(dir: &Path, left: &mut Vec<String>) -> io::Result<BTreeMap<String, fs
         }
     }
     Ok(found)
+}
+
+/// Names what the profile holds beyond the things this import carries and the ones only Next needs.
+fn leave_unknown(next: &Path, left: &mut Vec<String>) -> io::Result<()> {
+    for (name, kind) in entries(next, left)? {
+        if ["document-store", WHITEBOARD_DIRECTORY_NAME].contains(&name.as_str()) {
+            continue;
+        }
+        if kind.is_dir() && ["assistant", "agent-mcp", "tessdata"].contains(&name.as_str()) {
+            leave_unknown_in(next, &name, left)?;
+        } else if !is_known(next, &name) {
+            left.push(name);
+        }
+    }
+    Ok(())
+}
+
+fn leave_unknown_in(next: &Path, dir: &str, left: &mut Vec<String>) -> io::Result<()> {
+    for (name, kind) in entries(&next.join(dir), left)? {
+        let path = format!("{dir}/{name}");
+        // The assistants work in the first and may have written a file there.
+        if kind.is_dir() && ["assistant/cwd", "assistant/pi"].contains(&path.as_str()) {
+            leave_unknown_in(next, &path, left)?;
+        } else if !is_known(next, &path) {
+            left.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// `path` is relative to Next's profile, with `/` between its parts.
+fn is_known(next: &Path, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if let Some(model) = path.strip_prefix("tessdata/") {
+        // `tidy` moves the models this version knows. A part of a download is worth nothing.
+        let code = model.split_once(".traineddata").map(|(code, _)| code);
+        return is_leftover(name) || code.is_some_and(|code| registry::model(code).is_some());
+    }
+    if path == "assistant/native-secrets.json" {
+        return !secrets::holds_keys(next);
+    }
+    is_leftover(name)
+        || OWN.contains(&path)
+        || stable_import::PROFILE_FILES.contains(&path)
+        || path == kept_notices::FILE_NAME
+}
+
+/// A file that an interrupted write left behind, or one the system adds.
+fn is_leftover(name: &str) -> bool {
+    name == ".DS_Store"
+        || name.strip_suffix(".tmp").is_some_and(|name| {
+            name.starts_with('.') || name.rsplit_once('.').is_some_and(|(_, id)| id.len() == 36)
+        })
 }
 
 /// The file whose save an interruption left `name` beside, or `name` itself.
@@ -523,74 +629,109 @@ fn carry_files(
     left: &mut Vec<String>,
 ) -> io::Result<Vec<(String, String)>> {
     let from = next.join(WHITEBOARD_DIRECTORY_NAME);
+    let mut carried = Vec::new();
     match from.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             left.push(WHITEBOARD_DIRECTORY_NAME.to_owned());
-            return Ok(Vec::new());
+            return Ok(carried);
         }
-        Err(error) if fsio::is_missing(&error) => return Ok(Vec::new()),
+        Err(error) if fsio::is_missing(&error) => return Ok(carried),
         Err(error) => return Err(error),
     }
-    let mut groups = BTreeMap::<String, Vec<String>>::new();
-    for (name, kind) in entries(&from, left)? {
-        if name == ".DS_Store" {
+    let to = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
+    // The folders to carry, each with its name below Next's Whiteboards and below this one's.
+    let mut folders = vec![(from, to, String::new(), String::new())];
+    while let Some((inside, outside, source, target)) = folders.pop() {
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        let mut inner = Vec::new();
+        for (name, kind) in entries(&inside, left)? {
+            if name == ".DS_Store" {
+                continue;
+            }
+            if kind.is_file() {
+                groups
+                    .entry(subject(&name).to_owned())
+                    .or_default()
+                    .push(name);
+            } else if kind.is_dir() {
+                inner.push(name);
+            } else {
+                left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{source}{name}"));
+            }
+        }
+        if groups.is_empty() && inner.is_empty() && source.is_empty() {
             continue;
         }
-        if kind.is_file() {
-            groups
-                .entry(subject(&name).to_owned())
-                .or_default()
-                .push(name);
-        } else {
-            left.push(format!("{WHITEBOARD_DIRECTORY_NAME}/{name}"));
+        fsio::ensure_dir(&outside)?;
+        for (subject, members) in groups {
+            for (member, name) in carry_group(&inside, &outside, &subject, &members, names, free)? {
+                carried.push((format!("{source}{member}"), format!("{target}{name}")));
+            }
         }
-    }
-    let mut carried = Vec::new();
-    if groups.is_empty() {
-        return Ok(carried);
-    }
-    let to = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
-    fsio::ensure_dir(&to)?;
-    for (subject, members) in groups {
-        let mut step = 0;
-        let (group, trial) = loop {
-            let name = numbered(&subject, step);
-            let group: Vec<_> = members
-                .iter()
-                .map(|member| (member, member.replacen(&subject, &name, 1)))
-                .collect();
-            let mut trial = Names::new();
-            for (member, target) in &group {
-                spellings(&from.join(member), &to.join(target), &mut trial)?;
-            }
-            let mut all = true;
-            for (member, target) in &group {
-                all = all && fits(&from.join(member), &to.join(target), &trial)?;
-            }
-            if all {
-                break (group, trial);
-            }
-            step += 1;
-        };
-        for (member, target) in group {
-            let (source, target_path) = (from.join(member), to.join(&target));
-            carry(&source, &target_path, &trial, free)?;
-            drill::point("next-file")?;
-            spellings(&source, &target_path, names)?;
-            if !fsio::same_file(&source, &target_path)
-                && let (Some(old), Some(new)) = (
-                    witness::path_fact(&source)?,
-                    witness::path_fact(&target_path)?,
-                )
-            {
-                names.insert(quoted(&old), quoted(&new));
-            }
-            carried.push((member.clone(), target));
+        for name in inner {
+            // A folder of the same name takes the files in; anything else keeps its name.
+            let free_name = (0..)
+                .map(|step| numbered(&name, step))
+                .find(|name| match outside.join(name).symlink_metadata() {
+                    Ok(meta) => meta.is_dir(),
+                    Err(_) => true,
+                })
+                .expect("some name is free");
+            folders.push((
+                inside.join(&name),
+                outside.join(&free_name),
+                format!("{source}{name}/"),
+                format!("{target}{free_name}/"),
+            ));
         }
+        fsio::sync_dir(&outside)?;
     }
-    fsio::sync_dir(&to)?;
     Ok(carried)
+}
+
+/// Carries one file and what an interrupted save left beside it, under one new name.
+fn carry_group(
+    from: &Path,
+    to: &Path,
+    subject: &str,
+    members: &[String],
+    names: &mut Names,
+    free: fn(&Path) -> io::Result<u64>,
+) -> io::Result<Vec<(String, String)>> {
+    let mut step = 0;
+    let (group, trial) = loop {
+        let name = numbered(subject, step);
+        let group: Vec<_> = members
+            .iter()
+            .map(|member| (member.clone(), member.replacen(subject, &name, 1)))
+            .collect();
+        let mut trial = Names::new();
+        for (member, target) in &group {
+            spellings(&from.join(member), &to.join(target), &mut trial)?;
+        }
+        let mut all = true;
+        for (member, target) in &group {
+            all = all && fits(&from.join(member), &to.join(target), &trial)?;
+        }
+        if all {
+            break (group, trial);
+        }
+        step += 1;
+    };
+    for (member, target) in &group {
+        let (source, target) = (from.join(member), to.join(target));
+        carry(&source, &target, &trial, free)?;
+        drill::point("next-file")?;
+        spellings(&source, &target, names)?;
+        if !fsio::same_file(&source, &target)
+            && let (Some(old), Some(new)) =
+                (witness::path_fact(&source)?, witness::path_fact(&target)?)
+        {
+            names.insert(quoted(&old), quoted(&new));
+        }
+    }
+    Ok(group)
 }
 
 fn carry(
@@ -669,6 +810,14 @@ fn copy_store(
         fsio::ensure_dir(&staged.join(dir))?;
     }
 
+    for (name, _) in entries(from, left)? {
+        if ![DOCUMENTS_DIR, signed::DIR, WORKSPACES_DIR].contains(&name.as_str())
+            && !is_leftover(&name)
+        {
+            left.push(format!("document-store/{name}"));
+        }
+    }
+
     let mut documents = BTreeMap::new();
     for (id, kind) in entries(&from.join(DOCUMENTS_DIR), left)? {
         if kind.is_dir() && manifest::is_store_id(&id) {
@@ -681,7 +830,7 @@ fn copy_store(
                 id.clone()
             };
             documents.insert(id, target);
-        } else if !kind.is_file() {
+        } else if !is_leftover(&id) {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
     }
@@ -709,8 +858,14 @@ fn copy_store(
             .map(str::to_owned)
     };
     for (name, kind) in entries(&from.join(signed::DIR), left)? {
+        let Some(id) = record(&name) else {
+            if !is_leftover(&name) {
+                left.push(format!("{}/{name}", signed::DIR));
+            }
+            continue;
+        };
         // A record without its document protects nothing.
-        let Some(target) = record(&name).and_then(|id| documents.get(&id)) else {
+        let Some(target) = documents.get(&id) else {
             continue;
         };
         let path = staged.join(signed::DIR).join(format!("{target}.json"));
@@ -731,7 +886,7 @@ fn copy_store(
 
     for (name, kind) in entries(&from.join(WORKSPACES_DIR), left)? {
         if record(&name).is_none() || !kind.is_file() {
-            if !kind.is_file() {
+            if !is_leftover(&name) {
                 left.push(format!("{WORKSPACES_DIR}/{name}"));
             }
             continue;

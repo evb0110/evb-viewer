@@ -2944,6 +2944,7 @@ export default {
     nextImport: {
         movedTitle: 'EVB Viewer Next теперь EVB Viewer',
         movedDescription: 'Открытые документы, несохранённые изменения, доски и настройки уже здесь. EVB Viewer Next можно удалить.',
+        leftDescription: 'Некоторые данные остались в старой папке и сохраняются там: {path}',
         laterTitle: 'EVB Viewer Next ещё не перенесён',
         laterDescription: 'Ничего не потеряно. EVB Viewer попробует снова при следующем запуске.',
     },
