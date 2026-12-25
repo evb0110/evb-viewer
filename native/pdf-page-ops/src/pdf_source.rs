@@ -19,9 +19,9 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     check_indexed_page_count, check_page_count_ceiling, collect_document_pages,
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
-    path_first_key, path_index, path_key, sha256_source_hex, verify_written, written_real,
-    ByteSource, IndexedXrefBudget, ObjectHeaders, Reader, RealSpellings, ScanCleanupSourceSession,
-    SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
+    open_report_index, path_first_key, path_index, path_key, sha256_source_hex, verify_written,
+    written_real, ByteSource, IndexedXrefBudget, ObjectHeaders, Reader, RealSpellings,
+    ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]
 pub(crate) use evb_pdf_reader::pdf_source::{
@@ -168,7 +168,9 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
         let parts = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
+            // A report, never the base of an edit: it also reads a file that
+            // nothing can be appended to.
+            let (reader, index) = open_report_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
             check_indexed_page_count(&target.document)?;

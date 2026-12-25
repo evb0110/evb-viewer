@@ -14,7 +14,7 @@
 //! render; a view holding tiles that did not render in that round is not on
 //! screen, and gives them all back at once.
 use super::{Frame, Viewer, visible_shell_rect};
-use crate::engine::Error;
+use crate::engine::{Error, Flaw};
 use crate::shell::{
     catalog::Strings,
     settings::Settings,
@@ -57,16 +57,20 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page, or a page painted without some rows of a picture, says, and the label of
-/// its Retry. A page over a size limit or with a damaged picture has none: asking again changes
-/// neither.
+/// What a refused page, or a page that is painted but lacks something, says, and the label of its
+/// Retry. A page over a size limit, with a damaged part or with text without a font has none:
+/// asking again changes none of these.
 fn notice_text(
     strings: &Strings,
-    painted: bool,
+    flaw: Option<Flaw>,
     error: Option<&Error>,
 ) -> (String, Option<String>) {
-    if painted {
-        return (strings.text("common.pageImageIncomplete").to_owned(), None);
+    if let Some(flaw) = flaw {
+        let text = strings.text(match flaw {
+            Flaw::Damaged => "common.pageIncomplete",
+            Flaw::MissingText => "common.pageTextMissing",
+        });
+        return (text.to_owned(), None);
     }
     match error {
         Some(error) if error.code == "too-large" => {
@@ -188,9 +192,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut notices = Vec::new();
-        let refused = frame.refused.iter().map(|notice| (notice, false));
-        let damaged = frame.damaged.iter().map(|notice| (notice, true));
-        for (&(page, paper), painted) in refused.chain(damaged) {
+        let refused = frame
+            .refused
+            .iter()
+            .map(|&(page, paper)| (page, paper, None));
+        let flawed = (frame.flawed.iter()).map(|&(page, paper, flaw)| (page, paper, Some(flaw)));
+        for (page, paper, flaw) in refused.chain(flawed) {
             let Some(visible) = visible_shell_rect(paper, bounds) else {
                 continue;
             };
@@ -200,7 +207,7 @@ impl Viewer {
                 .document
                 .as_ref()
                 .and_then(|document| document.tiles.refusal(page));
-            let (message, retry) = notice_text(&settings.strings, painted, error);
+            let (message, retry) = notice_text(&settings.strings, flaw, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
                 .debug_selector(|| "page-notice".into())
@@ -250,7 +257,7 @@ impl Viewer {
             let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let measured = notice.layout_as_root(max, window, cx);
             let mut at = Bounds::centered_at(visible.center(), measured).origin;
-            if painted {
+            if flaw.is_some() {
                 // Leave the rows that are there to the reader.
                 at.y = (visible.bottom() - measured.height - px(12.)).max(visible.top());
             }
@@ -549,7 +556,10 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use crate::{engine::Error, shell::catalog::Strings};
+    use crate::{
+        engine::{Error, Flaw},
+        shell::catalog::Strings,
+    };
 
     #[test]
     fn a_size_refusal_names_the_picture_and_the_limit_and_offers_no_retry() {
@@ -574,28 +584,36 @@ mod tests {
         ] {
             let error = Error::new("too-large", message);
             assert_eq!(
-                super::notice_text(&strings, false, Some(&error)),
+                super::notice_text(&strings, None, Some(&error)),
                 (words.to_owned(), None)
             );
         }
         let picture = Error::new("damaged-image", "The Flate picture has no readable rows");
         assert_eq!(
-            super::notice_text(&strings, false, Some(&picture)),
+            super::notice_text(&strings, None, Some(&picture)),
             (
                 "A picture in this PDF is damaged and could not be read.".to_owned(),
                 None
             )
         );
-        assert_eq!(
-            super::notice_text(&strings, true, None),
+        for (flaw, words) in [
             (
-                "A picture on this page is damaged. Only part of it is shown.".to_owned(),
-                None
-            )
-        );
+                Flaw::Damaged,
+                "Part of this page is damaged and could not be shown.",
+            ),
+            (
+                Flaw::MissingText,
+                "Some text on this page could not be shown. Its font is not in the PDF, and no installed font has these characters.",
+            ),
+        ] {
+            assert_eq!(
+                super::notice_text(&strings, Some(flaw), None),
+                (words.to_owned(), None)
+            );
+        }
         let damaged = Error::new("corrupt-xref", "broken");
         assert!(
-            super::notice_text(&strings, false, Some(&damaged))
+            super::notice_text(&strings, None, Some(&damaged))
                 .1
                 .is_some()
         );

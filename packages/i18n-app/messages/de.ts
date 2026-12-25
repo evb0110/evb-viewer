@@ -1423,7 +1423,9 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
-        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
+        pageIncomplete: 'Ein Teil dieser Seite ist beschädigt und konnte nicht angezeigt werden.',
+        pageTextMissing:
+            'Ein Teil des Textes auf dieser Seite konnte nicht angezeigt werden. Seine Schrift ist nicht in der PDF enthalten, und keine installierte Schrift hat diese Zeichen.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {

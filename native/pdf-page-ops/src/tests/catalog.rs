@@ -138,6 +138,22 @@ fn read_catalog_returns_outlines_and_page_labels() {
 }
 
 #[test]
+fn bookmarks_are_read_from_a_file_that_nothing_can_be_appended_to() {
+    let (mut document, _page_id) = create_outline_fixture();
+    let mut whole = Vec::new();
+    document.save_to(&mut whole).unwrap();
+    let shifted = [b"a mail header\n".as_slice(), &whole].concat();
+    // Too far from the end for the strict search.
+    let trailed = [whole.as_slice(), &[b' '; 1100]].concat();
+    for (name, bytes) in [("whole", whole), ("shifted", shifted), ("trailed", trailed)] {
+        let source = SourcePdf::open_catalog_projection(bytes.as_slice(), bytes.len() as u64, true);
+        assert!(source.is_ok(), "{name}: {:?}", source.err());
+        let catalog = read_pdf_document_catalog(&source.unwrap().document);
+        assert_eq!(catalog["bookmarks"][0]["title"], "Parent", "{name}");
+    }
+}
+
+#[test]
 fn add_implicit_default_page_label_range_only_when_source_needs_a_reset() {
     let mut sparse = vec![PdfCombinePageLabelRange {
         page_index: 2,

@@ -886,9 +886,9 @@ pub enum Reply {
     /// A DjVu document opened, with its page count and upright page sizes.
     DjvuOpened(DjvuDocument),
     Tile(Tile),
-    /// A tile of a page that draws a damaged picture: its last rows are blank.
-    /// Only a view that tells the reader so may take it. Nothing stores it.
-    PartialTile(Tile),
+    /// A tile of a page that does not show everything. Only a view that tells
+    /// the reader so may take it. Nothing stores it.
+    PartialTile(Tile, Flaw),
     DjvuTile(DjvuTile),
     Data {
         generation: u64,
@@ -902,6 +902,15 @@ pub enum Reply {
         generation: Option<u64>,
         error: Error,
     },
+}
+
+/// Why a painted page does not show everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flaw {
+    /// A part of the page or of a picture on it is damaged and blank.
+    Damaged,
+    /// Text whose font is neither in the PDF nor installed.
+    MissingText,
 }
 
 /// Straight RGBA rows of one rendered tile.
@@ -984,6 +993,7 @@ enum WireReply {
         height: u32,
         reused: bool,
         partial: bool,
+        missing_text: bool,
     },
     Data {
         generation: u64,
@@ -1082,6 +1092,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             height,
             reused,
             partial,
+            missing_text,
         } => {
             let tile = Tile {
                 generation,
@@ -1091,7 +1102,9 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
                 pixels: payload,
             };
             if partial {
-                Reply::PartialTile(tile)
+                Reply::PartialTile(tile, Flaw::Damaged)
+            } else if missing_text {
+                Reply::PartialTile(tile, Flaw::MissingText)
             } else {
                 Reply::Tile(tile)
             }
@@ -1554,19 +1567,27 @@ mod tests {
 
     fn tile_frame(width: u32, height: u32, bytes: usize, payload: &[u8]) -> Vec<u8> {
         let header = format!(
-            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"partial":false,"bytes":{bytes}}}"#
+            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"partial":false,"missingText":false,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
     }
 
     #[test]
     fn a_partial_tile_is_no_plain_tile() {
-        let header = r#"{"type":"tile","generation":3,"width":1,"height":1,"reused":true,"partial":true,"bytes":4}"#;
-        let bytes = frame(header, &[7; 4]);
-        assert!(matches!(
-            read_reply(&mut bytes.as_slice()),
-            Ok(Reply::PartialTile(Tile { generation: 3, .. }))
-        ));
+        for (partial, missing_text, expected) in [
+            (true, false, Flaw::Damaged),
+            (false, true, Flaw::MissingText),
+            (true, true, Flaw::Damaged),
+        ] {
+            let header = format!(
+                r#"{{"type":"tile","generation":3,"width":1,"height":1,"reused":true,"partial":{partial},"missingText":{missing_text},"bytes":4}}"#
+            );
+            let bytes = frame(&header, &[7; 4]);
+            assert!(matches!(
+                read_reply(&mut bytes.as_slice()),
+                Ok(Reply::PartialTile(Tile { generation: 3, .. }, flaw)) if flaw == expected
+            ));
+        }
     }
 
     #[test]
