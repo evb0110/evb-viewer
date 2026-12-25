@@ -973,7 +973,8 @@ fn work_that_is_on_its_way_waits_for_a_store_that_cannot_be_read() {
         .and_then(|chosen| prepare_in(&pair.profile, chosen, &build, space::available));
     hooks::clear();
     assert_eq!(notice.unwrap(), Some(Notice::Later));
-    assert!(started.is_ok());
+    // The session ends and lets go of its store.
+    drop(started.unwrap());
     assert!(files(&pair.root).is_empty());
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
