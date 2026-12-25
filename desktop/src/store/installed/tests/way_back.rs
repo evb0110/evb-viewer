@@ -236,6 +236,63 @@ fn a_folder_that_cannot_be_read_or_recorded_is_told() {
     );
 }
 
+/// The list on disk stays the earlier one. `known`: it names the interrupted publish already.
+#[test]
+fn a_full_disk_hides_no_interrupted_publish_and_no_damaged_list() {
+    for known in [false, true] {
+        let copy = Copy::new();
+        let damaged = |n: u8| {
+            let name = format!("kept-original-notices.json.{n}.corrupt");
+            fs::write(copy.base.join(&name), b"{ damaged").unwrap();
+            name
+        };
+        let told = damaged(5);
+        fs::create_dir_all(&copy.root).unwrap();
+        let lists = left_out::Untold::default().with_lists(&copy.root, &copy.base);
+        lists.told(&copy.root).unwrap();
+        let new = damaged(6);
+
+        let hidden = copy.base.join("hidden");
+        fs::create_dir(&hidden).unwrap();
+        fs::write(hidden.join(".half.evb-replaced"), b"the version before").unwrap();
+        let manifest = copy.document("book").join("manifest.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let destination = hidden.join("half \u{fffd}.pdf");
+        record["pendingPublish"] = json!({ "destination": destination.to_str().unwrap() });
+        // Half a surrogate pair, which only Windows allows in a name: the place cannot be told.
+        let record = record.to_string().replace('\u{fffd}', r"\ud83d");
+        fs::write(&manifest, record).unwrap();
+        copy.window("one", &["book"]);
+        if known {
+            copy.start().unwrap();
+        }
+
+        unfinished(&copy, "work", &["r2.pdf"]);
+        let list = copy.root.join("left-out/left-out.json");
+        let listed = fs::read(&list).unwrap();
+        hooks::on("manifest-temp-written", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let Prepared { unrecorded, .. } = copy.prepare(None).unwrap();
+        hooks::clear();
+        assert_eq!(fs::read(&list).unwrap(), listed);
+        let notices = left_out::untold(&copy.root)
+            .with(unrecorded)
+            .with_lists(&copy.root, &copy.base)
+            .notices(&copy.root, &Strings::new(0));
+        let naming = |place: &Path| {
+            let place = format!("{}\u{2069}", place.display());
+            let named = notices.iter().filter(|text| text.contains(&place));
+            named.count()
+        };
+        assert_eq!(naming(&hidden), 1, "{notices:?}");
+        assert_eq!(naming(&folder(&copy, "work")), 1, "{notices:?}");
+        assert_eq!(naming(&copy.base.join(new)), 1, "{notices:?}");
+        // The reader knows of this one.
+        assert_eq!(naming(&copy.base.join(told)), 0, "{notices:?}");
+    }
+}
+
 /// The fields of `file` the old app lost, by the way it lost them: `read` or `rewritten`.
 fn lost(report: &Value, way: &str, file: &str) -> Vec<String> {
     serde_json::from_value(report[way][file].clone()).unwrap()
