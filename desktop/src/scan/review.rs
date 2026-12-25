@@ -131,7 +131,7 @@ pub type Gone = BTreeMap<u64, PageOverride>;
 
 /// The pages that one change of the document brought back and took away, by their ids in `Gone`. The rest
 /// of what choices loaded later need to follow it as the live ones did.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Carried {
     returning: BTreeMap<u32, u64>,
     leaving: BTreeMap<u32, u64>,
@@ -555,6 +555,9 @@ pub struct Review {
     pub load_state: LoadState,
     /// The file whose pages the choices fit: as opened, or as last saved.
     pub on_disk: Option<OnDisk>,
+    /// The file that the stored choices are still read from, while no write has taken them along to
+    /// `on_disk`. Saves that follow each other read them there, not from a file in between.
+    pub carried_from: Option<OnDisk>,
     /// This document's own choices changed since they were last written.
     pub document_dirty: bool,
     /// The general preferences a flush read before the first load brought this document's own
