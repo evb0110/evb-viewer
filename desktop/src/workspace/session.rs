@@ -1717,9 +1717,10 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     let lease = document.lease_current();
                     let source = match state.destination {
                         Some(destination) => PathBuf::from(destination),
-                        None if lease.is_some() => {
-                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
-                        }
+                        None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+                            document.snapshot(),
+                            tab.file_name.as_deref(),
+                        )),
                         None => return Err("the generated document has no working copy".into()),
                     };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);

@@ -297,7 +297,7 @@ impl Checkpoints {
                     .join(format!("{id}.json"))
                     .exists();
                 if tab.source_ref != manifest.destination || manifest.destination.is_none() {
-                    tab.file_name = Some(recovered_name(&manifest));
+                    tab.file_name = Some(recovered_name(&manifest, tab.file_name.as_deref()));
                 }
                 tab.requires_save_as_on_first_save =
                     (manifest.destination.is_none() || protected).then_some(true);
@@ -436,7 +436,7 @@ impl Checkpoints {
                 .join(format!("{id}.json"))
                 .exists();
             found.push(Recovered {
-                file_name: recovered_name(&manifest),
+                file_name: recovered_name(&manifest, None),
                 requires_save_as: manifest.destination.is_none() || protected,
                 source_ref: manifest.destination,
                 directory: id,
@@ -446,18 +446,23 @@ impl Checkpoints {
     }
 }
 
-/// A filename offered in Save As, never a destination inferred from a store name.
-pub(super) fn recovered_name(manifest: &manifest::Manifest) -> String {
+/// A filename offered in Save As, never a destination inferred from a store name. `shown`: the name on
+/// the document's tab, the only place where the old app keeps the name of a document it made.
+pub(super) fn recovered_name(manifest: &manifest::Manifest, shown: Option<&str>) -> String {
     manifest
         .destination
         .as_deref()
         .and_then(|d| Path::new(d).file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .or_else(|| {
-            let name = manifest.name.as_deref()?;
-            (!name.contains(['/', '\\', ':'])
-                && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name)))
-            .then(|| name.to_owned())
+            [manifest.name.as_deref(), shown]
+                .into_iter()
+                .flatten()
+                .find(|name| {
+                    !name.contains(['/', '\\', ':'])
+                        && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+                })
+                .map(str::to_owned)
         })
         .unwrap_or_else(|| RECOVERED_NAME.to_owned())
 }
@@ -1121,6 +1126,48 @@ mod tests {
         checkpoints.remove_leftovers();
         assert_eq!(left(), kept(&[&edited, "named", "unreadable"]));
         assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_document_without_a_name_of_its_own_keeps_the_one_on_its_tab() {
+        use crate::store::directory::{DocumentDirectory, Init, Name, Source};
+
+        let root = crate::store::testing::scratch("workspace-tab-name");
+        let store = Store::open(&root).unwrap();
+        let id = DocumentDirectory::create(
+            &store,
+            Name::Ext("pdf"),
+            None,
+            Init::Source {
+                source: Source::Bytes(b"%PDF-1.7 new"),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap()
+        .id()
+        .to_owned();
+        let checkpoints = Checkpoints::new(store);
+        let restored = |shown: &str| {
+            let mut stored = window(1, &[("tab-a", Some(&id), None)]);
+            let tab = &mut stored.workspace.tabs[0];
+            tab.file_name = Some(shown.into());
+            tab.source_ref = None;
+            tab.requires_save_as_on_first_save = Some(true);
+            checkpoints.write("w-1", &stored).unwrap();
+            let claim = checkpoints.plan_claim().unwrap();
+            claim.windows[0].workspace.tabs[0].file_name.clone()
+        };
+        assert_eq!(
+            restored("new-document.pdf").as_deref(),
+            Some("new-document.pdf")
+        );
+        assert_eq!(
+            restored("../new-document.pdf").as_deref(),
+            Some(RECOVERED_NAME)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
