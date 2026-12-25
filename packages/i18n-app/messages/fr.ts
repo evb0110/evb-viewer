@@ -2653,6 +2653,7 @@ export default {
             alreadyRunning: 'Un export est déjà en cours',
             permissionDenied:
                 'EVB Viewer n’a pas l’autorisation d’écrire dans ce dossier. Choisissez un autre dossier ou vérifiez ses autorisations.',
+            whiteboardName: 'Les noms de ce type sont réservés aux tableaux blancs. Choisissez un autre nom.',
             fileBusy: 'Un fichier de ce dossier est utilisé par un autre programme. Fermez ce programme et relancez l’export.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou exportez vers un autre disque.',
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',

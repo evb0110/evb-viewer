@@ -2636,6 +2636,7 @@ export default {
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
+            whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',

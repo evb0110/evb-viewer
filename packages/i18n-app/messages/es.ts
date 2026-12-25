@@ -2627,6 +2627,7 @@ export default {
             multiPageTiff: 'No se pudo exportar el TIFF',
             alreadyRunning: 'Ya hay una exportación en curso',
             permissionDenied: 'EVB Viewer no tiene permiso para escribir en esa carpeta. Elige otra carpeta o revisa sus permisos.',
+            whiteboardName: 'Los nombres como este se reservan para las pizarras. Elige otro nombre.',
             fileBusy: 'Otro programa está usando un archivo de esa carpeta. Cierra ese programa y vuelve a exportar.',
             diskFull: 'El disco está lleno. Libera espacio o exporta a otro disco.',
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',

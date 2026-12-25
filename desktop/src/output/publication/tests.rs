@@ -283,6 +283,57 @@ fn what_is_made_of_a_whiteboard_may_lie_beside_it_and_nowhere_else_in_the_profil
     assert!(store_in_boards.is_err());
 }
 
+/// Board A can be open with strokes that are not saved. An export of board B onto it destroyed them.
+#[test]
+fn an_export_never_takes_the_place_of_a_whiteboard() {
+    let b = Batch::new();
+    let boards = crate::application::profile_root()
+        .unwrap()
+        .join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    fs::create_dir_all(&boards).unwrap();
+    let board = boards.join("Whiteboard 1999-01-02 03.04.pdf");
+    fs::write(&board, b"%PDF-1.7 open with strokes").unwrap();
+    let source = boards.join("Whiteboard 1999-01-02 03.05.pdf");
+    let select = |path: &Path| Destination::select(path, &[&source], &b.store);
+    let refused = |path: &Path| match select(path) {
+        Ok(_) => false,
+        Err(error) => {
+            assert!(guard::is_whiteboard_refusal(&error), "{path:?}: {error}");
+            let strings = crate::shell::catalog::Strings::default();
+            assert!(
+                Failure::Failed(error)
+                    .notice(&strings)
+                    .contains("whiteboard")
+            );
+            true
+        }
+    };
+    assert!(refused(&board));
+    assert!(refused(&boards.join("whiteboard 1999-01-02 03.04.PDF")));
+    assert!(
+        refused(&boards.join("Whiteboard 1999-01-02 03.04 (2).pdf")),
+        "a free name"
+    );
+    // The same file under a name that is not the pattern's.
+    let alias = boards.join("evb-test-alias.pdf");
+    let _ = fs::remove_file(&alias);
+    fs::hard_link(&board, &alias).unwrap();
+    assert!(refused(&alias));
+    fs::remove_file(&alias).unwrap();
+    // What is made of a drawing keeps its place beside it, also a second time.
+    fs::write(&alias, b"%PDF-1.7 exported before").unwrap();
+    for name in [
+        "evb-test-alias.pdf",
+        "Whiteboard 1999-01-02 03.04.png",
+        "Whiteboard 1999-01-02 03.04 copy.pdf",
+    ] {
+        assert!(select(&boards.join(name)).is_ok(), "{name}");
+    }
+    assert_eq!(fs::read(&board).unwrap(), b"%PDF-1.7 open with strokes");
+    fs::remove_file(alias).unwrap();
+    fs::remove_file(board).unwrap();
+}
+
 #[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
