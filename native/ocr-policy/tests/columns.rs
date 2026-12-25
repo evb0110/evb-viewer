@@ -104,11 +104,30 @@ fn paragraphs_past_a_faint_gutter_end_stay_in_their_column() {
         &[
             ("L1", [100., 200., 450., 400.], 5),
             ("R1", [550., 200., 900., 400.], 5),
-            ("L2", [100., 600., 450., 800.], 5),
-            ("R2", [550., 600., 900., 800.], 5),
+            ("L2", [100., 560., 450., 760.], 5),
+            ("R2", [550., 560., 900., 760.], 5),
         ],
     );
     assert_eq!(order, ["L1", "L2", "R1", "R2"]);
+}
+
+#[test]
+fn an_address_above_the_columns_does_not_join_them() {
+    let order = ordered(
+        gutter(0.4, 0.8),
+        &[
+            ("Address", [100., 100., 400., 190.], 3),
+            ("Date", [600., 100., 900., 120.], 1),
+            ("Subject", [100., 240., 400., 260.], 1),
+            ("Office", [600., 240., 900., 260.], 1),
+            ("left", [100., 400., 450., 800.], 9),
+            ("right", [550., 400., 900., 800.], 9),
+        ],
+    );
+    assert_eq!(
+        order,
+        ["Address", "Date", "Subject", "Office", "left", "right"]
+    );
 }
 
 fn line(words: &[(&str, Rect, f64)]) -> Line {
@@ -230,4 +249,67 @@ fn a_label_beside_the_gutter_end_is_not_doubled() {
             "label read at {y}"
         );
     }
+}
+
+#[test]
+fn tight_lines_at_the_gutter_end_keep_all_their_words() {
+    // The boxes of two lines overlap by a third, and the gutter begins between
+    // their middles, at 200.
+    let tall = |l: f64, r: f64, y: f64| [l, y, r, y + 40.];
+    let first = ("First", tall(100., 260., 170.), 90.);
+    let second = ("Second", tall(100., 260., 196.), 90.);
+    let full = |second| {
+        vec![
+            line(&[first]),
+            line(&[second]),
+            line(&[
+                ("Alpha", row(100., 260., 300.), 90.),
+                ("Beta", row(600., 760., 300.), 90.),
+            ]),
+        ]
+    };
+    let right = || vec![line(&[("Beta", row(600., 760., 300.), 95.)])];
+    let alpha = || line(&[("Alpha", row(100., 260., 300.), 95.)]);
+    let all = ["First", "Second", "Alpha", "Beta"];
+    // The columns read the second line again, or miss it.
+    let again = vec![line(&[second]), alpha()];
+    assert_eq!(replaced(full(second), again, right()), all);
+    let lower = ("Second", tall(100., 260., 176.), 90.);
+    let higher = ("First", tall(100., 260., 150.), 90.);
+    let full = vec![
+        line(&[higher]),
+        line(&[lower]),
+        line(&[
+            ("Alpha", row(100., 260., 300.), 90.),
+            ("Beta", row(600., 760., 300.), 90.),
+        ]),
+    ];
+    // Both stand above the gutter now, and only the columns read the third.
+    let again = vec![line(&[("Third", tall(100., 260., 202.), 95.)]), alpha()];
+    assert_eq!(
+        replaced(full, again, right()),
+        ["First", "Second", "Third", "Alpha", "Beta"]
+    );
+}
+
+#[test]
+fn a_line_the_columns_missed_between_tight_lines_stays() {
+    let tall = |l: f64, r: f64, y: f64| [l, y, r, y + 40.];
+    let full = vec![
+        line(&[
+            ("Alpha", tall(100., 260., 300.), 90.),
+            ("Beta", tall(600., 760., 300.), 90.),
+        ]),
+        line(&[("12.50", tall(100., 260., 326.), 90.)]),
+        line(&[("Gamma", tall(100., 260., 352.), 90.)]),
+    ];
+    let left = vec![
+        line(&[("Alpha", tall(100., 260., 300.), 95.)]),
+        line(&[("Gamma", tall(100., 260., 352.), 95.)]),
+    ];
+    let right = vec![line(&[("Beta", tall(600., 760., 300.), 95.)])];
+    assert_eq!(
+        replaced(full, left, right),
+        ["Alpha", "12.50", "Gamma", "Beta"]
+    );
 }

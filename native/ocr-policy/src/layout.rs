@@ -275,13 +275,26 @@ impl<'a> Layout<'a> {
                 _ => None,
             };
             // The gutter orders only the text beside it. Its faint ends can go
-            // undetected, so whole paragraphs beside its line still belong to it.
+            // undetected, so paragraphs that follow on from it still belong to it.
             let mut top = g.y_top as f64 * self.height;
             let mut bottom = g.y_bottom as f64 * self.height;
-            for (b, block) in &main {
-                if side(*b).is_some() && block.lines.len() > 2 {
-                    top = top.min(b[1]);
-                    bottom = bottom.max(b[3])
+            let mut apart: Vec<_> = main
+                .iter()
+                .filter(|(b, block)| side(*b).is_some() && block.lines.len() > 2)
+                .map(|(b, block)| (*b, 2. * median(block.lines.iter().map(height).collect())))
+                .collect();
+            loop {
+                let before = apart.len();
+                apart.retain(|&(b, gap)| {
+                    let joins = b[1] - gap <= bottom && b[3] + gap >= top;
+                    if joins {
+                        top = top.min(b[1]);
+                        bottom = bottom.max(b[3])
+                    }
+                    !joins
+                });
+                if apart.len() == before {
+                    break;
                 }
             }
             let (above, rest): (Vec<_>, Vec<_>) = main.into_iter().partition(|(b, _)| b[3] <= top);
@@ -369,12 +382,12 @@ pub fn offset(pages: &mut [Page], dx: f64, dy: f64) {
     }
 }
 
-/// Whether one of the boxes holds the same print as `b`.
-fn covered(b: Rect, boxes: &[Rect]) -> bool {
-    boxes.iter().any(|&o| {
-        let shared = intersection(b, o);
-        shared > 0. && shared * 3. >= area(b).min(area(o))
-    })
+/// Whether two boxes hold the same print. Boxes of tight lines overlap too, but
+/// the middle of one line lies outside the other.
+fn same_print(a: Rect, b: Rect) -> bool {
+    let shared = intersection(a, b);
+    let apart = ((a[1] + a[3]) - (b[1] + b[3])).abs();
+    shared > 0. && shared * 3. >= area(a).min(area(b)) && apart < (a[3] - a[1]).max(b[3] - b[1])
 }
 
 fn middle(l: &Line) -> f64 {
@@ -431,21 +444,24 @@ pub fn replace_columns(
     let on_left = |w: &Word| (w.bbox[0] + w.bbox[2]) * 0.5 <= g.x as f64 * width;
     let lines = || full.iter().flat_map(Page::lines);
     let replaced: usize = lines().filter(|l| inside(l)).map(letters).sum();
-    let kept: Vec<Rect> = lines()
+    let kept: Vec<Word> = lines()
         .filter(|l| !inside(l))
         .flat_map(|l| &l.words)
-        .map(|w| w.bbox)
+        .cloned()
         .collect();
     let mut recovered = 0;
     let mut found = vec![];
     for (pages, is_left) in [(&mut left, true), (&mut right, false)] {
         retain_lines(pages, |l| {
-            // The crops reach a little beyond the gutter.
-            if !inside(l) {
-                return false;
-            }
-            l.words
-                .retain(|w| on_left(w) == is_left && !covered(w.bbox, &kept));
+            // The crops reach a little beyond the gutter, where the page is read
+            // already. A line cut by the crop's edge may read differently there.
+            let beside = inside(l);
+            l.words.retain(|w| {
+                on_left(w) == is_left
+                    && !kept
+                        .iter()
+                        .any(|k| same_print(k.bbox, w.bbox) && (!beside || k.text == w.text))
+            });
             recovered += letters(l);
             found.extend(l.words.iter().map(|w| w.bbox));
             !l.words.is_empty()
@@ -467,7 +483,7 @@ pub fn replace_columns(
                     on_left(w) == is_left
                         && w.confidence >= 60.
                         && w.text.chars().any(|c| letter(c) || number(c))
-                        && !covered(w.bbox, &found)
+                        && !found.iter().any(|&f| same_print(f, w.bbox))
                 })
                 .cloned()
                 .collect();

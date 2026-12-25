@@ -78,6 +78,19 @@ fn a_greek_letter_in_a_greek_line_stays_greek() {
 }
 
 #[test]
+fn a_greek_label_does_not_change_its_digit() {
+    let read = |latin, greek| {
+        fused(
+            &[&[("Kai", 30.), (latin, 96.), ("Cwn", 25.)]],
+            &[&[("Καὶ", 95.), (greek, 88.), ("ζωὴ", 95.)]],
+        )
+    };
+    assert_eq!(read("a1", "α7"), ["Καὶ a1 ζωὴ"]);
+    assert_eq!(read("a1", "α"), ["Καὶ a1 ζωὴ"]);
+    assert_eq!(read("a1", "α1"), ["Καὶ α1 ζωὴ"]);
+}
+
+#[test]
 fn a_doubtful_greek_letter_does_not_replace_a_clear_latin_one() {
     assert_eq!(
         fused(
