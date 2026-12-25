@@ -469,6 +469,12 @@ export default {
         },
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
+        choicesNotStored: {
+            title: 'Queste scelte di pulizia non vengono salvate',
+            fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue scelte valgono finché non lo chiudi.',
+            tooManyPages: 'Le scelte per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
+            failed: 'Impossibile scrivere il file delle impostazioni. Le tue scelte valgono finché non chiudi il file.',
+        },
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
         outputClosedBeforeSaveAs:
             'Salva con nome non è più disponibile da questa notifica. Usa Salva con nome nella scheda del PDF pulito oppure riapri il PDF.',

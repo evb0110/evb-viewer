@@ -240,10 +240,15 @@ pub fn approval(path: &Path) -> io::Result<Option<String>> {
         Err(error) => return Err(error),
     };
     let stat = stat(&file)?;
+    Ok(Some(approval_of(&file, &stat)))
+}
+
+/// The `approval` of an open file whose `stat` was just read.
+pub fn approval_of(file: &File, stat: &Stat) -> String {
     let changed = super::drill::point("change-time")
-        .and_then(|()| change_time(&file, &stat))
+        .and_then(|()| change_time(file, stat))
         .unwrap_or_default();
-    Ok(Some(format!("{}{CHANGED}{changed}", stat.fact())))
+    format!("{}{CHANGED}{changed}", stat.fact())
 }
 
 #[cfg(not(windows))]

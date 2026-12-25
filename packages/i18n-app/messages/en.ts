@@ -1192,6 +1192,12 @@ export default {
         },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
+        choicesNotStored: {
+            title: 'These cleanup choices are not stored',
+            fileChanged: 'The file was changed after it was opened. Your choices apply until you close it.',
+            tooManyPages: 'Choices for more than {max} pages cannot be stored. They apply until you close the file.',
+            failed: 'The settings file could not be written. Your choices apply until you close the file.',
+        },
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',

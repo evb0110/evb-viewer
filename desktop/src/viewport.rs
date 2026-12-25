@@ -5697,6 +5697,7 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
+        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }

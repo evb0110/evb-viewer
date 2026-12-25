@@ -155,7 +155,7 @@ impl SharedDocument {
                 0,
                 FileId {
                     revision,
-                    fact: None,
+                    version: None,
                 },
             )
         });
@@ -391,7 +391,10 @@ impl SharedDocument {
         if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
-                on_disk.file.fact.get_or_insert_with(|| grant.fact());
+                on_disk
+                    .file
+                    .version
+                    .get_or_insert_with(|| grant.version().to_owned());
             }
         }
     }

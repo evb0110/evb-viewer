@@ -470,6 +470,12 @@ export default {
         },
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        choicesNotStored: {
+            title: 'Estas opções de limpeza não são salvas',
+            fileChanged: 'O arquivo foi alterado depois de aberto. Suas opções valem até você fechá-lo.',
+            tooManyPages: 'Não é possível salvar opções para mais de {max} páginas. Elas valem até você fechar o arquivo.',
+            failed: 'Não foi possível gravar o arquivo de configurações. Suas opções valem até você fechar o arquivo.',
+        },
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',

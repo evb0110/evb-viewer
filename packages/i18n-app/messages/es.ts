@@ -466,6 +466,12 @@ export default {
         },
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
+        choicesNotStored: {
+            title: 'Estas opciones de limpieza no se guardan',
+            fileChanged: 'El archivo cambió después de abrirlo. Tus opciones se aplican hasta que lo cierres.',
+            tooManyPages: 'No se pueden guardar opciones para más de {max} páginas. Se aplican hasta que cierres el archivo.',
+            failed: 'No se pudo escribir el archivo de configuración. Tus opciones se aplican hasta que cierres el archivo.',
+        },
         openResultFailed: 'El PDF limpio no se pudo abrir',
         outputClosedBeforeSaveAs:
             'Guardar como ya no está disponible desde esta notificación. Use Guardar como en la pestaña del PDF limpio o vuelva a abrir el PDF.',

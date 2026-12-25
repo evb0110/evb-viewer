@@ -469,6 +469,12 @@ export default {
         },
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
+        choicesNotStored: {
+            title: 'Deze opschoonkeuzes worden niet bewaard',
+            fileChanged: 'Het bestand is na het openen gewijzigd. Uw keuzes gelden totdat u het sluit.',
+            tooManyPages: 'Keuzes voor meer dan {max} pagina’s kunnen niet worden bewaard. Ze gelden totdat u het bestand sluit.',
+            failed: 'Het instellingenbestand kon niet worden geschreven. Uw keuzes gelden totdat u het bestand sluit.',
+        },
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         outputClosedBeforeSaveAs:
             'Opslaan als is niet meer beschikbaar via deze melding. Gebruik Opslaan als op het tabblad van de opgeschoonde PDF of open de PDF opnieuw.',

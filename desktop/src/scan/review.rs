@@ -319,6 +319,8 @@ pub struct Review {
     pub prefs_dirty: u64,
     /// The document-wide preference fields changed since the last write.
     pub pending_prefs_patch: preferences::GeneralPatch,
+    /// Why the last write left the document's own choices out, until one stores them.
+    pub not_stored: Option<preferences::NotStored>,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.

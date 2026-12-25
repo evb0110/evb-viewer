@@ -7,7 +7,8 @@ use crate::{
     pilot_edit::{OcrBasis, PilotEdit},
     scan::{
         job::{self, Basis},
-        output, preferences,
+        output,
+        preferences::{self, NotStored},
         review::{Ended, LoadState, OnDisk, PendingOutput, QueuedRun, Review, RunEnd},
         settings::Options,
     },
@@ -678,29 +679,33 @@ impl SharedDocument {
                 }
             };
             let _ = done.send(());
-            written
+            written.unwrap_or(Err(NotStored::Failed))
         });
         cx.spawn(async move |this, cx| {
             let written = work.await;
             cx.update(|cx| {
                 session::scan_write_ended(serial, cx);
                 session::log(
-                    json!({"event": "scan-choices-written", "ok": written.is_ok()}),
+                    json!({"event": "scan-choices-written", "ok": written.is_ok(),
+                        "reason": written.as_ref().err().map(|reason| format!("{reason:?}"))}),
                     cx,
                 );
             });
-            let _ = this.update(cx, |document, _| match written {
-                Ok(sha256) => document.know_file_hash(&revision, sha256),
+            let _ = this.update(cx, |document, cx| {
                 // The next edit, Save or close tries again.
-                Err(_) => {
-                    document.scan.document_dirty = true;
-                    if let Some(on_disk) = &mut document.scan.on_disk
-                        && on_disk.file.revision == revision
-                        && !std::mem::replace(&mut on_disk.restored, true)
-                    {
-                        on_disk.stored = base;
-                    }
+                document.scan.document_dirty |= written.is_err();
+                let Some(on_disk) = &mut document.scan.on_disk else {
+                    return;
+                };
+                if on_disk.file.revision != revision {
+                    return;
                 }
+                if written.is_err() && !std::mem::replace(&mut on_disk.restored, true) {
+                    on_disk.stored = base;
+                }
+                document.scan.not_stored = written.as_ref().err().copied();
+                document.know_file_hash(&revision, written.ok());
+                cx.notify();
             });
         })
         .detach();
@@ -720,6 +725,7 @@ impl SharedDocument {
     pub(super) fn scan_file_saved(&mut self, cx: &mut Context<Self>) {
         self.scan.on_disk = preferences::FileId::of(&self.destination())
             .map(|file| OnDisk::new(self.generation, file));
+        self.scan.not_stored = None;
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())
         {
@@ -1000,6 +1006,17 @@ mod tests {
         session::install(Some(profile), None, recent, options, (800., 600.), cx);
     }
 
+    /// The document of a tab that opened `path`.
+    fn opened(path: &std::path::Path, cx: &mut App) -> gpui::Entity<SharedDocument> {
+        let revision = crate::engine::file_revision(path).unwrap();
+        let grant = Grant::acquire(path.to_owned()).unwrap();
+        cx.new(|cx| {
+            let mut document = SharedDocument::new(path.to_owned(), revision, None, cx);
+            document.adopt_grant(&grant);
+            document
+        })
+    }
+
     #[gpui::test]
     fn edit_during_load_merges_and_the_document_keeps_its_own_choices(
         cx: &mut gpui::TestAppContext,
@@ -1009,7 +1026,6 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, b"%PDF-1.4 synthetic scan bytes").unwrap();
-        let revision = crate::engine::file_revision(&pdf).unwrap();
 
         let stored = Options {
             binarization: Binarization::Wolf,
@@ -1019,7 +1035,7 @@ mod tests {
 
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
+            opened(&pdf, cx)
         });
 
         // Start loading, and immediately edit before the background load settles.
@@ -1062,8 +1078,7 @@ mod tests {
         assert!(on_disk.page_overrides.is_empty());
 
         cx.run_until_parked();
-        let reopened = cx
-            .update(|cx| cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx)));
+        let reopened = cx.update(|cx| opened(&pdf, cx));
         cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
         cx.run_until_parked();
         cx.read(|cx| {
@@ -1111,9 +1126,7 @@ mod tests {
         let stored = write_old_choices(&profile, &pdf);
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let open = |path: &std::path::Path, cx: &mut gpui::TestAppContext| {
-            let revision = crate::engine::file_revision(path).unwrap();
-            let path = path.to_path_buf();
-            cx.update(|cx| cx.new(|cx| SharedDocument::new(path, revision, None, cx)))
+            cx.update(|cx| opened(path, cx))
         };
 
         // An edit made before the choices arrive is kept beside them.
@@ -1222,10 +1235,9 @@ mod tests {
                 "yNormalized": 0.1, "widthNormalized": 0.5, "heightNormalized": 0.8}}});
         saved["documentOverrides"][&hash]["overrides"] = json!({"1": page, "2": page});
         fs::write(&file, saved.to_string()).unwrap();
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx))
+            opened(&pdf, cx)
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
@@ -1260,10 +1272,9 @@ mod tests {
         let turned = text.replace("\"rotationDegrees\":0", "\"rotationDegrees\":90");
         assert_ne!(text, turned);
         fs::write(&file, turned).unwrap();
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx))
+            opened(&pdf, cx)
         });
         let cut = |doc: &mut SharedDocument, turn, cx: &mut Context<SharedDocument>| {
             let split = Some(Split {
@@ -1304,7 +1315,6 @@ mod tests {
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         write_old_choices(&profile, &pdf);
         cx.update(|cx| install_test_session(profile.clone(), cx));
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let page = crate::layout::PageBox {
             view_box: [0., 0., 595., 842.],
             rotation: 0,
@@ -1318,9 +1328,7 @@ mod tests {
 
         // A flush in the middle of the load brings the general preferences, not yet the pages.
         for flushed in [false, true] {
-            let document = cx.update(|cx| {
-                cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
-            });
+            let document = cx.update(|cx| opened(&pdf, cx));
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     doc.open_scan(3, cx);
@@ -1352,7 +1360,7 @@ mod tests {
         let file = preferences::path(&profile);
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
-        let document = cx.update(|cx| cx.new(|cx| SharedDocument::new(pdf, revision, None, cx)));
+        let document = cx.update(|cx| opened(&pdf, cx));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.open_scan(3, cx);
@@ -1440,18 +1448,17 @@ mod tests {
 
     #[gpui::test]
     fn moved_choices_are_stored_for_the_pages_of_the_file(cx: &mut gpui::TestAppContext) {
-        use crate::{engine, history::pages::PageMap};
+        use crate::history::pages::PageMap;
 
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        let revision = engine::file_revision(&pdf).unwrap();
 
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
+            opened(&pdf, cx)
         });
         let working = working_copy(dir.path(), &pdf);
         cx.update(|cx| {
@@ -1521,10 +1528,9 @@ mod tests {
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         write_old_choices(&profile, &pdf);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx))
+            opened(&pdf, cx)
         });
         let working = working_copy(dir.path(), &pdf);
         cx.update(|cx| {
@@ -1574,9 +1580,7 @@ mod tests {
         fs::write(&file, stored.to_string()).unwrap();
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let open_and_edit = |page, close, cx: &mut gpui::TestAppContext| {
-            let revision = crate::engine::file_revision(&pdf).unwrap();
-            let document =
-                cx.update(|cx| cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx)));
+            let document = cx.update(|cx| opened(&pdf, cx));
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     doc.open_scan(3, cx);
@@ -1624,9 +1628,8 @@ mod tests {
         write_old_choices(&profile, &files[0]);
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let copies = files.clone().map(|file| {
-            let revision = crate::engine::file_revision(&file).unwrap();
             cx.update(|cx| {
-                let document = cx.new(|cx| SharedDocument::new(file, revision, None, cx));
+                let document = opened(&file, cx);
                 document.update(cx, |doc, cx| doc.open_scan(3, cx));
                 document
             })
@@ -1669,14 +1672,12 @@ mod tests {
         fs::write(&pdf, b"%PDF-1.4 first").unwrap();
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let time = fs::metadata(&pdf).unwrap().modified().unwrap();
-        let grant = Grant::acquire(pdf.clone()).unwrap();
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
+            opened(&pdf, cx)
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                doc.adopt_grant(&grant);
                 doc.open_scan(3, cx);
             });
         });
@@ -1701,6 +1702,87 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(stored_exclusions(&profile, &pdf).is_empty());
+        cx.read(|cx| {
+            let reason = document.read(cx).scan.not_stored;
+            assert_eq!(reason, Some(NotStored::FileChanged));
+        });
+    }
+
+    #[gpui::test]
+    fn choices_for_too_many_pages_are_reported_until_there_are_fewer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            opened(&pdf, cx)
+        });
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        let limit = preferences::DOCUMENT_MAX_PAGES as u32;
+        for (first, excluded, reason, stored) in [
+            (1, true, Some(NotStored::TooManyPages), vec![]),
+            (4, false, None, vec![1, 2, 3]),
+        ] {
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.edit_scan(
+                        3,
+                        |options| {
+                            for page in first..=limit + 1 {
+                                options.edit_page(page, |page| page.excluded = excluded);
+                            }
+                        },
+                        cx,
+                    );
+                    doc.flush_scan_preferences_sync(cx);
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| document.read(cx).scan.not_stored), reason);
+            assert_eq!(stored_exclusions(&profile, &pdf), stored);
+        }
+    }
+
+    /// The tab closes and opens again before the file is hashed, and a preference goes back to its
+    /// default meanwhile.
+    #[gpui::test]
+    fn a_preference_reset_while_the_choices_load_stays_reset(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            opened(&pdf, cx)
+        });
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                doc.edit_scan(3, |o| o.edit_page(3, |page| page.excluded = true), cx);
+                doc.flush_scan_preferences_sync(cx);
+                assert!(doc.scan.loading(), "the file is not hashed yet");
+                assert_eq!(doc.scan.options.binarization, Binarization::Wolf);
+                let default = Options::default().binarization;
+                doc.edit_scan(3, |options| options.binarization = default, cx);
+                doc.flush_scan_preferences_sync(cx);
+            });
+        });
+        cx.run_until_parked();
+        let default = Options::default().binarization;
+        cx.read(|cx| {
+            let options = &document.read(cx).scan.options;
+            assert_eq!(options.binarization, default);
+            assert!(options.page(2).excluded && options.page(3).excluded);
+        });
+        let stored = preferences::load(&profile, preferences::now_ms()).unwrap();
+        assert_eq!(stored.preferences.binarization, default);
     }
 
     #[test]
@@ -1734,9 +1816,7 @@ mod tests {
         let hash = crate::preview_cache::hash_file(&pdf).unwrap();
         cx.update(|cx| install_test_session(profile.clone(), cx));
         let open = |cx: &mut gpui::TestAppContext| {
-            let revision = crate::engine::file_revision(&pdf).unwrap();
-            let document =
-                cx.update(|cx| cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx)));
+            let document = cx.update(|cx| opened(&pdf, cx));
             cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
             document
         };

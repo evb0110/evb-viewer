@@ -32,7 +32,7 @@ const DOCUMENT_MAX_AGE_MS: f64 = 180.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 /// More than this and the old app refuses the whole file.
 const MAX_DOCUMENTS: usize = 50;
 /// The old app's limits for one entry.
-const DOCUMENT_MAX_PAGES: usize = 20_000;
+pub const DOCUMENT_MAX_PAGES: usize = 20_000;
 const PAGE_MAX_ZONES: usize = 256;
 const ZONE_MAX_POINTS: usize = 64;
 const BOUNDS_EPSILON: f64 = 1e-6;
@@ -292,7 +292,8 @@ pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Option
         &loaded.page_override_defaults,
         &edited.page_override_defaults,
     );
-    let pages: BTreeSet<u32> = [base, edited]
+    // A page that only `loaded` has choices for does not follow the defaults that every page gets.
+    let pages: BTreeSet<u32> = [base, loaded, edited]
         .into_iter()
         .flat_map(|options| options.page_overrides.keys().copied())
         .collect();
@@ -521,24 +522,39 @@ pub fn zones_within_limits(options: &Options) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileId {
     pub revision: String,
-    /// The store's fact of the file, which a file of the same size and time does not share. A
-    /// document knows it once it has the grant it was opened with.
-    pub fact: Option<String>,
+    /// The file's `witness::approval`, which also tells a change that put size and time back. A
+    /// document knows it once it has the grant it was opened with. Without it no file is the one
+    /// that was opened.
+    pub version: Option<String>,
 }
 
 impl FileId {
     pub fn of(path: &Path) -> Option<Self> {
         Some(Self {
             revision: crate::engine::file_revision(path).ok()?,
-            fact: witness::path_fact(path).ok()?,
+            version: witness::approval(path).ok()?,
         })
     }
 
-    fn names(&self, path: &Path) -> bool {
-        Self::of(path).is_some_and(|now| {
-            now.revision == self.revision && (self.fact.is_none() || self.fact == now.fact)
-        })
+    /// Whether `now` is this file, though something may have touched it since.
+    fn is_same_file(&self, now: &Self) -> bool {
+        let fact = |id: &Self| {
+            id.version
+                .as_deref()
+                .and_then(witness::approved_fact)
+                .map(str::to_owned)
+        };
+        self.revision == now.revision && fact(self).is_some_and(|own| Some(own) == fact(now))
     }
+}
+
+/// Why choices are not stored for the next open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotStored {
+    /// The file is no longer the one the choices were made for.
+    FileChanged,
+    TooManyPages,
+    Failed,
 }
 
 /// One document's own choices to write.
@@ -555,17 +571,24 @@ pub struct DocumentWrite {
     pub base: Option<Options>,
 }
 
-/// The SHA-256 of the file at `path`, `known` if it was needed before, or `None` when it is no longer
-/// `file`.
+/// The SHA-256 of the file at `path`, or `None` when it no longer has the content that was opened as
+/// `file`. `known` is that content's hash. It answers at once for an untouched file, and decides for
+/// one whose size and time are the same but which something changed: perhaps only its access rights.
 pub fn hash_unchanged(path: &Path, file: &FileId, known: Option<&String>) -> Option<String> {
-    if !file.names(path) {
+    let now = FileId::of(path)?;
+    if !file.is_same_file(&now) {
         return None;
     }
-    if known.is_some() {
+    let untouched = now == *file;
+    if untouched && known.is_some() {
         return known.cloned();
     }
+    if !untouched && known.is_none() {
+        return None;
+    }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
-    file.names(path).then_some(sha256)
+    let is_opened = FileId::of(path)? == now && known.is_none_or(|known| *known == sha256);
+    is_opened.then_some(sha256)
 }
 
 /// Whether two sets of choices differ in what belongs to one document.
@@ -584,12 +607,9 @@ fn last_used(entry: &RawValue) -> Option<f64> {
 impl Saved {
     /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
     /// none. Entries past 180 days, then the oldest beyond 50, make room. An entry that cannot be
-    /// read is never removed. What a later read would refuse is not written, because it would take
-    /// the whole entry with it: with too many pages the entry stays as it is.
-    fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) {
-        if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
-            return;
-        }
+    /// read is never removed. A page that a later read would refuse is not written, because it would
+    /// take the whole entry with it. `false` when there is no room, and nothing has changed.
+    fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) -> bool {
         let pages: BTreeMap<&u32, &PageOverride> = options
             .page_overrides
             .iter()
@@ -600,7 +620,7 @@ impl Saved {
             None => Unknown::new(),
             Some(block) => match serde_json::from_str(block.get()) {
                 Ok(entries) => entries,
-                Err(_) => return,
+                Err(_) => return false,
             },
         };
         let mut entry = self
@@ -648,7 +668,7 @@ impl Saved {
         if own {
             entry.insert("lastUsedAtMs".into(), json!(now_ms));
             let Ok(entry) = serde_json::value::to_raw_value(&entry) else {
-                return;
+                return false;
             };
             while entries.len() >= MAX_DOCUMENTS {
                 let oldest = entries
@@ -656,15 +676,17 @@ impl Saved {
                     .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 let Some((oldest, _)) = oldest else {
-                    return;
+                    return false;
                 };
                 entries.remove(&oldest);
             }
             entries.insert(sha256.to_ascii_lowercase(), entry);
         }
-        if let Ok(block) = serde_json::value::to_raw_value(&entries) {
-            self.other_blocks.insert(DOCUMENTS.into(), block);
-        }
+        let Ok(block) = serde_json::value::to_raw_value(&entries) else {
+            return false;
+        };
+        self.other_blocks.insert(DOCUMENTS.into(), block);
+        true
     }
 
     /// The old app's entry for the document with this SHA-256.
@@ -814,18 +836,18 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
     save(profile, &saved)
 }
 
-/// Puts the changes of `document` on its stored entry and returns its SHA-256: `None` when the file is
-/// no longer the one the choices were made for. Hashes the file, so never on the UI thread. The
-/// caller keeps the writes of one file in order.
+/// Puts the changes of `document` on its stored entry and returns its SHA-256, or why nothing was
+/// written. Hashes the file, so never on the UI thread. The caller keeps the writes of one file in
+/// order.
 pub fn write_document(
     profile: &Path,
     document: &DocumentWrite,
     now_ms: f64,
-) -> std::io::Result<Option<String>> {
+) -> std::io::Result<Result<String, NotStored>> {
     // Hashing can take long. Other documents may write meanwhile.
     let hash = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
     let Some(sha256) = hash else {
-        return Ok(None);
+        return Ok(Err(NotStored::FileChanged));
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
@@ -833,9 +855,15 @@ pub fn write_document(
         (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
         _ => document.options.clone(),
     };
-    saved.record_document(&sha256, &options, now_ms);
+    // A later read would refuse the whole entry, so the one before stays.
+    if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
+        return Ok(Err(NotStored::TooManyPages));
+    }
+    if !saved.record_document(&sha256, &options, now_ms) {
+        return Err(std::io::Error::other("no room for the document's choices"));
+    }
     save(profile, &saved)?;
-    Ok(Some(sha256))
+    Ok(Ok(sha256))
 }
 
 pub fn now_ms() -> f64 {
@@ -1227,7 +1255,7 @@ mod tests {
         };
         assert_eq!(
             write_document(&dir, &document, 10.0).unwrap(),
-            Some(sha256.clone())
+            Ok(sha256.clone())
         );
         let saved = load(&dir, 11.0).unwrap();
         assert_eq!(saved.document_options(&sha256, 11.0), Some(options.clone()));
@@ -1238,7 +1266,7 @@ mod tests {
         // Back at the preferences, the document keeps no entry.
         document.base = Some(options);
         document.options = Options::default();
-        write_document(&dir, &document, 12.0).unwrap();
+        write_document(&dir, &document, 12.0).unwrap().unwrap();
         let text = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(!text.contains(&sha256));
         assert!(text.contains(foreign));
@@ -1260,7 +1288,10 @@ mod tests {
             crate::engine::file_revision(&file).unwrap(),
             document.file.revision
         );
-        assert_eq!(write_document(&dir, &document, 14.0).unwrap(), None);
+        assert_eq!(
+            write_document(&dir, &document, 14.0).unwrap(),
+            Err(NotStored::FileChanged)
+        );
         assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1281,19 +1312,72 @@ mod tests {
         });
         let mut saved = Saved::default();
         saved.record_document(BOOK, &options, now);
-        assert_eq!(read(&saved), Some(good.clone()));
-
-        // Beyond the page limit the entry stays as it was.
-        let mut many = Options::default();
-        for page in 1..=DOCUMENT_MAX_PAGES as u32 {
-            many.edit_page(page, |page| page.excluded = true);
-        }
-        let most = many.clone();
-        many.edit_page(DOCUMENT_MAX_PAGES as u32 + 1, |page| page.excluded = true);
-        saved.record_document(BOOK, &many, now);
         assert_eq!(read(&saved), Some(good));
-        saved.record_document(BOOK, &most, now);
+
+        // As many pages as a read accepts.
+        let mut most = Options::default();
+        for page in 1..=DOCUMENT_MAX_PAGES as u32 {
+            most.edit_page(page, |page| page.excluded = true);
+        }
+        assert!(saved.record_document(BOOK, &most, now));
         assert_eq!(read(&saved), Some(most));
+    }
+
+    #[test]
+    fn a_turn_of_all_pages_keeps_what_another_copy_chose_for_one() {
+        let base = Options::default();
+        let mut loaded = base.clone();
+        loaded.edit_page(3, |page| page.layout_override = PageLayout::Spread);
+        let mut edited = base.clone();
+        edited.page_override_defaults.rotate_to(90);
+        let merged = merge_edits(&base, &loaded, &edited);
+        assert_eq!(merged.page(2).rotation_degrees, 90);
+        assert_eq!(merged.page(3).rotation_degrees, 90);
+        assert_eq!(merged.page(3).layout_override, PageLayout::Spread);
+    }
+
+    #[test]
+    fn a_file_rewritten_in_place_with_its_old_time_is_not_the_one_that_was_opened() {
+        let dir = scratch("rewritten");
+        let file = dir.join("book.pdf");
+        std::fs::write(&file, b"book").unwrap();
+        let opened = FileId::of(&file).unwrap();
+        let sha256 = hash_unchanged(&file, &opened, None).unwrap();
+        // Systems stamp a change with a clock that ticks every few milliseconds.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(50));
+
+        // Only the time of the last change moves: the content decides, once its hash is known.
+        tick();
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let put_time_back = || {
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        put_time_back();
+        assert_ne!(FileId::of(&file).unwrap(), opened);
+        assert_eq!(hash_unchanged(&file, &opened, None), None);
+        assert_eq!(
+            hash_unchanged(&file, &opened, Some(&sha256)),
+            Some(sha256.clone())
+        );
+
+        tick();
+        std::fs::write(&file, b"look").unwrap();
+        put_time_back();
+        assert_eq!(
+            crate::engine::file_revision(&file).unwrap(),
+            opened.revision
+        );
+        assert_eq!(hash_unchanged(&file, &opened, None), None);
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+
+        // A document that never learned what it opened trusts no file.
+        let unknown = FileId {
+            version: None,
+            ..FileId::of(&file).unwrap()
+        };
+        assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
