@@ -709,13 +709,29 @@ fn every_window_has_the_automatic_size_of_its_own_display(cx: &mut TestAppContex
 
     // The second window was drawn last. Input in the first one still reads the first one's size.
     let size = |view: &VisualTestContext| view.read(|cx| cx.global::<Settings>().active.scale());
-    assert!(size(&rig.view) < 0.9);
-    rig.view.simulate_mouse_move(
-        gpui::point(px(400.), px(400.)),
-        None::<MouseButton>,
-        Modifiers::none(),
-    );
-    assert_eq!(size(&rig.view), 1.);
+    let at = gpui::point(px(400.), px(400.));
+    let mut first_reads_its_own = |input: &str, act: &dyn Fn(&mut VisualTestContext)| {
+        toolbar(&mut other);
+        assert!(size(&rig.view) < 0.9, "{input}");
+        act(&mut rig.view);
+        assert_eq!(size(&rig.view), 1., "{input}");
+    };
+    first_reads_its_own("move", &|view| {
+        view.simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
+    });
+    first_reads_its_own("scroll", &|view| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1.))),
+            ..Default::default()
+        });
+    });
+    first_reads_its_own("mouse up", &|view| {
+        view.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            ..Default::default()
+        });
+    });
 }
 
 /// The toolbar fits the pages to the area it computes before the layout. That area is the measured
