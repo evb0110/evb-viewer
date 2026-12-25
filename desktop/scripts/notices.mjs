@@ -18,7 +18,7 @@ const read = (...parts) =>
 const key = (pkg) => `${pkg.name} ${pkg.version}`;
 const vendoredGpui = new Map([
     ['gpui_platform_linux 0.3.0', 'GPUI #848, XI2 and Wayland tablet input, X11 HiDPI min-size hints'],
-    ['gpui_platform_macos 0.3.0', 'GPUI #761, applicationShouldTerminate:, native menu helpers, scroll momentum and tablet input'],
+    ['gpui_platform_macos 0.3.0', 'GPUI #959, applicationShouldTerminate:, native menu helpers, scroll momentum and tablet input'],
     ['gpui_platform_windows 0.3.0', 'GPUI #4598 and tablet input'],
 ]);
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');

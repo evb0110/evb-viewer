@@ -11,7 +11,7 @@ resolver = "3"
 [patch.crates-io]
 # GPUI #848: use an opaque X11 visual without a compositing manager.
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
-# GPUI #760: release old AppKit menu actions on replacement. See the vendor README.
+# Menu, shutdown, input and pasteboard patches. See the vendor README.
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 # GPUI #4598: caption button hit-testing before the top resize band. See the vendor README.
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
