@@ -1017,8 +1017,8 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
-                document.drafts.proven = prove && complete && result.is_ok();
-                document.settle_draft_receipt(permit, wanted, result, projection, cx);
+                let proven = prove && complete;
+                document.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
             });
         })
         .detach();
@@ -1030,6 +1030,7 @@ impl SharedDocument {
         &mut self,
         permit: std::sync::Weak<()>,
         wanted: Drafting,
+        proven: bool,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
         cx: &mut Context<Self>,
@@ -1038,6 +1039,7 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = false;
+        self.drafts.proven = proven && result.is_ok();
         if let Some(projection) = projection {
             self.adopt_projection(projection);
         }

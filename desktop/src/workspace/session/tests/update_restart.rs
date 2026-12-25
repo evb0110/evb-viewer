@@ -567,10 +567,14 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
 fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAppContext) {
     crate::store::fsio::NO_CLONE.set(true);
     crate::store::NO_ROOM.set(true);
-    for (index, kind) in ["untouched", "changed", "removed", "folder"]
-        .into_iter()
-        .enumerate()
-    {
+    let kinds = [
+        "untouched",
+        "changed",
+        "same length and time",
+        "removed",
+        "folder",
+    ];
+    for (index, kind) in kinds.into_iter().enumerate() {
         let profile = Profile::new(&format!("w45-outside-{index}"));
         let mut before = cx.new_app();
         let writes = before.update(|cx| {
@@ -588,6 +592,14 @@ fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAp
             let mut bytes = std::fs::read(&path).unwrap();
             bytes.extend_from_slice(b"\n% another program\n");
             std::fs::write(&path, bytes).unwrap();
+        } else if kind == "same length and time" {
+            // As a sync program or a backup puts back another version.
+            let mut bytes = std::fs::read(&path).unwrap();
+            let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(written).unwrap();
         } else if kind != "untouched" {
             std::fs::remove_file(&path).unwrap();
         }

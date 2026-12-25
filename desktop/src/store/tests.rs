@@ -2365,6 +2365,32 @@ fn unsaved_work_in_a_file_that_does_not_open_does_not_count() {
     assert!(!doc.holds_unsaved_work());
 }
 
+/// Without a private copy the drafts lie on the person's own file. Its size and time decide only while
+/// nothing is known of its bytes.
+#[test]
+fn unsaved_work_on_the_persons_file_counts_only_while_its_known_bytes_are_there() {
+    let fixture = Fixture::new("held-own-file");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    doc.set_drafts(Some(1), Some(json!({"note": 1})), DraftGuard::default())
+        .unwrap();
+    assert!(doc.state().current.is_none(), "there is no private copy");
+    assert!(doc.holds_unsaved_work());
+    let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
+    doc.describe_opened(&content, None).unwrap();
+    assert!(doc.holds_unsaved_work());
+
+    let fact = witness::path_fact(&path).unwrap();
+    put_back(&path, &vec![b' '; ORIGINAL.len()]);
+    assert_eq!(witness::path_fact(&path).unwrap(), fact);
+    assert!(!doc.holds_unsaved_work());
+
+    // A program that only touched the file changed nothing the drafts need.
+    fs::write(&path, ORIGINAL).unwrap();
+    assert_ne!(witness::path_fact(&path).unwrap(), fact);
+    assert!(doc.holds_unsaved_work());
+}
+
 /// An undo makes an older file current again, but does not approve what another program put into it.
 #[test]
 fn an_undo_does_not_approve_a_changed_file() {

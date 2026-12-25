@@ -557,12 +557,12 @@ impl DocumentDirectory {
             })
             && match (&manifest.current, &manifest.destination) {
                 (Some(current), _) => self.holds_revision(current).unwrap_or(false),
-                // The drafts belong to one version of the person's own file, as a Save does.
-                (None, Some(destination)) => manifest.baseline.as_deref().is_some_and(|baseline| {
-                    let destination = Path::new(destination);
-                    witness::holds_version(destination, baseline)
+                // The drafts belong to one version of the person's own file, as the next start judges it.
+                (None, Some(destination)) => {
+                    fsio::retry_windows(|| self.judge_destination())
+                        .is_ok_and(|found| matches!(found, publication::Destination::Same(_)))
                         && fsio::retry_windows(|| File::open(destination)).is_ok()
-                }),
+                }
                 (None, None) => false,
             }
             && manifest.drafts.as_ref().is_none_or(|name| {
