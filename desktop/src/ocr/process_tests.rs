@@ -688,12 +688,13 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
         xml.contains("שלום עולם") && xml.contains("The left column"),
         "{xml}"
     );
-    // An independent ZIP reader accepts the package.
-    let test = Command::new("unzip")
-        .arg("-tq")
-        .arg(&docx)
-        .output()
-        .unwrap();
+    // An independent ZIP reader accepts the package: on Windows the system's `tar`, which reads ZIP.
+    let (reader, check) = if cfg!(windows) {
+        ("tar", "-xOf")
+    } else {
+        ("unzip", "-tq")
+    };
+    let test = Command::new(reader).arg(check).arg(&docx).output().unwrap();
     assert!(
         test.status.success(),
         "{}",
