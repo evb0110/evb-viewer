@@ -1,0 +1,24 @@
+tests/unit/scripts/ghaOffload.test.ts
+  s_eb308f48f68db5::t_1f2d3b331c3dcc 18,747-763,765-767,769-781
+  ai_agent 764,768
+.github/workflows/offload.yml
+  s_eb308f48f68db5::t_afb37ccadadcd3 411
+.github/workflows/platform-breakpoint.yml
+  s_eb308f48f68db5::t_afb37ccadadcd3 239-240,243,365-366,369
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5e195fa986a3334fbb9965ba8170e4c383ee1bf3",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
