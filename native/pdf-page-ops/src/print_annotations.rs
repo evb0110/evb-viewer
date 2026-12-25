@@ -179,7 +179,7 @@ pub(super) fn valid_blend_mode(document: &Document, object: &Object) -> Option<O
     valid.then_some(value)
 }
 
-/// The annotation's /CA and /BM as a graphics state; an invalid one is ignored.
+/// The annotation's /CA and /BM as a graphics state for an appearance made here; an invalid one is ignored.
 pub(super) fn annotation_graphics_state(
     document: &Document,
     annotation: &Dictionary,
@@ -375,8 +375,18 @@ pub(super) fn flatten_printable_annotations_on_sheet(
         let appearance_name = unused_resource_name(xobjects, "PrintAnnot");
         let form_id = backed.unwrap_or_else(|| document.add_object(appearance));
         xobjects.set(appearance_name.clone(), form_id);
-        let graphics_state = match annotation_graphics_state(document, &annotation) {
-            Some(state) => {
+        // /CA is for viewers that draw the annotation themselves. An appearance brings its own
+        // opacity (ISO 32000-1 table 170), also one that was made for this print.
+        let blend_mode = annotation
+            .get(b"BM")
+            .ok()
+            .and_then(|blend_mode| valid_blend_mode(document, blend_mode));
+        let graphics_state = match blend_mode {
+            Some(blend_mode) => {
+                let state = Dictionary::from_iter([
+                    ("Type", Object::Name(b"ExtGState".to_vec())),
+                    ("BM", blend_mode),
+                ]);
                 let name = unused_resource_name(graphics_states, "PrintAnnot");
                 graphics_states.set(name.clone(), document.add_object(state));
                 format!("/{name} gs ")

@@ -1584,6 +1584,7 @@ mod tests {
                     ("F", Object::Integer(flags)),
                     ("Rect", Object::Array(rect.map(Object::Integer).to_vec())),
                     ("CA", Object::Real(0.5)),
+                    ("BM", Object::Name(b"Multiply".to_vec())),
                     (
                         "AP",
                         Object::Dictionary(Dictionary::from_iter([(
@@ -1607,6 +1608,7 @@ mod tests {
             "Rect" => vec![100.into(), 200.into(), 300.into(), 280.into()],
             "Contents" => Object::string_literal(encode_pdf_text_string("Foreign FreeText\nПривет мир")),
             "DA" => Object::string_literal("/Helvetica 18 Tf 1 0 0 rg"),
+            "CA" => 0.5,
         })));
         let blank = document.add_object(Stream::new(
             dictionary! { "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] },
@@ -1678,8 +1680,20 @@ mod tests {
             appearance(b"PrintAnnot0").content,
             b"1 0 0 rg 0 0 100 50 re f"
         );
+        // An appearance of the file brings its own opacity: /CA does not make it paler.
+        let states = resolved_dictionary(&document, resources.get(b"ExtGState").ok()).unwrap();
+        let state = resolved_dictionary(&document, states.get(b"PrintAnnot0").ok()).unwrap();
+        assert_eq!(state.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+        assert!(!state.has(b"ca") && !state.has(b"CA"));
+        assert_eq!(states.len(), 1);
         let text = appearance(b"PrintAnnot2");
         let text_content = String::from_utf8(text.content.clone()).unwrap();
+        // One that is made here takes it from /CA.
+        assert!(text_content.starts_with("/PrintAnnot gs"));
+        let made = resolved_dictionary(&document, text.dict.get(b"Resources").ok()).unwrap();
+        let made = resolved_dictionary(&document, made.get(b"ExtGState").ok()).unwrap();
+        let made = resolved_dictionary(&document, made.get(b"PrintAnnot").ok()).unwrap();
+        assert_eq!(made.get(b"ca").unwrap().as_float().unwrap(), 0.5);
         assert!(text_content.contains("1 0 0 rg"));
         assert!(text_content.contains(
             "/ActualText <FEFF0046006F0072006500690067006E002000460072006500650054006500780074>"
