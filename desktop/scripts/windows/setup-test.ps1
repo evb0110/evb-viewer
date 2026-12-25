@@ -74,7 +74,8 @@ function Get-Whole($folder) {
         $name = $_.FullName.Substring($folder.Length + 1)
         if ($name -notin $userFiles) { $files[$name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
     }
-    Assert ($files.Count -gt 10) "$folder holds no version"
+    # The old version has 58 files, the new one 7.
+    Assert ($files.ContainsKey('EVB Viewer.exe') -and $files.ContainsKey('Uninstall EVB Viewer.exe')) "$folder holds no version"
     $files
 }
 # After a cut this version is whole, in its place or in a folder set aside.
@@ -210,9 +211,10 @@ function Reset-Old {
     Add-UserFiles $app
 }
 
-# Kills a setup once a folder of this kind is there.
-function Stop-Setup($arguments, $folder, $kind) {
-    $whole = Get-Whole $folder
+# Kills a setup once a folder of this kind is there. The version that was installed
+# before, in this or another folder, must still be whole.
+function Stop-Setup($arguments, $folder, $kind, $installed = $folder) {
+    $whole = Get-Whole $installed
     $process = Start-Setup $Setup $arguments
     $parent, $filter = (Split-Path $folder), "$(Split-Path $folder -Leaf).$kind-*"
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -223,7 +225,7 @@ function Stop-Setup($arguments, $folder, $kind) {
     $process.Kill($true)
     $process.WaitForExit()
     Assert $seen "setup never made $filter"
-    Assert-OneWhole $whole $folder "a cut when $filter appeared"
+    Assert-OneWhole $whole $installed "a cut when $filter appeared"
 }
 
 # Holds a program as Windows does while it runs: it can be read, not deleted, and
@@ -746,7 +748,7 @@ switch ($Part) {
         }
 
         # From one user to all users, killed while it unpacks. Nothing starts by itself.
-        Stop-Setup "/S /allusers /D=$third" $third 'new'
+        Stop-Setup "/S /allusers /D=$third" $third 'new' $second
         Assert-NoEntry 'A killed setup for all users'
         Assert ((Value $machine User) -eq $person) 'the record does not name the first user'
 

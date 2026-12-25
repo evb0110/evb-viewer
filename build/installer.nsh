@@ -62,6 +62,11 @@
     System::Call '*$R2(i, i, i .R3, i .R4)'
     System::Free $R2
     IntOp $R4 $R4 * 8
+    ; The type of a text is in the lowest five bits of its style. This one does not
+    ; wrap, and 0 does. -16: the style.
+    System::Call 'user32::GetWindowLong(p R1, i -16) i .R2'
+    IntOp $R2 $R2 & 0xFFFFFFE0
+    System::Call 'user32::SetWindowLong(p R1, i -16, i R2)'
     ; 0x16: neither moved, nor raised, nor activated.
     System::Call 'user32::SetWindowPos(p R1, p 0, i 0, i 0, i R3, i R4, i 0x16)'
     SendMessage $R1 ${WM_SETTEXT} 0 "STR:$(evbNotUpdated)$\r$\n$\r$\n$(evbElsewhere)"
