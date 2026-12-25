@@ -121,6 +121,35 @@ fn one_worker_runs_both_bilevel_codecs_on_the_job_thread() -> Result<()> {
 }
 
 #[test]
+fn a_large_file_is_opened_once_to_be_judged_and_once_to_be_rewritten() -> Result<()> {
+    use crate::structure::{execute_sources, Operation};
+    let root = std::env::temp_dir().join(format!("optimize-opens-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let host = Fixture {
+        bytes: include_bytes!("../../../../tests/fixtures/optimize-searchable-ccitt.pdf").to_vec(),
+        root: root.clone(),
+    };
+    let options: OptimizeOptions = serde_json::from_value(json!({"preset":"lossless"}))?;
+    let size = host.bytes.len() as u64;
+    crate::pdf_source::reset_source_pdf_open_count();
+    let report = optimize_file_backed(&host, &options, &options.resolve(), size)?;
+    let all = crate::pdf_source::source_pdf_open_count();
+    let output = host.scratch("output")?.unwrap();
+    crate::pdf_source::reset_source_pdf_open_count();
+    let length = output.len() as u64;
+    execute_sources(
+        &Operation::Check,
+        &[(output.as_slice(), length)],
+        &mut std::io::sink(),
+    )?;
+    let check = crate::pdf_source::source_pdf_open_count();
+    fs::remove_dir_all(root)?;
+    assert_eq!(report.outcome, OptimizeOutcome::Ready);
+    assert_eq!(all - check, 2);
+    Ok(())
+}
+
+#[test]
 fn comparison_to_original_keeps_valid_output_larger_than_repaired_input() -> Result<()> {
     let root = std::env::temp_dir().join(format!("optimize-comparison-{}", std::process::id()));
     fs::create_dir(&root)?;
