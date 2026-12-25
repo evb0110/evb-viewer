@@ -12,7 +12,7 @@ use super::{
     manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     witness,
 };
-use crate::workspace::checkpoint::WORKSPACES_DIR;
+use crate::workspace::checkpoint::{self, WORKSPACES_DIR};
 use evb_updater::{Channel, ReleaseTag};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -105,7 +105,7 @@ fn choose(
     )
 }
 
-/// When a store that holds documents was last used.
+/// When a store that holds documents, or windows that show some, was last used.
 fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
     let documents = root.join(DOCUMENTS_DIR);
     let windows = root.join(WORKSPACES_DIR);
@@ -122,7 +122,14 @@ fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
             }
         }
     }
-    if last.is_some() {
+    // A window can name a PDF that has no directory, and a damaged record is kept as evidence.
+    let shown = checkpoint::read_all(root)?
+        .iter()
+        .any(|(_, read)| match read {
+            Ok(stored) => stored.as_ref().is_some_and(|stored| stored.has_document()),
+            Err(_) => true,
+        });
+    if last.is_some() || shown {
         for name in fsio::list(&windows)? {
             last = last.max(Some(windows.join(name).symlink_metadata()?.modified()?));
         }

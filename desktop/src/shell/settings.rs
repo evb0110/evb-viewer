@@ -875,6 +875,13 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
 
 /// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
 pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
+    let aside = aside(path);
+    fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// A free name for a damaged profile file.
+fn aside(path: &Path) -> PathBuf {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -886,17 +893,17 @@ pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
         };
         let candidate = PathBuf::from(format!("{}.{suffix}", path.display()));
         if fs::symlink_metadata(&candidate).is_err() {
-            fs::rename(path, &candidate)?;
-            return Ok(candidate);
+            return candidate;
         }
     }
     unreachable!("attempt counter is unbounded")
 }
 
-/// Stands in for settings that cannot be read and are never written back. The
-/// user may have refused what is on by default, so unreadable means no consent.
+/// Stands in for settings that cannot be read, in memory and as the new file.
+/// The user may have refused what is on by default, so unreadable means no consent.
 fn unreadable() -> Value {
     json!({
+        "version": VERSION,
         "usageCountEnabled": false,
     })
 }
@@ -943,19 +950,23 @@ impl Settings {
         if let Some(data) = parsed {
             return Self::from_state(profile, path, data, Some(bytes), None, None, None, true);
         }
-        // Corrupt or newer-version file: quarantine it aside, write writable defaults, and tell
+        // Corrupt or newer-version file: keep a copy aside, write writable defaults, and tell
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
-        match quarantine_corrupt_file(file) {
-            Ok(quarantined) => {
-                // The user may have switched the count off in the damaged file.
-                let data = json!({ "version": VERSION, "usageCountEnabled": false });
+        // The defaults replace the file in one step. Were it missing for a moment, a crash
+        // would make the next start a first start, with everything on that the user refused.
+        let quarantined = aside(file);
+        match fsio::write_atomic(&quarantined, &bytes) {
+            Ok(()) => {
+                let data = unreadable();
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
                 let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
                     Ok(()) => (Some(default_bytes), None, None),
                     Err(error) => {
                         let detail = format!("{}: {error}", file.display());
                         crate::app_log::error(&format!("cannot write default settings: {detail}"));
-                        (None, Some("errors.settings.save"), Some(detail))
+                        // The damaged file may still be there; its copy is safe, so a later save replaces it.
+                        let current = read(file).ok().flatten();
+                        (current, Some("errors.settings.save"), Some(detail))
                     }
                 };
                 Self::from_state(

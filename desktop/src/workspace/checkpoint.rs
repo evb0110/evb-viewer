@@ -137,6 +137,10 @@ pub struct Stored {
 }
 
 impl Stored {
+    pub fn has_document(&self) -> bool {
+        !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let tabs: serde_json::Map<String, Value> = self
             .directories
@@ -181,6 +185,26 @@ impl Stored {
 
 /// One checkpoint file read back: `Err` when it cannot be read, `Ok(None)` when it holds no window.
 pub type Found = (String, Result<Option<Stored>, String>);
+
+/// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
+pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
+    let dir = root.join(WORKSPACES_DIR);
+    let mut found = Vec::new();
+    for name in fsio::list(&dir)? {
+        let Some(window) = name
+            .strip_suffix(SUFFIX)
+            .filter(|id| manifest::is_store_id(id))
+        else {
+            continue;
+        };
+        let read = fs::read(dir.join(&name))
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| Stored::decode(&bytes));
+        found.push((window.to_owned(), read));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
 
 /// A store root's `workspaces/` folder.
 #[derive(Clone)]
@@ -242,24 +266,8 @@ impl Checkpoints {
         }
     }
 
-    /// Every window's checkpoint. A crashed write's temporary file is no checkpoint.
     pub fn read_all(&self) -> io::Result<Vec<Found>> {
-        let dir = self.store.root().join(WORKSPACES_DIR);
-        let mut found = Vec::new();
-        for name in fsio::list(&dir)? {
-            let Some(window) = name
-                .strip_suffix(SUFFIX)
-                .filter(|id| manifest::is_store_id(id))
-            else {
-                continue;
-            };
-            let read = fs::read(dir.join(&name))
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| Stored::decode(&bytes));
-            found.push((window.to_owned(), read));
-        }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(found)
+        read_all(self.store.root())
     }
 
     pub(super) fn plan_claim(&self) -> io::Result<Claim> {
