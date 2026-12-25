@@ -4097,8 +4097,19 @@ mod tests {
                 side_rail
             );
             cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // The page learns its new width in the first frame, then starts from the first row.
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
             let head = cx.debug_bounds("recent-table-head").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(head.center().x, head.bottom() + px(90.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             let row = cx.debug_bounds("recent-row-0").unwrap();
             assert_eq!(row.top(), head.bottom(), "{width}");
             for (at, moved) in [
