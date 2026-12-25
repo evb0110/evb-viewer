@@ -351,7 +351,6 @@ fn prepare(
             Ok(meta) if meta.is_file() => {
                 let fields = match *name {
                     recent::FILE | recent::OLDER_FILE => RECENTS,
-                    kept_notices::FILE_NAME => NOTICES,
                     _ => NO_FIELDS,
                 };
                 let bytes = fs::read(source)?;
@@ -364,7 +363,13 @@ fn prepare(
     }
     let merged = stable_import::merge_profile(&choices, profile)?;
     left.extend(merged.refused.iter().map(|name| (*name).to_owned()));
-    if let Err(error) = kept_notices::merge(&choices, profile) {
+    let rename = |text: &str| {
+        names
+            .get(&quoted(text))
+            .and_then(|name| serde_json::from_slice(&[&b"\""[..], name, b"\""].concat()).ok())
+            .unwrap_or_else(|| text.to_owned())
+    };
+    if let Err(error) = kept_notices::merge(&choices, profile, rename) {
         log::warn!("kept-original notices stay with EVB Viewer Next: {error}");
         left.push(kept_notices::FILE_NAME.to_owned());
     }
@@ -654,65 +659,36 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
 /// The strings of a record that hold a path, a document id or a file fact, each by the keys that
 /// lead to it. `*` is any key or any item of a list. Everything else is text of the user or
 /// unknown here, and may only look like one of them.
-#[derive(Clone, Copy)]
-pub(super) struct Fields {
-    values: &'static [&'static str],
-    keys: &'static [&'static str],
-}
+pub(super) type Fields = &'static [&'static str];
 
-const NO_FIELDS: Fields = Fields {
-    values: &[],
-    keys: &[],
-};
-pub(super) const MANIFEST: Fields = Fields {
-    values: &[
-        "destination",
-        "baseline",
-        "current.witness",
-        "history.*.witness",
-        "pendingPublish.destination",
-        "pendingPublish.baseline",
-        "pendingPublish.witness",
-        "pendingPublish.temp",
-        "unsettled.*.destination",
-        "unsettled.*.baseline",
-        "unsettled.*.witness",
-        "unsettled.*.temp",
-    ],
-    keys: &[],
-};
-pub(super) const DRAFTS: Fields = Fields {
-    values: &[
-        "annotationRecovery.documentInstanceId",
-        "annotationRecovery.workingCopyRef",
-    ],
-    keys: &[],
-};
-const WINDOW: Fields = Fields {
-    values: &[
-        "tabs.*.directory",
-        "layout.checkpoint.tabs.*.sourceRef",
-        "layout.checkpoint.tabs.*.workingCopyRef",
-        "layout.checkpoint.notReopened.*.sourceRef",
-    ],
-    keys: &[],
-};
-const SIGNED: Fields = Fields {
-    values: &["rawPath", "lookupPath", "realPath"],
-    keys: &[],
-};
-const RECENTS: Fields = Fields {
-    values: &["files.*.originalPath", "after.*"],
-    keys: &[],
-};
-const REPLACEMENT: Fields = Fields {
-    values: &["sourcePath", "destinationPath", "backupPath"],
-    keys: &[],
-};
-const NOTICES: Fields = Fields {
-    values: &["*"],
-    keys: &["*"],
-};
+const NO_FIELDS: Fields = &[];
+pub(super) const MANIFEST: Fields = &[
+    "destination",
+    "baseline",
+    "current.witness",
+    "history.*.witness",
+    "pendingPublish.destination",
+    "pendingPublish.baseline",
+    "pendingPublish.witness",
+    "pendingPublish.temp",
+    "unsettled.*.destination",
+    "unsettled.*.baseline",
+    "unsettled.*.witness",
+    "unsettled.*.temp",
+];
+pub(super) const DRAFTS: Fields = &[
+    "annotationRecovery.documentInstanceId",
+    "annotationRecovery.workingCopyRef",
+];
+const WINDOW: Fields = &[
+    "tabs.*.directory",
+    "layout.checkpoint.tabs.*.sourceRef",
+    "layout.checkpoint.tabs.*.workingCopyRef",
+    "layout.checkpoint.notReopened.*.sourceRef",
+];
+const SIGNED: Fields = &["rawPath", "lookupPath", "realPath"];
+const RECENTS: Fields = &["files.*.originalPath", "after.*"];
+const REPLACEMENT: Fields = &["sourcePath", "destinationPath", "backupPath"];
 
 /// An open object or list of a record.
 struct Level<'a> {
@@ -767,15 +743,14 @@ pub(super) fn rewritten<'a>(bytes: &'a [u8], names: &Names, fields: Fields) -> C
                 }
                 let text = &bytes[start..at];
                 at += 1;
-                let mut patterns = fields.values;
                 if let Some(level) = levels.last_mut()
                     && level.object
                     && level.key.is_none()
                 {
                     level.key = Some(text);
-                    patterns = fields.keys;
+                    continue;
                 }
-                if !is_field(patterns, &levels) {
+                if !is_field(fields, &levels) {
                     continue;
                 }
                 // A witness is one string: the file's fact, then perhaps its content's.
