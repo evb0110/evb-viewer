@@ -904,11 +904,13 @@ fn a_replaced_file_changed_before_its_removal_is_kept() {
     );
 }
 
+type Change = fn(&Path) -> io::Result<()>;
+
 /// Another program writes into the replaced file while its bytes are checked, at each check of the export.
 #[test]
 fn a_replaced_file_written_during_its_check_is_kept() {
     // Longer, as long with another time, and as long with the old time: only the last change tells that one.
-    let changes: [(fn(&Path) -> io::Result<()>, bool); 5] = [
+    let changes: [(Change, bool); 5] = [
         (|path| fs::write(path, b"other's, longer"), true),
         (|path| fs::write(path, b"other's, longer"), false),
         (|path| fs::write(path, b"other's!"), true),
