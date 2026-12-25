@@ -2383,6 +2383,186 @@ mod tests {
         });
     }
 
+    /// Detection, a first note, then the button: the note gives the document a private copy of the bytes
+    /// that were measured.
+    #[gpui::test]
+    fn a_first_note_after_detection_does_not_stop_cleanup(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            layout::PageBox,
+            pilot_edit::NoteDraft,
+            scan::job::{Layout, PageRecord, Records},
+        };
+
+        let page = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        for case in [
+            "measured before",
+            "still measuring",
+            "touched since it opened",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile, cx);
+                let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+                let mut edits = PilotEdit::new(pdf.clone(), Some(store));
+                edits.import(vec![], &revision).unwrap();
+                cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+            });
+            if case == "touched since it opened" {
+                let file = fs::File::options().write(true).open(&pdf).unwrap();
+                file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+            let records = |basis: Basis, options: &Options| {
+                let page = PageRecord {
+                    page: 1,
+                    layout: Layout::Single,
+                    confidence: 0.95,
+                    recommended: None,
+                    reason: None,
+                    rotation: 0,
+                    content: Default::default(),
+                    cut: None,
+                    conflict: false,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                };
+                Records::for_test(dir.path(), basis, options.detection_signature(), vec![page])
+            };
+            let (serial, measured) = cx.update(|cx| {
+                document.update(cx, |doc, _| {
+                    doc.scan.load_state = LoadState::Loaded;
+                    let (basis, _) = doc.scan_basis().unwrap();
+                    assert!(basis.file_revision.is_some(), "the file as opened");
+                    let measured = records(basis.clone(), &doc.scan.options);
+                    (doc.scan.begin(basis, 1).serial, measured)
+                })
+            });
+            let mut measured = Some(measured);
+            if case != "still measuring" {
+                document.update(cx, |doc, _| {
+                    assert!(doc.scan.settle(serial, Ok(measured.take().unwrap())));
+                });
+            }
+            let generation = document.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                note.text = "The first note".into();
+                edits.accept_sticky(note).unwrap();
+                doc.set_edits("tab", edits, cx);
+                doc.generation
+            });
+            cx.run_until_parked();
+            document.update(cx, |doc, cx| {
+                let (basis, _) = doc.scan_basis().unwrap();
+                assert_eq!(basis.file_revision, None, "{case}: a private copy");
+                assert_eq!(doc.generation, generation);
+                let source = gpui::WeakEntity::new_invalid();
+                doc.start_scan_run(None, [page].into(), source, None, cx)
+                    .unwrap();
+                match measured.take() {
+                    Some(measured) => {
+                        assert!(doc.scan.has_queued_run());
+                        assert!(doc.finish_scan_detection(serial, Ok(measured), cx));
+                    }
+                    // Nothing proves that these were the bytes of the copy, so they are measured again.
+                    None if case == "touched since it opened" => {
+                        assert!(doc.scan.has_queued_run() && doc.scan.detecting.is_some());
+                        return;
+                    }
+                    None => assert!(!doc.scan.has_queued_run()),
+                }
+                assert!(doc.scan.run.is_some(), "{case}: {:?}", doc.scan.ran);
+            });
+            // Without a real engine and real records the run cannot succeed, but it is not refused.
+            cx.run_until_parked();
+            document.update(cx, |doc, _| {
+                let stale = "scanCleanup.errors.detectionResultsUnavailable";
+                assert_ne!(doc.scan.ran, Some(RunEnd::Failed(stale)), "{case}");
+            });
+        }
+    }
+
+    /// Scan Cleanup need not be opened for a Save to take the stored choices along to the new file.
+    #[gpui::test]
+    fn a_save_takes_the_stored_choices_along(cx: &mut gpui::TestAppContext) {
+        use crate::{history::pages::PageMap, workspace::document::FailedSave};
+
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        for case in ["never opened", "closed at once", "pages moved", "loading"] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            write_old_choices(&profile, &pdf);
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let grant = Grant::acquire(pdf.clone()).unwrap();
+                let mut edits = PilotEdit::new(pdf.clone(), None);
+                edits.import(vec![], &revision).unwrap();
+                edits.set_fake_publish_for_test();
+                cx.new(|cx| {
+                    let mut document =
+                        SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
+                    document.adopt_grant(&grant);
+                    document
+                })
+            });
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    if case == "pages moved" {
+                        doc.commit_moved(PageMap::move_pages(3, &[1], 3).unwrap(), cx);
+                    }
+                    if case == "loading" {
+                        doc.open_scan(3, cx);
+                    }
+                    let ticket = doc
+                        .begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                        .unwrap()
+                        .unwrap();
+                    // The Save puts a new file in the place of the opened one.
+                    let mut saved = fs::read(&pdf).unwrap();
+                    saved.extend(b"% a note");
+                    fs::write(dir.path().join("new.pdf"), saved).unwrap();
+                    fs::rename(dir.path().join("new.pdf"), &pdf).unwrap();
+                    doc.finish_save(ticket.run(), cx).unwrap();
+                });
+            });
+            let left_out = if case == "pages moved" { 3 } else { 2 };
+            if case == "closed at once" {
+                drop(document);
+                cx.run_until_parked();
+            } else {
+                // A view that opens right after the Save already finds them.
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                cx.read(|cx| {
+                    let scan = &document.read(cx).scan;
+                    assert_eq!(scan.load_state, LoadState::Loaded, "{case}");
+                    assert!(scan.options.page(left_out).excluded, "{case}");
+                    assert_eq!(scan.options.layout_mode, LayoutMode::ForceSingle, "{case}");
+                });
+            }
+            assert_eq!(stored_exclusions(&profile, &pdf), [left_out], "{case}");
+        }
+    }
+
     #[gpui::test]
     fn queued_run_prevents_duplicate_start_and_cancels_cleanly(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
