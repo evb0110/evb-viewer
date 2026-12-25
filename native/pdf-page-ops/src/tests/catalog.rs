@@ -1453,6 +1453,75 @@ fn final_overlay_preserves_source_title_and_author_without_copying_other_info() 
 }
 
 #[test]
+fn final_overlay_keeps_language_direction_subject_and_keywords() {
+    let instructions = TextLayerFile {
+        provenance_stamp_hex: None,
+        pages: vec![TextLayerInstruction {
+            source_page_index: 0,
+            output_page_index: 0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            filter_to_output_page: false,
+            normalize_greek_micro_sign: false,
+            link_only: true,
+            unmapped_geometry: false,
+            source_region: None,
+        }],
+    };
+
+    let mut source = create_overlay_source_document();
+    let info = source.add_object(dictionary! {
+        "Subject" => Object::string_literal("Grammar"),
+        "Keywords" => Object::string_literal("verbs, nouns"),
+    });
+    source.trailer.set("Info", info);
+    let preferences = source.add_object(dictionary! {
+        "Direction" => "R2L",
+        "HideToolbar" => true,
+    });
+    let root = source.root_id().unwrap();
+    let catalog = source.get_dictionary_mut(root).unwrap();
+    catalog.set("Lang", Object::string_literal("ar"));
+    catalog.set("ViewerPreferences", preferences);
+    let mut target = create_overlay_source_document();
+    finalize_cleanup_copy(&mut target, &source, &instructions);
+
+    let catalog = target.catalog().unwrap();
+    assert_eq!(catalog.get(b"Lang").unwrap().as_str().unwrap(), b"ar");
+    let preferences = target
+        .dereference(catalog.get(b"ViewerPreferences").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert_eq!(
+        preferences.get(b"Direction").unwrap().as_name().unwrap(),
+        b"R2L"
+    );
+    assert!(!preferences.has(b"HideToolbar"));
+    let info = target
+        .dereference(target.trailer.get(b"Info").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert_eq!(info.get(b"Subject").unwrap().as_str().unwrap(), b"Grammar");
+    assert_eq!(
+        info.get(b"Keywords").unwrap().as_str().unwrap(),
+        b"verbs, nouns"
+    );
+
+    let mut target = create_overlay_source_document();
+    finalize_cleanup_copy(
+        &mut target,
+        &create_overlay_source_document(),
+        &instructions,
+    );
+    let catalog = target.catalog().unwrap();
+    assert!(!catalog.has(b"Lang"));
+    assert!(!catalog.has(b"ViewerPreferences"));
+}
+
+#[test]
 fn final_overlay_preserves_local_open_action_and_skips_arbitrary_actions() {
     let two_page_instructions = TextLayerFile {
         provenance_stamp_hex: None,

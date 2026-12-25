@@ -262,7 +262,7 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
     })
 }
 
-const DESCRIPTIVE_INFO_KEYS: [&[u8]; 2] = [b"Title", b"Author"];
+const DESCRIPTIVE_INFO_KEYS: [&[u8]; 4] = [b"Title", b"Author", b"Subject", b"Keywords"];
 
 fn descriptive_source_info(source: &Document) -> Vec<(&'static [u8], Object)> {
     let Some(info) = source
@@ -323,6 +323,40 @@ fn update_document_info(
     }
 }
 
+/// Carries the source's language and reading direction, as plain values, to an
+/// output that states none of its own.
+fn keep_reading_settings(
+    source: &Document,
+    output: &Dictionary,
+    catalog: &mut Dictionary,
+) -> Result<()> {
+    let source_catalog = source.catalog()?;
+    if !output.has(b"Lang") {
+        if let Some(language @ Object::String(_, _)) = source_catalog
+            .get(b"Lang")
+            .ok()
+            .and_then(|language| deref_local(source, language))
+        {
+            catalog.set("Lang", language.clone());
+        }
+    }
+    if !output.has(b"ViewerPreferences") {
+        let direction = source_catalog
+            .get(b"ViewerPreferences")
+            .ok()
+            .and_then(|preferences| deref_local(source, preferences)?.as_dict().ok())
+            .and_then(|preferences| preferences.get(b"Direction").ok())
+            .and_then(|direction| deref_local(source, direction)?.as_name().ok());
+        if let Some(direction @ (b"L2R" | b"R2L")) = direction {
+            catalog.set(
+                "ViewerPreferences",
+                dictionary! { "Direction" => Object::Name(direction.to_vec()) },
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Rebuild navigation once against the final page tree, after qpdf interleaves
 /// preserved pages and raster replacements. The caller supplies the loaded
 /// source and output documents.
@@ -378,6 +412,7 @@ fn restore_source_catalog<S: ByteSource>(
     )? {
         catalog.set("AcroForm", form);
     }
+    keep_reading_settings(&source, previous.catalog()?, &mut catalog)?;
     if catalog.is_empty() {
         return Ok(!annotations.is_empty());
     }
