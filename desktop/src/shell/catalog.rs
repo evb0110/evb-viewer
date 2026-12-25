@@ -252,6 +252,13 @@ impl Strings {
         )
     }
 
+    /// Formats a percentage value with exactly `fraction_digits` fractional digits, for a live
+    /// value whose width should not change.
+    pub fn format_percent_fixed(&self, percent: f64, fraction_digits: usize) -> String {
+        let suffix = self.number_format().percent_suffix;
+        format!("{}{suffix}", self.format_fixed(percent, fraction_digits))
+    }
+
     /// Formats a byte count using Stable's `formatBytes` rules
     /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
     /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
@@ -782,6 +789,7 @@ mod tests {
         assert_eq!(de.format_decimal(f64::NAN, 1), "0");
         assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
         assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
+        assert_eq!(de.format_percent_fixed(2.0, 1), "2,0\u{a0}%");
 
         // Exact ties round away from zero (Intl.NumberFormat halfExpand),
         // matching Node's Intl.NumberFormat rather than Rust's ties-to-even.
