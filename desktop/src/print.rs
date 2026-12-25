@@ -598,7 +598,7 @@ mod platform {
         }
         raster::draw(
             sheets,
-            engine::run_budget(1).cores,
+            engine::run_budget(1),
             &request.stop,
             |scratch, job| engine::run(&[path], scratch, job),
             |png, size| printer.page(png, size),
