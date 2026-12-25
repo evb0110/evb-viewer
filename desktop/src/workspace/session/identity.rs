@@ -46,13 +46,7 @@ pub(super) fn settle(
         }
         let mut same = Vec::new();
         for (document, generation, edits, closed) in asked {
-            let goes_on = || !stopped.stopped() && !closed.stopped();
-            let known = goes_on().then(|| edits.known_bytes()).flatten();
-            let found = known
-                .map(|known| compare::has_bytes(&file.path, file.version(), &known, goes_on))
-                .transpose()
-                .inspect_err(|error| log::warn!("Cannot compare an open document: {error}"));
-            if matches!(found, Ok(Some(Some(true)))) {
+            if has_known_bytes(&file, &edits, || !stopped.stopped() && !closed.stopped()) {
                 same.push((document, generation));
             }
         }
@@ -73,6 +67,52 @@ pub(super) fn settle(
                     }
                 });
             }
+            then(cx);
+        });
+    })
+    .detach();
+}
+
+/// Whether the file of `grant` has the bytes that `edits` opened or last saved.
+fn has_known_bytes(
+    grant: &Grant,
+    edits: &crate::pilot_edit::PilotEdit,
+    goes_on: impl Fn() -> bool,
+) -> bool {
+    let known = goes_on().then(|| edits.known_bytes()).flatten();
+    let found = known
+        .map(|known| compare::has_bytes(&grant.path, grant.version(), &known, goes_on))
+        .transpose()
+        .inspect_err(|error| log::warn!("Cannot compare an open document: {error}"));
+    matches!(found, Ok(Some(Some(true))))
+}
+
+/// Runs `then` once `document` has been compared with the file of `grant` that a waking
+/// tab of it has read. The same bytes prove the file.
+pub(crate) fn prove(
+    document: &Entity<SharedDocument>,
+    grant: Grant,
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    let Some(edits) = document.read(cx).edits.clone() else {
+        return then(cx);
+    };
+    let (closed, generation) =
+        document.update(cx, |document, _| (document.compares(), document.generation));
+    let document = document.downgrade();
+    let file = grant.clone();
+    let task = cx
+        .background_executor()
+        .spawn(async move { has_known_bytes(&file, &edits, || !closed.stopped()) });
+    cx.spawn(async move |cx| {
+        let is_same = task.await;
+        cx.update(|cx| {
+            let _ = document.update(cx, |document, _| {
+                if is_same && document.generation == generation {
+                    document.adopt_proved(grant);
+                }
+            });
             then(cx);
         });
     })

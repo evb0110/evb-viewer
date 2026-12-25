@@ -99,6 +99,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// A moved tab that slept.
+    pub slept: bool,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -418,12 +420,20 @@ impl Sidebar {
     }
 }
 
+/// How far a waking tab has come in proving that the file it has read is that of its document.
+#[derive(Clone, Copy, PartialEq)]
+enum Wakes {
+    /// It reads the file as the document of this generation has it.
+    Reading(u64),
+    /// The bytes were compared with those of the document at this generation.
+    Compared(u64),
+}
+
 /// State retained for a background tab released under the W22 tab memory policy.
 struct ColdTab {
     path: PathBuf,
-    /// The version of the file on release. `None` when a linked view has saved it since, or when the
-    /// tab has not opened it yet.
-    revision: Option<std::sync::Arc<str>>,
+    /// The tab has shown its document. `false` for one that a start has not opened yet.
+    was_open: bool,
     view: ViewState,
     selection: super::pages::Selection,
     title: String,
@@ -458,8 +468,8 @@ pub(super) struct Tab {
     pub(super) reopen_at: Option<crate::layout::Scroll>,
     /// Present when this tab's engine session and tiles were released to save memory (W22).
     cold: Option<ColdTab>,
-    /// The version a cold tab was released at, until its reopen has compared it.
-    slept_at: Option<std::sync::Arc<str>>,
+    /// This tab wakes: until it joins its document, the file it reads can be another program's by now.
+    wakes: Option<Wakes>,
     /// The page this tab showed is gone from the file it reads anew.
     lost_pages: bool,
     /// The search to run in the file this tab reads anew. Its results named the old pages.
@@ -563,6 +573,7 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            slept,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
@@ -579,7 +590,7 @@ impl Viewer {
         {
             viewer.tab.cold = Some(ColdTab {
                 path: path.clone(),
-                revision: None,
+                was_open: false,
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
@@ -642,6 +653,7 @@ impl Viewer {
         viewer.tab.pending_view = view;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
+        viewer.wake(slept, cx);
         viewer.tab.from_disk = from_disk;
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
@@ -767,7 +779,7 @@ impl Viewer {
         self.remember(cx);
         self.tab.cold = Some(ColdTab {
             path,
-            revision: self.document.as_ref().map(|doc| doc.revision.clone()),
+            was_open: true,
             view,
             selection,
             title,
@@ -792,12 +804,55 @@ impl Viewer {
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
         }
-        self.tab.slept_at = cold.revision;
+        self.wake(cold.was_open, cx);
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
         self.start_open(cold.path, cx);
         true
+    }
+
+    fn wake(&mut self, was_open: bool, cx: &gpui::App) {
+        self.tab.wakes = self
+            .tab
+            .shared
+            .as_ref()
+            .filter(|_| was_open)
+            .map(|shared| Wakes::Reading(shared.read(cx).generation));
+    }
+
+    /// What a waking tab has read, once it is known whose it is. `None` while it is read again, because a
+    /// linked tab saved meanwhile, or compared with the document.
+    pub(super) fn woken(
+        &mut self,
+        opened: super::Opened,
+        cx: &mut Context<Self>,
+    ) -> Option<super::Opened> {
+        let Some((wakes, shared)) = self.tab.wakes.zip(self.tab.shared.clone()) else {
+            return Some(opened);
+        };
+        let owner = shared.read(cx);
+        let generation = owner.generation;
+        if wakes != Wakes::Reading(generation) && wakes != Wakes::Compared(generation) {
+            let path = owner.view_path();
+            self.wake(true, cx);
+            self.start_open(path, cx);
+            return None;
+        }
+        if wakes == Wakes::Compared(generation)
+            || owner.is_own_copy(opened.grant())
+            || owner.standing(opened.grant()) != Standing::Unproven
+        {
+            return Some(opened);
+        }
+        self.tab.wakes = Some(Wakes::Compared(generation));
+        let (tab, id) = (cx.weak_entity(), self.next_document);
+        cx.defer(move |cx| {
+            session::prove(&shared, opened.grant().clone(), cx, move |cx| {
+                let _ = tab.update(cx, |viewer, cx| viewer.opened(id, Ok(opened), cx));
+            });
+        });
+        None
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -1093,6 +1148,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            slept: self.tab.cold.as_ref().is_some_and(|cold| cold.was_open),
             tool: self.tool_page(),
             ..TabSeed::default()
         })
@@ -1288,19 +1344,19 @@ impl Viewer {
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
     /// restored session or a moved tab), else the recent position, else the defaults.
     pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
-        let slept_at = self.tab.slept_at.take();
+        let wakes = self.tab.wakes.take().is_some();
         let Some(document) = &self.document else {
             return;
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let unproved = || {
-            self.shared().is_some_and(|shared| {
+        // Its linked views keep the old one.
+        let replaced = wakes
+            && self.tab.shared.as_ref().is_some_and(|shared| {
                 let shared = shared.read(cx);
-                shared.is_only_opened() && shared.standing(&document.grant) != Standing::Same
-            })
-        };
-        let replaced = slept_at.is_some_and(|revision| revision != document.revision || unproved());
+                !shared.is_own_copy(&document.grant)
+                    && shared.standing(&document.grant) != Standing::Same
+            });
         if replaced {
             let count = document.pages.len();
             self.tab.search_anew = self.query_to_repeat();
@@ -1310,6 +1366,9 @@ impl Viewer {
                 self.tab.lost_pages = view.fit(count);
             }
             self.detach(false, cx);
+            // A moved tab names the old document before it is attached to one.
+            self.tab.shared = None;
+            self.tab.joins_at = None;
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -1526,7 +1585,6 @@ impl Viewer {
                 // generation, selection, and view so it resumes cleanly when activated.
                 self.tab.generation = generation;
                 cold.path = path;
-                cold.revision = None;
                 let append = Self::whiteboard_append_anchor(
                     self.tab.whiteboard_append.take(),
                     generation,

@@ -9,7 +9,7 @@
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
 mod identity;
-pub(crate) use identity::cannot_read_again;
+pub(crate) use identity::{cannot_read_again, prove};
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
