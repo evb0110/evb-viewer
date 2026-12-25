@@ -295,6 +295,10 @@ fn inspect_file(path: &Path) -> Result<Inspection, Error> {
     Ok(inspection)
 }
 
+/// The engine draws no whole pages of a larger file (`MAX_ENCODED_PDF_BYTES`), so it refuses every
+/// lossy preset. Custom settings for embedded images only still work.
+const WHOLE_PAGES_LIMIT: u64 = 512 << 20;
+
 /// Why a run made no candidate (`describeDeclined`), as a message key with what to try instead.
 pub fn declined(
     outcome: &Optimized,
@@ -307,9 +311,15 @@ pub fn declined(
     let settings = choice.settings();
     if !settings.lossy {
         return if inspection.is_none_or(|inspection| inspection.image_count > 0) {
+            let whole_pages =
+                inspection.is_none_or(|inspection| inspection.file_bytes <= WHOLE_PAGES_LIMIT);
             (
                 "optimizePdf.notice.losslessNothing",
-                Some("switchToHighQuality"),
+                Some(if whole_pages {
+                    "switchToHighQuality"
+                } else {
+                    "openCustom"
+                }),
             )
         } else {
             ("optimizePdf.notice.alreadyCompact", None)
@@ -781,6 +791,24 @@ pub fn reduction_localized(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_too_large_for_the_presets_is_offered_custom_settings() {
+        let suggestion = |file_bytes| {
+            let outcome = Optimized::NotSmaller {
+                original: file_bytes,
+                optimized: file_bytes,
+            };
+            let inspection = Inspection {
+                file_bytes,
+                image_count: 1,
+                ..Inspection::default()
+            };
+            declined(&outcome, &Choice::Preset(0), Some(&inspection)).1
+        };
+        assert_eq!(suggestion(512 << 20), Some("switchToHighQuality"));
+        assert_eq!(suggestion((512 << 20) + 1), Some("openCustom"));
+    }
 
     #[test]
     fn refusals_name_their_kind_as_the_dialog_reads_them() {
