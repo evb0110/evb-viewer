@@ -175,7 +175,7 @@ fn parse_point(value: &Value) -> Option<[f64; 2]> {
     Some([map.get("x")?.as_f64()?, map.get("y")?.as_f64()?])
 }
 
-fn shape_default<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
+pub(crate) fn shape_default<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
     if let Some(value) = fields.get(key).and_then(Value::as_str) {
         return value;
     }

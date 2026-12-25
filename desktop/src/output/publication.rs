@@ -17,7 +17,9 @@ const PLAN: &str = "plan.json";
 const COMMIT: &str = "committed";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(super) struct Destination {
+/// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
+/// called when the chooser closes, so a worker cannot approve what it finds later.
+pub struct Destination {
     path: PathBuf,
     before: Option<String>,
 }
@@ -78,13 +80,13 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
 }
 
 impl Destination {
-    pub fn existed(&self) -> bool {
+    pub(super) fn existed(&self) -> bool {
         self.before.is_some()
     }
 
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
-    pub fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+    pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         if inputs.iter().any(|input| {
@@ -133,7 +135,7 @@ impl Destination {
         unreachable!("unbounded conflict counter")
     }
 
-    pub fn publish(
+    pub(super) fn publish(
         &self,
         store: &Path,
         output: &Path,
@@ -157,7 +159,7 @@ impl Destination {
     }
 
     /// Stream a single document directly into its guarded staging file.
-    pub fn write(
+    pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
@@ -289,7 +291,7 @@ impl Entry {
             return Err(replace::changed());
         }
         write(&mut file)?;
-        file.sync_all()?;
+        fsio::sync_file(&file)?;
         // Windows can defer the final write timestamp until the write handle closes.
         drop(file);
         let staged = witness::path_stat(&self.temp)?.ok_or_else(replace::changed)?;
@@ -445,17 +447,44 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     Ok(files.iter().map(|entry| entry.target.clone()).collect())
 }
 
+/// What start-up did with the records of interrupted writes. The record of a kept original is gone,
+/// so the reader must be told of it now, whatever went wrong with another record.
+#[derive(Debug, Default)]
+pub(crate) struct Recovered {
+    pub kept: Vec<Kept>,
+    pub problems: Vec<io::Error>,
+}
+
+impl Recovered {
+    pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
+        let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
+        if !self.problems.is_empty() {
+            notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
+        }
+        notices
+    }
+}
+
+/// Settles the records under every root. A problem under one does not hold up the others.
+pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
+    let mut recovered = Recovered::default();
+    for root in roots {
+        if let Err(error) = recover_root(root, &mut recovered) {
+            recovered.problems.push(error);
+        }
+    }
+    recovered
+}
+
 /// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
 /// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
-pub(crate) fn recover(store: &Path) -> io::Result<Vec<Kept>> {
+fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     let root = store.join("export-recovery");
     fsio::assert_no_symlink(&root)?;
     let entries = match fs::read_dir(root) {
-        Err(error) if fsio::is_missing(&error) => return Ok(Vec::new()),
+        Err(error) if fsio::is_missing(&error) => return Ok(()),
         result => result?,
     };
-    let mut kept = Vec::new();
-    let mut problem = None;
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_dir()
@@ -466,11 +495,11 @@ pub(crate) fn recover(store: &Path) -> io::Result<Vec<Kept>> {
         {
             continue;
         }
-        if let Err(error) = recover_one(store, &entry.path(), &mut kept) {
-            problem = Some(error);
+        if let Err(error) = recover_one(store, &entry.path(), &mut recovered.kept) {
+            recovered.problems.push(error);
         }
     }
-    problem.map_or(Ok(kept), Err)
+    Ok(())
 }
 
 fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
@@ -548,4 +577,4 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
