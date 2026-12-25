@@ -1928,7 +1928,10 @@ impl Place for Computer {
         self.put(stage.tag().version(), *self.setup.lock().unwrap());
         let computer = self.itself.clone();
         Ok(Box::new(move || {
-            computer.upgrade().unwrap().launch(Path::new("EVB Viewer"))
+            Ok(computer
+                .upgrade()
+                .unwrap()
+                .launch(Path::new("EVB Viewer"))?)
         }))
     }
     fn launch(&self, app: &Path) -> Result<(), String> {

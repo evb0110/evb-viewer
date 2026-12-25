@@ -358,12 +358,16 @@ impl Platform for WindowsPlatform {
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(path)
-        {
+        let mut exclusive = OpenOptions::new();
+        exclusive.read(true).share_mode(0);
+        let opened = match exclusive.clone().write(true).open(path) {
+            // The launcher has no administrator rights, so it cannot write to
+            // an installation for all users. Reading alone still finds every
+            // open handle; setup asks for the rights it needs.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => exclusive.open(path),
+            opened => opened,
+        };
+        match opened {
             Ok(_) => Ok(false),
             Err(error) if sharing_violation(&error) => Ok(true),
             Err(error) => Err(error),
