@@ -1,0 +1,9 @@
+desktop/scripts/old-reader/freeze.mjs
+  ai_agent 20-26,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8f4097e8a631dd63410fb617be2879eecdf34dd7",
+  "prompts": {}
+}
