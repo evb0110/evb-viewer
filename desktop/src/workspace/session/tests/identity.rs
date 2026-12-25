@@ -724,3 +724,111 @@ fn a_refused_file_is_looked_for_as_the_worker_had_it(cx: &mut TestAppContext) {
     assert_eq!(tabs(handle, cx), 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A file is chosen while its Save runs, on a drive that proves nothing. It comes back to its tab once the
+/// Save has ended, not as the version of before in a second one.
+#[gpui::test]
+fn a_file_chosen_during_its_save_comes_back_to_its_tab(cx: &mut TestAppContext) {
+    let root = scratch("chosen-during-its-save");
+    let book = root.join("book.pdf");
+    let (handle, documents) = window_with(&root, &["book.pdf", "other.pdf"], cx);
+    let [saved, other] = &documents[..] else {
+        unreachable!()
+    };
+    add_note(saved, cx);
+    show(handle, other, cx);
+    cx.update(crate::application::present_for_test);
+    let ticket = cx.update(|cx| {
+        saved.update(cx, |doc, cx| {
+            let revision = crate::engine::file_revision(&book).unwrap();
+            doc.begin_save(document::FailedSave::Save, &revision, [PAGE].into(), cx)
+        })
+    });
+    let gate = cx.read(|cx| cx.global::<Session>().readers.push_open_gate());
+    present_path(&book, None, cx);
+    let done = ticket.unwrap().unwrap().run();
+    gate.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs(handle, cx), 2, "the version of before the Save opened");
+    let _reader = cx.update(|cx| {
+        saved.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+        (cx.global::<Session>().readers).inert_pdf(book.clone(), PAGE)
+    });
+    cx.executor().allow_parking();
+    // The file is probed again on a thread of its own.
+    for _ in 0..500 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if front_document(handle, cx).1 == *saved {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(front_document(handle, cx).1 == *saved);
+    assert_eq!(tabs(handle, cx), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The document of every tab of the window.
+fn shown(handle: WorkspaceHandle, cx: &mut TestAppContext) -> Vec<Entity<SharedDocument>> {
+    cx.read(|cx| {
+        (handle.read(cx).unwrap().agent_tabs().1.iter())
+            .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+            .collect()
+    })
+}
+
+/// A split of one file on a drive that proves nothing shares one document again after a restart.
+#[gpui::test]
+fn restored_tabs_of_one_file_share_its_document(cx: &mut TestAppContext) {
+    let root = scratch("restored-split");
+    let book = root.join("book.pdf");
+    std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+    let _reader = cx.update(|cx| {
+        let options = test_session(cx);
+        let reader = (cx.global::<Session>().readers).inert_pdf(book.clone(), PAGE);
+        assert!(!reader.grant().lasts(), "the drive proves nothing");
+        let stored: crate::workspace::checkpoint::TabState = Default::default();
+        let seeds = ["left", "right"].map(|id| {
+            Seed::of(crate::viewport::TabSeed {
+                tab_id: Some(id.into()),
+                path: Some(book.clone()),
+                from_disk: true,
+                view: Some(crate::viewport::ViewState::from_checkpoint(&stored)),
+                ..Default::default()
+            })
+        });
+        window::open(options, seeds.into(), None, cx);
+        reader
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let shown = shown(handle, cx);
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0] == shown[1], "the split has two documents");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The same when one tab of the split slept.
+#[gpui::test]
+fn a_waking_tab_keeps_sharing_the_document_of_its_split(cx: &mut TestAppContext) {
+    let root = scratch("waking-split");
+    let (handle, documents) = window_with(&root, &["book.pdf"], cx);
+    let left = active(handle, cx);
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(documents[0].read(cx).views(), 2));
+    left.update(cx, |viewer, cx| {
+        assert!(viewer.release_cold(cx));
+        assert!(viewer.resume_if_cold(cx));
+    });
+    cx.run_until_parked();
+    let shown = shown(handle, cx);
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0] == shown[1], "the split has two documents");
+    std::fs::remove_dir_all(root).unwrap();
+}

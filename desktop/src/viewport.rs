@@ -1298,10 +1298,36 @@ impl Viewer {
         });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| match opened {
+                Ok(opened) if id == viewer.next_document && viewer.is_restored() => {
+                    let tab = cx.weak_entity();
+                    crate::workspace::session::rejoin(tab, id, opened, cx);
+                }
+                Ok(opened) if id == viewer.next_document && viewer.wakes() => {
+                    viewer.opened(id, Ok(opened.clone()), cx);
+                    // This tab may have left the document it shared with others.
+                    cx.defer(move |cx| {
+                        crate::workspace::session::read_anew_elsewhere(&opened, cx);
+                    });
+                }
+                opened => viewer.opened(id, opened, cx),
+            });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn join_read(&mut self, id: u64, opened: Opened, cx: &mut Context<Self>) {
+        self.opened(id, Ok(opened), cx);
+    }
+
+    /// Reads the file again: this app has written it since.
+    pub(crate) fn read_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        if id == self.next_document
+            && let Some(path) = self.options.file.clone()
+        {
+            self.start_open(path, cx);
+        }
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {

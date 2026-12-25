@@ -364,6 +364,11 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
     submit_with(vec![path], None, true, cx);
 }
 
+/// The file was written by this app while it was being opened. It opens as it is now, in the same place.
+pub(crate) fn submit_again(path: PathBuf, target: Option<OpenTarget>, new_tab: bool, cx: &mut App) {
+    submit_with(vec![path], target, new_tab, cx);
+}
+
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, cx);
 }
