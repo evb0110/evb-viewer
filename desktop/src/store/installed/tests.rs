@@ -733,6 +733,46 @@ fn stores_beside(copy: &Copy) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The stores without unsaved work that made room for a returned one.
+fn replaced(copy: &Copy) -> Vec<PathBuf> {
+    let beside = copy.root.parent().unwrap();
+    fsio::list(beside)
+        .unwrap()
+        .into_iter()
+        .filter(|name| name.starts_with("document-store.replaced-"))
+        .map(|name| beside.join(name))
+        .collect()
+}
+
+/// A window that shows `source`, or without one a document only the store can hold. Returns its record.
+fn showing(copy: &Copy, name: &str, source: Option<&Path>, directory: Option<&str>) -> PathBuf {
+    let tab = json!({"tabId":"shown","paneId":"pane","fileName":"plain.pdf","sourceRef":source,
+        "requiresSaveAsOnFirstSave":source.is_none(),"currentPage":3,"zoom":null,"zoomMode":null});
+    let tabs = directory.map_or_else(|| json!({}), |id| json!({"shown":{"directory":id}}));
+    let record = json!({"version":1,"tabs":tabs,
+        "layout":{"checkpoint":{"version":1,"capturedAt":3,"activePaneId":"pane",
+            "activeTabId":"shown","layout":null,
+            "panes":[{"paneId":"pane","tabIds":["shown"],"activeTabId":"shown"}],
+            "tabs":[tab]}}});
+    let file = copy.root.join("workspaces").join(format!("{name}.json"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, record.to_string()).unwrap();
+    file
+}
+
+/// An open PDF without unsaved changes, as a session leaves its directory.
+fn unchanged_document(copy: &Copy, id: &str) -> PathBuf {
+    let source = copy.base.join("plain.pdf");
+    fs::write(&source, b"%PDF-1.4\n").unwrap();
+    let dir = copy.root.join("documents").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    let mut manifest = Manifest::new("pdf".into(), Some("plain.pdf".into()));
+    manifest.destination = Some(source.to_string_lossy().into());
+    manifest.baseline = witness::file_witness(&source, false).unwrap();
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    source
+}
+
 fn told_folders(copy: &Copy) -> Vec<String> {
     let strings = crate::shell::catalog::Strings::new(0);
     left_out::untold(&copy.root).notices(&copy.root, &strings)
@@ -796,14 +836,88 @@ fn a_store_set_aside_returns_while_the_new_one_holds_no_work() {
     assert!(left_out::untold(&copy.root).is_empty());
 }
 
+/// Nearly everybody opens a PDF after a failed start. That is no work: the old store returns, and the PDF
+/// opens in its own window beside it.
+#[test]
+fn a_store_set_aside_returns_when_the_new_one_only_shows_unchanged_files() {
+    use crate::workspace::checkpoint::Stored;
+    let (copy, before) = set_aside_store();
+    let source = unchanged_document(&copy, "plain");
+    let record = showing(&copy, "two", Some(&source), Some("plain"));
+    let new = copy.files();
+    assert!(copy.start().unwrap().0.is_empty());
+    let mut now = copy.files();
+    let carried = Stored::decode(&now.remove(&record).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(now, before);
+    let tab = &carried.workspace.tabs[0];
+    assert_eq!(tab.source_ref.as_deref(), source.to_str());
+    assert_eq!(tab.current_page, Some(3));
+    assert!(carried.directories.is_empty());
+    assert!(stores_beside(&copy).is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
+    // The new store is renamed as it was.
+    let kept = replaced(&copy);
+    assert_eq!(kept.len(), 1);
+    for (path, bytes) in &new {
+        let place = kept[0].join(path.strip_prefix(&copy.root).unwrap());
+        assert_eq!(&fs::read(place).unwrap(), bytes);
+    }
+    // Nothing moves at the next start.
+    let now = copy.files();
+    copy.start().unwrap();
+    assert_eq!(copy.files(), now);
+    assert_eq!(replaced(&copy), kept);
+}
+
+/// A window that cannot be carried over is told with the place of its record.
+#[test]
+fn a_window_not_carried_over_is_named_once() {
+    let (copy, before) = set_aside_store();
+    let source = unchanged_document(&copy, "plain");
+    // The old store has a record of this name.
+    showing(&copy, "one", Some(&source), None);
+    assert!(copy.start().unwrap().0.is_empty());
+    assert_eq!(copy.files(), before);
+    let kept = replaced(&copy).remove(0);
+    let notices = told_folders(&copy);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
+    left_out::untold(&copy.root).told(&copy.root).unwrap();
+    assert!(left_out::untold(&copy.root).is_empty());
+    assert!(kept.join("workspaces/one.json").exists());
+}
+
 #[test]
 fn a_store_set_aside_never_returns_over_new_work() {
-    for work in ["document", "window"] {
+    for work in ["draft", "revision", "unreadable", "unsaved", "unknown"] {
         let (copy, before) = set_aside_store();
-        if work == "document" {
-            copy.document("new");
-        } else {
-            copy.window("two", &["gone"]);
+        let dir = copy.root.join("documents/plain");
+        match work {
+            "draft" => {
+                let source = unchanged_document(&copy, "plain");
+                showing(&copy, "two", Some(&source), Some("plain"));
+                let file = dir.join("manifest.json");
+                let mut manifest = manifest::decode_bytes(&fs::read(&file).unwrap()).unwrap();
+                manifest.drafts = Some("drafts-abc.json".into());
+                fs::write(&file, manifest::encode_bytes(&manifest)).unwrap();
+                fs::write(dir.join("drafts-abc.json"), b"{}").unwrap();
+            }
+            "revision" => {
+                copy.document("new");
+            }
+            "unreadable" => {
+                unchanged_document(&copy, "plain");
+                fs::write(dir.join("manifest.json"), b"{").unwrap();
+            }
+            "unsaved" => {
+                showing(&copy, "two", None, None);
+            }
+            _ => {
+                unchanged_document(&copy, "plain");
+                fs::write(copy.root.join("documents/a.pdf"), b"?").unwrap();
+            }
         }
         let new = copy.files();
         let aside = stores_beside(&copy).remove(0);
@@ -811,6 +925,7 @@ fn a_store_set_aside_never_returns_over_new_work() {
             copy.start().unwrap();
             assert_eq!(copy.files(), new, "{work}");
             assert_eq!(stores_beside(&copy), [aside.clone()], "{work}");
+            assert!(replaced(&copy).is_empty(), "{work}");
             // The notice stays, however often it was shown.
             let notices = told_folders(&copy);
             assert_eq!(notices.len(), 1, "{work}: {notices:?}");
@@ -833,7 +948,8 @@ fn a_return_cut_between_its_renames_ends_at_the_next_start() {
     assert!(copy.start().is_err());
     hooks::clear();
     assert!(!copy.root.exists());
-    assert_eq!(stores_beside(&copy).len(), 2);
+    assert_eq!(stores_beside(&copy).len(), 1);
+    assert_eq!(replaced(&copy).len(), 1);
     assert!(copy.start().unwrap().0.is_empty());
     assert_eq!(copy.files(), before);
     assert!(stores_beside(&copy).is_empty());

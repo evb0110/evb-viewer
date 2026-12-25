@@ -6,8 +6,8 @@
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
-//! the new one holds no document and no window that shows one. Otherwise both stay, and every start
-//! names the place. The signed originals stay in place, because without them Save could replace a
+//! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
+//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed originals stay in place, because without them Save could replace a
 //! signed file. For a damaged record of one of those, the document gets a new record once the
 //! damaged one is safe in the folder.
 //!
@@ -21,7 +21,7 @@ use crate::{
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
-    workspace::checkpoint::WORKSPACES_DIR,
+    workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,6 +33,8 @@ use std::{
 const DIR: &str = "left-out";
 const FILE_NAME: &str = "left-out.json";
 const UNREAD: &str = ".unread-";
+/// A store without unsaved work that made room for the one that returned.
+const REPLACED: &str = ".replaced-";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,9 +96,13 @@ fn above(root: &Path) -> &Path {
     root.parent().unwrap_or(root)
 }
 
-fn unread_name(folder: &Path) -> PathBuf {
+fn aside_name(folder: &Path, kind: &str) -> PathBuf {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
-    folder.with_file_name(format!("{name}{UNREAD}{}", fsio::random_hex(4)))
+    folder.with_file_name(format!("{name}{kind}{}", fsio::random_hex(4)))
+}
+
+fn unread_name(folder: &Path) -> PathBuf {
+    aside_name(folder, UNREAD)
 }
 
 /// The path from the folder that holds the store, as the list names a folder.
@@ -148,79 +154,109 @@ fn stores_aside(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a store holds no document, no window that shows one and nothing that was set aside in it.
-/// A missing store holds nothing. An entry it does not know counts as work.
-fn holds_nothing(root: &Path) -> io::Result<bool> {
+/// The windows of a store without unsaved work, by the names of their records, or `None` when it holds
+/// some. A missing store holds nothing. An entry it does not know counts as work, and so does whatever
+/// cannot be read, as an error.
+fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>> {
     let entries = |dir: &Path| -> io::Result<Vec<String>> {
         fsio::assert_no_symlink(dir)?;
         let mut names = fsio::list(dir)?;
         names.retain(|name| name != ".DS_Store");
         Ok(names)
     };
+    let mut windows = Vec::new();
     for name in entries(root)? {
         let folder = root.join(&name);
         for entry in entries(&folder)? {
-            let nothing = match name.as_str() {
+            let place = folder.join(&entry);
+            let clean = match name.as_str() {
+                DOCUMENTS_DIR => inspection::is_without_work(&place)?,
+                WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
-                    inspection::interrupted_write(&entry).is_some()
-                        || inspection::shows_nothing(&folder.join(&entry))?
+                    let (stored, _) = inspection::window(&place)?;
+                    let mut shown = stored.workspace.tabs.iter().filter(|t| t.has_document());
+                    // A tab without a file shows a document that only the store can hold.
+                    let clean = shown.clone().all(|tab| tab.source_ref.is_some());
+                    if shown.next().is_some() || stored.workspace.not_reopened.is_some() {
+                        windows.push((entry, stored));
+                    }
+                    clean
                 }
                 DIR => {
                     entry == FILE_NAME || inspection::interrupted_write(&entry) == Some(FILE_NAME)
                 }
                 _ => false,
             };
-            if !nothing {
-                return Ok(false);
+            if !clean {
+                return Ok(None);
             }
         }
         if ![DOCUMENTS_DIR, WORKSPACES_DIR, signed::DIR, DIR].contains(&name.as_str()) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(windows))
 }
 
-/// Puts the store of an earlier start back once it can be read again and `root` holds no work. A cut
-/// between the two renames leaves no store at `root`, so the next start finishes the return.
-fn take_back_store(root: &Path) -> io::Result<()> {
-    let mut aside = Vec::new();
-    for store in stores_aside(root) {
-        match fsio::assert_no_symlink(&store).and_then(|()| holds_nothing(&store)) {
-            // The new store of an earlier return.
-            Ok(true) => {
-                let _ = std::fs::remove_dir_all(&store);
+/// Writes `windows` into `store`. Their documents had nothing unsaved, so each tab opens its file.
+/// Returns the records written, and whether that is all of them.
+fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>, bool) {
+    let mut written = Vec::new();
+    let mut all = true;
+    for (name, mut stored) in windows {
+        stored.directories.clear();
+        let target = store.join(WORKSPACES_DIR).join(name);
+        let result = match target.symlink_metadata() {
+            Err(error) if fsio::is_missing(&error) => fsio::write_atomic(&target, &stored.encode()),
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => written.push(target),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: a window is not carried over: {error}");
+                all = false;
             }
-            // Something in it can still be unreadable. Its own folders come back by themselves.
-            _ if fsio::assert_no_symlink(&store).is_ok() && fsio::list(&store).is_ok() => {
-                aside.push(store);
-            }
-            _ => {}
         }
     }
+    (written, all)
+}
+
+/// Puts the store of an earlier start back once it can be read again and `root` holds no unsaved work.
+/// A cut between the two renames leaves no store at `root`, so the next start finishes the return.
+fn take_back_store(root: &Path) -> io::Result<()> {
+    // Something in it can still be unreadable. Its own folders come back by themselves.
+    let aside = stores_aside(root)
+        .into_iter()
+        .filter(|store| fsio::assert_no_symlink(store).is_ok() && fsio::list(store).is_ok());
     let modified = |store: &PathBuf| store.metadata().and_then(|meta| meta.modified()).ok();
-    let Some(store) = aside.into_iter().max_by_key(modified) else {
+    let Some(store) = aside.max_by_key(modified) else {
         return Ok(());
     };
-    if !holds_nothing(root)? {
+    let Some(windows) = windows_without_work(root)? else {
         return Ok(());
-    }
-    let new = unread_name(root);
+    };
+    let new = aside_name(root, REPLACED);
     let moved = root.try_exists()?;
     if moved {
         fsio::retry_windows(|| std::fs::rename(root, &new))?;
     }
+    let (written, all) = carry_windows(&store, windows);
     drill::point("store-return")?;
     if let Err(error) = fsio::retry_windows(|| std::fs::rename(&store, root)) {
+        for record in written {
+            let _ = std::fs::remove_file(record);
+        }
         if moved {
             std::fs::rename(&new, root)?;
         }
         return Err(error);
     }
     fsio::sync_parent(root);
-    if moved {
-        // Whatever stays goes at a later start.
-        let _ = std::fs::remove_dir_all(&new);
+    if !all {
+        let mut left = load(root)?;
+        left.folders.insert(listed_name(root, &new), Notice::Due);
+        save(root, &left)?;
     }
     Ok(())
 }
@@ -495,10 +531,14 @@ impl Untold {
             .windows
             .iter()
             .map(|name| text("errors.workspace.windowLeftOut", dir(root).join(name)));
-        let folders = self
-            .folders
-            .iter()
-            .map(|name| text("errors.workspace.folderLeftOut", above(root).join(name)));
+        let folders = self.folders.iter().map(|name| {
+            let key = if name.contains(REPLACED) {
+                "errors.workspace.windowLeftOut"
+            } else {
+                "errors.workspace.folderLeftOut"
+            };
+            text(key, above(root).join(name))
+        });
         let originals = self.originals.iter().map(|name| {
             text(
                 "errors.workspace.protectionLeftOut",

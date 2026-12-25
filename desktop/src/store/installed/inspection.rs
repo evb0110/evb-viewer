@@ -127,7 +127,21 @@ fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-fn window(path: &Path) -> io::Result<(Stored, u64)> {
+/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
+pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Ok(false);
+    }
+    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+        return Ok(!holds_work(dir)?);
+    }
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    Ok(manifest.is_unedited_prepared_open()
+        || (!manifest.is_dirty() && manifest.destination.is_some()))
+}
+
+pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
     let bytes = read(path)?;
     let stored = Stored::decode(&bytes)
         .map_err(fsio::invalid)?
@@ -278,15 +292,6 @@ fn document(dir: &Path) -> io::Result<()> {
             .map_err(fsio::invalid)?;
     }
     Ok(())
-}
-
-/// Whether a window record shows no document and lists none that did not reopen.
-pub(super) fn shows_nothing(path: &Path) -> io::Result<bool> {
-    let (stored, _) = window(path)?;
-    let workspace = &stored.workspace;
-    Ok(stored.directories.is_empty()
-        && workspace.not_reopened.as_ref().is_none_or(Vec::is_empty)
-        && !workspace.tabs.iter().any(|tab| tab.has_document()))
 }
 
 /// The file a document protects with its signed-original record.
