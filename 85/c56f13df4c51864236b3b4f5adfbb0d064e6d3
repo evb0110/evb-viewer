@@ -1,0 +1,9 @@
+desktop/src/application/instance/predecessor.rs
+  ai_agent 182-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "85c56f13df4c51864236b3b4f5adfbb0d064e6d3",
+  "prompts": {}
+}
