@@ -110,6 +110,12 @@ struct Stop {
     byte: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Ranges whose text and quads were made on this thread.
+    static SELECTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct Inventory {
     text: String,
     stops: Vec<Stop>,
@@ -375,6 +381,8 @@ impl Inventory {
 
     /// Exact half-open UTF-16 boundaries only, in either drag direction.
     pub fn select(&self, anchor: usize, focus: usize) -> Result<Selection<'_>, String> {
+        #[cfg(test)]
+        SELECTS.set(SELECTS.get() + 1);
         let utf16 = anchor.min(focus)..anchor.max(focus);
         let byte = |offset| {
             self.stops

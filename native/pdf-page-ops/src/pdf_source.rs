@@ -179,6 +179,12 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 // Drop the edge before seeding the loader or reading the report.
                 if !include_bookmarks {
                     catalog.remove(b"Outlines");
+                    // Neither the default first page nor an explicit destination
+                    // array consults the document's named link destinations.
+                    if matches!(catalog.get(b"OpenAction"), Err(_) | Ok(Object::Array(_))) {
+                        catalog.remove(b"Dests");
+                        catalog.remove(b"Names");
+                    }
                 }
                 for key in [
                     b"Outlines".as_slice(),

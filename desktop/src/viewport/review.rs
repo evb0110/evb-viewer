@@ -488,12 +488,17 @@ impl Viewer {
         let seq = toast.seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
-        let id = format!("review-toast-{tab_id}-{seq}");
         let item = if toast.error {
+            let id = format!("review-toast-{tab_id}-{seq}");
             ui::ToastItem::error(id, title, Option::<String>::None, toast.detail.clone())
         } else {
-            ui::ToastItem::new(id, ui::ToastTone::Success, title)
-                .lifetime(ui::ToastLifetime::Default)
+            ui::ToastItem::new(
+                format!("review-toast-{tab_id}-{}", toast.key),
+                ui::ToastTone::Success,
+                title,
+            )
+            .revision(seq)
+            .lifetime(ui::ToastLifetime::Default)
         }
         .on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {
@@ -2364,6 +2369,7 @@ pub(super) mod tests {
     pub(in crate::viewport) fn sample_page(text: &str, layout: Option<Layout>) -> Page {
         let word_map = layout.as_ref().map(sequential_word_map);
         Page {
+            incomplete: false,
             number: 1,
             text: text.to_owned(),
             layout,
@@ -2966,9 +2972,28 @@ pub(super) mod tests {
             assert_eq!(copy_toast.lifetime, ToastLifetime::Default);
             assert_eq!(copy_toast.title.as_ref(), text(cx, "errors.runtime.copied"));
             let first_id = copy_toast.id.clone();
+            let first_revision = copy_toast.revision;
 
-            // Dismissing clears the toast; copying Paragraph emits a fresh toast with a new id.
-            if let Some(on_dismiss) = copy_toast.on_dismiss.clone() {
+            // Copy again while the success is visible; same animation/card key,
+            // fresh revision and callback. The previous callback is stale.
+            view.update(cx, |viewer, cx| viewer.review_copy(CopyMode::Paragraph, cx));
+            let repeated = view.read(cx).review_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(repeated.id, first_id);
+            assert!(repeated.revision.is_some());
+            assert_ne!(repeated.revision, first_revision);
+            if let Some(old_dismiss) = copy_toast.on_dismiss.clone() {
+                old_dismiss(window, cx);
+            }
+            assert_eq!(
+                view.read(cx)
+                    .review_toast("tab-1", &view, cx)
+                    .unwrap()
+                    .revision,
+                repeated.revision
+            );
+
+            // Dismissing clears it; the next copy must be a distinct event.
+            if let Some(on_dismiss) = repeated.on_dismiss.clone() {
                 on_dismiss(window, cx);
             }
             assert!(
@@ -2986,7 +3011,8 @@ pub(super) mod tests {
                 .iter()
                 .find(|t| t.id.starts_with("review-toast-tab-1-"))
                 .expect("expected second copy toast");
-            assert_ne!(second_toast.id, first_id);
+            assert_eq!(second_toast.id, first_id);
+            assert_ne!(second_toast.revision, repeated.revision);
         });
 
         let _ = fs::remove_dir_all(dir);
@@ -3132,6 +3158,7 @@ pub(super) mod tests {
             }],
         };
         Page {
+            incomplete: false,
             number: 1,
             text: paragraphs.join("\n"),
             word_map: Some(sequential_word_map(&layout)),

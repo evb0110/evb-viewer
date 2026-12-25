@@ -17,6 +17,10 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use crate::shell::settings::PerformanceMode;
 
+#[cfg(target_os = "linux")]
+mod linux_memory;
+pub(crate) mod resources;
+
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -100,7 +104,7 @@ pub fn host_memory() -> Option<u64> {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
         let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
         let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(kib * 1024)
+        linux_memory::Limits::read(Some(kib * 1024), false)
     }
     #[cfg(target_os = "macos")]
     {
@@ -142,7 +146,7 @@ pub fn host_available_memory() -> Option<u64> {
             .find(|line| line.starts_with("MemAvailable:"))
             .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")))?;
         let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        (kib > 0).then_some(kib * 1024)
+        linux_memory::Limits::read((kib > 0).then_some(kib * 1024), true)
     }
     #[cfg(target_os = "macos")]
     {

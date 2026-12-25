@@ -1,11 +1,12 @@
 //! macOS default-app queries, registration via NSWorkspace / UniformTypeIdentifiers,
-//! and LaunchServices cleanup of stale EVB Viewer Next.app copies.
+//! and LaunchServices cleanup of stale copies of the app.
 
 use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
+use crate::version::{Identity, product_name};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSBundle, NSError, NSString, NSURL, ns_string};
+use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use std::{
     collections::HashSet,
@@ -16,9 +17,8 @@ use std::{
     time::Duration,
 };
 
-/// Next's own bundle identifier (`desktop/scripts/package-plan.mjs`).
-/// Never touch Stable's `com.evb.viewer`.
-const NEXT_BUNDLE_ID: &str = "com.evb.viewer.next";
+/// This app's own bundle identifier. Next never touches EVB Viewer's.
+const BUNDLE_ID: &str = Identity::THIS_BUILD.bundle_id();
 const CONTENT_TYPES: &[&str] = &["com.adobe.pdf", "com.lizardtech.djvu"];
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const LSREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -82,10 +82,10 @@ fn extract_mac_error(err: &NSError, depth: usize) -> MacErrorInfo {
     }
 }
 
-fn running_next_bundle() -> Option<Retained<NSURL>> {
+fn running_bundle() -> Option<Retained<NSURL>> {
     let bundle = NSBundle::mainBundle();
     let id = bundle.bundleIdentifier()?;
-    if !id.to_string().eq_ignore_ascii_case(NEXT_BUNDLE_ID) {
+    if !id.to_string().eq_ignore_ascii_case(BUNDLE_ID) {
         return None;
     }
     Some(bundle.bundleURL())
@@ -110,10 +110,10 @@ fn handler_url_for_content_type(uti: &str) -> Option<Retained<NSURL>> {
     NSWorkspace::sharedWorkspace().URLForApplicationToOpenContentType(&ut)
 }
 
-fn is_next_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> bool {
+fn is_own_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> bool {
     if let Some(bundle) = NSBundle::bundleWithURL(handler_url)
         && let Some(id) = bundle.bundleIdentifier()
-        && id.to_string().eq_ignore_ascii_case(NEXT_BUNDLE_ID)
+        && id.to_string().eq_ignore_ascii_case(BUNDLE_ID)
     {
         return true;
     }
@@ -125,7 +125,7 @@ fn is_next_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> b
 
 pub(super) fn status() -> Status {
     autoreleasepool(|_| {
-        let Some(bundle_url) = running_next_bundle() else {
+        let Some(bundle_url) = running_bundle() else {
             return Status::Unknown;
         };
         let running_path = url_to_path(&bundle_url);
@@ -133,7 +133,7 @@ pub(super) fn status() -> Status {
             let Some(handler_url) = handler_url_for_content_type(uti) else {
                 return Status::NotDefault;
             };
-            if !is_next_handler(&handler_url, running_path.as_deref()) {
+            if !is_own_handler(&handler_url, running_path.as_deref()) {
                 return Status::NotDefault;
             }
         }
@@ -143,8 +143,11 @@ pub(super) fn status() -> Status {
 
 pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     autoreleasepool(|_| {
-        let Some(bundle_url) = running_next_bundle() else {
-            return Err("EVB Viewer Next is not running from an installed app bundle".to_owned());
+        let Some(bundle_url) = running_bundle() else {
+            return Err(format!(
+                "{} is not running from an installed app bundle",
+                product_name()
+            ));
         };
         let running_path = url_to_path(&bundle_url);
         let workspace = NSWorkspace::sharedWorkspace();
@@ -152,7 +155,7 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
         for &uti in CONTENT_TYPES {
             if handler_url_for_content_type(uti)
                 .as_deref()
-                .is_some_and(|url| is_next_handler(url, running_path.as_deref()))
+                .is_some_and(|url| is_own_handler(url, running_path.as_deref()))
             {
                 continue;
             }
@@ -235,13 +238,13 @@ fn other_registered_copies(current_bundle: &Path, registered: Vec<PathBuf>) -> V
     others
 }
 
-/// Unregisters other copies of `EVB Viewer Next.app` from LaunchServices so backups and
-/// unpacked downloads do not duplicate Open With entries. Operates strictly on Next's own
-/// bundle ID (`com.evb.viewer.next`), only when running from `/Applications` or
+/// Unregisters other copies of this app from LaunchServices so backups and
+/// unpacked downloads do not duplicate Open With entries. Operates strictly on its own
+/// bundle ID, only when running from `/Applications` or
 /// `~/Applications`, and never touches any files on disk.
 pub(super) fn unregister_other_copies() {
     autoreleasepool(|_| {
-        let Some(bundle_url) = running_next_bundle() else {
+        let Some(bundle_url) = running_bundle() else {
             return;
         };
         let Some(current_path) = url_to_path(&bundle_url) else {
@@ -251,7 +254,7 @@ pub(super) fn unregister_other_copies() {
             return;
         }
         let urls = NSWorkspace::sharedWorkspace()
-            .URLsForApplicationsWithBundleIdentifier(ns_string!("com.evb.viewer.next"));
+            .URLsForApplicationsWithBundleIdentifier(&NSString::from_str(BUNDLE_ID));
         let registered: Vec<PathBuf> = urls.iter().filter_map(|url| url_to_path(&url)).collect();
         for other in other_registered_copies(&current_path, registered) {
             let mut cmd = Command::new(LSREGISTER);
@@ -259,7 +262,8 @@ pub(super) fn unregister_other_copies() {
             match run_command_with_timeout(&mut cmd, LSREGISTER_TIMEOUT) {
                 Ok(out) if out.status.success() => {
                     crate::app_log::info(&format!(
-                        "unregistered another copy of EVB Viewer Next: {}",
+                        "unregistered another copy of {}: {}",
+                        product_name(),
                         other.display()
                     ));
                 }

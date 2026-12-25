@@ -321,7 +321,7 @@ impl ToastItem {
         self
     }
 
-    fn signature(&self) -> u64 {
+    fn signature(&self) -> ToastSignature {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.id.hash(&mut hasher);
         self.tone.hash(&mut hasher);
@@ -341,14 +341,23 @@ impl ToastItem {
             action.style.hash(&mut hasher);
             action.icon.hash(&mut hasher);
         }
-        hasher.finish()
+        ToastSignature {
+            digest: hasher.finish(),
+            revision: self.revision,
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ToastSignature {
+    digest: u64,
+    revision: Option<u64>,
 }
 
 struct Entry {
     group: Option<&'static str>,
     item: ToastItem,
-    signature: u64,
+    signature: ToastSignature,
     remaining: Option<Duration>,
     visible: bool,
     /// Has been on screen. The countdown starts then and keeps running in a hidden tab,
@@ -374,8 +383,8 @@ impl Entry {
 /// Toast countdown and retirement state carried across a tab transfer to another window.
 #[derive(Clone, Default)]
 pub struct ToastCarryover {
-    retired: HashMap<SharedString, u64>,
-    remaining: HashMap<(SharedString, u64), Duration>,
+    retired: HashMap<SharedString, ToastSignature>,
+    remaining: HashMap<(SharedString, ToastSignature), Duration>,
 }
 
 /// Per-window toast stack host.
@@ -385,7 +394,7 @@ pub struct ToastHost {
     transient_slots: usize,
     /// Declarative `(group, id) -> signature` entries already dismissed or
     /// expired so steady-state renders do not immediately reopen them.
-    retired: HashMap<(&'static str, SharedString), u64>,
+    retired: HashMap<(&'static str, SharedString), ToastSignature>,
     /// Last language synced per group so a language change retranslates active and
     /// retired toasts in place without restarting timers or reviving dismissed ones.
     group_languages: HashMap<&'static str, usize>,
@@ -554,15 +563,17 @@ impl ToastHost {
             let key = (group, item.id.clone());
 
             if locale_changed {
-                if let Some(retired_sig) = self.retired.get_mut(&key) {
+                if let Some(retired_sig) = self.retired.get_mut(&key)
+                    && retired_sig.revision == item.revision
+                {
                     *retired_sig = signature;
                     continue;
                 }
-                if let Some(existing) = self
-                    .entries
-                    .iter_mut()
-                    .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
-                {
+                if let Some(existing) = self.entries.iter_mut().find(|entry| {
+                    entry.group == Some(group)
+                        && entry.item.id == item.id
+                        && entry.signature.revision == item.revision
+                }) {
                     existing.item = item;
                     existing.signature = signature;
                     existing.visible = visible;
@@ -1795,6 +1806,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn success_revision_restarts_countdown_in_place_and_dismissed_receipt_does_not_revive(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let show = |revision, visual: &mut VisualTestContext| {
+            visual.update(|_, cx| {
+                toasts.update(cx, |host, cx| {
+                    host.sync_group(
+                        "viewer",
+                        vec![
+                            ToastItem::new("success", ToastTone::Success, "Copied")
+                                .revision(revision),
+                        ],
+                        cx,
+                    );
+                })
+            });
+            visual.run_until_parked();
+        };
+        show(1, visual);
+        let card = visual.debug_bounds("toast-success").unwrap();
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        let before = visual.read(|cx| toasts.read(cx).remaining("success").unwrap());
+        assert!(before < DEFAULT_LIFETIME);
+        show(1, visual);
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).remaining("success")),
+            Some(before)
+        );
+        show(2, visual);
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).remaining("success")),
+            Some(DEFAULT_LIFETIME)
+        );
+        assert_eq!(visual.debug_bounds("toast-success"), Some(card));
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).ids()),
+            vec![SharedString::from("success")]
+        );
+        visual
+            .update(|window, cx| toasts.update(cx, |host, cx| host.dismiss("success", window, cx)));
+        show(2, visual);
+        assert!(visual.debug_bounds("toast-success").is_none());
+        show(3, visual);
+        assert!(visual.debug_bounds("toast-success").is_some());
+    }
+
+    #[gpui::test]
     fn sync_group_deduplicates_retires_dismissed_and_reopens_on_change(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
 
@@ -2099,6 +2161,51 @@ mod tests {
                 Some(remaining_before),
                 "language change must not restart active countdown"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn new_success_during_language_change_restarts_and_revives_its_receipt(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let items = |title: &str, revision| {
+            vec![
+                ToastItem::new("active", ToastTone::Success, title.to_owned()).revision(revision),
+                ToastItem::new("dismissed", ToastTone::Success, title.to_owned())
+                    .revision(revision),
+            ]
+        };
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", items("Copied", 1), cx)
+            })
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            toasts.update(cx, |host, cx| {
+                assert!(host.remaining("active").unwrap() < DEFAULT_LIFETIME);
+                assert!(host.dismiss("dismissed", window, cx));
+            })
+        });
+        visual.update(|_, cx| {
+            cx.update_global::<Settings, _>(|settings, _| {
+                settings.active.strings =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("ru"));
+            });
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", items("Скопировано", 2), cx)
+            });
+        });
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            for id in ["active", "dismissed"] {
+                assert_eq!(host.remaining(id), Some(DEFAULT_LIFETIME));
+                assert_eq!(host.item_for_test(id).unwrap().revision, Some(2));
+            }
         });
     }
 

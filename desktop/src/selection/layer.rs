@@ -207,6 +207,13 @@ pub(crate) struct Placement {
     pub view: [f64; 4],
 }
 
+impl Placement {
+    pub(crate) fn pdf_point(self, position: Point<Pixels>) -> [f64; 2] {
+        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
+        super::geometry::inverse(self.matrix, pointer)
+    }
+}
+
 #[derive(Clone)]
 enum State {
     Waiting,
@@ -720,11 +727,7 @@ impl Layer {
             .values()
             .map(|page| page.placement)
             .find(|place| place.bounds.contains(&position))?;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some((
-            place.number,
-            super::geometry::inverse(place.matrix, pointer),
-        ))
+        Some((place.number, place.pdf_point(position)))
     }
 
     /// Where a placed page is in the window, while it is laid out.
@@ -734,9 +737,7 @@ impl Layer {
 
     /// A window position in the PDF space of page `number`, even off the page.
     pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
-        let place = self.pages.get(&number)?.placement;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some(super::geometry::inverse(place.matrix, pointer))
+        Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
     fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
@@ -992,12 +993,12 @@ impl Layer {
     /// True once a non-empty selection is ready to copy, either completely in
     /// memory or backed by deferred/whole-document pages streamed on Copy.
     pub fn has_selection(&self) -> bool {
-        if !self.selected().is_empty() {
-            return true;
-        }
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return false;
         };
+        if self.holds_selected_text(a.min(b), a.max(b)) {
+            return true;
+        }
         if self.streamed_all {
             return true;
         }
@@ -1005,6 +1006,34 @@ impl Layer {
         let has_deferred = self.deferred.iter().any(|p| span.contains(p))
             || self.retained_text_bytes() >= RETAINED_TEXT_BYTES;
         has_deferred && self.missing().next().is_none()
+    }
+
+    /// Whether `selected` finds text. The controls ask on every frame, so the pages between the ends,
+    /// which are selected whole, are not sliced and get no quads.
+    fn holds_selected_text(&self, first: End, last: End) -> bool {
+        let mut found = false;
+        for number in first.page..=last.page {
+            let Some(text) = self.resident(number) else {
+                return false;
+            };
+            found |= if number == first.page || number == last.page {
+                let Some(selected) = self.slice_page(text, number, first, last) else {
+                    return false;
+                };
+                !selected.text.is_empty()
+            } else {
+                text.end_offset() > 0
+            };
+        }
+        found
+    }
+
+    /// The text of a page, while it is placed or the selection keeps it.
+    fn resident(&self, number: usize) -> Option<&Inventory> {
+        match self.pages.get(&number).map(|p| &p.state) {
+            Some(State::Ready(text)) => Some(text.as_ref()),
+            _ => self.retained.get(&number).map(Arc::as_ref),
+        }
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -1114,12 +1143,8 @@ impl Layer {
         let (first, last) = (a.min(b), a.max(b));
         let mut result = Vec::new();
         for number in first.page..=last.page {
-            let text = match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => text,
-                _ => match self.retained.get(&number) {
-                    Some(text) => text,
-                    None => return Vec::new(),
-                },
+            let Some(text) = self.resident(number) else {
+                return Vec::new();
             };
             let Some(selected) = self.slice_page(text, number, first, last) else {
                 return Vec::new();
@@ -1138,12 +1163,7 @@ impl Layer {
             return CopyPlan::Empty;
         };
         let (first, last) = (a.min(b), a.max(b));
-        let lookup = |number: usize| -> Option<&Inventory> {
-            match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => Some(text.as_ref()),
-                _ => self.retained.get(&number).map(Arc::as_ref),
-            }
-        };
+        let lookup = |number: usize| self.resident(number);
 
         let needs_stream = self.streamed_all
             || (first.page..=last.page).any(|number| {
