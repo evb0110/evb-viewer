@@ -1,0 +1,83 @@
+desktop/src/ui/dialog.rs
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 13,443
+desktop/vendor/accesskit_atspi_common/src/util.rs
+  ai_agent 1-134
+desktop/src/viewport/controls/settings_assistant.rs
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 30,935,1124,3132
+desktop/Cargo.lock
+  ai_agent 1661
+desktop/src/viewport/controls/settings_page.rs
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 23-26
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 1169,1187,1363
+desktop/Cargo.toml
+  s_46c21a6026d8e9::t_6617d082a13b3b 8,12-13,114-116
+desktop/src/viewport/controls/combine.rs
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 22,766,938
+desktop/vendor/accesskit_atspi_common/src/context.rs
+  ai_agent 1-122
+desktop/scripts/notices.mjs
+  s_46c21a6026d8e9::t_6617d082a13b3b 19-20,56-57,215
+desktop/vendor/accesskit_atspi_common/src/lib.rs
+  ai_agent 1-33
+desktop/scripts/notices.test.mjs
+  s_46c21a6026d8e9::t_6617d082a13b3b 55,86
+desktop/vendor/accesskit_atspi_common/src/filters.rs
+  ai_agent 1-6
+desktop/vendor/accesskit_atspi_common/src/text_attributes.rs
+  ai_agent 1-79
+desktop/vendor/accesskit_atspi_common/README.md
+  ai_agent 1-19
+desktop/vendor/accesskit_atspi_common/src/callback.rs
+  ai_agent 1-15
+desktop/vendor/accesskit_atspi_common/src/simplified.rs
+  ai_agent 1-901
+desktop/vendor/accesskit_atspi_common/src/node.rs
+  ai_agent 1-1953
+desktop/vendor/accesskit_atspi_common/src/action.rs
+  ai_agent 1-14
+desktop/src/viewport/controls/view.rs
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 12-14
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 2806
+desktop/src/viewport/scan/controls.rs
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 4566
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 28-33
+desktop/vendor/accesskit_atspi_common/src/adapter.rs
+  ai_agent 1-822
+desktop/vendor/accesskit_atspi_common/src/events.rs
+  ai_agent 1-69
+desktop/vendor/accesskit_atspi_common/src/rect.rs
+  ai_agent 1-37
+desktop/vendor/accesskit_atspi_common/Cargo.toml
+  ai_agent 1-62
+desktop/src/ui/atspi_tests.rs
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 1-96
+desktop/src/ui/mod.rs
+  s_46c21a6026d8e9::t_6617d082a13b3b 446-451
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 89-97,99-101
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 4-5
+desktop/vendor/accesskit_atspi_common/src/error.rs
+  ai_agent 1-33
+desktop/src/selection/layer/structure.rs
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 872-873
+desktop/src/selection/tests.rs
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 1330-1331
+desktop/src/ui/menu.rs
+  s_46c21a6026d8e9::t_c951ae7e5cb8f4 11
+  s_46c21a6026d8e9::t_b7b9bdd69bc7c9 1375,1382
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "bf58883088461d4550c90bf951e6597ccec81c34",
+  "prompts": {},
+  "sessions": {
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
