@@ -1,0 +1,57 @@
+packages/i18n-app/messages/en.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2864-2866
+packages/i18n-app/messages/it.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2916-2918
+desktop/updater/src/macos/successor.rs
+  s_17c7cf8b692bf7::t_265ae885691945 6,9-11,18,20,182,184,186-220,226-227,231-232,234-236,239,241,246-248,252-258,260,263,267,270-271,273-274,278-287,401,410-413,417-420,422-425,437-440,445-449,452-453,455-459,467-516
+packages/i18n-app/messages/de.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2957-2959
+desktop/src/store/installed/next_tests.rs
+  s_17c7cf8b692bf7::t_265ae885691945 17,1083-1096,1102-1112,1115,1117,1123,1125,1128,1133-1246
+desktop/updater/src/windows/successor.rs
+  s_17c7cf8b692bf7::t_265ae885691945 12,18,24,27-28,45-48,53-59,162-171,173-182,188
+desktop/updater/src/successor.rs
+  s_17c7cf8b692bf7::t_265ae885691945 20-31,59,63,77
+desktop/src/application.rs
+  s_17c7cf8b692bf7::t_265ae885691945 692-701
+desktop/updater/src/windows/shipped.rs
+  s_17c7cf8b692bf7::t_265ae885691945 1-131
+packages/i18n-app/messages/pt.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2923-2925
+packages/i18n-app/messages/es.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2904-2906
+packages/i18n-app/messages/ptBr.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2917-2919
+packages/i18n-app/messages/nl.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2919-2921
+desktop/updater/src/windows.rs
+  s_17c7cf8b692bf7::t_265ae885691945 39-40
+packages/i18n-app/messages/fr.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2938-2940
+desktop/src/workspace/session.rs
+  s_17c7cf8b692bf7::t_265ae885691945 2092-2102,2112,2114-2120
+build/shipped-names.nsh
+  s_17c7cf8b692bf7::t_265ae885691945 1-135
+packages/i18n-app/messages/ru.ts
+  s_17c7cf8b692bf7::t_265ae885691945 2968-2970
+desktop/src/workspace/window.rs
+  s_17c7cf8b692bf7::t_265ae885691945 1808,1811,1815-1820,1845-1849,1851
+desktop/src/store/installed/next.rs
+  s_17c7cf8b692bf7::t_265ae885691945 22,84-85,93-95,182-186,457,464,469,523,664,666-669,676,679-680,682-689,691-692,695-696,700,702-705,707-719,721-734,737-769
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "adabf395b1cfd5d8b098fb126ba7cbdd343b07e0",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
