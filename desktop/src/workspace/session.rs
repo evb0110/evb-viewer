@@ -993,7 +993,7 @@ pub(crate) fn save_log(cx: &mut App) {
     });
 }
 
-fn activate_if_inactive(window: &gpui::Window) {
+pub(super) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1055,6 +1055,17 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         }
         add_to_combine(tab, paths, cx);
     });
+}
+
+/// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
+pub(crate) fn find_tab(
+    tab: &str,
+    cx: &App,
+) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let viewer = handle.read(cx).ok()?.tab_viewer(tab)?.clone();
+        Some((handle, viewer))
+    })
 }
 
 /// The Combine list in `tab` while it takes files, and a window that has it.

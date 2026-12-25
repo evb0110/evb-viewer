@@ -5290,6 +5290,87 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The tab Back leads to may have moved to another window, or be closed, while the page was open.
+#[gpui::test]
+fn back_from_acknowledgements_finds_a_tab_that_moved_or_stays_in_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    let names = ["alpha.pdf", "beta.pdf", "gamma.pdf"];
+    let (root, handle, mut view) = window_of("acknowledgements-moved", &names, cx);
+    view.simulate_accessibility_activation();
+    let tabs: Vec<String> = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs().1.iter().map(|tab| tab.0.clone()).collect()
+        })
+        .unwrap();
+    let open_from = |tab: &String, view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| {
+                w.activate_tab(tab, window, cx);
+                w.show_acknowledgements(window, cx);
+            })
+            .unwrap();
+        view.run_until_parked();
+    };
+    let back = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let label = view.update(|window, _| {
+            let tree: Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().clone();
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Back to"))
+                .map(str::to_owned)
+        });
+        let button = view.debug_bounds("settings-about-back").expect("Back");
+        view.simulate_click(button.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        label.expect("a label")
+    };
+    let transfer = |tab: &String, target: window::Target, view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| w.transfer(tab, target, window, cx))
+            .unwrap();
+        view.run_until_parked();
+    };
+
+    // Beta moves to a window of its own, then alpha joins it and covers it.
+    open_from(&tabs[1], &mut view);
+    transfer(&tabs[1], window::Target::NewWindow, &mut view);
+    let other = view
+        .read(workspaces)
+        .into_iter()
+        .find(|window| *window != handle)
+        .expect("a second window");
+    transfer(&tabs[0], window::Target::Window(other), &mut view);
+    assert_eq!(shown(other, &mut view).0.as_ref(), Some(&tabs[0]));
+    assert_eq!(shown(handle, &mut view).1, 2, "gamma and the page");
+    let label = back(&mut view);
+    assert!(label.contains("beta.pdf"), "{label}");
+    assert_eq!(shown(other, &mut view).0.as_ref(), Some(&tabs[1]));
+    assert_eq!(shown(handle, &mut view), (Some(tabs[2].clone()), 1));
+
+    // Gamma closes: the button says Settings, and those are what it leads to.
+    open_from(&tabs[2], &mut view);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_tab(&tabs[2], window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(back(&mut view), "Back to Settings");
+    let (settings, about) = handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap().read(cx);
+            (viewer.is_settings_page(), viewer.about_shown())
+        })
+        .unwrap();
+    assert_eq!((settings, about), (true, false));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Help > Acknowledgements opens that page itself, and its Back button names the page the user came
 /// from and leads there.
 #[gpui::test]

@@ -257,8 +257,9 @@ pub(crate) enum AboutFrom {
     Settings,
     /// The Start page of this same tab.
     Start,
-    /// The tab in front at the time.
+    /// The tab in front at the time, which may move to another window since.
     Tab {
+        tab: String,
         viewer: WeakEntity<Viewer>,
         /// The settings tab was opened for this page alone and goes with it.
         opened: bool,
@@ -670,7 +671,11 @@ impl Viewer {
     fn about_back_name(&self, from: &AboutFrom, cx: &App) -> String {
         match from {
             AboutFrom::Start => text(cx, "emptyState.start"),
-            AboutFrom::Tab { viewer, .. } => match viewer.upgrade() {
+            // A window cannot be looked up while it draws, so its own tab is kept at hand.
+            AboutFrom::Tab { tab, viewer, .. } => match viewer
+                .upgrade()
+                .or_else(|| Some(session::find_tab(tab, cx)?.1))
+            {
                 Some(viewer) => {
                     let title = viewer.read(cx).shown_title(cx);
                     if title.is_empty() {
@@ -698,13 +703,9 @@ impl Viewer {
         match from {
             AboutFrom::Settings => {}
             AboutFrom::Start => self.close_settings_page(window, cx),
-            AboutFrom::Tab { viewer, opened } => {
-                if let Some(viewer) = viewer.upgrade() {
-                    cx.emit(crate::viewport::TabEvent::LeaveAbout {
-                        to: viewer.entity_id(),
-                        opened,
-                    });
-                }
+            // The settings below stay when that tab is closed.
+            AboutFrom::Tab { tab, opened, .. } => {
+                cx.emit(crate::viewport::TabEvent::LeaveAbout { to: tab, opened });
             }
         }
         cx.notify();

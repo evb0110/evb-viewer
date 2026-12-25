@@ -1893,7 +1893,8 @@ impl Viewer {
 
     /// The second click of a double-click renames the row in place. The first one already went to
     /// the bookmark, so this does not go there again. No field opens while the document takes no
-    /// edit, nor for a file that may not be written.
+    /// edit, nor for a file that may not be written. That answer can come late: by then the field
+    /// opens only while the bookmarks still have the focus, and on the bookmark that was clicked.
     fn rename_clicked_bookmark(
         &mut self,
         clicked: &Row,
@@ -1912,8 +1913,10 @@ impl Viewer {
         let Some(file) = self.shared().map(|shared| shared.read(cx).destination()) else {
             return;
         };
+        let Some(target) = self.bookmark_identity(&clicked.path) else {
+            return;
+        };
         let document = self.document.as_ref().map(|document| document.id);
-        let path = clicked.path.clone();
         // A file on a slow drive must not hold the window.
         let writable = cx
             .background_executor()
@@ -1923,10 +1926,24 @@ impl Viewer {
                 return;
             }
             let _ = this.update_in(cx, |viewer, window, cx| {
-                if viewer.takes_rename()
-                    && viewer.document.as_ref().map(|document| document.id) == document
-                    && viewer.selected_bookmark().as_ref() == Some(&path)
+                let focused = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .is_some_and(|sidebar| sidebar.focuses.outline.is_focused(window));
+                if !focused
+                    || !viewer.takes_rename()
+                    || viewer.document.as_ref().map(|document| document.id) != document
                 {
+                    return;
+                }
+                // The selection follows its bookmark through a change in a linked view.
+                let _ = viewer.sync_outline();
+                let place = viewer
+                    .outline()
+                    .and_then(|outline| outline.cache.as_ref())
+                    .and_then(|cache| relocate_identity(&cache.tree, &target));
+                if place.is_some() && place == viewer.selected_bookmark() {
                     viewer.start_rename(window, cx);
                 }
             });
@@ -4511,6 +4528,85 @@ mod tests {
             cx.simulate_keystrokes(key);
             assert_eq!(state(cx), (4, false, kept.into()), "{typed}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The write check of a file on a slow drive may answer after the user went on. The second click
+    /// is made here without its wait, then `meanwhile` happens, then the answer comes.
+    fn late_answer(
+        view: &gpui::Entity<Viewer>,
+        title: &str,
+        meanwhile: impl FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>),
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<(Path, String)> {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.tab.sidebar.as_ref().unwrap().focuses.outline.clone();
+                window.focus(&focus, cx);
+                let shown = viewer.sync_outline().expect("outline").0;
+                let row = shown.iter().find(|row| row.title == title).expect("row");
+                viewer.rename_clicked_bookmark(row, window, cx);
+                assert!(viewer.outline().unwrap().rename.is_none(), "it waits");
+                meanwhile(viewer, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.sync_outline();
+                let rename = viewer.outline().unwrap().rename.as_ref()?;
+                Some((rename.path.clone(), rename.field.read(cx).text().to_owned()))
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn a_late_answer_opens_no_field_after_the_focus_went_elsewhere(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-late-focus", five(), cx);
+        let elsewhere = cx.update(|_, cx| cx.focus_handle());
+        let find = elsewhere.clone();
+        let renamed = late_answer(&view, "D", |_, window, cx| window.focus(&find, cx), cx);
+        assert_eq!(renamed, None);
+        cx.update(|window, _| assert!(elsewhere.is_focused(window), "the focus stays"));
+        // Nor on a row chosen since.
+        let other = |viewer: &mut Viewer, _: &mut Window, _: &mut Context<Viewer>| {
+            viewer.outline().unwrap().selection = Selection::single(Some(vec![1]));
+        };
+        assert_eq!(late_answer(&view, "D", other, cx), None);
+        // With nothing in between it opens.
+        let renamed = late_answer(&view, "D", |_, _, _| {}, cx);
+        assert_eq!(renamed, Some((vec![3], "D".into())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_late_answer_renames_the_bookmark_that_was_clicked(cx: &mut gpui::TestAppContext) {
+        // A linked view changes the outline.
+        fn change(
+            edit: impl FnOnce(&mut Vec<Value>) + 'static,
+        ) -> impl FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>) {
+            move |viewer, _, cx| {
+                let shared = viewer.shared().expect("shared").clone();
+                shared.update(cx, |shared, cx| {
+                    let edits = shared.edits.as_mut().expect("edits");
+                    let mut next = edits.metadata().clone();
+                    edit(next.bookmarks.as_mut().expect("bookmarks"));
+                    edits.set_metadata(next).expect("metadata");
+                    cx.notify();
+                });
+            }
+        }
+        let (dir, view, cx) = outline_tab("bookmarks-late-outline", five(), cx);
+        let new = json!({"title": "New", "pageIndex": 0, "items": []});
+        // Another bookmark takes the place B had.
+        let renamed = late_answer(&view, "B", change(move |items| items.insert(1, new)), cx);
+        assert_eq!(renamed, Some((vec![2], "B".into())));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let gone = change(|items| {
+            items.remove(2);
+        });
+        assert_eq!(late_answer(&view, "B", gone, cx), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

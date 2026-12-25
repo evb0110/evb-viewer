@@ -1102,6 +1102,10 @@ impl WorkspaceWindow {
         (self.model.active_tab(), tabs)
     }
 
+    pub(super) fn tab_viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab)
+    }
+
     /// M23: brings a tab to the front as clicking it would.
     pub fn activate_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.tabs.contains_key(tab) {
@@ -1745,6 +1749,7 @@ impl WorkspaceWindow {
     /// Opens About and Acknowledgements, whose Back button leads to what is in front now.
     pub(super) fn show_acknowledgements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.active_viewer().cloned();
+        let before_tab = self.model.active_tab().cloned();
         if let Some(viewer) = &before
             && viewer.read(cx).about_shown()
         {
@@ -1764,6 +1769,7 @@ impl WorkspaceWindow {
         };
         let from = match before {
             Some(before) if before != viewer => AboutFrom::Tab {
+                tab: before_tab.unwrap_or_default(),
                 viewer: before.downgrade(),
                 opened: self.tabs.len() > tabs,
             },
@@ -2755,16 +2761,23 @@ impl WorkspaceWindow {
             }
             TabEvent::LeaveAbout { to, opened } => {
                 let from = tab.to_owned();
-                let back = self
-                    .tabs
-                    .iter()
-                    .find(|(_, viewer)| viewer.entity_id() == *to)
-                    .map(|(id, _)| id.clone());
-                if let Some(back) = back {
-                    self.activate(&back, window, cx);
-                    if *opened {
-                        self.close_tab(&from, window, cx);
-                    }
+                if self.tabs.contains_key(to) {
+                    self.activate(to, window, cx);
+                } else if let Some((handle, _)) = session::find_tab(to, cx) {
+                    let to = to.clone();
+                    // Last, so the close of this tab does not take the focus back.
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |workspace, window, cx| {
+                            session::activate_if_inactive(window);
+                            workspace.activate_tab(&to, window, cx);
+                        });
+                    });
+                } else {
+                    // Closed since: the settings stay.
+                    return;
+                }
+                if *opened {
+                    self.close_tab(&from, window, cx);
                 }
             }
             TabEvent::OpenInNewTab(path) => {
