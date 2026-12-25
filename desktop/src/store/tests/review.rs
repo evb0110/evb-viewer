@@ -494,6 +494,8 @@ fn review_approval_is_fixed_before_the_save() {
     let fact = witness::approval(&target).unwrap().unwrap();
     let mut changed = EXTERNAL.to_vec();
     changed[20] ^= 1;
+    // Systems stamp a change with a clock that ticks every few milliseconds.
+    std::thread::sleep(Duration::from_millis(50));
     fs::write(&target, &changed).unwrap();
     let state = doc.state();
     let result = doc.save(SaveOptions {
@@ -1062,6 +1064,85 @@ fn review_saves_on_volumes() {
                         )
                     }
                 );
+            }
+        }
+    }
+    assert_eq!(bad, 0);
+}
+
+/// Saves nothing disturbs, several in a row: the first, one at once after it, and one after a FAT volume had
+/// time to show the time of its last rename. Then a start, and one more Save.
+#[test]
+fn review_repeated_saves_on_volumes() {
+    let Ok(volumes) = std::env::var("EVB_REVIEW_VOLUMES") else {
+        eprintln!("REPEAT not run: no volumes");
+        return;
+    };
+    let mut bad = 0;
+    for (volume, folder) in volumes.split(';').filter_map(|pair| pair.split_once('=')) {
+        for save_as in [false, true] {
+            for run in 0..3 {
+                let f = Fixture::new("repeat");
+                let folder = Path::new(folder).join(format!("repeat-{save_as}-{run}"));
+                fs::create_dir_all(&folder).unwrap();
+                let (book, other) = (folder.join("Book.pdf"), folder.join("Other.pdf"));
+                fs::write(&book, ORIGINAL).unwrap();
+                fs::write(&other, EXTERNAL).unwrap();
+                let target = if save_as { &other } else { &book };
+                let mut doc = f.open_from(&book);
+                let mut bytes = ORIGINAL.to_vec();
+                for (step, wait) in [("first", 0), ("at once", 0), ("later", 5), ("restarted", 5)] {
+                    std::thread::sleep(Duration::from_secs(wait));
+                    let before = witness::path_fact(target).unwrap();
+                    if step == "restarted" {
+                        drop(doc);
+                        doc = f.reopen();
+                    }
+                    let clean = step == "first" || !doc.state().dirty;
+                    append(&mut doc, EDIT_A);
+                    bytes.extend_from_slice(EDIT_A);
+                    let as_new = save_as && step == "first";
+                    let expected = if as_new {
+                        Expected::Version(witness::choice(target).unwrap().unwrap())
+                    } else {
+                        Expected::Any
+                    };
+                    let known = doc.state().baseline;
+                    let result = doc.save(SaveOptions {
+                        expected: doc.state().current.map(|current| current.id),
+                        save_as: as_new.then_some(target.as_path()),
+                        save_as_expected: expected,
+                        ..SaveOptions::default()
+                    });
+                    let names: Vec<_> = fs::read_dir(&folder)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                        .filter(|name| {
+                            !name.starts_with("._") && name != "Book.pdf" && name != "Other.pdf"
+                        })
+                        .collect();
+                    let good = clean
+                        && matches!(
+                            result,
+                            Ok(SaveResult::Saved {
+                                kept_original: None,
+                                ..
+                            })
+                        )
+                        && fs::read(target).unwrap() == bytes
+                        && names.is_empty()
+                        && !doc.state().dirty;
+                    bad += usize::from(!good);
+                    eprintln!(
+                        "REPEAT {volume} save_as={save_as} run={run} {step}: good={good} clean={clean} time_or_id_moved={}{}",
+                        step != "first" && before != known,
+                        if good {
+                            String::new()
+                        } else {
+                            format!(" BESIDE {names:?} {result:?}")
+                        }
+                    );
+                }
             }
         }
     }
