@@ -12,7 +12,8 @@ minutes. The driver is then given up for the rest of the process, every
 window moves to one software device, and the app hears it once through
 `on_driver_failure`. `draw_in_software` starts that way. A window that
 cannot be recovered keeps its place and is tried again; before, it ended
-the app. `simulate` imitates both failures for a drill.
+the app. `simulate` imitates these failures, and one of
+every device, for a drill.
 
 Run `cargo test --locked -p evb-desktop --bin evb-viewer-next -- teardown graphics`
 from `desktop/` on Windows. Remove the patch, and its local notice entry,

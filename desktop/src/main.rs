@@ -296,6 +296,8 @@ fn main() {
         application::record_panic();
         app_log::record_panic(info);
         default_hook(info);
+        #[cfg(windows)]
+        application::graphics::report_panic(info);
         std::process::exit(70);
     }));
     let log = options.log.clone();

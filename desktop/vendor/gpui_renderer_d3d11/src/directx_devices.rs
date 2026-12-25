@@ -48,6 +48,7 @@ pub(crate) struct DirectXDevices {
 
 impl DirectXDevices {
     pub(crate) fn new() -> Result<Self> {
+        crate::software::check_device_drill()?;
         let software = crate::draws_in_software();
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =

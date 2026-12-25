@@ -62,6 +62,8 @@ pub enum Drill {
     Window = 1,
     /// The driver loses its device again and again.
     Loss = 2,
+    /// Nothing makes a device, Windows' software adapter neither.
+    Everything = 3,
 }
 
 pub fn simulate(drill: Drill) {
@@ -81,6 +83,13 @@ pub(crate) fn check_drill() -> Result<()> {
 
 pub(crate) fn check_loss_drill() -> Result<()> {
     failing(Drill::Loss)
+}
+
+pub(crate) fn check_device_drill() -> Result<()> {
+    if DRILL.load(Ordering::Acquire) == Drill::Everything as u8 {
+        return Err(anyhow!("a device failure a drill forced"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
