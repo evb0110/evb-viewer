@@ -1352,6 +1352,85 @@ fn a_return_cut_between_its_renames_ends_at_the_next_start() {
     assert!(stores_beside(&copy).is_empty());
 }
 
+/// The tabs of the new store come along wherever the return was cut.
+#[test]
+fn a_cut_return_loses_no_tab() {
+    for point in ["store-carried", "store-return"] {
+        let (copy, before) = set_aside_store();
+        let source = unchanged_document(&copy, "plain");
+        let record = showing(&copy, "two", Some(&source), Some("plain"));
+        // As a crash there: the return ends at the point, and the start a step later.
+        hooks::on(point, || Err(io::Error::other("cut")));
+        hooks::on("profile-checked", || Err(io::Error::other("cut")));
+        assert!(copy.start().is_err());
+        hooks::clear();
+        assert_eq!(stores_beside(&copy).len(), 1, "{point}");
+        assert!(copy.start().unwrap().0.is_empty());
+        let mut now = copy.files();
+        let carried = now.remove(&record).expect(point);
+        assert!(String::from_utf8(carried).unwrap().contains("plain.pdf"));
+        assert_eq!(now, before, "{point}");
+        assert_eq!(replaced(&copy).len(), 1, "{point}");
+        assert!(left_out::untold(&copy.root).is_empty(), "{point}");
+    }
+}
+
+/// The reader saved in the new store, and then the drive with the file was unplugged or another program
+/// wrote the file. Only the new store has that version now, so its place is told, also after a cut.
+#[test]
+fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
+    for (file, cut) in [
+        ("there", false),
+        ("gone", false),
+        ("gone", true),
+        ("changed", false),
+    ] {
+        let (copy, before) = set_aside_store();
+        let source = unchanged_document(&copy, "plain");
+        fs::write(&source, b"%PDF-1.4\nsaved\n").unwrap();
+        let dir = copy.root.join("documents/plain");
+        fs::copy(&source, dir.join("r2.pdf")).unwrap();
+        let mut manifest =
+            manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        manifest.baseline = witness::file_witness(&source, false).unwrap();
+        let mut current = Revision::new(2, "r2.pdf".into(), 15);
+        current.witness = manifest.baseline.clone();
+        manifest.current = Some(current);
+        manifest.next = 3;
+        assert!(!manifest.is_dirty());
+        fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+        let record = showing(&copy, "two", Some(&source), Some("plain"));
+        match file {
+            "gone" => fs::remove_file(&source).unwrap(),
+            "changed" => fs::write(&source, b"%PDF-1.4\nof another program\n").unwrap(),
+            _ => {}
+        }
+        if cut {
+            hooks::on("store-return", || Err(io::Error::other("cut")));
+            hooks::on("profile-checked", || Err(io::Error::other("cut")));
+            assert!(copy.start().is_err());
+            hooks::clear();
+        }
+        assert!(copy.start().unwrap().0.is_empty());
+        let mut now = copy.files();
+        assert!(now.remove(&record).is_some(), "{file}");
+        assert_eq!(now, before, "{file}");
+        let kept = replaced(&copy).remove(0);
+        assert!(kept.join("documents/plain/r2.pdf").exists(), "{file}");
+        let notices = told_folders(&copy);
+        if file == "there" {
+            assert!(notices.is_empty(), "{notices:?}");
+            continue;
+        }
+        assert_eq!(notices.len(), 1, "{file}: {notices:?}");
+        assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
+        assert!(notices[0].starts_with("Work from"), "{notices:?}");
+        left_out::untold(&copy.root).told(&copy.root).unwrap();
+        copy.start().unwrap();
+        assert!(left_out::untold(&copy.root).is_empty(), "{file}");
+    }
+}
+
 #[test]
 fn an_unreadable_left_out_folder_does_not_stop_the_start() {
     let copy = Copy::new();

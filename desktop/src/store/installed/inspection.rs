@@ -143,6 +143,28 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
             && manifest.taken_file().is_none()))
 }
 
+/// Whether a document directory without unsaved work holds the only version the reader saved: its file is
+/// not there, for example on a drive that was unplugged, or another program changed it.
+pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
+    if !dir.join(MANIFEST_NAME).try_exists()? {
+        return Ok(false);
+    }
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    if manifest.has_no_user_edits() {
+        return Ok(false);
+    }
+    let Some(destination) = manifest.destination.as_deref() else {
+        return Ok(true);
+    };
+    let baseline = manifest.baseline.as_deref();
+    let content = baseline.and_then(witness::content_fact).is_some();
+    // A file that cannot be read is as far away as a missing one.
+    let fact = witness::file_witness(Path::new(destination), content).unwrap_or(None);
+    Ok(!witness::same(fact.as_deref(), baseline)
+        && !witness::same_version(fact.as_deref(), baseline))
+}
+
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
     let bytes = read(path)?;
     let stored = Stored::decode(&bytes)

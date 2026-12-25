@@ -10,7 +10,8 @@
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
 //! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
-//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed
+//! is renamed and never deleted, and it is named when it alone holds what the reader last saved.
+//! Otherwise both stay, and every start names the place. The signed
 //! originals stay in place, because without them Save could replace a signed file. For a damaged
 //! record of one of those, the document gets a new record once the damaged one is safe in the folder.
 //!
@@ -220,16 +221,30 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
     Ok(Some(windows))
 }
 
+/// Whether a document in `root` was saved to a file that is out of reach now, or has other bytes.
+fn holds_only_copies(root: &Path) -> bool {
+    let documents = root.join(DOCUMENTS_DIR);
+    every_document(root)
+        .iter()
+        .filter(|id| manifest::is_store_id(id))
+        .any(|id| inspection::is_only_copy(&documents.join(id)).unwrap_or(true))
+}
+
 /// Writes `windows` into `store`. Their documents had nothing unsaved, so each tab opens its file.
-/// Returns the records written, and whether that is all of them.
+/// Returns the records written, and whether all of them are there. A return that was cut can have
+/// written some before.
 fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>, bool) {
     let mut written = Vec::new();
     let mut all = true;
     for (name, mut stored) in windows {
         stored.directories.clear();
         let target = store.join(WORKSPACES_DIR).join(name);
+        let bytes = stored.encode();
         let result = match target.symlink_metadata() {
-            Err(error) if fsio::is_missing(&error) => fsio::write_atomic(&target, &stored.encode()),
+            Err(error) if fsio::is_missing(&error) => fsio::write_atomic(&target, &bytes),
+            Ok(meta) if meta.is_file() && std::fs::read(&target).is_ok_and(|own| own == bytes) => {
+                continue;
+            }
             Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
             Err(error) => Err(error),
         };
@@ -245,7 +260,8 @@ fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>,
 }
 
 /// Puts the store of an earlier start back once it can be read again and `root` holds no unsaved work.
-/// A cut between the two renames leaves no store at `root`, so the next start finishes the return.
+/// What the new store has to pass on is in the old one before anything moves. So a cut before the renames
+/// repeats the return, and after one between them, which leaves no store at `root`, the next start ends it.
 pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     // Something in it can still be unreadable. Its own folders come back by themselves.
     let aside = stores_aside(root)
@@ -260,27 +276,42 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
         return Ok(());
     };
     let new = aside_name(root, REPLACED);
-    let moved = root.try_exists()?;
-    if moved {
-        fsio::retry_windows(|| std::fs::rename(root, &new))?;
-    }
+    let only_copies = holds_only_copies(root);
     let (written, all) = carry_windows(&store, windows);
-    drill::point("store-return")?;
-    if let Err(error) = fsio::retry_windows(|| std::fs::rename(&store, root)) {
-        for record in written {
+    let undo = |error| {
+        for record in &written {
             let _ = std::fs::remove_file(record);
         }
+        Err(error)
+    };
+    if only_copies || !all {
+        // By its whole path it is named as a place with work in it.
+        let name = if only_copies {
+            new.to_string_lossy().into_owned()
+        } else {
+            listed_name(root, &new)
+        };
+        let named = load(&store).and_then(|mut left| {
+            left.folders.insert(name, Notice::Due);
+            save(&store, &left)
+        });
+        if let Err(error) = named {
+            return undo(error);
+        }
+    }
+    drill::point("store-carried")?;
+    let moved = root.try_exists()?;
+    if moved && let Err(error) = fsio::retry_windows(|| std::fs::rename(root, &new)) {
+        return undo(error);
+    }
+    drill::point("store-return")?;
+    if let Err(error) = fsio::retry_windows(|| std::fs::rename(&store, root)) {
         if moved {
             std::fs::rename(&new, root)?;
         }
-        return Err(error);
+        return undo(error);
     }
     fsio::sync_parent(root);
-    if !all {
-        let mut left = load(root)?;
-        left.folders.insert(listed_name(root, &new), Notice::Due);
-        save(root, &left)?;
-    }
     Ok(())
 }
 
