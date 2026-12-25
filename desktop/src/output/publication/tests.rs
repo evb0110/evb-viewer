@@ -430,6 +430,24 @@ fn a_record_that_waits_is_free_while_a_forked_child_shares_its_lock() {
     assert!(!folder.exists());
 }
 
+/// Makes the record one of 0.1.638, which knew no contents.
+fn forget_contents(path: &Path) {
+    let mut files: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for file in files.as_array_mut().unwrap() {
+        let file = file.as_object_mut().unwrap();
+        assert!(file.remove("exported").is_some());
+        assert!(file.remove("approved").is_some());
+        let names: Vec<_> = file.keys().map(String::as_str).collect();
+        assert_eq!(
+            names.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "target", "temp", "backup", "before", "device", "inode", "staged"
+            ])
+        );
+    }
+    fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+}
+
 /// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
 /// old bytes and removes `record`.
 pub(crate) struct Interrupted {
@@ -640,22 +658,7 @@ impl Cut {
 
     /// Makes the record one of 0.1.638, which knew no contents.
     pub fn forget_contents(&self, store: &Path) {
-        let path = Self::record(store).unwrap();
-        let mut files: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for file in files.as_array_mut().unwrap() {
-            let file = file.as_object_mut().unwrap();
-            assert!(file.remove("exported").is_some());
-            assert!(file.remove("approved").is_some());
-            let names: Vec<_> = file.keys().map(String::as_str).collect();
-            assert_eq!(
-                names.into_iter().collect::<BTreeSet<_>>(),
-                BTreeSet::from([
-                    "target", "temp", "backup", "before", "device", "inode", "staged"
-                ])
-            );
-        }
-        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+        forget_contents(&Self::record(store).unwrap());
     }
 
     /// `settled` for such a record. What is under a visible name stays there, and the replaced file beside it.
@@ -1006,6 +1009,52 @@ fn a_hidden_file_that_the_reader_took_back_is_named_no_more() {
         assert!(recovered.notices(&strings).is_empty());
         assert_eq!(cut.files()["old.tif"], "old");
     }
+}
+
+/// The process ended after the swap, which leaves the replaced file under the name of the staged one. Another
+/// program wrote to both files since then, so nothing proves whose they are and both stay.
+#[test]
+fn a_hidden_file_that_was_changed_is_named_at_every_start() {
+    let strings = crate::shell::catalog::Strings::default();
+    for bytes in [b"third party".as_slice(), b"another length"] {
+        for is_older in [false, true] {
+            let (batch, files, folder) = abandoned();
+            let file = &files[0];
+            fs::rename(&file.backup, &file.temp).unwrap();
+            fs::write(&file.temp, bytes).unwrap();
+            fs::write(&file.target, b"new work").unwrap();
+            if is_older {
+                forget_contents(&folder.join(PLAN));
+            }
+            for _ in 0..3 {
+                let recovered = recover([batch.store.as_path()]);
+                recovered.told();
+                let notices = recovered.notices(&strings);
+                let hidden = file.temp.file_name().unwrap().to_str().unwrap();
+                assert_eq!(notices.len(), 1, "{is_older}");
+                assert!(notices[0].contains(&format!("one.png → {hidden}")));
+                assert_eq!(fs::read(&file.temp).unwrap(), bytes);
+                assert_eq!(fs::read(&file.target).unwrap(), b"new work");
+            }
+        }
+    }
+}
+
+/// The staged export is ours, also for a record without contents whose drive has another number now. It is not
+/// named, whatever became of the file it was to replace.
+#[test]
+fn a_staged_export_is_not_named_as_a_replaced_file() {
+    let b = Batch::new();
+    let (_journal, mut files) = b.prepare();
+    let file = &mut files[0];
+    fs::write(&file.target, b"new work").unwrap();
+    assert_eq!(file.hidden_original(), None);
+    file.exported = None;
+    assert_eq!(file.hidden_original(), None);
+    let fact = file.staged.take().unwrap();
+    let device = format!(":{}:", file.device);
+    file.staged = Some(fact.replace(&device, &format!(":{}:", file.device + 1)));
+    assert_eq!(file.hidden_original(), None);
 }
 
 /// The drive goes away after the first of its files is settled. Nothing is there for the next one, which looks

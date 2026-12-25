@@ -1,8 +1,9 @@
 //! Bounded per-profile background preview cache for huge documents (D44).
 //!
 //! Stores tiny (~3–5 KB) JPEG previews keyed by the file's SHA-256 content hash
-//! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29):
-//! never beside the document, never inside Electron's profile, and never uploaded.
+//! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29), or in
+//! the private folder of a diagnostic session (`application::state_root`): never beside
+//! the document, never inside Electron's profile, and never uploaded.
 //! Populated only while idle on non-Low hosts so fast scrollbar scrubbing across
 //! 2,000+ page documents can display an instant stand-in without waking the engine.
 
@@ -118,8 +119,9 @@ impl DocCache {
     }
 }
 
-/// Returns Next's isolated preview-cache root (D29). Never writes beside the document.
-pub(crate) fn cache_root() -> io::Result<PathBuf> {
+/// Returns Next's isolated preview-cache root (D29) for a session with `profile`, or for a
+/// diagnostic one without. Never writes beside the document.
+pub(crate) fn cache_root(profile: Option<&Path>) -> io::Result<PathBuf> {
     if !crate::version::is_packaged()
         && let Some(dir) = std::env::var_os("EVB_NEXT_PREVIEW_CACHE_DIR")
             .map(PathBuf::from)
@@ -127,7 +129,7 @@ pub(crate) fn cache_root() -> io::Result<PathBuf> {
     {
         return Ok(dir);
     }
-    Ok(crate::application::profile_root()?.join("preview-cache"))
+    Ok(crate::application::state_root(profile)?.join("preview-cache"))
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -503,6 +505,18 @@ pub(crate) fn next_missing_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_session_with_a_profile_keeps_previews_there() {
+        let profile = Path::new("/profile");
+        assert_eq!(
+            cache_root(Some(profile)).unwrap(),
+            profile.join("preview-cache")
+        );
+        let own = cache_root(None).unwrap();
+        assert!(own.starts_with(crate::jobs::root()), "{}", own.display());
+        assert!(!own.starts_with(crate::application::profile_root().unwrap()));
+    }
 
     fn synthetic_page_rgba(w: u32, h: u32) -> Vec<u8> {
         let mut rgba = vec![245u8; (w * h * 4) as usize];
