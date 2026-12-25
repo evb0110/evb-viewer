@@ -131,7 +131,7 @@ pub type Gone = BTreeMap<u64, PageOverride>;
 
 /// The pages that one change of the document brought back and took away, by their ids in `Gone`. The rest
 /// of what choices loaded later need to follow it as the live ones did.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Carried {
     returning: BTreeMap<u32, u64>,
     leaving: BTreeMap<u32, u64>,

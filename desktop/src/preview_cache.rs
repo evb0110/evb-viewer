@@ -140,7 +140,11 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Streams a document file in 64 KiB chunks to compute its SHA-256 content hash.
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    hash_reader(File::open(path)?)
+}
+
+/// `hash_file` of what is left to read of `file`.
+pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
