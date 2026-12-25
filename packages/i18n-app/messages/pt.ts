@@ -14,12 +14,12 @@ export default {
             },
             items: {
                 preserveOriginalQuality: 'Qualidade: {value}',
-                layoutMode: 'Esquema: {value}',
+                layoutMode: 'Disposição: {value}',
                 binarization: 'Binarização: {value}',
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
                 thickness: 'Limiar P&B: {value}',
-                crop: 'Corte: {value}',
+                crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
                 marginsMm: 'Margens: E {left} / T {top} / D {right} / B {bottom} mm',
@@ -2424,7 +2424,7 @@ export default {
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
-        errorDescription: 'Não foi possível verificar atualizações: {message}',
+        errorDescription: 'Não foi possível concluir a atualização: {message}',
         checkFailed:
             'A procura de atualizações falhou, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
         checkTimedOut: 'O tempo de espera da procura de atualizações esgotou-se. Tente novamente mais tarde.',
@@ -2661,9 +2661,9 @@ export default {
                 'A cópia temporária do documento foi removida, por isso estas alterações não podem ser guardadas. Volte a abrir o ficheiro.',
             notCompleted: 'Não foi possível escrever o documento.',
             permissionDenied:
-                'O EVB Viewer não consegue escrever na pasta deste PDF, por isso não foi gravado. Escolha «Guardar como» para guardar as alterações noutra pasta.',
+                'O EVB Viewer não consegue escrever na pasta deste PDF, por isso não foi guardado. Escolha «Guardar como» para guardar as alterações noutra pasta.',
             fileReadOnly:
-                'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu gravar. Desative a opção só de leitura ou o bloqueio do ficheiro e grave novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
+                'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
@@ -2684,6 +2684,11 @@ export default {
             unencryptedDontShowAgain: 'Não voltar a perguntar',
             unencryptedContinue: 'Guardar sem palavra-passe',
             unencryptedSaveCopy: 'Guardar uma cópia…',
+            assistantRemovedTitle: 'Guardar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde a última vez que foi guardado. Se guardar agora, essa página também desaparece do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento foi alterado antes da exportação. Não foi escrito nada. Reabra-o e tente novamente.',
@@ -2798,11 +2803,11 @@ export default {
                 'A imagem reposta na página {page} já não está no ficheiro e não resta nenhuma cópia. Elimine-a para guardar as outras alterações.',
             documentNotEditable: 'Não é possível editar o documento neste momento.',
             historyBusy: 'O documento está ocupado. Tente novamente dentro de momentos.',
-            historyAfterSave: 'Esta alteração não pode ser anulada nem refeita depois de guardar.',
+            historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de guardar.',
             historyFileChanged: 'O ficheiro foi alterado ou movido fora da aplicação. Utilize «Guardar como» e tente novamente.',
             bookmarkDepth: 'Os marcadores não podem ter mais de {limit} níveis.',
             update: 'Não foi possível alterar esta anotação.',
-            history: 'Não foi possível anular ou refazer esta alteração.',
+            history: 'Não foi possível desfazer ou refazer esta alteração.',
             draftKept: 'Não foi possível guardar a nota. O seu rascunho foi conservado.',
             bookmarks: 'Não foi possível editar os marcadores.',
             pageLabels: 'Não foi possível editar as etiquetas de página.',
@@ -2874,6 +2879,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as definições',
             save: 'Não foi possível guardar as definições. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi guardada',
+            refusalNotKept:
+                'Desativou os relatórios de erros ou a contagem de utilização, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Liberte espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:

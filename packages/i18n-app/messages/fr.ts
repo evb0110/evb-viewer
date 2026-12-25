@@ -17,9 +17,9 @@ export default {
                 layoutMode: 'Mise en page : {value}',
                 binarization: 'Binarisation : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
-                readingOrder: 'Sens de lecture : {value}',
+                readingOrder: 'Ordre de lecture : {value}',
                 thickness: 'Seuil N&B : {value}',
-                crop: 'Rognage : {value}',
+                crop: 'Recadrage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
                 marginsMm: 'Marges : G {left} / H {top} / D {right} / B {bottom} mm',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « en haut, centré ».',
+                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -229,7 +229,7 @@ export default {
                 fittedBoth: 'Cette page a été réduite pour tenir dans le format de page commun.',
             },
             findingSummary: {
-                checkLayout: 'Mise en page',
+                checkLayout: 'Mise en page à revoir',
                 checkRotation: 'Vérifier la rotation',
                 checkCrop: 'Recadrage à revoir',
                 pageReduced: 'Page réduite',
@@ -336,7 +336,7 @@ export default {
         preview: {
             cleanedImageDecodeFailed: 'L’image nettoyée de l’aperçu n’a pas pu être décodée.',
             title: 'Aperçu du nettoyage en direct',
-            page: 'Page {page} de {total}',
+            page: 'Page {page} sur {total}',
             comparison: 'Comparaison de l’aperçu',
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
@@ -1090,13 +1090,13 @@ export default {
         drawThickness: 'Épaisseur du trait',
         stroke: 'Contour',
         textSize: 'Taille du texte',
-        moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
+        moveTextBox: 'Faire glisser pour déplacer la zone de texte',
         moveImage: "Déplacer l'image",
         resizeImageHandle: "Redimensionner l'image depuis {direction}",
         rotateImage: "Faire pivoter l'image",
         readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
         textResizeHint:
-            'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
+            'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
         pen: 'Stylo',
         pencil: 'Crayon',
@@ -1261,7 +1261,7 @@ export default {
                 one: '{count} pack de langue',
                 other: '{count} packs de langue',
             }),
-            primaryBadge: 'Principal',
+            primaryBadge: 'Principale',
             makePrimary: 'Définir comme principale',
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
@@ -2122,7 +2122,7 @@ export default {
         targetSelectedPages: 'Cible : pages sélectionnées {range}.',
         targetAllPages: 'Cible : toutes les pages ({count}).',
         targetUnavailableNonContiguous: 'Sélectionnez des pages qui se suivent, sans interruption.',
-        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
+        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des vignettes contiguës.',
         pageWord: plural({
             one: 'page',
             other: 'pages',
@@ -2428,7 +2428,7 @@ export default {
         noNewerVersionDescription: 'Aucune version plus récente n’est disponible.',
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la mise à jour',
-        errorDescription: 'Impossible de vérifier les mises à jour : {message}',
+        errorDescription: 'Impossible de terminer la mise à jour : {message}',
         checkFailed:
             'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',
@@ -2691,6 +2691,11 @@ export default {
             unencryptedDontShowAgain: 'Ne plus demander',
             unencryptedContinue: 'Enregistrer sans mot de passe',
             unencryptedSaveCopy: 'Enregistrer une copie…',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',
@@ -2885,6 +2890,10 @@ export default {
         settings: {
             load: 'Impossible de charger les paramètres',
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
+            refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
+            refusalNotKept:
+                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+            quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
             recovered:
