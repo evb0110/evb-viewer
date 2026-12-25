@@ -1615,20 +1615,18 @@ impl DocumentDirectory {
                     .cloned()
             })
             .flatten();
-        let expected_source = (pending.is_some()
-            && pending_witness
-                .as_deref()
-                .and_then(witness::content_fact)
-                .is_none())
-        .then(|| {
-            if current_matches_pending {
-                manifest.current.clone()
-            } else {
-                history_pending.clone()
-            }
-        })
-        .flatten()
-        .map(|revision| (self.dir.join(&revision.file), revision.length));
+        // The bytes the publish was to install. Equal metadata does not prove that the destination has them.
+        let expected_source = pending
+            .is_some()
+            .then(|| {
+                if current_matches_pending {
+                    manifest.current.clone()
+                } else {
+                    history_pending.clone()
+                }
+            })
+            .flatten()
+            .map(|revision| (self.dir.join(&revision.file), revision.length));
         let cached: RefCell<Option<io::Result<String>>> = RefCell::new(None);
         let expected_content = || -> io::Result<String> {
             let (path, length) = expected_source.clone().expect("an expected source");
@@ -1666,8 +1664,10 @@ impl DocumentDirectory {
         let settled = pending.as_ref().map(|pending| settle(pending, true));
         self.kept_originals.extend(kept_originals);
         let found = settled.clone().flatten().flatten();
-        let direct =
-            pending.is_some() && witness::same(found.as_deref(), pending_witness.as_deref());
+        // Only a revision the store no longer has leaves the metadata to decide.
+        let direct = expected_source.is_none()
+            && pending.is_some()
+            && witness::same(found.as_deref(), pending_witness.as_deref());
         let verified = !direct
             && pending.is_some()
             && found.as_deref().and_then(witness::content_fact).is_some()
@@ -1707,6 +1707,18 @@ impl DocumentDirectory {
                     }
                 }
             }
+        }
+        // The document went back to the version before that Save, and the destination holds neither: the current
+        // bytes are unsaved, not the baseline any more.
+        if !direct
+            && !verified
+            && history_pending.is_some()
+            && let (Some(pending), Some(Some(found))) = (&pending, &settled)
+            && self.is_destination(Path::new(&pending.destination))
+            && !witness::same(found.as_deref(), manifest.baseline.as_deref())
+            && let Some(current) = &mut next.current
+        {
+            current.witness = None;
         }
         // A destination that could not be read keeps its record for later.
         next.pending_publish = match settled {

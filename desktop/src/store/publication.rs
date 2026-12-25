@@ -279,8 +279,9 @@ pub struct Settled {
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
 /// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
-/// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
-/// destination cannot be read, so the record stays for later.
+/// `expected` is the content the publish was to install. The witness names it only where the destination holds
+/// it: after a crash another program can have changed the file since, with its size, time and id as they were,
+/// and a rename can renumber it. Errors while the destination cannot be read, so the record stays for later.
 ///
 /// A Save removes the version it replaced before anyone hears that it is done. One that is still here belongs to
 /// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
@@ -328,20 +329,22 @@ pub fn settle(
         }
     }
     let after = witness::path_fact(destination)?;
-    let mut renumbered_content = None;
+    let mut installed_content = None;
     if let (Some(found), Some((length, expected))) = (&after, expected)
-        && witness::renumbered(Some(found), published)
+        && (witness::same(Some(found), published) || witness::renumbered(Some(found), published))
     {
         let content = witness::content_of_path(destination, length)?;
-        if content == expected()? && witness::path_fact(destination)?.as_ref() == Some(found) {
-            renumbered_content = Some(content);
+        if expected().is_ok_and(|expected| expected == content)
+            && witness::path_fact(destination)?.as_ref() == Some(found)
+        {
+            installed_content = Some(content);
         }
     }
     kept_originals.extend(keep_displaced(destination)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
-    let witness = match renumbered_content {
+    let witness = match installed_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
     };

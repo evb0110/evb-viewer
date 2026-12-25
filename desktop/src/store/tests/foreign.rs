@@ -700,3 +700,78 @@ fn measure_a_large_save() {
     assert_saved(&result.unwrap());
     eprintln!("save as of {megabytes} MB: {:?}", started.elapsed());
 }
+
+/// A Save is killed once its bytes are in place, and another program then changes them without a trace in the
+/// metadata. The next start must not take that file for the Save's: a clean close would remove the only copy.
+#[test]
+fn a_change_after_an_interrupted_save_leaves_the_document_unsaved() {
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    for point in ["s4-replaced", "s5-before-acknowledge"] {
+        let (fixture, book) = drill("unseen-after-crash", "save", point);
+        change_in_place(&book).unwrap();
+        for start in ["first", "second"] {
+            let mut doc = fixture.reopen();
+            assert!(doc.state().dirty, "{point}, {start} start");
+            assert_eq!(current_bytes(&doc), edited, "{point}, {start} start");
+            assert!(doc.snapshot().pending_publish.is_none(), "{point}");
+            let result = save(&mut doc);
+            assert!(
+                matches!(result, SaveResult::Conflict { .. }),
+                "{point}, {start} start: {result:?}"
+            );
+            assert_eq!(fs::read(&book).unwrap(), changed(&edited), "{point}");
+        }
+    }
+}
+
+/// As above, but the reader undid the edit after the Save, whose outcome the store could not write down. The
+/// undone version is then in no file but the store's.
+#[test]
+fn a_change_after_an_undone_save_leaves_the_document_unsaved() {
+    for unseen in [true, false] {
+        let fixture = Fixture::new("undone-then-changed");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        doc.clone_destination().unwrap();
+        let opened = doc.state().current.unwrap().id;
+        doc.retain(&[opened]).unwrap();
+        rewrite(&mut doc, EDIT_A);
+        hooks::on("s5-before-acknowledge", || {
+            Err(io::Error::other(drill::Forced))
+        });
+        let result = save(&mut doc);
+        hooks::clear();
+        assert!(
+            matches!(
+                &result,
+                SaveResult::Saved {
+                    acknowledgment_error: Some(_),
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        let expected = doc.state().current.map(|current| current.id);
+        let undone = doc.restore(expected, opened, DraftsAfter::Clear);
+        assert!(
+            matches!(undone, Ok(RestoreResult::Committed(_))),
+            "{undone:?}"
+        );
+        drop(doc);
+        if unseen {
+            change_in_place(&book).unwrap();
+        } else {
+            fs::write(&book, EXTERNAL).unwrap();
+        }
+        let found = fs::read(&book).unwrap();
+        let mut doc = fixture.reopen();
+        assert!(doc.state().dirty, "unseen: {unseen}");
+        assert_eq!(current_bytes(&doc), ORIGINAL, "unseen: {unseen}");
+        let result = save(&mut doc);
+        assert!(
+            matches!(result, SaveResult::Conflict { .. }),
+            "unseen: {unseen}: {result:?}"
+        );
+        assert_eq!(fs::read(&book).unwrap(), found, "unseen: {unseen}");
+    }
+}
