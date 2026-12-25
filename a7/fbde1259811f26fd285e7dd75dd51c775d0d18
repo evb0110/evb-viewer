@@ -1,0 +1,40 @@
+native/pdf-page-ops/src/structure.rs
+  s_7d17a0c40941ad::t_744276d1ef24a0 16
+native/pdf-page-ops/src/page_structure_edit.rs
+  s_7d17a0c40941ad::t_ebe4a328ad38fa 176
+  s_7d17a0c40941ad::t_03c1bcca285022 146-148,151-154,221-237,239-246,2315
+  s_7d17a0c40941ad::t_aa6e1685977809 145
+  s_7d17a0c40941ad::t_c82c4f964c2aa4 183-185,199-201
+  s_7d17a0c40941ad::t_744276d1ef24a0 92,94,109-114,149-150,155-175,177-182,186-191,193-195,203-220,238,247-268
+native/pdf-page-ops/tests/fixtures/provenance-small-legacy.pdf.hex
+  s_7d17a0c40941ad::t_ba18eb45ffda93 1
+native/pdf-page-ops/src/split_output.rs
+  s_7d17a0c40941ad::t_744276d1ef24a0 280,338,340
+native/pdf-page-ops/src/tests/page_tree_ops.rs
+  s_7d17a0c40941ad::t_aa6e1685977809 2043-2044
+  s_7d17a0c40941ad::t_c82c4f964c2aa4 2021-2023
+  s_7d17a0c40941ad::t_baa2b5d46e9a38 324,1907,2057,2060,2063,2116-2131,2236
+  s_7d17a0c40941ad::t_744276d1ef24a0 1964-2020,2024-2042,2045-2056,2058-2059,2061-2062,2064-2115
+native/pdf-page-ops/src/structure/write.rs
+  s_7d17a0c40941ad::t_9cf6a67b78115b 176-177,181,188-189,198-292
+  s_7d17a0c40941ad::t_c82c4f964c2aa4 411-419,448-456
+  s_7d17a0c40941ad::t_744276d1ef24a0 548
+native/pdf-page-ops/tests/core_suite/provenance.rs
+  s_7d17a0c40941ad::t_66f4c4077e4b59 118-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a7fbde1259811f26fd285e7dd75dd51c775d0d18",
+  "prompts": {},
+  "sessions": {
+    "s_7d17a0c40941ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a4d5bb19-7264-4e66-aa2f-eb4cc8fee764",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
