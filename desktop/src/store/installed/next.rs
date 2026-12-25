@@ -110,6 +110,7 @@ struct Receipt {
     models: bool,
     /// The Next app is gone, or was not there or not ours to remove. Another
     /// installation later is the user's own wish.
+    #[serde(default)]
     app_removed: bool,
 }
 
