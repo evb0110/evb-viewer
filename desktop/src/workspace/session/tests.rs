@@ -4580,7 +4580,11 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     };
     // Before any window there is nothing to judge by.
     crate::engine::ANSWERED_HERE.set(true);
-    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
+    cx.update(|cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        test_support::confirm_by_quit(cx);
+        assert!(!test_support::launched(cx));
+    });
     let (_root, _handle, mut view) = window_of("quit-start", &[], cx);
     let paint = |view: &mut gpui::VisualTestContext| {
         view.update(|window, cx| {
@@ -4589,8 +4593,6 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
             window.draw(cx).clear(cx);
         });
     };
-    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
-    assert!(!launched(None, Reason::Graceful, cx), "no painted window");
 
     for reason in [
         Reason::SystemShutdown,
