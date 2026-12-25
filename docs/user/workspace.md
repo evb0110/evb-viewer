@@ -83,6 +83,7 @@ warning before continuing.
 
 Open **Settings** and type in **Search settings** to narrow the page to matching
 sections. **General** controls appearance and language. **Viewer Defaults** sets
-the initial view and whether to remember your place. **PDF Save As** controls
-optimization and the password warning. Expand **Keyboard Shortcuts** to see
+the initial view and whether to remember your place. **Saving** controls file
+size on Save As and the password warning. **Performance** also says whether
+background tabs keep their memory. Expand **Keyboard Shortcuts** to see
 the shortcuts available on your device.

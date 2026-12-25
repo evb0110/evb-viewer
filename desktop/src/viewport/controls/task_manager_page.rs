@@ -1757,26 +1757,23 @@ mod tests {
         assert!(copied.contains("Total | Memory:"));
         assert!(copied.contains("Caches & Graphics Memory:"));
 
-        // Verify Help menu and More tools entries include Task Manager.
+        // The Help menu includes Task Manager, at any depth.
+        fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
+            entries.iter().any(|entry| match entry {
+                ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
+                ui::MenuEntry::Item(item) => matches!(
+                    item.value,
+                    super::super::Choice::Command {
+                        action: Action::TaskManager,
+                        ..
+                    }
+                ),
+                _ => false,
+            })
+        }
         let has_help_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
-                let entries = v.app_menu_entries(window, cx);
-                entries.iter().any(|entry| match entry {
-                    ui::MenuEntry::Submenu { entries, .. } => entries.iter().any(|child| {
-                        matches!(
-                            child,
-                            ui::MenuEntry::Item(item)
-                                if matches!(
-                                    item.value,
-                                    super::super::Choice::Command {
-                                        action: Action::TaskManager,
-                                        ..
-                                    }
-                                )
-                        )
-                    }),
-                    _ => false,
-                })
+                lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(

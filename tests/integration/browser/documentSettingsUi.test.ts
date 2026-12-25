@@ -28,7 +28,7 @@ describe('browser document lifecycle UI', () => {
             await filter.fill('password');
             await password.waitFor();
             expect(await theme.isVisible()).toBe(false);
-            expect(await page.getByRole('switch', { name: 'Optimize saved PDFs' }).isVisible()).toBe(true);
+            expect(await page.getByRole('switch', { name: 'Make files smaller on Save As' }).isVisible()).toBe(true);
             expect(await password.isChecked()).toBe(false);
             await filter.fill('PDF optimize');
             await password.waitFor();

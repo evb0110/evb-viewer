@@ -1561,18 +1561,12 @@ impl Viewer {
         let scroll_label = t("settings.defaultScrollMode");
         let remember_label = t("settings.rememberDocumentView");
         let color_label = t("settings.defaultAnnotationColor");
-        let mem_label = t("settings.tabMemoryPolicy");
         let viewer_options = zoom_options(cx)
             .into_iter()
             .map(|option| option.label)
             .chain(view_mode_options(cx).into_iter().map(|option| option.label))
             .chain(
                 scroll_mode_options(cx)
-                    .into_iter()
-                    .map(|option| option.label),
-            )
-            .chain(
-                tab_memory_options(cx)
                     .into_iter()
                     .map(|option| option.label),
             )
@@ -1584,7 +1578,6 @@ impl Viewer {
             &scroll_label,
             &remember_label,
             &color_label,
-            &mem_label,
         ];
         viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
         if matches_query(&query, &viewer_labels) {
@@ -1694,16 +1687,6 @@ impl Viewer {
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
 
-            let control = ui::select(
-                &page.tab_memory,
-                "settings-tab-memory",
-                mem_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            viewer_rows.push(form_row(mem_label, control, None));
-
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1711,7 +1694,7 @@ impl Viewer {
             ));
         }
 
-        // 3. PDF Save As
+        // 3. Saving
         let save_title = t("settings.pdfSaveAs");
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
@@ -1796,7 +1779,27 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+        let mem_label = t("settings.tabMemoryPolicy");
+        let mem_desc = t("settings.tabMemoryPolicyDescription");
+        let mem_options = tab_memory_options(cx);
+        let mut perf_labels = vec![
+            perf_title.as_str(),
+            &perf_intro,
+            &perf_label,
+            &perf_desc,
+            &mem_label,
+            &mem_desc,
+        ];
+        perf_labels.extend(mem_options.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &perf_labels) {
+            let memory = ui::select(
+                &page.tab_memory,
+                "settings-tab-memory",
+                mem_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1816,6 +1819,7 @@ impl Viewer {
                         .child(perf_intro)
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
+                    form_row(mem_label, memory, Some(mem_desc)),
                 ],
             ));
         }
@@ -2336,7 +2340,7 @@ mod tests {
         assert!(matches_query("", &["Theme"]));
         assert!(matches_query("   ", &["Theme"]));
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
-        assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
+        assert!(matches_query("TABS", &["Background Tabs"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
     }
 
@@ -2733,6 +2737,7 @@ mod tests {
             ("zoom", "settings-section-viewer"),
             ("dark", "settings-section-general"),
             ("password", "settings-section-save"),
+            ("background", "settings-section-performance"),
         ] {
             let full_height = cx.debug_bounds(section).unwrap().size.height;
             cx.simulate_input(query);
@@ -3030,6 +3035,7 @@ mod tests {
             "settings.scrollPageByPage",
             "settings.rememberDocumentView",
             "settings.tabMemoryPolicy",
+            "settings.tabMemoryPolicyDescription",
             "settings.tabMemoryConservative",
             "settings.tabMemoryAggressive",
             "settings.defaultAnnotationColor",
