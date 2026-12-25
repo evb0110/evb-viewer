@@ -782,6 +782,8 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
+                #[cfg(test)]
+                crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
                     .spawn(async move {
                         app_log::save_snapshot(&path, language, &graphics)

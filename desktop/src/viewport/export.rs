@@ -235,6 +235,8 @@ impl Viewer {
             }) else {
                 return;
             };
+            #[cfg(test)]
+            crate::store::drill::point("export:chosen").unwrap();
             let reveal_target = path.clone();
             let name = path
                 .file_name()
@@ -1056,6 +1058,8 @@ impl Viewer {
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
+            #[cfg(test)]
+            crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
                 let result = request.run(&source, &path, &stop, &strings, &mut |done, total| {
@@ -1381,6 +1385,60 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    /// The place is refused for what is there when the chooser closes, although it is free again
+    /// before the worker starts. So what the worker finds there never counts as approved.
+    #[gpui::test]
+    fn a_destination_is_judged_when_the_chooser_closes(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for (name, format) in [
+            ("late.docx", None),
+            ("late.png", Some(output::Format::Png)),
+            ("late.tif", Some(output::Format::MultipageTiff)),
+        ] {
+            let (dir, view, cx) = editable_tab(name, cx);
+            cx.executor().allow_parking();
+            let dir = dir.canonicalize().unwrap();
+            let path = dir.join(name);
+            fs::create_dir(&path).unwrap();
+            cx.update(|window, cx| {
+                cx.global_mut::<crate::workspace::session::Session>().store =
+                    Some(crate::store::Store::open(&dir.join("store")).unwrap());
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.page_targets().generation;
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let request = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(request, generation, window, cx);
+                        }
+                    }
+                })
+            });
+            let folder = path.clone();
+            testing::on("export:chosen", move || fs::remove_dir(&folder));
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            testing::clear();
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting());
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                let detail = outcome.detail.as_deref().unwrap_or_default();
+                assert!(
+                    outcome.warn && detail.contains("Expected a regular output file"),
+                    "{name}: {detail}"
+                );
+            });
+            assert!(!path.exists());
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 
     #[gpui::test]
     fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
