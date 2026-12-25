@@ -978,6 +978,10 @@ fn remove_app(profile: &Path) -> io::Result<NextApp> {
 
 /// After the start and `take_models`, which writes the same record. What the user has to be told.
 pub(crate) fn retire_app(profile: &Path) -> Option<Notice> {
+    if cfg!(target_os = "linux") {
+        // The app belongs to the package manager, so nothing here knows whether it is gone.
+        return None;
+    }
     let next = profile.with_file_name(crate::version::NEXT_NAME);
     let kept = guard::installed_state(&guard::Environment::current())
         .ok_or_else(|| fsio::invalid("no local application state folder"))
