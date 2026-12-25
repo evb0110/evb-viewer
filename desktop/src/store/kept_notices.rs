@@ -4,10 +4,12 @@
 //! path of the `(original)` copy that an interrupted, failed or conflicted save kept beside it. Notices reappear each
 //! time that PDF opens until the reader dismisses them or the kept copy is removed.
 //!
-//! One PDF can have several copies. Every one but the first that another program's change caused has a key
-//! of its own: the PDF's path, the cause and the copy's path, one to a line. Earlier builds keep such an
-//! entry when they write the file, and show only the plain one. A key of an earlier build of this app is
-//! in lower case on macOS and Windows; it is found too, and stays as it is.
+//! 0.1.637 knows one copy of a PDF, under the plain key: the PDF's path. The first copy has it here too.
+//! If a failed save left that copy, a second entry says so: the PDF's path, `MARK` and the copy's path, one
+//! to a line. The old app may drop or replace the plain entry. Without one the mark counts for nothing, as
+//! the copy was dismissed; beside another copy it is the notice of its own. Every further copy has a key of
+//! its own: the PDF's path, the cause and the copy's path. The old app keeps such entries when it writes
+//! the file. A key of an earlier build of this app is in lower case on macOS and Windows; it is found too.
 use super::fsio;
 use crate::shell::catalog::Strings;
 use serde_json::{Map, Value};
@@ -53,6 +55,9 @@ impl KeptOriginal {
         }
     }
 }
+
+/// Says that a failed save left the copy under the plain key.
+const MARK: &str = "plain-failed-save";
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -201,17 +206,16 @@ impl<'a> Wanted<'a> {
         }
     }
 
-    /// The cause of an entry, or `None` if it is another PDF's.
-    fn cause_of(&self, key: &str, kept: &str) -> Option<KeptCause> {
-        let (pdf, cause) = parts(key, kept);
-        let cause = match cause {
-            None => KeptCause::OtherProgram,
-            Some(name) => [KeptCause::OtherProgram, KeptCause::FailedSave]
-                .into_iter()
-                .find(|known| known.name() == name)?,
-        };
-        (self.folded.contains(&folded(&plain(pdf))) && self.is_named(pdf, Path::new(kept)))
-            .then_some(cause)
+    /// Whether `pdf`, from a key, is this PDF, of which `kept` is a copy.
+    fn is(&self, pdf: &str, kept: &str) -> bool {
+        self.folded.contains(&folded(&plain(pdf))) && self.is_named(pdf, Path::new(kept))
+    }
+
+    /// The copies `notices` tells of this PDF.
+    fn copies(&self, notices: &Notices) -> Vec<Copy> {
+        let mut copies = copies(notices);
+        copies.retain(|copy| self.is(&copy.pdf, &copy.kept));
+        copies
     }
 
     /// Whether `pdf`, a key that differs from this PDF's in case at most, names it and not its
@@ -260,7 +264,7 @@ pub(super) fn is_aside(name: &str) -> bool {
 
 /// Reads the notice map to change it. A damaged file is set aside and starts empty, as the old app
 /// starts over; one that cannot be read fails, so an update never overwrites its notices.
-fn read_to_change(file: &Path) -> io::Result<BTreeMap<String, String>> {
+fn read_to_change(file: &Path) -> io::Result<Notices> {
     match read_map(file) {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             let aside = crate::shell::settings::quarantine_corrupt_file(file)?;
@@ -275,7 +279,7 @@ fn read_to_change(file: &Path) -> io::Result<BTreeMap<String, String>> {
 }
 
 /// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
-fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
+fn read_map(file: &Path) -> io::Result<Notices> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
@@ -295,7 +299,7 @@ fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
         .collect())
 }
 
-fn write_map(file: &Path, notices: &BTreeMap<String, String>) -> io::Result<()> {
+fn write_map(file: &Path, notices: &Notices) -> io::Result<()> {
     let object: Map<String, Value> = notices
         .iter()
         .map(|(k, v)| (k.clone(), Value::String(v.clone())))
@@ -313,13 +317,75 @@ fn parts<'a>(key: &'a str, kept: &str) -> (&'a str, Option<&'a str>) {
         .map_or((key, None), |(pdf, cause)| (pdf, Some(cause)))
 }
 
-/// The key for a copy that another program's change caused: the plain one unless another copy has it.
-fn plain_key(notices: &BTreeMap<String, String>, original: String, kept: &str) -> String {
-    if notices.get(&original).is_none_or(|first| first == kept) {
-        original
-    } else {
-        format!("{original}\n{}\n{kept}", KeptCause::OtherProgram.name())
+fn key_of(pdf: &str, name: &str, kept: &str) -> String {
+    format!("{pdf}\n{name}\n{kept}")
+}
+
+type Notices = BTreeMap<String, String>;
+
+/// A copy the list tells of. `pdf` is its PDF as the key has it.
+struct Copy {
+    pdf: String,
+    kept: String,
+    cause: KeptCause,
+}
+
+/// Every copy the list tells of, each once.
+fn copies(notices: &Notices) -> Vec<Copy> {
+    let cause = |pdf: &str, name: Option<&str>, kept: &str| match name {
+        None if notices.contains_key(&key_of(pdf, MARK, kept)) => None,
+        None => Some(KeptCause::OtherProgram),
+        Some(MARK) => notices.contains_key(pdf).then_some(KeptCause::FailedSave),
+        Some(name) => [KeptCause::OtherProgram, KeptCause::FailedSave]
+            .into_iter()
+            .find(|known| known.name() == name),
+    };
+    notices
+        .iter()
+        .filter_map(|(key, kept)| {
+            let (pdf, name) = parts(key, kept);
+            Some(Copy {
+                pdf: pdf.to_owned(),
+                kept: kept.clone(),
+                cause: cause(pdf, name, kept)?,
+            })
+        })
+        .collect()
+}
+
+/// Adds `copy`, under the plain key while that is free.
+fn add(notices: &mut Notices, copy: Copy) {
+    let Copy { pdf, kept, cause } = copy;
+    if notices.contains_key(&pdf) {
+        notices.insert(key_of(&pdf, cause.name(), &kept), kept);
+        return;
     }
+    // The marks of copies the old app dismissed.
+    notices.retain(|key, kept| parts(key, kept) != (&pdf, Some(MARK)));
+    if cause == KeptCause::FailedSave {
+        notices.insert(key_of(&pdf, MARK, &kept), kept.clone());
+    }
+    notices.insert(pdf, kept);
+}
+
+/// Puts a copy of `wanted` under its plain key if that is free, so that the old app tells it.
+fn offer(notices: &mut Notices, wanted: &Wanted) {
+    if notices.contains_key(&wanted.key) {
+        return;
+    }
+    let copies = wanted.copies(notices);
+    if let Some(copy) = copies
+        .into_iter()
+        .find(|copy| fs::metadata(&copy.kept).is_ok())
+    {
+        remove(notices, wanted, &copy.kept);
+        let pdf = wanted.key.clone();
+        add(notices, Copy { pdf, ..copy });
+    }
+}
+
+fn remove(notices: &mut Notices, wanted: &Wanted, copy: &str) {
+    notices.retain(|key, kept| kept != copy || !wanted.is(parts(key, kept).0, kept));
 }
 
 /// Remembers a copy a save kept, beside those remembered before.
@@ -329,20 +395,21 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
+    let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
-    if notices
-        .iter()
-        .any(|(key, copy)| *copy == kept && wanted.cause_of(key, copy) == Some(notice.cause))
-    {
+    if !wanted.copies(&notices).iter().any(|copy| copy.kept == kept) {
+        let copy = Copy {
+            pdf: wanted.key.clone(),
+            kept,
+            cause: notice.cause,
+        };
+        add(&mut notices, copy);
+    }
+    offer(&mut notices, &wanted);
+    if notices == before {
         return Ok(());
     }
-    let original = wanted.key;
-    let key = match notice.cause {
-        KeptCause::OtherProgram => plain_key(&notices, original, &kept),
-        cause => format!("{original}\n{}\n{kept}", cause.name()),
-    };
-    notices.insert(key, kept);
     write_map(&file, &notices)
 }
 
@@ -357,21 +424,22 @@ pub(super) fn merge(
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
-    let known = notices.len();
-    for (key, kept) in read_map(&path(from))? {
-        let (pdf, cause) = parts(&key, &kept);
-        let mut pdf = rename(pdf);
+    let before = notices.clone();
+    for copy in copies(&read_map(&path(from))?) {
+        let mut pdf = rename(&copy.pdf);
         if Path::new(&pdf).is_absolute() {
             pdf = normalize_key(Path::new(&pdf));
         }
-        let renamed = rename(&kept);
-        let key = match cause {
-            Some(cause) => format!("{pdf}\n{cause}\n{renamed}"),
-            None => plain_key(&notices, pdf, &renamed),
-        };
-        notices.insert(key, renamed);
+        let kept = rename(&copy.kept);
+        let known = copies(&notices);
+        if !known
+            .iter()
+            .any(|known| known.pdf == pdf && known.kept == kept)
+        {
+            add(&mut notices, Copy { pdf, kept, ..copy });
+        }
     }
-    if notices.len() == known {
+    if notices == before {
         return Ok(());
     }
     write_map(&file, &notices)
@@ -382,13 +450,10 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     let Ok(notices) = read_map(&path(profile)) else {
         return Vec::new();
     };
-    let wanted = Wanted::new(original);
-    notices
+    Wanted::new(original)
+        .copies(&notices)
         .into_iter()
-        .filter_map(|(key, kept)| {
-            let cause = wanted.cause_of(&key, &kept)?;
-            Some(KeptOriginal::new(original, kept.into(), cause))
-        })
+        .map(|copy| KeptOriginal::new(original, copy.kept.into(), copy.cause))
         .filter(|notice| fs::metadata(&notice.kept).is_ok())
         .collect()
 }
@@ -400,11 +465,11 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
-    let before = notices.len();
+    let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
-    let kept = notice.kept.to_string_lossy();
-    notices.retain(|key, copy| *copy != kept || wanted.cause_of(key, copy).is_none());
-    if notices.len() != before {
+    remove(&mut notices, &wanted, &notice.kept.to_string_lossy());
+    offer(&mut notices, &wanted);
+    if notices != before {
         write_map(&file, &notices)?;
     }
     Ok(())

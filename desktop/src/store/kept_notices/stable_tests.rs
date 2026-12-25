@@ -253,7 +253,7 @@ fn a_copy_of_a_failed_save_is_told_on_both_sides() {
     let text = |notice: &KeptOriginal| notice.kept.to_str().unwrap().to_owned();
     let ours = || {
         let mut found = find(&dir, &first.original);
-        found.sort_by_key(text);
+        found.sort_by_key(|notice| (text(notice).len(), text(notice)));
         found
     };
 
