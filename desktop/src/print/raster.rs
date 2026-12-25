@@ -552,7 +552,9 @@ mod tests {
                     && (dpi..height - dpi).contains(&y)
                     && y % line < line * 6 / 10;
                 let level = if text { 0 } else { paper };
-                std::iter::repeat_n(level, if colour { 3 } else { 1 })
+                // Black or grey strips of a coloured page would be sent as grey.
+                let blue = if colour && level != 255 { 200 } else { level };
+                std::iter::once(blue).chain(std::iter::repeat_n(level, if colour { 2 } else { 0 }))
             });
             let stride = (width as usize * if colour { 3 } else { 1 }).next_multiple_of(4);
             let mut padded = Vec::with_capacity(stride * height as usize);
@@ -572,7 +574,8 @@ mod tests {
         };
         assert!(page(600, 255, false) < QUEUE, "text on white paper");
         assert!(page(600, 240, false) > QUEUE, "a tinted scan");
-        assert!(page(600, 255, true) > QUEUE, "coloured");
+        assert!(page(600, 255, true) > QUEUE, "coloured text");
+        assert!(page(600, 240, true) > QUEUE, "a sheet full of colour");
         assert!(page(300, 240, false) < 9 << 20);
         assert!(page(300, 240, true) < 27 << 20);
     }
