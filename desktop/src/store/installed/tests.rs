@@ -26,7 +26,20 @@ struct Copy {
 
 impl Copy {
     fn new() -> Self {
-        let base = scratch("activation");
+        Self::at(scratch("activation"))
+    }
+
+    /// And the link to its profile. The app resolves every link before it opens
+    /// a profile, also the one that leads to the temporary folder on macOS.
+    #[cfg(unix)]
+    fn behind_a_link() -> (Self, PathBuf) {
+        let copy = Self::at(fs::canonicalize(scratch("activation")).unwrap());
+        let spelled = copy.base.join("linked");
+        std::os::unix::fs::symlink(&copy.profile, &spelled).unwrap();
+        (copy, spelled)
+    }
+
+    fn at(base: PathBuf) -> Self {
         let profile = base.join("EVB Viewer");
         fs::create_dir(&profile).unwrap();
         let state = base.join("evb-viewer-state");
@@ -162,9 +175,7 @@ fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
 #[cfg(unix)]
 #[test]
 fn a_profile_behind_a_link_opens_the_store_that_holds_the_work() {
-    let mut copy = Copy::new();
-    let spelled = copy.base.join("linked");
-    std::os::unix::fs::symlink(&copy.profile, &spelled).unwrap();
+    let (mut copy, spelled) = Copy::behind_a_link();
     let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
     let resolved = copy.root.clone();
     let electron = resolve(&spelled, &copy.state).unwrap();
@@ -218,9 +229,7 @@ fn a_profile_behind_a_link_opens_the_store_that_holds_the_work() {
 #[test]
 fn a_changed_profile_link_does_not_open_a_store_twice() {
     use std::os::unix::fs::symlink;
-    let mut copy = Copy::new();
-    let spelled = copy.base.join("linked");
-    symlink(&copy.profile, &spelled).unwrap();
+    let (mut copy, spelled) = Copy::behind_a_link();
     let running = copy.prepare(Some(spelled.clone())).unwrap();
     // The user moves the profile while the app runs.
     let moved = copy.base.join("moved");
