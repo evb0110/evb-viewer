@@ -51,9 +51,7 @@ fn result(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         let folder = path.strip_prefix(root).ok().and_then(Path::parent);
         folder.and_then(Path::to_str).is_some_and(is_uuid)
     };
-    let found = roots
-        .iter()
-        .any(|root| inside(root) || root.canonicalize().is_ok_and(|root| inside(&root)));
+    let found = roots.iter().any(|root| inside(&real(root)));
     (pdf && found).then_some(path)
 }
 
