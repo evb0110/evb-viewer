@@ -201,7 +201,7 @@ fn saves_a_note_or_highlight_dragged_to_the_very_page_edge() {
             "markerRect": edge,
         }],
         "markup": {"hints": [{
-            "subtype": "Highlight", "pageIndex": 0, "id": "edge-highlight",
+            "source": "editor", "subtype": "Highlight", "pageIndex": 0,
             "appAnnotationId": "edge-highlight", "color": "#ffff00",
             "markerRect": edge, "markupGeometry": [edge],
         }]},

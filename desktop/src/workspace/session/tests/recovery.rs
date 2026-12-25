@@ -619,6 +619,7 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
         std::fs::create_dir_all(&drive).unwrap();
         let book = drive.join("Book.pdf");
         std::fs::write(&book, &original).unwrap();
+        let named = fsio::resolve_destination(&book).unwrap();
         let init = Init::Destination(&book);
         let mut doc =
             DocumentDirectory::create(&store, Name::File("Book.pdf"), None, init).unwrap();
@@ -672,7 +673,7 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
             for window in &restored.claim.windows {
                 assert!(window.directories.is_empty(), "{label}");
                 let source = window.workspace.tabs[0].source_ref.as_deref();
-                assert_eq!(source, book.to_str(), "{label}");
+                assert_eq!(source, named.to_str(), "{label}");
             }
         };
         // Each start while the drive is away.
