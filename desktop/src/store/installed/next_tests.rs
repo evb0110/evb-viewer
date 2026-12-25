@@ -811,6 +811,41 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     assert_eq!(files(&aside), before);
 }
 
+/// Older versions of Next stored previews of protected PDFs too, and no name tells which.
+#[test]
+fn only_the_previews_leave_the_profile_that_was_set_aside() {
+    let pair = Pair::filled();
+    let cache = |name: &str| pair.next.join("preview-cache").join(name);
+    // The user's own files among the previews, and beside them.
+    write(&cache("notes.txt"), b"mine");
+    write(&cache("my folder/page.jpg"), b"mine");
+    write(&pair.next.join("later-folder/note.txt"), b"mine");
+    let kept = files(&pair.next);
+    let book = "ab".repeat(32);
+    write(&cache(&format!("{book}/meta.json")), b"{}");
+    write(&cache(&format!("{book}/p000001.jpg")), b"a protected page");
+    pair.run_with(space::available).unwrap();
+    let aside = pair.asides()[0].clone();
+    // A later start, which moves nothing.
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert_eq!(files(&aside), kept);
+    assert!(!aside.join("preview-cache").join(&book).exists());
+}
+
+/// The folder of the previews can be a link to another drive with files of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_set_aside_files_is_not_followed() {
+    let pair = Pair::filled();
+    let elsewhere = pair.base.join("elsewhere");
+    let page = elsewhere.join("ab".repeat(32)).join("p000001.jpg");
+    write(&page, b"not ours");
+    std::os::unix::fs::symlink(&elsewhere, pair.next.join("preview-cache")).unwrap();
+    pair.run_with(space::available).unwrap();
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert!(page.is_file());
+}
+
 #[test]
 fn a_key_reference_that_was_deleted_holds_nothing_back() {
     let pair = Pair::filled();

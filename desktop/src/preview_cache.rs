@@ -294,6 +294,21 @@ pub(crate) fn remove_other_versions(root: &Path) {
     }
 }
 
+/// Removes the previews under `root`, which no viewer uses, and nothing else that is there.
+pub(crate) fn remove_all(root: &Path) -> io::Result<()> {
+    // One that another program holds does not keep the others.
+    let mut removed = Ok(());
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_str().is_some_and(is_valid_hash) {
+            removed = removed.and(fs::remove_dir_all(entry.path()));
+        }
+    }
+    // Something else in it keeps the folder.
+    let _ = fs::remove_dir(root);
+    removed
+}
+
 fn is_valid_hash(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
