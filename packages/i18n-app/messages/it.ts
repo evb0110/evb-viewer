@@ -2534,6 +2534,8 @@ export default {
             readingAnnotations: 'Attendi il completamento della lettura delle annotazioni prima di salvare.',
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
             signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
+            incompleteOriginal:
+                'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
             reservedTarget:
                 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
@@ -2738,6 +2740,8 @@ export default {
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
+            pagesMissingDescription:
+                '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
             workingCopyLostTitle: 'Modifiche non salvate non trovate',

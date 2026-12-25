@@ -416,6 +416,8 @@ pub struct WorkspaceWindow {
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
+    /// The documents this window has said may lack pages, by key: a dismissed notice stays away.
+    noticed_missing_pages: BTreeSet<u64>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>, [Pixels; 2])>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
@@ -722,6 +724,7 @@ impl WorkspaceWindow {
             chrome,
             toasts,
             checked_kept_notices: HashMap::new(),
+            noticed_missing_pages: BTreeSet::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
@@ -911,6 +914,7 @@ impl WorkspaceWindow {
             let id = id.clone();
             move |workspace, _, window, cx| {
                 workspace.check_kept_notice(&id, cx);
+                workspace.check_missing_pages(&id, cx);
                 workspace.sync_toasts(cx);
                 if workspace
                     .model
@@ -925,6 +929,7 @@ impl WorkspaceWindow {
         self.subscriptions.insert(id.clone(), vec![events, changes]);
         self.tabs.insert(id.clone(), viewer);
         self.check_kept_notice(&id, cx);
+        self.check_missing_pages(&id, cx);
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
@@ -2106,6 +2111,22 @@ impl WorkspaceWindow {
             None => {
                 self.checked_kept_notices.remove(tab);
             }
+        }
+    }
+
+    /// Says once for each document that its repaired copy may lack pages, until dismissed.
+    fn check_missing_pages(&mut self, tab: &str, cx: &mut Context<Self>) {
+        let missing = self
+            .tabs
+            .get(tab)
+            .and_then(|viewer| viewer.read(cx).owner())
+            .map(|owner| owner.read(cx))
+            .filter(|document| document.pages_missing)
+            .map(|document| (document.key, document.name()));
+        if let Some((key, name)) = missing
+            && self.noticed_missing_pages.insert(key)
+        {
+            self.persistent_notice("errors.workspace.pagesMissingDescription", &name, cx);
         }
     }
 

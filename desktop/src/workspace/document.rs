@@ -82,6 +82,8 @@ pub struct SharedDocument {
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
+    /// The document is a repaired copy that may lack pages of its damaged file.
+    pub pages_missing: bool,
     views: usize,
     notes: NoteDrafts,
     pictures: Vec<std::sync::Weak<()>>,
@@ -151,6 +153,7 @@ impl SharedDocument {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
                 version: None,
             },
@@ -166,6 +169,7 @@ impl SharedDocument {
             working: projection.working.map(std::sync::Arc::new),
             version: projection.version,
             requires_save_as: projection.requires_save_as,
+            pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
@@ -447,6 +451,7 @@ impl SharedDocument {
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
+        self.pages_missing = projection.pages_missing;
         self.working = projection.working.map(std::sync::Arc::new);
         self.version = projection.version;
     }

@@ -398,6 +398,21 @@ impl DocumentDirectory {
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
         doc.resolve_linked_destination();
+        // A draft of a version that did not check its repair has no record of the original to protect.
+        if doc.protected.is_none()
+            && doc.manifest.pages_missing()
+            && let Some(destination) = &doc.manifest.destination
+        {
+            let protected =
+                signed::capture_opened(Path::new(destination), doc.manifest.baseline.as_deref());
+            // On disk before anyone sees the draft: the old app, started after a crash, goes by this record.
+            if let Err(error) = signed::write(&doc.root, &doc.id, &protected) {
+                stderr_line!(
+                    "evb-viewer-next: document {id}: its protection is not recorded: {error}"
+                );
+            }
+            doc.protected = Some(protected);
+        }
         Ok(doc)
     }
 
@@ -1100,6 +1115,18 @@ impl DocumentDirectory {
         Ok(())
     }
 
+    /// Protects the damaged file at `path` like a signed original: the working copy may lack pages it
+    /// still holds. Lasts until a Save As.
+    pub fn protect_incomplete_original(&mut self, path: &Path) -> Result<(), StoreError> {
+        self.protect_signed_original(path)?;
+        if self.manifest.pages_missing() {
+            return Ok(());
+        }
+        let mut next = self.manifest.clone();
+        next.mark_pages_missing();
+        self.commit(next)
+    }
+
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
@@ -1308,7 +1335,11 @@ impl DocumentDirectory {
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)
         {
-            return Err(StoreError::SignedOriginal);
+            return Err(if self.manifest.pages_missing() {
+                StoreError::IncompleteOriginal
+            } else {
+                StoreError::SignedOriginal
+            });
         }
         Ok(())
     }

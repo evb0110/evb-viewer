@@ -4,6 +4,8 @@
 //! replaced: its first save is a Save As to another file. The store keeps the original's identity in
 //! `signed-originals/<directory id>.json`, the record the old app reads, and refuses a plain Save and a
 //! Save As to any spelling of that file: the same lookup path, the same resolved path, or the same file id.
+//! A damaged original whose repaired copy may lack pages is kept by the same record; the manifest tells
+//! which of the two it is.
 
 use super::{fsio, lease, witness};
 use serde_json::{Value, json};
@@ -45,6 +47,20 @@ pub fn capture(path: &Path) -> Protected {
         dev: id.map(|(dev, _)| dev),
         ino: id.map(|(_, ino)| ino),
     }
+}
+
+/// `capture` for a document opened earlier, whose file may have been renamed or replaced since.
+/// `baseline` is the witness of the file that was opened: its file id names that file under any name.
+pub fn capture_opened(path: &Path, baseline: Option<&str>) -> Protected {
+    let mut protected = capture(path);
+    if let Some((dev, ino)) = baseline.and_then(witness::file_id)
+        // The same id on another device is the same file after its volume was mounted again.
+        && protected.ino != Some(ino)
+    {
+        protected.dev = Some(dev);
+        protected.ino = Some(ino);
+    }
+    protected
 }
 
 /// `isSameProtectedSignedOriginalPath`.

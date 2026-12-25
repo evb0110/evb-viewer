@@ -218,6 +218,7 @@ impl Slot {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
                 version: self.fact.clone(),
             };
@@ -232,6 +233,7 @@ impl Slot {
             published_destination,
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
+            pages_missing: document.snapshot().pages_missing(),
             working,
             version: state.baseline,
         }
@@ -629,6 +631,8 @@ pub(crate) struct DocumentProjection {
     pub published_destination: bool,
     pub directory: Option<String>,
     pub requires_save_as: bool,
+    /// The bytes come from a damaged destination and may lack pages it still holds.
+    pub pages_missing: bool,
     pub working: Option<store::lease::ReadLease>,
     /// The version of the destination's file these edits were made on.
     pub(crate) version: Option<String>,
@@ -2959,6 +2963,26 @@ fn try_optimize_save_as(
     Some((scratch, candidate))
 }
 
+/// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
+/// is. A plain Save ends here; the store refuses a Save As that names the same file.
+fn keep_incomplete_original(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
+            .protect_incomplete_original(Path::new(&destination))
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -3020,7 +3044,19 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                let written = write(
+                    &repaired.path,
+                    deletes,
+                    written,
+                    metadata,
+                    pages,
+                    Some(slot),
+                );
                 rebuilt = Some(repaired);
                 match written {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
@@ -3042,7 +3078,14 @@ fn publish(
             Some(pages.len()),
             &|| false,
         ) {
-            Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
+            Ok(repaired) => {
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                (Some(repaired.scratch), Some(repaired.path))
+            }
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
@@ -3354,6 +3397,10 @@ fn store_error(error: StoreError) -> Error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",
             "That file is a signed original. Choose another name; your edits are still open.",
+        ),
+        StoreError::IncompleteOriginal => Error::new(
+            "incomplete-original",
+            "The damaged original may hold more pages. Choose another name; your edits are still open.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
