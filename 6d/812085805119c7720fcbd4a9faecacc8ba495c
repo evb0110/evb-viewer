@@ -1,0 +1,23 @@
+desktop/speed_app.patch
+  ai_agent 1-1024
+desktop/scripts/preview_rate.py
+  ai_agent 1-27
+desktop/scripts/contention.py
+  ai_agent 1-183
+desktop/src/viewport/scan/mod.rs
+  ai_agent 4837-4885
+desktop/src/viewport/annotations/speed_bench.rs
+  ai_agent 1-86
+desktop/speed_bench.sh
+  ai_agent 1-19
+desktop/src/viewport/figures.rs
+  ai_agent 1409-1439
+desktop/src/viewport/annotations.rs
+  ai_agent 29-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6d812085805119c7720fcbd4a9faecacc8ba495c",
+  "prompts": {}
+}
