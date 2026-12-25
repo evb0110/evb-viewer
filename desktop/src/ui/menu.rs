@@ -3960,11 +3960,16 @@ mod tests {
                         tokens::LIGHT
                     };
                     let thumb: gpui::Hsla = rgba(palette.scrollbar_thumb).into();
-                    window
-                        .painted_quads()
-                        .iter()
-                        .filter(|quad| quad.background == gpui::solid_background(thumb))
-                        .count()
+                    // A rounded quad is painted in pieces, each with the bounds of the whole.
+                    let mut thumbs = Vec::new();
+                    for quad in window.painted_quads() {
+                        if quad.background == gpui::solid_background(thumb)
+                            && !thumbs.contains(&quad.bounds)
+                        {
+                            thumbs.push(quad.bounds);
+                        }
+                    }
+                    thumbs.len()
                 });
                 assert_eq!(
                     shown, bars,
