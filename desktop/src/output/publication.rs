@@ -792,7 +792,18 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
-    let input = File::open(&plan)?;
+    let settled = settle_record(store, folder, kept);
+    // A record that waits has no owner either.
+    scratch::release(lock);
+    settled?;
+    fs::remove_file(owner)?;
+    fs::remove_dir(folder)?;
+    Ok(())
+}
+
+/// Settles the files of a record that this process has locked, and removes the record itself.
+fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
+    let input = File::open(folder.join(PLAN))?;
     if input.metadata()?.len() > MAX_PLAN_BYTES {
         return Err(fsio::invalid("Export recovery record is too large").into());
     }
@@ -873,9 +884,6 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
     if committed {
         fs::remove_file(folder.join(COMMIT))?;
     }
-    scratch::release(lock);
-    fs::remove_file(owner)?;
-    fs::remove_dir(folder)?;
     Ok(())
 }
 

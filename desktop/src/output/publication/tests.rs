@@ -395,6 +395,37 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     (batch, files, folder)
 }
 
+/// A child that another thread forks shares the open files until its exec, and with them the lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_waits_is_free_while_a_forked_child_shares_its_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let (batch, _files, folder) = abandoned();
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (owner, child) = (folder.join(scratch::OWNER_FILE), shared.clone());
+    testing::on("export-settle", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == owner) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the recovery that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::Error::other(drill::Forced))
+    });
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    testing::clear();
+    assert!(!shared.borrow().is_empty());
+    settled(&batch.store);
+    assert!(!folder.exists());
+}
+
 /// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
 /// old bytes and removes `record`.
 pub(crate) struct Interrupted {
@@ -1120,17 +1151,29 @@ fn an_export_whose_drive_goes_away_keeps_its_record() {
                 panic!("the record is lost: {case}")
             };
             assert_eq!(pending, std::slice::from_ref(&path), "{case}");
+            // This process holds the record until it ends. The next one finds it like this.
+            let kept = Cut::record(&b.store).unwrap();
+            let next = b.path("next");
+            let record = next.join("export-recovery").join("evb-job-abandoned");
+            fs::create_dir_all(&record).unwrap();
+            File::create_new(record.join(scratch::OWNER_FILE)).unwrap();
+            for name in [PLAN, COMMIT] {
+                if kept.with_file_name(name).exists() {
+                    fs::copy(kept.with_file_name(name), record.join(name)).unwrap();
+                }
+            }
+            assert_eq!(record.join(COMMIT).exists(), is_committed, "{case}");
             // A start with the other drive settles nothing.
-            assert_eq!(recover([b.store.as_path()]).problems.len(), 1, "{case}");
-            assert!(Cut::record(&b.store).unwrap().is_file(), "{case}");
+            assert_eq!(recover([next.as_path()]).problems.len(), 1, "{case}");
+            assert!(record.join(PLAN).is_file(), "{case}");
             if let Some(other) = other {
                 assert_eq!(fs::read(&path).unwrap(), other, "{case}");
                 fs::remove_dir_all(&folder).unwrap();
             }
             // The drive is back.
             fs::rename(&away, &folder).unwrap();
-            assert!(settled(&b.store).is_empty(), "{case}");
-            assert!(Cut::record(&b.store).is_none(), "{case}");
+            assert!(settled(&next).is_empty(), "{case}");
+            assert!(!record.exists(), "{case}");
             let left: Vec<_> = fs::read_dir(&folder)
                 .unwrap()
                 .map(|entry| fs::read(entry.unwrap().path()).unwrap())
