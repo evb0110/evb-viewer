@@ -22,6 +22,7 @@ import {
     DESKTOP_NATIVE_OWN_INPUTS,
     DOCS_INPUTS,
     LANDING_OWN_INPUTS,
+    PACKAGING_SCRIPT_INPUTS,
     buildCiRunLaneSummary,
     isDesktopFocusMode,
     listAfterMergeLaneIds,
@@ -497,6 +498,14 @@ function matchesAny(file, patterns) {
     return patterns.some((pattern) => matchesChangedAreaPattern(file, pattern));
 }
 
+/**
+ * The packaging script tests run on every event but a pull request that touches nothing they read.
+ * @param {readonly string[] | null} files @param {string} event @returns {boolean}
+ */
+export function selectsPackagingScripts(files, event) {
+    return event !== 'pull_request' || !files || files.some((file) => matchesAny(normalizePath(file), PACKAGING_SCRIPT_INPUTS));
+}
+
 /** @param {string} file @returns {boolean} */
 function isDocsPath(file) {
     if (matchesAny(file, WASM_ARTIFACT_PATTERNS) || matchesAny(file, RUST_WORKSPACE_PATTERNS)) {
@@ -936,7 +945,8 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
-    const desktopWindowsExeRequired = completeSet && jobs.has('desktop_native');
+    // Both jobs belong to desktop_native in the complete set.
+    const desktopCompleteRequired = completeSet && jobs.has('desktop_native');
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
         const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
@@ -973,19 +983,27 @@ export function requireWorkflowGates(needs, event) {
             if (!(nativeResult === 'success' || (nativeResult === 'skipped' && !jobs.has('desktop_native')))) {
                 failures.push(`desktop_native: ${nativeResult}`);
             }
-            const winExeResult = needs.desktop_native_windows_exe?.result ?? 'missing';
-            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !desktopWindowsExeRequired))) {
-                failures.push(`desktop_native_windows_exe: ${winExeResult}`);
+            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
+                const companionResult = needs[companion]?.result ?? 'missing';
+                if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
+                    failures.push(`${companion}: ${companionResult}`);
+                }
             }
             return failures;
         }
         const result = needs[job]?.result ?? 'missing';
         return result === 'success' || (result === 'skipped' && !jobs.has(job)) ? [] : [`${job}: ${result}`];
     });
+    const packagingResult = needs.packaging_scripts?.result ?? 'missing';
+    const packagingRequired = event !== 'pull_request' || outputs.packaging_scripts !== 'false';
+    if (!(packagingResult === 'success' || (packagingResult === 'skipped' && !packagingRequired))) {
+        rejected.push(`packaging_scripts: ${packagingResult}`);
+    }
     const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
-    const nativeBuildValid = NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
-        ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
-        : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
+    const nativeBuildValid =
+        desktopCompleteRequired || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
+            ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
+            : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
     if (!nativeBuildValid) {
         rejected.push(`build_native_linux: ${nativeBuildResult}`);
     }
@@ -1487,6 +1505,10 @@ export function classifyChangedFiles(files, options = {}) {
                 addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
                 selectAllRealAppTests();
                 recordFallback(file, 'NATIVE_PATTERNS', 'all_real_app_tests');
+                // EVB Viewer Next runs the same engine, and desktop_engine_tests needs its test program.
+                if (file.startsWith('native/') && (event === 'push' || (options.prLabels ?? []).includes(FULL_CI_LABEL))) {
+                    selected.add('desktop_native');
+                }
             }
             matched = true;
         }
@@ -2031,6 +2053,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     const { docsOnly, desktopOnly = false, desktopFocus: activeDesktopFocus = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set);
+    const packagingScripts = selectsPackagingScripts(files, event);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
@@ -2044,6 +2067,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `browser_shards=${JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs))}`,
         `browser_esbuild_shards=${JSON.stringify(splitBrowserShards.esbuild)}`,
         `browser_nuxt_shards=${JSON.stringify(splitBrowserShards.nuxt)}`,
+        `packaging_scripts=${JSON.stringify(packagingScripts)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,
@@ -2067,6 +2091,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
             mode: resolvePolicyMode(activeDesktopFocus),
             selected: selection.selected,
             completeSet: selection.complete_set,
+            packagingScripts,
         });
         appendFileSync(summaryFile, `${laneSummary}\n`);
     }
