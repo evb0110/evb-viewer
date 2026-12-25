@@ -1,0 +1,9 @@
+desktop/scripts/build-inputs.test.mjs
+  ai_agent 30-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d9316ce052f43c0a1a3eb27d725920b23e20b491",
+  "prompts": {}
+}
