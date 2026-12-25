@@ -233,3 +233,93 @@ fn a_notice_of_an_earlier_build_goes_to_the_pdf_its_copy_is_named_after() {
         }
     });
 }
+
+/// 0.1.637 tells one copy of a PDF. Here each shows once and with its cause, also after 0.1.637 told,
+/// dismissed or replaced one.
+#[test]
+fn a_copy_of_a_failed_save_is_told_on_both_sides() {
+    let dir = crate::store::testing::scratch("kept-failed-both-ways");
+    let mut first = kept_in(&dir, "Book.pdf");
+    first.cause = KeptCause::FailedSave;
+    let other = |name: &str| {
+        let copy = dir.join(name);
+        fs::write(&copy, name).unwrap();
+        KeptOriginal::new(&first.original, copy, KeptCause::FailedSave)
+    };
+    let second = other("Book (original 2).pdf");
+    let mut third = other("Book (original 3).pdf");
+    third.cause = KeptCause::OtherProgram;
+    let theirs = |action| stable(&dir, action, &[&first.original]);
+    let text = |notice: &KeptOriginal| notice.kept.to_str().unwrap().to_owned();
+    let ours = || {
+        let mut found = find(&dir, &first.original);
+        found.sort_by_key(text);
+        found
+    };
+
+    remember(&dir, &first).unwrap();
+    remember(&dir, &first).unwrap();
+    let Some(told) = theirs("find") else {
+        return;
+    };
+    assert_eq!(told, text(&first));
+    assert_eq!(ours(), std::slice::from_ref(&first));
+    remember(&dir, &second).unwrap();
+    assert_eq!(theirs("find").unwrap(), text(&first));
+    assert_eq!(ours(), [first.clone(), second.clone()]);
+
+    // A dismissal here lets the old app tell the next one.
+    forget(&dir, &first).unwrap();
+    assert_eq!(theirs("find").unwrap(), text(&second));
+    assert_eq!(ours(), std::slice::from_ref(&second));
+
+    // The old app has one notice for a PDF and writes over it. It is not lost here.
+    remember_in_stable(&dir, &third).unwrap();
+    assert_eq!(theirs("find").unwrap(), text(&third));
+    assert_eq!(ours(), [second.clone(), third.clone()]);
+    forget(&dir, &third).unwrap();
+    assert_eq!(theirs("find").unwrap(), text(&second));
+
+    // What the old app dismissed stays dismissed, also beside a new notice.
+    theirs("forget").unwrap();
+    assert_eq!(ours(), []);
+    remember(&dir, &first).unwrap();
+    assert_eq!(theirs("find").unwrap(), text(&first));
+    assert_eq!(ours(), std::slice::from_ref(&first));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An earlier build wrote only the key with the cause.
+#[test]
+fn stable_finds_a_failed_save_of_an_earlier_build_once_another_is_dismissed_or_it_is_brought_in() {
+    let dir = crate::store::testing::scratch("kept-failed-earlier");
+    let mut failed = kept_in(&dir, "Book.pdf");
+    failed.cause = KeptCause::FailedSave;
+    let copy = dir.join("Book (original 2).pdf");
+    fs::write(&copy, b"second").unwrap();
+    let plain = KeptOriginal::new(&failed.original, copy, KeptCause::OtherProgram);
+    let key = earlier(&failed.original);
+    let named = format!("{key}\nfailed-save\n{}", failed.kept.display());
+    let theirs = |profile: &Path| stable(profile, "find", &[&failed.original]);
+
+    write_list(&dir, &[(key, &plain), (named.clone(), &failed)]);
+    forget(&dir, &plain).unwrap();
+    let Some(told) = theirs(&dir) else {
+        return;
+    };
+    assert_eq!(told, failed.kept.to_str().unwrap());
+    assert_eq!(find(&dir, &failed.original), std::slice::from_ref(&failed));
+
+    let (next, profile) = (dir.join("next"), dir.join("profile"));
+    for folder in [&next, &profile] {
+        fs::create_dir(folder).unwrap();
+    }
+    write_list(&next, &[(named, &failed)]);
+    merge(&next, &profile, str::to_owned).unwrap();
+    assert_eq!(theirs(&profile).unwrap(), failed.kept.to_str().unwrap());
+    assert_eq!(
+        find(&profile, &failed.original),
+        std::slice::from_ref(&failed)
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
