@@ -123,7 +123,7 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
 }
 
 /// A mark of what each page paints: moving a page takes its mark along. Pages without any are `None`.
-/// Reads the start of every page's content and pictures, so only a worker may ask.
+/// Reads every page's content and pictures, so only a worker may ask.
 pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation",

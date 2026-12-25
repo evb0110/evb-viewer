@@ -1644,31 +1644,34 @@ fn a_crash_recovers_the_edits_with_their_own_pages() {
 }
 
 /// Without a private copy a crash leaves the opened file's content and pages described. A touched file is
-/// still the opened one; on other bytes the edits show only while the pages are the same, and are kept
-/// otherwise until the opened version is back.
+/// still the opened one; on other bytes the edits show only while the pages are the same and theirs is
+/// known among them, and are kept otherwise until the opened version is back.
 #[test]
 fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
     let root = crate::store::testing::scratch("no-copy");
-    let page = |height: f64, count: u32| {
+    // The note is on the second page, which has a size of its own or that of the others.
+    let page = |own: bool, height: f64, count: u32| {
         move |index: u32| {
             (index < count).then_some(PageBox {
-                view_box: [0., 0., 612., height],
+                view_box: [0., 0., if own && index != 1 { 500. } else { 612. }, height],
                 rotation: 0,
                 user_unit: 1.,
             })
         }
     };
-    for (index, (touched, height, count, shown)) in [
-        (true, 792., 3, true),
-        (false, 792., 3, true),
-        (false, 842., 3, false),
-        (false, 792., 4, false),
-        (false, 792., 2, false),
+    for (index, (touched, own, height, count, shown)) in [
+        (true, true, 792., 3, true),
+        (false, true, 792., 3, true),
+        (true, false, 792., 3, true),
+        (false, false, 792., 3, false),
+        (false, true, 842., 3, false),
+        (false, true, 792., 4, false),
+        (false, true, 792., 2, false),
     ]
     .into_iter()
     .enumerate()
     {
-        let case = format!("touched {touched}, {count} pages of {height}");
+        let case = format!("touched {touched}, own size {own}, {count} pages of {height}");
         let dir = root.join(index.to_string());
         std::fs::create_dir(&dir).unwrap();
         let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
@@ -1677,7 +1680,7 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
             .document
             .copied
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        edits.keep_copy_with(|_, _| false, page(792., 3));
+        edits.keep_copy_with(|_, _| false, page(own, 792., 3));
         crate::store::fsio::NO_CLONE.set(false);
         assert!(!copied(&edits), "{case}");
         let id = edits.directory_id().unwrap();
@@ -1694,7 +1697,7 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
                 &store,
                 directory,
                 "tab",
-                page(height, count),
+                page(own, height, count),
             )
             .map(|(edits, _)| edits)
         };
@@ -1715,25 +1718,27 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
 }
 
 #[test]
-fn only_a_page_known_again_at_another_place_proves_a_move() {
-    for (opened, now, moved) in [
-        ("a b c", "a b c", false),
-        ("a b c", "a c b", true),
-        ("a b c", "c a b", true),
-        // Changed pages, and a file written anew: nothing is known again elsewhere.
-        ("a b c", "a x c", false),
-        ("a b c", "x y z", false),
-        // Blank pages look alike, and some have no mark at all.
-        ("a b b", "b a b", true),
-        ("b b c", "x b c", false),
-        ("- a -", "- a x", false),
+fn only_a_mark_of_one_page_at_its_place_proves_that_page() {
+    for (opened, now, known) in [
+        ("a b c", "a b c", vec![0, 1, 2]),
+        ("a b c", "a c b", vec![0]),
+        ("a b c", "c a b", vec![]),
+        // Changed pages, and a file written anew.
+        ("a b c", "a x c", vec![0, 2]),
+        ("a b c", "x y z", vec![]),
+        // Pages that look alike can have changed places, and some have no mark at all.
+        ("a b b", "a b b", vec![0]),
+        ("a b c", "a b b", vec![0]),
+        ("a b b", "a b c", vec![0]),
+        ("- a -", "- a x", vec![1]),
     ] {
-        assert_eq!(pages_moved(opened, now), moved, "{opened} -> {now}");
+        let found: Vec<_> = pages_in_place(opened, now).into_iter().collect();
+        assert_eq!(found, known, "{opened} -> {now}");
     }
 }
 
-/// A scanned book whose pages all have one size: another program moves one while the app is away. The
-/// note of the second page must not show on the page that took its place.
+/// A scanned book whose pages all have one size and begin alike: another program moves one while the app
+/// is away. The note of the second page must not show on the page that took its place.
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
 fn a_reordered_book_of_equal_pages_does_not_take_the_recovered_edits() {
@@ -1752,7 +1757,8 @@ fn a_reordered_book_of_equal_pages_does_not_take_the_recovered_edits() {
                 "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R>>",
                 index * 2 + 4
             ));
-            let paint = format!("{page} 0 0 rg 10 10 50 50 re f");
+            let margin = " ".repeat(4096);
+            let paint = format!("{margin}{page} 0 0 rg 10 10 50 50 re f");
             add(format!(
                 "<</Length {}>>\nstream\n{paint}\nendstream",
                 paint.len()
@@ -1802,6 +1808,10 @@ fn a_reordered_book_of_equal_pages_does_not_take_the_recovered_edits() {
         .map(|(edits, _)| edits.dirty())
     };
     std::fs::write(&source, book([1, 0, 2])).unwrap();
+    touch(&source);
+    assert_eq!(recover(), Err(Unrecovered::OtherPages));
+    // Two pages look alike now: which of them has the note's place is not known.
+    std::fs::write(&source, book([0, 1, 1])).unwrap();
     touch(&source);
     assert_eq!(recover(), Err(Unrecovered::OtherPages));
     // Another change of a page leaves the others in their places.
@@ -2161,7 +2171,8 @@ fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
         let root = tempfile::tempdir().unwrap();
         let pages = |index| {
             (index < 3).then_some(PageBox {
-                view_box: [0., 0., 612., 792.],
+                // The page of the note is known by its size.
+                view_box: [0., 0., if index == 1 { 612. } else { 500. }, 792.],
                 rotation: 0,
                 user_unit: 1.,
             })

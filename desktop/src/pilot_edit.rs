@@ -515,33 +515,90 @@ fn page_marks(path: &Path) -> Option<String> {
     Some(words.join(" "))
 }
 
-/// Whether a page of `opened` is at another place in `now`. Only a page whose mark no other page has
-/// can tell: a changed page, or one of several blank ones, proves nothing.
-fn pages_moved(opened: &str, now: &str) -> bool {
-    let places = |marks: &str| {
+/// The pages of `now` known to be at the place they had in `opened`: their mark is there in both, and
+/// no other page has it. A changed page, one of several that paint the same, and one without a mark
+/// prove nothing.
+fn pages_in_place(opened: &str, now: &str) -> BTreeSet<u32> {
+    let alone = |marks: &str| {
         let mut places = HashMap::new();
-        for (index, mark) in marks.split(' ').map(str::to_owned).enumerate() {
+        for (index, mark) in (0u32..).zip(marks.split(' ')) {
             places
-                .entry(mark)
+                .entry(mark.to_owned())
                 .and_modify(|place| *place = None)
                 .or_insert(Some(index));
         }
         places.remove("-");
         places
     };
-    let now = places(now);
-    places(opened).into_iter().any(|(mark, place)| {
-        place.is_some()
-            && now
-                .get(&mark)
-                .is_some_and(|now| now.is_some() && *now != place)
-    })
+    let now = alone(now);
+    alone(opened)
+        .into_iter()
+        .filter_map(|(mark, place)| place.filter(|_| now.get(&mark) == Some(&place)))
+        .collect()
+}
+
+/// The pages whose box no other page has.
+fn pages_of_their_own_size(page: impl Fn(u32) -> Option<PageBox>) -> BTreeSet<u32> {
+    let mut places = HashMap::new();
+    for (index, page) in (0u32..).map_while(|index| Some((index, page(index)?))) {
+        let key = (
+            page.view_box.map(f64::to_bits),
+            page.rotation,
+            page.user_unit.to_bits(),
+        );
+        places
+            .entry(key)
+            .and_modify(|place| *place = None)
+            .or_insert(Some(index));
+    }
+    places.into_values().flatten().collect()
+}
+
+/// Whether every page the recovered edits belong to is known in a file another program changed, where
+/// `manifest` describes the opened version. `recover` has found the same page boxes in the same order.
+/// Without any description only the file's date or size is known to differ, and the edits show.
+fn edits_fit(
+    manifest: &store::manifest::Manifest,
+    source: &Path,
+    page: impl Fn(u32) -> Option<PageBox>,
+    recovered: &recovery::Recovered,
+) -> bool {
+    if manifest.opened_content().is_none() && manifest.opened_pages().is_none() {
+        return true;
+    }
+    let mut pages: BTreeSet<u32> = recovered
+        .entities
+        .iter()
+        .map(|entity| entity.page_index)
+        .chain(
+            recovered
+                .notes
+                .values()
+                .map(|note| note.annotation().page_index),
+        )
+        .collect();
+    // Bookmarks, labels and the opening page name pages of the whole document.
+    if !recovered.metadata.is_empty() {
+        pages.extend((0..).take_while(|index| page(*index).is_some()));
+    }
+    if manifest.opened_pages().is_none() {
+        return pages.is_empty();
+    }
+    let sized = pages_of_their_own_size(&page);
+    pages.retain(|page| !sized.contains(page));
+    // The pages of a scanned book often have one size, which cannot tell them apart.
+    pages.is_empty()
+        || manifest
+            .opened_marks()
+            .and_then(|opened| Some(pages_in_place(opened, &page_marks(source)?)))
+            .is_some_and(|known| pages.is_subset(&known))
 }
 
 /// Why the edits a crash left did not come back. Their directory stays.
 #[derive(Debug, PartialEq)]
 pub enum Unrecovered {
-    /// Another program replaced the file, no copy of the opened version exists, and the pages differ.
+    /// Another program replaced the file, no copy of the opened version exists, and the pages of the
+    /// edits differ or cannot be told from others.
     OtherPages,
     Failed(String),
 }
@@ -1416,12 +1473,6 @@ impl PilotEdit {
                 if page_fingerprint(&page, count + 1).as_deref() != Some(opened) {
                     return Err(Unrecovered::OtherPages);
                 }
-                // The pages of a scanned book often have one size, which cannot tell them apart.
-                if manifest.opened_marks().is_some_and(|opened| {
-                    page_marks(&edits.source).is_some_and(|now| pages_moved(opened, &now))
-                }) {
-                    return Err(Unrecovered::OtherPages);
-                }
             }
         }
         let mut notes = NoteDrafts::new();
@@ -1440,6 +1491,11 @@ impl PilotEdit {
                     &page,
                 )?
             };
+            if edits.document.changed_since_crash
+                && !edits_fit(directory.snapshot(), &edits.source, &page, &recovered)
+            {
+                return Err(Unrecovered::OtherPages);
+            }
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);

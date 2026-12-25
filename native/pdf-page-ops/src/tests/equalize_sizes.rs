@@ -1922,8 +1922,9 @@ mod equalize_sizes_tests {
         let _ = remove_file(&pdf);
     }
 
-    /// The pages of a scan have one size and one way to paint. Only the picture tells them apart, and
-    /// its mark goes with the page wherever another program puts it.
+    /// The pages of a scan have one size and one way to paint. Only the picture tells them apart, also
+    /// where all begin with the same white margin, and its mark goes with the page wherever another
+    /// program puts it.
     #[test]
     fn page_marks_follow_the_pages_of_a_scan_to_other_places() {
         let scan = |name: &str, order: [usize; 4]| {
@@ -1931,13 +1932,15 @@ mod equalize_sizes_tests {
             let pages_id = doc.new_object_id();
             let mut pages = Vec::new();
             for page in order {
+                let mut samples = vec![255; 64 * 32];
+                samples.extend([page as u8 * 40; 64 * 32]);
                 let picture = doc.add_object(Stream::new(
                     dictionary! {
                         "Type" => "XObject", "Subtype" => "Image",
-                        "Width" => 8, "Height" => 8, "BitsPerComponent" => 8,
+                        "Width" => 64, "Height" => 64, "BitsPerComponent" => 8,
                         "ColorSpace" => "DeviceGray",
                     },
-                    vec![page as u8 * 40; 64],
+                    samples,
                 ));
                 let contents = doc.add_object(Stream::new(
                     Dictionary::new(),
