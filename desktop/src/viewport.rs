@@ -1635,6 +1635,10 @@ impl Viewer {
                 if health::permanent_refusal(&error.code) {
                     document.tiles.refuse(key, error.clone());
                     cx.notify();
+                } else if error.code != "cancelled" {
+                    // Asked again it would fail again, four times a second, and keep the pages
+                    // behind it waiting. A reader who opens the page still gets it.
+                    document.preview_warm_failed_pages.insert(key.page);
                 }
                 if self.can_schedule_preview_warm(cx) {
                     self.schedule_preview_warm(Duration::from_millis(250), cx);
@@ -8601,6 +8605,23 @@ mod tests {
                 let doc = viewer.document.as_mut().unwrap();
                 assert!(!doc.preview_writing_pages.contains(&3));
                 assert!(doc.preview_skip_warm(3));
+                // Nor is a page that failed, unless the view itself took the preview back.
+                for (generation, page, code, skipped) in [
+                    (602, 4, "cancelled", false),
+                    (603, 4, "out-of-budget", true),
+                ] {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let key = doc.idle_preview_key(page).unwrap();
+                    doc.idle_preview_in_flight = Some((generation, key));
+                    let failed = Reply::Failed {
+                        generation: Some(generation),
+                        error: Error::new(code, "no preview"),
+                    };
+                    viewer.reply(doc_id, None, Ok(failed), None, cx);
+                    let doc = viewer.document.as_ref().unwrap();
+                    assert_eq!(doc.preview_skip_warm(page), skipped, "{code}");
+                }
+                let doc = viewer.document.as_mut().unwrap();
                 doc._preview_warm_task = None;
             });
         });
