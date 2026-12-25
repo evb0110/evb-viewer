@@ -1,0 +1,119 @@
+desktop/vendor/gpui_renderer_d3d11/src/directx_devices.rs
+  ai_agent 1-213
+desktop/src/store/directory.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 1276,1340,1343-1347
+desktop/vendor/gpui_platform_linux/src/linux.rs
+  ai_agent 3-4
+desktop/src/pilot_edit/recovery/tests.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 73-77,87-146,810,827,849,867-875,880-885,891-911,914,917,958,1386,1391-1394
+desktop/vendor/gpui_renderer_d3d11/src/directx_atlas.rs
+  ai_agent 1-540
+desktop/src/workspace/recent.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 3-5,27-29,60-84,170-221,235-237,241,243-244,247-257,260-262,393-406,467,484-489,840,847-848,900-981
+packages/i18n-app/messages/ptBr.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2663-2664
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 42-43
+packages/i18n-app/messages/it.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2664-2665
+desktop/vendor/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+  ai_agent 1-136
+packages/i18n-app/messages/de.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2701-2702
+packages/i18n-app/messages/nl.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2665-2666
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 4,292,801,869,1917
+desktop/scripts/notices.mjs
+  s_82d9e1180e1f86::t_21838c2923c3d7 23
+desktop/vendor/gpui_renderer_d3d11/Cargo.toml
+  ai_agent 1-137
+desktop/src/workspace/checkpoint.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 57-59
+desktop/src/pilot_edit/recovery.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 5,29-32,59,65,343-380,564-588,616,622,624,852-855,878-882,912-914,936-941
+desktop/src/store/publication.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 402-403,410,415-416,499-509
+desktop/Cargo.toml
+  s_82d9e1180e1f86::t_21838c2923c3d7 8,18-19
+desktop/src/application.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 8-10,52-54,645-646,751-752
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 55-58
+desktop/vendor/gpui_renderer_d3d11/src/directx_renderer.rs
+  ai_agent 1-1839
+desktop/src/store/tests/review.rs
+  s_82d9e1180e1f86::t_cdd7a63d968039 163,178,186-188,282,309-316,534,542,565
+desktop/vendor/gpui_platform_linux/src/linux/graphics_fallback.rs
+  ai_agent 1-59
+desktop/vendor/gpui_renderer_d3d11/src/software.rs
+  ai_agent 1-98
+desktop/src/workspace/session/tests.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 2031-2077
+desktop/src/store/access/tests.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 32
+desktop/vendor/gpui_renderer_d3d11/LICENSE-APACHE
+  ai_agent 1-222
+desktop/src/store/tests.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 11,975-1067
+packages/i18n-app/messages/pt.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2668-2669
+desktop/vendor/gpui_renderer_d3d11/src/shaders.hlsl
+  ai_agent 1-1420
+desktop/src/workspace/session.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 1161-1170,2084-2101,2146
+scripts/ci/desktop-cargo-cache.mjs
+  s_82d9e1180e1f86::t_21838c2923c3d7 59
+.github/workflows/review-save-undo.yml
+  s_82d9e1180e1f86::t_cdd7a63d968039 135-145,219,237,239
+desktop/src/profile_inspect.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 36,484-486
+desktop/src/shell/settings.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 876-877
+desktop/scripts/notices.test.mjs
+  s_82d9e1180e1f86::t_21838c2923c3d7 55,89
+desktop/src/application/shutdown.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 498-499
+desktop/src/viewport/tab.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 575,1080,1111
+desktop/src/workspace/document.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 959-962
+packages/i18n-app/messages/fr.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2682-2683
+packages/i18n-app/messages/ru.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2711-2712
+desktop/vendor/gpui_renderer_d3d11/README.md
+  ai_agent 1-19
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 38-45
+desktop/src/application/graphics.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 1-169
+desktop/vendor/gpui_renderer_d3d11/build.rs
+  ai_agent 1-162
+desktop/src/probe/teardown.rs
+  s_82d9e1180e1f86::t_21838c2923c3d7 23,84-91,120-121,131,142-184
+packages/i18n-app/messages/en.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2613-2614
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 37-39,128,601,634,2090
+packages/i18n-app/messages/es.ts
+  s_82d9e1180e1f86::t_21838c2923c3d7 2649-2650
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 1620-1621
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a9f8f40a43e60997578fcbe2c06f4ccbb70f50f0",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
