@@ -844,7 +844,7 @@ pub mod fixture {
     pub const STOP_EXIT_CODE: i32 = 86;
 
     pub fn artifact_name(version: &str) -> String {
-        crate::macos::signature::artifact_name(version).expect("a release version")
+        super::super::signature::archive_name(version).expect("a release version")
     }
 
     pub(crate) fn checkpoint(step: &str) {
@@ -854,7 +854,7 @@ pub mod fixture {
     }
 
     /// The selector's recheck without the network: takes the staging lock and
-    /// verifies the version's update ZIP through the verifier.
+    /// verifies the archive of the handed-over version through the verifier.
     pub struct LocalRecheck;
 
     impl Recheck for LocalRecheck {
