@@ -47,23 +47,33 @@ fn single(s: &[char]) -> Option<char> {
     letters.next().is_none().then(|| first.nfd().next())?
 }
 
+/// The pairs that differ enough to tell apart in a label such as "a1".
+const LABEL: &[&str] = &["aα", "nη", "wω"];
+
 /// A single Greek letter that a Latin model read as its own. The reverse is not
-/// a mistake: Latin text is full of Greek symbols. Signs beside the
-/// letter must agree. A letter with a digit is a label, which can be Latin in
-/// Greek text too, so it stays as read.
+/// a mistake: Latin text is full of Greek symbols. Every other character must
+/// be the same in the same place. With a digit it is a label, which can be
+/// Latin in Greek text too, so there the letter must be plain and distinct.
 fn latinized(latin: &[char], greek: &[char]) -> bool {
     let (Some(a), Some(b)) = (single(latin), single(greek)) else {
         return false;
     };
-    let others = |s: &[char]| -> Vec<char> {
-        let other = |c: &char| !letter(*c) && !mark(*c);
-        s.iter().copied().filter(other).collect()
+    let joined = |groups: &[&str]| groups.iter().any(|g| g.contains(a) && g.contains(b));
+    let shape = if latin.iter().any(|&c| number(c)) {
+        joined(LABEL) && greek.contains(&b) && !greek.iter().any(|&c| mark(c))
+    } else {
+        alike(a, b) || joined(SINGLE)
     };
-    Script::of(a) == Some(Script::Latin)
+    let plain = |s: &[char]| -> Vec<char> { s.iter().copied().filter(|&c| !mark(c)).collect() };
+    let (latin, greek) = (plain(latin), plain(greek));
+    shape
+        && Script::of(a) == Some(Script::Latin)
         && Script::of(b) == Some(Script::Greek)
-        && others(latin) == others(greek)
-        && !latin.iter().any(|&c| number(c))
-        && (alike(a, b) || SINGLE.iter().any(|g| g.contains(a) && g.contains(b)))
+        && latin.len() == greek.len()
+        && latin
+            .iter()
+            .zip(&greek)
+            .all(|(&x, &y)| x == y || letter(x) && letter(y))
 }
 
 fn pair(c: char, s: &[char]) -> bool {

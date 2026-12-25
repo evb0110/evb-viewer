@@ -78,18 +78,30 @@ fn a_greek_letter_in_a_greek_line_stays_greek() {
 }
 
 #[test]
-fn a_label_stays_as_read() {
+fn only_the_letter_of_a_label_may_change() {
     let read = |latin, greek| {
         fused(
             &[&[("Kai", 30.), (latin, 96.), ("Cwn", 25.)]],
             &[&[("Καὶ", 95.), (greek, 88.), ("ζωὴ", 95.)]],
         )
     };
-    assert_eq!(read("a1", "α7"), ["Καὶ a1 ζωὴ"]);
-    assert_eq!(read("a1", "α"), ["Καὶ a1 ζωὴ"]);
-    assert_eq!(read("u8", "υ8"), ["Καὶ u8 ζωὴ"]);
-    assert_eq!(read("n,", "η."), ["Καὶ n, ζωὴ"]);
-    assert_eq!(read("n,", "η,"), ["Καὶ η, ζωὴ"]);
+    for (latin, greek, expected) in [
+        ("a1", "α1", "α1"),
+        ("(a1)", "(α1)", "(α1)"),
+        ("n,", "η,", "η,"),
+        // Another digit, sign or place: not the same print.
+        ("a1", "α7", "a1"),
+        ("a1", "α", "a1"),
+        ("a1", "1α", "a1"),
+        ("a-1", "α+1", "a-1"),
+        ("n,", "η.", "n,"),
+        // Too close to tell, or with an accent that no label has.
+        ("u8", "υ8", "u8"),
+        ("i7", "ἰ7", "i7"),
+        ("w2", "ὦ2", "w2"),
+    ] {
+        assert_eq!(read(latin, greek), [format!("Καὶ {expected} ζωὴ")]);
+    }
 }
 
 #[test]
