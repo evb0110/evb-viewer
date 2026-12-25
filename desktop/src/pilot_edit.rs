@@ -194,6 +194,14 @@ struct Slot {
 }
 
 impl Slot {
+    /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
+    fn keep_draft_copy(&self) -> Result<(), String> {
+        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+            return Ok(());
+        };
+        keep_draft_copy(store, directory)
+    }
+
     fn projection(&self, source: &Path) -> DocumentProjection {
         let slot = self.directory.lock().unwrap();
         self.projection_locked(source, &slot)
@@ -736,6 +744,23 @@ pub struct SaveDone {
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
+    /// The copy of changes that never came back, on the first Save since.
+    pub left_out: Option<PathBuf>,
+}
+
+/// Also marks the document, so that its next Save names the copy.
+fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    let Some(name) = directory.snapshot().drafts.as_deref() else {
+        return Ok(());
+    };
+    store::installed::left_out::keep_changes(
+        store.root(),
+        directory.id(),
+        name,
+        &directory.path(name),
+    )
+    .map(drop)
+    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1403,16 +1428,8 @@ impl PilotEdit {
             notes = recovered.notes;
             edits.late = recovered.late;
             // The next edit replaces the stored draft.
-            if recovered.unread
-                && let Some(name) = directory.snapshot().drafts.as_deref()
-            {
-                store::installed::left_out::keep_changes(
-                    store.root(),
-                    directory.id(),
-                    name,
-                    &directory.path(name),
-                )
-                .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+            if recovered.unread {
+                keep_draft_copy(store, &directory)?;
             }
         }
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
@@ -2775,6 +2792,7 @@ impl SaveTicket {
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(saved()),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         if let Some(path) = &save_as
@@ -2786,6 +2804,7 @@ impl SaveTicket {
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         let mut slot = document.directory.lock().unwrap();
@@ -2824,12 +2843,24 @@ impl SaveTicket {
             Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
         };
+        let left_out = match (&document.store, &*slot) {
+            (Some(store), Some(directory)) if result.is_ok() => {
+                store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
+                    |error| {
+                        log::warn!("Cannot name the copy of unsaved changes: {error}");
+                        None
+                    },
+                )
+            }
+            _ => None,
+        };
         SaveDone {
             pending,
             history_revision,
             outcome,
             result,
             kept_originals,
+            left_out,
         }
     }
 }

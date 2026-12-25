@@ -8,19 +8,22 @@
 //!
 //! The envelope is refused as a whole: another document, working revision or version, or a list that is
 //! not one. Inside it every entry stands alone: one this app cannot read costs no other, and `unread`
-//! then has the stored draft kept beside the document. `heldFields` serve the predecessor only (D28).
+//! then has the stored draft kept beside the document. `heldFields` prove an annotation of an earlier
+//! read (`held`); this app writes none, as its drafts always follow the read (D28).
 use super::{
-    Entity, Error, Kind, NoteDraft, NoteDrafts, PageBox, PilotEdit, geometry::Rect,
-    late_edits::LateEdit,
+    Entity, Error, Kind, NoteDraft, NoteDrafts, PageBox, PilotEdit,
+    geometry::Rect,
+    late_edits::{Earlier, LateEdit},
 };
 use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map},
     path::{Path, PathBuf},
 };
 
+pub(super) mod held;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -357,6 +360,8 @@ struct Payload {
     annotation_read_revision: Option<String>,
     annotation_mutation_generation: u64,
     changed_fields: Map<String, Value>,
+    #[serde(default)]
+    held_fields: Value,
     entities: Vec<Value>,
     drafts: Vec<Value>,
     #[serde(default)]
@@ -1227,37 +1232,42 @@ impl Reader<'_> {
         });
         for (owner, note) in open {
             let owner = owner.unwrap_or_else(|| tab.to_owned());
-            if recovered.notes.contains_key(&owner) {
-                recovered.late.extend(LateEdit::of_note(note));
-            } else {
-                recovered.notes.insert(owner, note);
+            match recovered.notes.entry(owner) {
+                btree_map::Entry::Vacant(place) => {
+                    place.insert(note);
+                }
+                btree_map::Entry::Occupied(_) => recovered.late.extend(LateEdit::of_note(note)),
             }
         }
         recovered
     }
 
-    /// The draft was captured over an earlier read than the working bytes: a page may have moved since. Each
-    /// change waits for the read and goes onto the annotation it was made on, or in as a new one.
-    fn into_moved(self) -> Recovered {
+    /// The draft was captured over an earlier read than the working bytes. Each change waits for the read
+    /// and goes only where `heldFields` prove that it belongs; the kept copy has the others.
+    fn into_earlier(self, held: &Value) -> Recovered {
         let mut recovered = self.recovered;
         recovered.unread = true;
+        let earlier = |id: &str, changed: BTreeSet<String>| Earlier {
+            changed,
+            held: BTreeMap::deserialize(&held[id]).unwrap_or_default(),
+        };
         let mut notes: Vec<NoteDraft> = self.open.into_iter().map(|(_, note)| note).collect();
         for entity in std::mem::take(&mut recovered.entities) {
             let id = &entity.identity.id;
             let changed = recovered.changed_fields.remove(id).unwrap_or_default();
+            let earlier = earlier(id, changed);
             let note = notes
                 .iter()
                 .position(|note| !entity.deleted && note.id() == id)
                 .map(|index| notes.remove(index));
             recovered
                 .late
-                .push(LateEdit::of_moved(entity, changed, note));
+                .push(LateEdit::of_earlier(entity, earlier, note));
         }
-        recovered.late.extend(
-            notes
-                .into_iter()
-                .filter_map(|note| LateEdit::of_note(note).map(LateEdit::moved)),
-        );
+        recovered.late.extend(notes.into_iter().filter_map(|note| {
+            let earlier = earlier(note.id(), note.recovered_changed_fields.clone());
+            Some(LateEdit::of_note(note)?.made_on(earlier))
+        }));
         recovered
     }
 }
@@ -1394,12 +1404,12 @@ pub(crate) fn decode(
     {
         return Err(UNSUPPORTED.into());
     }
-    let moved = payload
+    let earlier = payload
         .annotation_read_revision
         .is_some_and(|read| read != revision)
         && !payload.entities.is_empty();
-    Ok(if moved {
-        reader.into_moved()
+    Ok(if earlier {
+        reader.into_earlier(&payload.held_fields)
     } else {
         reader.into_recovered(tab)
     })

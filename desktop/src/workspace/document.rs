@@ -1005,6 +1005,7 @@ impl SharedDocument {
         let intent = self.saving_intent.take();
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
+        let left_out = done.left_out.take();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
@@ -1051,6 +1052,9 @@ impl SharedDocument {
                 );
             }
             session::add_kept_notice(notice, cx);
+        }
+        if let Some(copy) = left_out {
+            session::add_unsaved_copy_notice(copy, cx);
         }
         cx.notify();
         result

@@ -2537,6 +2537,8 @@ export default {
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',
             savedWithoutRecovered:
                 'Guardado, exceto as alterações recuperadas nos marcadores, nas etiquetas de página ou na página inicial. Não foi possível ler este PDF por completo. Essas alterações são conservadas e haverá nova tentativa no próximo arranque.',
+            savedWithoutLeftOut:
+                'Guardado, exceto as alterações recuperadas que não foi possível ler. Foi mantida uma cópia completa em {path}.',
             savedLostRights:
                 'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
             savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',

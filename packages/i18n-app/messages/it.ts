@@ -2527,6 +2527,8 @@ export default {
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
             savedWithoutRecovered:
                 'Salvato, tranne le modifiche recuperate a segnalibri, etichette di pagina o pagina iniziale. Non è stato possibile leggere completamente questo PDF. Queste modifiche sono conservate e verrà fatto un nuovo tentativo al prossimo avvio.',
+            savedWithoutLeftOut:
+                'Salvato, tranne le modifiche recuperate che non è stato possibile leggere. Una copia completa è conservata in {path}.',
             savedLostRights:
                 'Salvato. Non è stato possibile conservare i diritti di accesso di questo file. Ora ha i diritti di accesso della sua cartella.',
             savedOtherKept:

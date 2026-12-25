@@ -1213,8 +1213,10 @@ pub fn add_notice(notice: String, cx: &mut App) {
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
-#[cfg(windows)]
 pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
             workspace.add_persistent_notices(vec![notice], cx)
@@ -1241,6 +1243,18 @@ pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mu
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
+    }
+}
+
+/// Names the copy of recovered changes a Save did not write, in the front workspace window.
+pub fn add_unsaved_copy_notice(copy: PathBuf, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx)
+        });
     }
 }
 
@@ -1989,7 +2003,7 @@ pub async fn start(
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| store.root().to_owned())
     });
-    let untold = match store_root {
+    let mut untold = match store_root {
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
@@ -2000,7 +2014,9 @@ pub async fn start(
         }
         None => None,
     };
-    if let Some((root, untold)) = &untold {
+    let mut copies = Vec::new();
+    if let Some((root, untold)) = &mut untold {
+        copies = untold.take_copies(root);
         cx.update(|cx| {
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
@@ -2054,7 +2070,7 @@ pub async fn start(
             }
         });
     }
-    if !startup_notices.is_empty() || !kept_originals.is_empty() {
+    if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
             for notice in &kept_originals {
@@ -2075,6 +2091,9 @@ pub async fn start(
                         }
                         for notice in kept_originals {
                             workspace.add_kept_notice(notice, cx);
+                        }
+                        for copy in copies {
+                            workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
                         }
                     })
                     .is_ok()

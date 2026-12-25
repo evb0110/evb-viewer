@@ -2491,6 +2491,7 @@ export default {
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
             savedWithoutRecovered:
                 'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
+            savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
