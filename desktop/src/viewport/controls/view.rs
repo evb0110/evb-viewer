@@ -2542,7 +2542,13 @@ impl Viewer {
         }
         let toast = update::toast(cx)?;
         let seq = toast.seq;
-        let id = format!("app-update-{seq}");
+        let id = match &toast.kind {
+            update::UpdateToastKind::UpToDate(update::UpToDateStatus::Current { .. }) => {
+                "app-update-current".to_owned()
+            }
+            update::UpdateToastKind::Applied { .. } => "app-update-applied".to_owned(),
+            _ => format!("app-update-{seq}"),
+        };
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
             update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
@@ -2637,6 +2643,7 @@ impl Viewer {
             }
         };
         item = item
+            .revision(seq)
             .on_dismiss(move |_, cx| update::dismiss_toast(seq, cx))
             .on_expire(move |cx| update::expire_toast(seq, cx));
         Some(item)
@@ -4908,6 +4915,24 @@ mod tests {
             assert!(
                 Viewer::update_toast(true, cx).is_none(),
                 "toast must never sit above an open Updates modal"
+            );
+
+            // A second Current receipt while the first is visible preserves the
+            // card key but refreshes lifetime through a new revision.
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate(UpToDateStatus::Current {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                }),
+                cx,
+            );
+            let repeated = Viewer::update_toast(false, cx).unwrap();
+            assert_eq!(repeated.id, up_to_date.id);
+            assert!(repeated.revision.is_some());
+            assert_ne!(repeated.revision, up_to_date.revision);
+            (up_to_date.on_dismiss.unwrap())(window, cx);
+            assert_eq!(
+                Viewer::update_toast(false, cx).unwrap().revision,
+                repeated.revision
             );
 
             // 1b. UpToDate (OlderPublished after withdrawal): Info tone, names latest published, not running.
