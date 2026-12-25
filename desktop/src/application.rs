@@ -62,6 +62,10 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 #[serde(untagged, deny_unknown_fields)]
 enum Activation {
     Urls(Vec<String>),
+    /// Files for the Combine list.
+    Combine {
+        combine: Vec<String>,
+    },
     OverLimit {
         attempted: u32,
     },
@@ -350,6 +354,19 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, cx);
 }
 
+/// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
+/// Explorer starts for a selected picture ends here, so the list grows with them.
+fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
+    update::set_empty_start(false, cx);
+    update::interrupt_install(cx);
+    let paths = distinct(paths);
+    if paths.len() > MAX_FILES {
+        report_limit(paths.len(), cx);
+        return;
+    }
+    session::combine(paths, cx);
+}
+
 /// Submits files to open inside a specific window and pane, preserving the destination even if
 /// focus moves while files are probed or opened asynchronously.
 pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut App) {
@@ -592,14 +609,43 @@ fn match_stable_font_smoothing() {
     unsafe { defaults.setVolatileDomain_forName(&arguments, domain) };
 }
 
+/// Keeps the computer awake while a long job runs, as Stable does. The supervisor starts off the UI
+/// thread, so it is awaited. The screen may still turn off.
+pub(crate) fn stay_awake_for_jobs(
+    ready: impl Future<Output = Option<crate::jobs::Supervisor>> + 'static,
+    cx: &App,
+) {
+    cx.spawn(async move |cx| {
+        let Some(supervisor) = ready.await else {
+            return;
+        };
+        let mut changes = supervisor.sleep_changes();
+        let mut inhibitor = None;
+        while changes.next().await.is_some() {
+            if supervisor.prevents_idle_sleep() {
+                // The task owns its result, including the guard. Dropping it cancels
+                // a late acquisition or releases its guard; no job waits on the OS.
+                inhibitor.get_or_insert_with(|| {
+                    cx.update(|cx| cx.prevent_idle_sleep(crate::version::product_name()))
+                });
+            } else {
+                inhibitor = None;
+            }
+        }
+    })
+    .detach();
+}
+
 pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
     unknown_switches: Vec<String>,
+    combine: bool,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
-    let (mut tx, mut rx) = mpsc::channel(16);
+    // Explorer can start as many processes as there are selected pictures while this one starts.
+    let (tx, mut rx) = mpsc::unbounded();
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
         || options.log.is_some()
@@ -610,8 +656,14 @@ pub fn run(
     if !diagnostic {
         paths = distinct(paths);
         let dir = profile_root()?;
-        let Some(instance) = instance::Instance::claim(&dir, &paths, tx.clone())? else {
-            return Ok(());
+        let instance = match instance::Instance::claim(&dir, &paths, combine, tx.clone()) {
+            Ok(Some(instance)) => instance,
+            Ok(None) => return Ok(()),
+            Err(error) if combine => {
+                stderr_line!("evb-viewer-next: {error}");
+                return startup::not_added(&dir, paths.len()).map_err(|_| error.into());
+            }
+            Err(error) => return Err(error.into()),
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
         crate::app_log::init_default();
@@ -658,14 +710,12 @@ pub fn run(
     #[cfg(windows)]
     let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
-    let mut reopen = tx.clone();
+    let reopen = tx.clone();
     app.on_open_urls(move |urls| {
-        if tx.try_send(Activation::Urls(urls)).is_err() {
-            stderr_line!("open queue is full");
-        }
+        let _ = tx.unbounded_send(Activation::Urls(urls));
     });
     app.on_reopen(move |_| {
-        let _ = reopen.try_send(Activation::Reopen);
+        let _ = reopen.unbounded_send(Activation::Reopen);
     });
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
@@ -700,6 +750,7 @@ pub fn run(
                 .spawn(async move { crate::store::installed::next::take_models(&profile) })
                 .detach();
         }
+        stay_awake_for_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
             cx.background_executor()
@@ -718,6 +769,11 @@ pub fn run(
         // before presentation, within the same budget as any stalled batch.
         let (ready, first) = oneshot::channel();
         let no_file_argument = paths.is_empty();
+        let to_combine = if combine && !diagnostic {
+            std::mem::take(&mut paths)
+        } else {
+            Vec::new()
+        };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
             queue: Queue::default(),
@@ -784,12 +840,21 @@ pub fn run(
             if !paths.is_empty() {
                 cx.update(|cx| submit(paths, cx));
             }
+            if !to_combine.is_empty() {
+                cx.update(|cx| submit_to_combine(to_combine, cx));
+            }
             let handle_activation = |event, cx: &mut App| {
-                let paths = match event {
-                    Activation::Urls(urls) => urls
-                        .iter()
+                let files = |urls: Vec<String>| -> Vec<PathBuf> {
+                    urls.iter()
                         .map(|item| file_url(item).unwrap_or_default())
-                        .collect(),
+                        .collect()
+                };
+                let paths = match event {
+                    Activation::Urls(urls) => files(urls),
+                    Activation::Combine { combine } => {
+                        submit_to_combine(files(combine), cx);
+                        return true;
+                    }
                     Activation::OverLimit { attempted } => {
                         update::set_empty_start(false, cx);
                         report_limit(attempted as usize, cx);
@@ -847,16 +912,16 @@ mod tests {
         let config = fsio::resolve_linked_directory(alias.join("config")).unwrap();
         assert_eq!(config, real.join("config"));
         let profile = config.join(crate::version::product_name());
-        let (tx, _rx) = futures::channel::mpsc::channel(1);
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
         drop(
-            instance::Instance::claim(&profile, &[], tx)
+            instance::Instance::claim(&profile, &[], false, tx)
                 .unwrap()
                 .unwrap(),
         );
         fs::remove_dir_all(&profile).unwrap();
         symlink(&real, &profile).unwrap();
-        let (tx, _rx) = futures::channel::mpsc::channel(1);
-        assert!(instance::Instance::claim(&profile, &[], tx).is_err());
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        assert!(instance::Instance::claim(&profile, &[], false, tx).is_err());
     }
 
     #[cfg(unix)]
@@ -879,11 +944,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().canonicalize().unwrap().join("profile");
         let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
-        let (tx, mut rx) = futures::channel::mpsc::channel(1);
-        let owner = instance::Instance::claim(&profile, &[], tx).unwrap();
-        let (tx, _) = futures::channel::mpsc::channel(1);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let owner = instance::Instance::claim(&profile, &[], false, tx).unwrap();
+        let (tx, _) = futures::channel::mpsc::unbounded();
         assert!(
-            instance::Instance::claim(&profile, std::slice::from_ref(&bad), tx)
+            instance::Instance::claim(&profile, std::slice::from_ref(&bad), false, tx)
                 .unwrap()
                 .is_none()
         );
