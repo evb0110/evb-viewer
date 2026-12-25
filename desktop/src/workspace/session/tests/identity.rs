@@ -735,13 +735,18 @@ fn a_file_chosen_during_its_save_comes_back_to_its_tab(cx: &mut TestAppContext) 
     let [saved, other] = &documents[..] else {
         unreachable!()
     };
-    add_note(saved, cx);
+    // Saved before, so its next Save writes the same place without the engine.
+    save_over(saved, &book, cx);
     show(handle, other, cx);
     cx.update(crate::application::present_for_test);
     let ticket = cx.update(|cx| {
         saved.update(cx, |doc, cx| {
             let revision = crate::engine::file_revision(&book).unwrap();
-            doc.begin_save(document::FailedSave::Save, &revision, [PAGE].into(), cx)
+            let intent = document::FailedSave::SaveAs {
+                path: book.clone(),
+                fact: witness::choice(&book).unwrap(),
+            };
+            doc.begin_save(intent, &revision, [PAGE].into(), cx)
         })
     });
     let gate = cx.read(|cx| cx.global::<Session>().readers.push_open_gate());
