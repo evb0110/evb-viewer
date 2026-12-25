@@ -567,7 +567,7 @@ fn the_next_save_judges_a_file_under_another_time_by_its_bytes() {
             assert_saved(&save(&mut doc));
             append(&mut doc, EDIT_B);
             let shown = book.clone();
-            let mut show = move || {
+            let show = move || {
                 show_another_time(&shown, writes)?;
                 if unreadable {
                     let mut fails = true;
