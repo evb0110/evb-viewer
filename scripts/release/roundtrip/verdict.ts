@@ -112,10 +112,13 @@ export function checkMutations(
             name === 'redo-prefix-crash' ? payloadDigest('original', 'appendA', 'appendB') : payloadDigest('editedAgain'),
         );
     } else if (name === 'full-disk-crash') {
-        // The refused rewrite may leave its file for the next start to remove.
+        // The refused rewrite may leave its file for the next start to remove. So may the refused save: a release
+        // that copies the original for undo first leaves that copy, which no manifest names.
         assert.deepEqual(
             changes.filter(({ path, before: old, after: next }) => {
-                return next || !path.startsWith(dir) || old?.digest !== payloadDigest('editedAgain');
+                const rewritten = path.startsWith(dir) && old?.digest === payloadDigest('editedAgain');
+                const undoCopy = path === `${dir}r1.pdf` && old?.digest === payloadDigest('original');
+                return next || !(rewritten || undoCopy);
             }),
             [],
             'Unexpected recovery mutation',
