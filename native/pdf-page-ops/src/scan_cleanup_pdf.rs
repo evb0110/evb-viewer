@@ -5120,8 +5120,7 @@ pub(crate) fn extract_mrc_decoded_source<S: ByteSource>(
     extract_mrc_decoded_session(&mut session, request_json, output)
 }
 
-// Add inside scan_cleanup_pdf.rs, before the existing #[cfg(test)] mod tests (or append at file end, outside tests).
-// Exact scan export owner. Existing cleanup/OCR functions unchanged.
+// Exact scan export.
 const EXACT_SCAN_MAX_PACKED_PIXELS: u64 = 512_000_000;
 const EXACT_SCAN_MAX_PACKED_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -5152,7 +5151,35 @@ pub struct ExactScanPlan {
     encoded_len: u64,
 }
 
+/// The upright pixel grid of the one picture that fills the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanGrid {
+    pub width: u32,
+    pub height: u32,
+    pub dpi_x: f64,
+    pub dpi_y: f64,
+}
+
+/// How a page that is one opaque picture keeps its pixels on export.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScanExport {
+    /// The stored samples are the output samples.
+    Samples(ExactScanPlan),
+    /// Colour management, a palette, ink or a codec this path cannot copy:
+    /// render the page on the picture's own grid instead.
+    Grid(ScanGrid),
+}
+
 impl ExactScanPlan {
+    pub fn grid(&self) -> ScanGrid {
+        ScanGrid {
+            width: self.width,
+            height: self.height,
+            dpi_x: self.dpi_x,
+            dpi_y: self.dpi_y,
+        }
+    }
+
     pub fn output_layout(&self) -> (u32, u32, u8, u8) {
         (self.width, self.height, self.bits, self.components)
     }
@@ -5265,8 +5292,9 @@ fn exact_scan_codec(
 }
 
 /// Classify the exact signed right-angle mapping of source corner coordinates
-/// onto the displayed page. Every corner must reach a distinct page corner;
-/// the tolerance is substantially smaller than one source pixel.
+/// onto the displayed page. Every corner must reach a distinct page corner.
+/// Producers round coordinates to a few decimals, so a quarter of a source
+/// pixel is allowed: no pixel is hidden and no paper shows.
 fn exact_scan_orientation(
     matrix: Matrix,
     rect: [f64; 4],
@@ -5279,7 +5307,7 @@ fn exact_scan_orientation(
     if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let tolerance = (0.001 / f64::from(width.max(height))).clamp(f64::EPSILON * 8.0, 1e-7);
+    let tolerance = 0.25 / f64::from(width.max(height));
     let bit = |value: f64| -> Option<u8> {
         if value.abs() <= tolerance {
             Some(0)
@@ -5337,7 +5365,7 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     max_pixels: u64,
     budget: u64,
     inspect_codec: bool,
-) -> Result<Option<ExactScanPlan>> {
+) -> Result<Option<ScanExport>> {
     let document = &source.document;
     let Ok(page) = document.get_dictionary(page_id) else {
         return Ok(None);
@@ -5350,13 +5378,11 @@ fn exact_scan_plan_from_page<S: ByteSource>(
             return Ok(None);
         }
     }
-    if page
+    // Both may change colours, neither moves a pixel.
+    let managed = page
         .get(b"Group")
         .is_ok_and(|raw| !matches!(document.resolved(raw), Ok(Object::Null)))
-        || catalog_has_non_device_output_intent(document)
-    {
-        return Ok(None);
-    }
+        || catalog_has_non_device_output_intent(document);
     let view = resolve_page_view(source, page_id)?;
     let rect = [view.x1, view.y1, view.x2, view.y2].map(written_real);
     let unit = written_real(crate::resolve_page_user_unit(source, page_id)?);
@@ -5531,63 +5557,10 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     {
         return Ok(None);
     }
-    for key in [
-        b"ImageMask".as_slice(),
-        b"IM",
-        b"BitsPerComponent",
-        b"BPC",
-        b"Decode",
-        b"D",
-        b"SMaskInData",
-    ] {
-        if let Ok(raw) = dict.get(key) {
-            if document.resolved(raw).is_err() {
-                return Ok(None);
-            }
-        }
-    }
-    if (dict.has(b"ImageMask") || dict.has(b"IM"))
-        && dictionary_value(document, dict, &[b"ImageMask", b"IM"]).and_then(|v| v.as_bool().ok())
-            != Some(false)
-    {
-        return Ok(None);
-    }
     if dict.has(b"SMaskInData")
         && dictionary_value(document, dict, &[b"SMaskInData"]).and_then(|v| v.as_i64().ok())
             != Some(0)
     {
-        return Ok(None);
-    }
-    let Some(bits) = dictionary_value(document, dict, &[b"BitsPerComponent", b"BPC"])
-        .and_then(|v| v.as_i64().ok())
-    else {
-        return Ok(None);
-    };
-    let components = match dictionary_value(document, dict, &[b"ColorSpace", b"CS"])
-        .and_then(|v| v.as_name().ok())
-    {
-        Some(b"DeviceGray" | b"G")
-            if !has_default_color_space(document, &scope, b"DefaultGray", b"DeviceGray") =>
-        {
-            1
-        }
-        Some(b"DeviceRGB" | b"RGB")
-            if !has_default_color_space(document, &scope, b"DefaultRGB", b"DeviceRGB") =>
-        {
-            3
-        }
-        _ => return Ok(None),
-    };
-    if !(components == 1 && matches!(bits, 1 | 2 | 4 | 8 | 16)
-        || components == 3 && matches!(bits, 8 | 16))
-    {
-        return Ok(None);
-    }
-    let bits = bits as u8;
-    let Some(inverted) = decode_polarity(document, dict, components as usize) else {
-        return Ok(None);
-    };
-    if inverted && components != 1 {
         return Ok(None);
     }
     let Some((source_width, source_height)) = image_dimensions(document, dict) else {
@@ -5616,37 +5589,98 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
         return Ok(None);
     }
+    let grid = Some(ScanExport::Grid(ScanGrid {
+        width,
+        height,
+        dpi_x,
+        dpi_y,
+    }));
+    if managed {
+        return Ok(grid);
+    }
+    for key in [
+        b"ImageMask".as_slice(),
+        b"IM",
+        b"BitsPerComponent",
+        b"BPC",
+        b"Decode",
+        b"D",
+    ] {
+        if let Ok(raw) = dict.get(key) {
+            if document.resolved(raw).is_err() {
+                return Ok(grid);
+            }
+        }
+    }
+    if (dict.has(b"ImageMask") || dict.has(b"IM"))
+        && dictionary_value(document, dict, &[b"ImageMask", b"IM"]).and_then(|v| v.as_bool().ok())
+            != Some(false)
+    {
+        return Ok(grid);
+    }
+    let Some(bits) = dictionary_value(document, dict, &[b"BitsPerComponent", b"BPC"])
+        .and_then(|v| v.as_i64().ok())
+    else {
+        return Ok(grid);
+    };
+    let components = match dictionary_value(document, dict, &[b"ColorSpace", b"CS"])
+        .and_then(|v| v.as_name().ok())
+    {
+        Some(b"DeviceGray" | b"G")
+            if !has_default_color_space(document, &scope, b"DefaultGray", b"DeviceGray") =>
+        {
+            1
+        }
+        Some(b"DeviceRGB" | b"RGB")
+            if !has_default_color_space(document, &scope, b"DefaultRGB", b"DeviceRGB") =>
+        {
+            3
+        }
+        _ => return Ok(grid),
+    };
+    if !(components == 1 && matches!(bits, 1 | 2 | 4 | 8 | 16)
+        || components == 3 && matches!(bits, 8 | 16))
+    {
+        return Ok(grid);
+    }
+    let bits = bits as u8;
+    let Some(inverted) = decode_polarity(document, dict, components as usize) else {
+        return Ok(grid);
+    };
+    if inverted && components != 1 {
+        return Ok(grid);
+    }
     if exact_scan_stride(source_width, components, bits).is_none_or(|row| row > 1024 * 1024)
         || exact_scan_stride(width, components, bits).is_none_or(|row| row > 1024 * 1024)
     {
-        return Ok(None);
+        return Ok(grid);
     }
     let Some(raw_bytes) = exact_scan_size(source_width, source_height, components, bits) else {
-        return Ok(None);
+        return Ok(grid);
     };
     let Some(out_bytes) = exact_scan_size(width, height, components, bits) else {
-        return Ok(None);
+        return Ok(grid);
     };
     if bits == 1 {
         if pixels > EXACT_SCAN_MAX_PACKED_PIXELS
             || raw_bytes.max(out_bytes) > EXACT_SCAN_MAX_PACKED_BYTES
         {
-            return Ok(None);
+            return Ok(grid);
         }
     } else if pixels > max_pixels
         || raw_bytes.max(out_bytes) > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64
     {
-        return Ok(None);
+        return Ok(grid);
     }
     let Some(encoded_len) = source
         .stream_range(id)
         .map(|(_, _, len)| len)
         .or_else(|| in_memory_stream_length(Some(id), stream))
     else {
-        return Ok(None);
+        return Ok(grid);
     };
     if encoded_len > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64 {
-        return Ok(None);
+        return Ok(grid);
     }
     // The source codec, optional physical orientation and output writer are
     // sequential. Account for their largest simultaneous buffers, not a full RGBA page.
@@ -5658,7 +5692,7 @@ fn exact_scan_plan_from_page<S: ByteSource>(
         components,
         bits,
     ) else {
-        return Ok(None);
+        return Ok(grid);
     };
     if codec == ExactScanCodec::Transport {
         if let Some(Some(params)) = exact_scan_params(document, dict) {
@@ -5668,7 +5702,7 @@ fn exact_scan_plan_from_page<S: ByteSource>(
             ) && raw_bytes.saturating_add(u64::from(source_height))
                 > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64
             {
-                return Ok(None);
+                return Ok(grid);
             }
         }
     }
@@ -5683,7 +5717,7 @@ fn exact_scan_plan_from_page<S: ByteSource>(
         .max(raw_bytes.saturating_add(out_bytes))
         .saturating_add(2 * 1024 * 1024);
     if peak > budget {
-        return Ok(None);
+        return Ok(grid);
     }
     if inspect_codec && matches!(codec, ExactScanCodec::Jbig2 | ExactScanCodec::Dct { .. }) {
         let loaded = source
@@ -5719,10 +5753,10 @@ fn exact_scan_plan_from_page<S: ByteSource>(
             _ => unreachable!(),
         };
         if !admitted {
-            return Ok(None);
+            return Ok(grid);
         }
     }
-    Ok(Some(ExactScanPlan {
+    Ok(Some(ScanExport::Samples(ExactScanPlan {
         id,
         source_width,
         source_height,
@@ -5736,17 +5770,17 @@ fn exact_scan_plan_from_page<S: ByteSource>(
         inverted,
         codec,
         encoded_len,
-    }))
+    })))
 }
 
-/// Proves only exact direct one-image pages; every other geometry/paint program
-/// remains on the existing renderer. No image samples are decoded here.
+/// Proves only pages that are one picture; every other geometry/paint program
+/// remains on the page renderer. No image samples are decoded here.
 pub fn plan_exact_scan<S: ByteSource>(
     session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
     page: u32,
     max_pixels: u64,
     budget: u64,
-) -> Result<Option<ExactScanPlan>> {
+) -> Result<Option<ScanExport>> {
     use evb_pdf_reader::pdf_source::viewer::PageRead;
     let Ok((source, id)) = session.page(page, PageRead::Paint) else {
         return Ok(None);
@@ -5847,7 +5881,9 @@ pub fn read_exact_scan<S: ByteSource>(
     use evb_pdf_reader::pdf_source::viewer::PageRead;
     cancel()?;
     let (source, id) = session.page(page, PageRead::Paint)?;
-    if exact_scan_plan_from_page(&source, id, max_pixels, budget, false)? != Some(plan) {
+    if exact_scan_plan_from_page(&source, id, max_pixels, budget, false)?
+        != Some(ScanExport::Samples(plan))
+    {
         return Err("Exact scan changed after source admission".into());
     }
     let doc = &source.document;

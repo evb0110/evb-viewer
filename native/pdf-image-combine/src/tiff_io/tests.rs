@@ -65,9 +65,7 @@ fn reads_tiff_pages_for_pdf_with_resolution() {
             assert!(decode_params.contains("/Colors 3"));
             assert!(decode_params.contains("/Columns 2"));
         }
-        ImagePayload::Jpeg { .. } | ImagePayload::Jpx { .. } | ImagePayload::Bilevel { .. } => {
-            panic!("expected flate payload")
-        }
+        _ => panic!("expected flate payload"),
     }
 
     let _ = fs::remove_file(input_path);

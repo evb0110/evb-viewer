@@ -1,6 +1,7 @@
 //! Classic TIFF on a forward-only sink. Compress each page once, plan parts
 //! from actual strip sizes, then emit IFDs with their final absolute offsets.
 use super::{ExportOptions, ExportReport, RasterSize, Result};
+use evb_image_codecs::bilevel::G4RowEncoder;
 use evb_native_support::job::Host;
 use evb_raster_io::{encode_tiff_raw_strip_deflate, encode_tiff_strip_deflate, inflate_tiff_strip};
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,8 @@ use std::io::Write;
 
 const HEADER: &[u8] = b"MM\x00*\x00\x00\x00\x08";
 pub(super) const ROWS: u32 = 64;
+const DEFLATE: u16 = 8;
+const GROUP4: u16 = 4;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Samples {
     Binary,
@@ -146,6 +149,27 @@ impl Samples {
     }
 }
 
+/// Group 4 for one strip of packed one-is-white rows.
+fn encode_g4_strip(width: u32, rows: &[u8], row_bytes: usize) -> Result<Vec<u8>> {
+    let mut encoder = G4RowEncoder::new(Vec::new(), width, (rows.len() / row_bytes).try_into()?)?;
+    let mut black = Vec::with_capacity(row_bytes);
+    for row in rows.chunks_exact(row_bytes) {
+        black.clear();
+        black.extend(row.iter().map(|byte| !byte));
+        if !width.is_multiple_of(8) {
+            black[row_bytes - 1] &= 0xff << (8 - width % 8);
+        }
+        encoder.write_row(&black)?;
+    }
+    Ok(encoder.finish()?)
+}
+
+/// Black and white frames are Group 4. A width above the codec's limit and a
+/// dither that Group 4 would grow past its raw bits stay 1-bit Deflate.
+fn g4_fits(width: u32) -> bool {
+    u16::try_from(width).is_ok()
+}
+
 #[derive(Serialize, Deserialize)]
 struct Strips {
     size: RasterSize,
@@ -160,10 +184,14 @@ struct Strips {
     rows_per_strip: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bits_per_component: Option<u8>,
+    // Absent in Deflate frames, which is what every older checkpoint holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compression: Option<u16>,
 }
 
 pub(super) struct StripEncoder {
     size: RasterSize,
+    density: Option<[[u32; 2]; 2]>,
     single: bool,
     samples: Samples,
     strips: Vec<(Samples, Vec<u8>)>,
@@ -171,15 +199,12 @@ pub(super) struct StripEncoder {
 }
 
 impl StripEncoder {
-    pub(super) fn new(size: RasterSize, single: bool) -> Self {
+    pub(super) fn new(size: RasterSize, density: Option<[[u32; 2]; 2]>, single: bool) -> Self {
         Self {
             size,
+            density,
             single,
-            samples: if single {
-                Samples::Rgba
-            } else {
-                Samples::Binary
-            },
+            samples: Samples::Binary,
             strips: Vec::new(),
             pending: Vec::new(),
         }
@@ -225,7 +250,11 @@ impl StripEncoder {
         }
         let mut lengths = Vec::with_capacity(self.strips.len());
         let mut data = Vec::new();
-        for (index, (samples, strip)) in self.strips.into_iter().enumerate() {
+        let (strips, compression) = match self.group4()? {
+            Some(strips) => (strips, Some(GROUP4)),
+            None => (self.strips, None),
+        };
+        for (index, (samples, strip)) in strips.into_iter().enumerate() {
             let rows = ROWS.min(self.size.height - index as u32 * ROWS);
             let strip =
                 samples.widen(self.samples, self.size.width as usize, rows as usize, strip)?;
@@ -239,13 +268,38 @@ impl StripEncoder {
             size: self.size,
             lengths,
             samples: self.samples,
-            density: None,
+            density: self.density,
             rows_per_strip: None,
             bits_per_component: None,
+            compression,
         };
         let mut bytes = strips.frame_header(self.single)?;
         bytes.extend_from_slice(&data);
         Ok(bytes)
+    }
+
+    /// The finished page as Group 4 strips, once no later row needs gray.
+    fn group4(&self) -> Result<Option<Vec<(Samples, Vec<u8>)>>> {
+        if self.samples != Samples::Binary || !g4_fits(self.size.width) {
+            return Ok(None);
+        }
+        let row_bytes = Samples::Binary.row_bytes(self.size.width as usize);
+        let Some((limit, _)) = exact_tiff_output_bounds(row_bytes as u64, self.size.height) else {
+            return Ok(None);
+        };
+        let mut total = 0;
+        let mut strips = Vec::with_capacity(self.strips.len());
+        for (index, (_, strip)) in self.strips.iter().enumerate() {
+            let rows = ROWS.min(self.size.height - index as u32 * ROWS) as usize;
+            let packed = inflate_tiff_strip(strip, row_bytes, rows, 1, true)?;
+            let strip = encode_g4_strip(self.size.width, &packed, row_bytes)?;
+            total += strip.len() as u64;
+            if total > limit {
+                return Ok(None);
+            }
+            strips.push((Samples::Binary, strip));
+        }
+        Ok(Some(strips))
     }
 }
 
@@ -256,7 +310,7 @@ pub(super) struct Frame {
 }
 
 pub(super) fn encode(size: RasterSize, rgba: &[u8], single: bool) -> Result<Vec<u8>> {
-    let mut encoder = StripEncoder::new(size, single);
+    let mut encoder = StripEncoder::new(size, None, single);
     encoder.push_rgba_rows(rgba)?;
     encoder.finish()
 }
@@ -264,7 +318,7 @@ pub(super) fn encode(size: RasterSize, rgba: &[u8], single: bool) -> Result<Vec<
 /// A TIFF Resolution is an unsigned numerator/denominator pair. Select
 /// the first round-trip-equivalent continued fraction, or the closest
 /// bounded convergent/semiconvergent when the exact ratio cannot be stored.
-fn rational_dpi(dpi: f64) -> Result<[u32; 2]> {
+pub(super) fn rational_dpi(dpi: f64) -> Result<[u32; 2]> {
     let limit = u64::from(u32::MAX);
     if !(1.0 / limit as f64..=limit as f64).contains(&dpi) {
         return Err("Exact scan resolution cannot be represented in TIFF".into());
@@ -362,28 +416,40 @@ pub(super) fn encode_exact(
     bytes.try_reserve_exact(allocation)?;
     let mut lengths = Vec::new();
     lengths.try_reserve_exact((scan.height as usize).div_ceil(rows))?;
-    for chunk in scan.data.chunks(stride) {
-        cancel()?;
-        let strip = if matches!(scan.bits_per_component, 1 | 8) {
-            encode_tiff_strip_deflate(
-                scan.width as usize,
-                chunk.len() / row_bytes,
-                samples.channels(),
-                samples == Samples::Binary,
-                chunk,
-            )?
-        } else {
-            encode_tiff_raw_strip_deflate(row_bytes, chunk.len() / row_bytes, chunk)?
-        };
-        lengths.push(u32::try_from(strip.len())?);
-        let end = bytes
-            .len()
-            .checked_add(strip.len())
-            .ok_or("Exact TIFF payload length overflow")?;
-        if u64::try_from(end)? > payload_bound {
-            return Err("Exact TIFF payload exceeds admitted bound".into());
+    let mut group4 = samples == Samples::Binary && g4_fits(scan.width);
+    'encoding: loop {
+        for chunk in scan.data.chunks(stride) {
+            cancel()?;
+            let strip = if group4 {
+                encode_g4_strip(scan.width, chunk, row_bytes)?
+            } else if matches!(scan.bits_per_component, 1 | 8) {
+                encode_tiff_strip_deflate(
+                    scan.width as usize,
+                    chunk.len() / row_bytes,
+                    samples.channels(),
+                    samples == Samples::Binary,
+                    chunk,
+                )?
+            } else {
+                encode_tiff_raw_strip_deflate(row_bytes, chunk.len() / row_bytes, chunk)?
+            };
+            lengths.push(u32::try_from(strip.len())?);
+            let end = bytes
+                .len()
+                .checked_add(strip.len())
+                .ok_or("Exact TIFF payload length overflow")?;
+            if u64::try_from(end)? > payload_bound {
+                if group4 {
+                    group4 = false;
+                    bytes.clear();
+                    lengths.clear();
+                    continue 'encoding;
+                }
+                return Err("Exact TIFF payload exceeds admitted bound".into());
+            }
+            bytes.extend_from_slice(&strip);
         }
-        bytes.extend_from_slice(&strip);
+        break;
     }
     // RasterSize remains the legacy integer protocol shape. TIFF serialization
     // uses the exact density above; old checkpoint readers never see new names.
@@ -400,6 +466,7 @@ pub(super) fn encode_exact(
         density,
         rows_per_strip: Some(rows as u32),
         bits_per_component: Some(scan.bits_per_component),
+        compression: group4.then_some(GROUP4),
     };
     let total = bytes.len();
     let padding = total % 2;
@@ -456,8 +523,13 @@ impl Strips {
         Ok(bytes)
     }
 
+    fn group4(&self) -> bool {
+        self.compression == Some(GROUP4)
+    }
+
     fn field_count(&self) -> u16 {
-        14 + u16::from(self.samples.alpha())
+        // Predictor belongs to Deflate only.
+        13 + u16::from(!self.group4()) + u16::from(self.samples.alpha())
     }
 
     fn directory_len(&self) -> u32 {
@@ -507,17 +579,24 @@ impl Strips {
             Samples::GrayAlpha => (bpc << 16) | bpc,
             _ => extra,
         };
-        let fields: [(u16, u16, u32, u32); 14] = [
+        let fields: [(u16, u16, u32, u32); 13] = [
             (256, 4, 1, self.size.width),
             (257, 4, 1, self.size.height),
             (258, 3, channels, bits),
-            (259, 3, 1, 8 << 16),
+            (
+                259,
+                3,
+                1,
+                u32::from(self.compression.unwrap_or(DEFLATE)) << 16,
+            ),
             (
                 262,
                 3,
                 1,
                 if self.samples.color() {
                     2 << 16
+                } else if self.group4() {
+                    0 // White is zero, as fax readers expect.
                 } else {
                     1 << 16
                 },
@@ -535,14 +614,19 @@ impl Strips {
             (283, 5, 1, rationals + 8),
             (284, 3, 1, 1 << 16),
             (296, 3, 1, 2 << 16),
-            (317, 3, 1, if bpc == 8 { 2 << 16 } else { 1 << 16 }),
         ];
+        let predictor = (!self.group4()).then_some((
+            317u16,
+            3u16,
+            1u32,
+            if bpc == 8 { 2u32 << 16 } else { 1 << 16 },
+        ));
         out.write_all(&self.field_count().to_be_bytes())?;
         let alpha = self
             .samples
             .alpha()
             .then_some((338u16, 3u16, 1u32, 2u32 << 16));
-        for (tag, kind, count, value) in fields.into_iter().chain(alpha) {
+        for (tag, kind, count, value) in fields.into_iter().chain(predictor).chain(alpha) {
             out.write_all(&tag.to_be_bytes())?;
             out.write_all(&kind.to_be_bytes())?;
             out.write_all(&count.to_be_bytes())?;
@@ -784,6 +868,7 @@ mod tests {
                 density: None,
                 rows_per_strip: None,
                 bits_per_component: None,
+                compression: None,
             };
             Frame {
                 name: String::new(),

@@ -5,7 +5,7 @@ use super::{
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
     export_page_is_mixed, job_source, page_export_dpi, page_slice, plan_exact_scan,
-    read_exact_scan, ExportPageCoverage, ExportPageDpi,
+    read_exact_scan, ExportPageCoverage, ExportPageDpi, ScanExport, ScanGrid,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
@@ -174,7 +174,7 @@ impl Page {
         }
     }
 
-    fn size(&self, dpi: u32) -> Result<RasterSize> {
+    fn size(&self, dpi: u32) -> Result<ScanGrid> {
         let (width_pts, height_pts) = self.physical_points();
         let edge = |points: f64| -> Result<u32> {
             let scaled = (points * dpi as f64 / 72.).ceil();
@@ -183,11 +183,11 @@ impl Page {
             }
             Ok((scaled as u32).max(1))
         };
-        Ok(RasterSize {
+        Ok(ScanGrid {
             width: edge(width_pts)?,
             height: edge(height_pts)?,
-            dpi_x: dpi,
-            dpi_y: dpi,
+            dpi_x: dpi.into(),
+            dpi_y: dpi.into(),
         })
     }
 
@@ -195,25 +195,24 @@ impl Page {
     /// and passes each full-width RGBA8 strip to `on_strip`, keeping peak RAM O(one strip).
     fn render_strips(
         &self,
-        dpi: u32,
+        size: ScanGrid,
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
         mut on_strip: impl FnMut(&mut [u8]) -> Result<()>,
-    ) -> Result<RasterSize> {
-        let size = self.size(dpi)?;
+    ) -> Result<()> {
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         if size.width.max(size.height) > max_edge || pixels == 0 || pixels > max_pixels {
             return Err(too_large("Image exceeds the export raster limit"));
         }
         let mut pdf = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
-        let s = self.unit * dpi as f64 / 72.;
+        let [sx, sy] = [size.dpi_x, size.dpi_y].map(|dpi| self.unit * dpi / 72.);
         let PdfRect { x1, x2, y1, y2 } = self.view;
         let transform = match self.rotation {
-            90 => [0., s, s, 0., -y1 * s, -x1 * s],
-            180 => [-s, 0., 0., s, x2 * s, -y1 * s],
-            270 => [0., -s, -s, 0., y2 * s, x2 * s],
-            _ => [s, 0., 0., -s, -x1 * s, y2 * s],
+            90 => [0., sy, sx, 0., -y1 * sx, -x1 * sy],
+            180 => [-sx, 0., 0., sy, x2 * sx, -y1 * sy],
+            270 => [0., -sy, -sx, 0., y2 * sx, x2 * sy],
+            _ => [sx, 0., 0., -sy, -x1 * sx, y2 * sy],
         };
         let tile_width = size.width.min(MAX_TILE_WIDTH);
         let tile_height = (MAX_TILE_PIXELS / tile_width).clamp(1, MAX_TILE_HEIGHT);
@@ -229,7 +228,7 @@ impl Page {
                 )?;
                 on_strip(&mut tile)?;
             }
-            return Ok(size);
+            return Ok(());
         }
         let stride = size.width as usize * 4;
         for y in (0..size.height).step_by(tile_height as usize) {
@@ -251,24 +250,23 @@ impl Page {
             }
             on_strip(&mut strip)?;
         }
-        Ok(size)
+        Ok(())
     }
 
     fn encode_page(
         &self,
         options: &ExportOptions,
-        dpi: u32,
+        size: ScanGrid,
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        let size = self.size(dpi)?;
         match options.format {
             ExportFormat::Png => {
                 let mut bytes = Vec::new();
                 {
                     let mut encoder = png::Encoder::new(&mut bytes, size.width, size.height);
-                    let ppm = |d: u32| (d as f64 / 0.0254).round() as u32;
+                    let ppm = |dpi: f64| (dpi / 0.0254).round() as u32;
                     encoder.set_pixel_dims(Some(png::PixelDimensions {
                         xppu: ppm(size.dpi_x),
                         yppu: ppm(size.dpi_y),
@@ -278,7 +276,7 @@ impl Page {
                     encoder.set_color(png::ColorType::Rgb);
                     let mut writer = encoder.write_header()?;
                     let mut stream = writer.stream_writer()?;
-                    self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                    self.render_strips(size, max_edge, max_pixels, slice, |rgba| {
                         let pixels = rgba.len() / 4;
                         for i in 0..pixels {
                             rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -292,9 +290,20 @@ impl Page {
                 Ok(bytes)
             }
             ExportFormat::Tiff | ExportFormat::MultipageTiff => {
-                let mut encoder =
-                    tiff::StripEncoder::new(size, options.format == ExportFormat::Tiff);
-                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                let mut encoder = tiff::StripEncoder::new(
+                    RasterSize {
+                        width: size.width,
+                        height: size.height,
+                        dpi_x: size.dpi_x.round() as u32,
+                        dpi_y: size.dpi_y.round() as u32,
+                    },
+                    Some([
+                        tiff::rational_dpi(size.dpi_x)?,
+                        tiff::rational_dpi(size.dpi_y)?,
+                    ]),
+                    options.format == ExportFormat::Tiff,
+                );
+                self.render_strips(size, max_edge, max_pixels, slice, |rgba| {
                     encoder.push_rgba_rows(rgba)
                 })?;
                 encoder.finish()
@@ -306,7 +315,7 @@ impl Page {
                     .ok_or_else(|| too_large("Image exceeds the export raster limit"))?;
                 let mut rgb = Vec::new();
                 rgb.try_reserve_exact(rgb_bytes)?;
-                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                self.render_strips(size, max_edge, max_pixels, slice, |rgba| {
                     let pixels = rgba.len() / 4;
                     for i in 0..pixels {
                         rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -324,7 +333,7 @@ impl Page {
                 let mut bytes = Vec::new();
                 let mut encoder = Encoder::new(&mut bytes, quality);
                 encoder.set_density(PixelDensity {
-                    density: (size.dpi_x.try_into()?, size.dpi_y.try_into()?),
+                    density: (size.dpi_x.round() as u16, size.dpi_y.round() as u16),
                     unit: PixelDensityUnit::Inches,
                 });
                 encoder.encode(
@@ -411,7 +420,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         geometry.insert(page, info);
     }
-    let mut resolutions = std::collections::HashMap::new();
+    let mut grids = std::collections::HashMap::new();
     let mut exact_scans = std::collections::HashMap::new();
     let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
     let cancel_token = host.cancellation();
@@ -473,7 +482,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 cancel()?;
                 let plan = plan_exact_scan(&mut session, page, max_pixels, exact_budget)?;
                 session.finish_request();
-                if let Some(plan) = plan {
+                if let Some(ScanExport::Samples(plan)) = plan {
                     let (width, height, bits, components) = plan.output_layout();
                     let row =
                         (u64::from(width) * u64::from(bits) * u64::from(components)).div_ceil(8);
@@ -483,6 +492,18 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                         exact_scans.insert(page, plan);
                         continue;
                     }
+                }
+                let grid = plan.map(|plan| match plan {
+                    ScanExport::Samples(plan) => plan.grid(),
+                    ScanExport::Grid(grid) => grid,
+                });
+                if let Some(grid) = grid.filter(|grid| {
+                    grid.width.max(grid.height) <= MAX_EDGE
+                        && u64::from(grid.width) * u64::from(grid.height) <= max_pixels
+                        && [grid.dpi_x, grid.dpi_y].iter().all(|dpi| *dpi >= 1.0)
+                }) {
+                    grids.insert(page, grid);
+                    continue;
                 }
             }
             let requested = picture_resolution(detected, evidence, || {
@@ -497,7 +518,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     max_pixels,
                 )?,
             );
-            resolutions.insert(page, dpi);
+            grids.insert(page, geometry[&page].size(dpi)?);
             if let Some(limit) = limit {
                 if let Some(report) = &mut clamped {
                     report.requested_dpi = report.requested_dpi.max(limit.requested_dpi);
@@ -519,13 +540,11 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
-        geometry[&page].encode_page(
-            options,
-            resolutions.get(&page).copied().unwrap_or(dpi),
-            max_edge,
-            max_pixels,
-            slice,
-        )
+        let size = match grids.get(&page) {
+            Some(&grid) => grid,
+            None => geometry[&page].size(dpi)?,
+        };
+        geometry[&page].encode_page(options, size, max_edge, max_pixels, slice)
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;

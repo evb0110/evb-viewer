@@ -304,8 +304,7 @@ pub(super) fn export_encoded_batched<T: Send>(
             max_workers,
             budget_bytes,
             |(index, page)| {
-                let name = if matches!(options.source, ExportSource::Pdf)
-                    && !options.is_print()
+                let name = if !options.is_print()
                     && matches!(
                         options.format,
                         ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
