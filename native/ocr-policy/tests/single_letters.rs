@@ -78,7 +78,7 @@ fn a_greek_letter_in_a_greek_line_stays_greek() {
 }
 
 #[test]
-fn a_greek_label_does_not_change_its_digit() {
+fn a_label_stays_as_read() {
     let read = |latin, greek| {
         fused(
             &[&[("Kai", 30.), (latin, 96.), ("Cwn", 25.)]],
@@ -87,7 +87,9 @@ fn a_greek_label_does_not_change_its_digit() {
     };
     assert_eq!(read("a1", "α7"), ["Καὶ a1 ζωὴ"]);
     assert_eq!(read("a1", "α"), ["Καὶ a1 ζωὴ"]);
-    assert_eq!(read("a1", "α1"), ["Καὶ α1 ζωὴ"]);
+    assert_eq!(read("u8", "υ8"), ["Καὶ u8 ζωὴ"]);
+    assert_eq!(read("n,", "η."), ["Καὶ n, ζωὴ"]);
+    assert_eq!(read("n,", "η,"), ["Καὶ η, ζωὴ"]);
 }
 
 #[test]

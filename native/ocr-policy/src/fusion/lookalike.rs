@@ -48,8 +48,9 @@ fn single(s: &[char]) -> Option<char> {
 }
 
 /// A single Greek letter that a Latin model read as its own. The reverse is not
-/// a mistake: Latin text is full of Greek symbols. Digits and signs beside the
-/// letter must agree, or the label itself would change.
+/// a mistake: Latin text is full of Greek symbols. Signs beside the
+/// letter must agree. A letter with a digit is a label, which can be Latin in
+/// Greek text too, so it stays as read.
 fn latinized(latin: &[char], greek: &[char]) -> bool {
     let (Some(a), Some(b)) = (single(latin), single(greek)) else {
         return false;
@@ -61,6 +62,7 @@ fn latinized(latin: &[char], greek: &[char]) -> bool {
     Script::of(a) == Some(Script::Latin)
         && Script::of(b) == Some(Script::Greek)
         && others(latin) == others(greek)
+        && !latin.iter().any(|&c| number(c))
         && (alike(a, b) || SINGLE.iter().any(|g| g.contains(a) && g.contains(b)))
 }
 
