@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Attempted, Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer,
-    partial, read_line, serve,
+    boot, partial, read_line, serve,
 };
 use crate::{Blocked, Identity, Problem, Refusal, StageLock, Updater};
 
@@ -304,6 +304,7 @@ fn collect(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
 /// The lock, and the file for the result with its room on the disk.
 fn hold(staging: &Path) -> io::Result<(StageLock, File)> {
     let lock = handoff_lock(staging)?;
+    fs::write(staging.join(HANDOFF_LOCK_FILE), boot())?;
     let partial = partial(staging);
     if let Err(error) = fs::remove_file(&partial)
         && error.kind() != io::ErrorKind::NotFound
