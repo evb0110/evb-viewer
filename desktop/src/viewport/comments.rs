@@ -2178,7 +2178,7 @@ mod tests {
                     std::sync::Arc::from([]),
                     cx,
                 );
-                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
+                assert!(matches!(save, Some(Err(error)) if error.code == "unchanged"));
             });
         });
         cx.run_until_parked();

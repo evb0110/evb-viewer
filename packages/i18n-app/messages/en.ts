@@ -2778,7 +2778,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
-                '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+                'The viewer stopped while {fileName} was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             openedAsLastSaved: 'The document opened as last saved.',
@@ -2795,6 +2795,10 @@ export default {
         settings: {
             load: 'Could not load the settings',
             save: 'Settings could not be written to storage. Try again.',
+            refusalNotKeptTitle: 'A privacy choice is not saved',
+            refusalNotKept:
+                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+            quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
             recovered:

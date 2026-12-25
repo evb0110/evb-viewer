@@ -2833,7 +2833,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
-                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',
@@ -2850,6 +2850,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as configurações',
             save: 'Não foi possível salvar as configurações. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi salva',
+            refusalNotKept:
+                'Você desativou os relatórios de erros ou a contagem de uso, mas não foi possível salvar essa escolha. Na próxima inicialização, isso pode estar ativado de novo. Verifique as permissões de gravação e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Libere espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:

@@ -2834,7 +2834,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
-                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+                'De viewer stopte terwijl {fileName} werd geopend. Daarom is het bestand niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
             unsavedWorkKeptDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
             openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
@@ -2851,6 +2851,10 @@ export default {
         settings: {
             load: 'Instellingen konden niet worden geladen',
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
+            refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
+            refusalNotKept:
+                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+            quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
             recovered:

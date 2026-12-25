@@ -282,6 +282,7 @@ impl Viewer {
                 };
                 let retry = retry_field.is_some();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
+                cx.emit(TabEvent::PasswordQuestion);
                 if let Some(field) = retry_field {
                     if let Some(dialog) = &mut self.controls.dialog {
                         dialog.selected = FIELD;
@@ -526,6 +527,7 @@ impl Viewer {
                 });
                 window.focus(&dialog_focus, cx);
                 self.status = Status::Opening;
+                cx.emit(TabEvent::PasswordQuestion);
                 self.attempt(path, Some(secret), window, cx);
             }
             _ => {}
@@ -655,22 +657,18 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A Save that goes to the picker, or repeats a Save As that failed, writes a copy, unless the
-        // file picked was the document's own.
+        // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             let copies = |intent: &FailedSave| match intent {
                 FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
-                FailedSave::PickSaveAs => true,
                 FailedSave::Save | FailedSave::Repair => false,
             };
             match &saving {
                 Saving::SaveAs => true,
                 Saving::Repair => false,
                 Saving::Picked(intent) => copies(intent),
-                Saving::Save => {
-                    self.retained_output() || shared.failed_save.as_ref().is_some_and(copies)
-                }
+                Saving::Save => self.retained_output(),
             }
         });
         // A clean Save writes nothing, so it has nothing to warn about.
@@ -678,8 +676,14 @@ impl Viewer {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close can have said already that this run stops.
-        if writes && self.save_stops_unnamed_ocr(cx) {
+        // The question before a close can have said already that this run stops. Where a file is picked,
+        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
+        let picks = match saving {
+            Saving::Save => self.save_picks_a_file(cx),
+            Saving::SaveAs | Saving::Picked(_) => true,
+            Saving::Repair => false,
+        };
+        if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }

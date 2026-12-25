@@ -45,6 +45,7 @@ pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
+pub(crate) use tab::opening_state;
 pub use tab::{
     LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
@@ -401,6 +402,11 @@ enum Source {
 }
 
 pub(crate) use crate::ui::motion::DelayedLoading;
+#[cfg(test)]
+thread_local! {
+    /// A file a tab reads now never answers, as on a drive that is waking up.
+    pub(crate) static SLOW_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 #[cfg(test)]
 pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
@@ -1279,6 +1285,11 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        #[cfg(test)]
+        if SLOW_FILES.get() {
+            cx.notify();
+            return;
+        }
         let edits = self.options.edits.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -2904,6 +2915,19 @@ impl Viewer {
         if !self.editor.composing() && context_menu::is_context_menu_key(event) {
             self.canvas_context_menu_from_keyboard(window, cx);
             cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         // Local text and composition never enter the document shortcuts or log.
@@ -5492,7 +5516,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))

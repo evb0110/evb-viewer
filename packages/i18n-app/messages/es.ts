@@ -2818,7 +2818,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
-                '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
+                'El visor se detuvo mientras se abría {fileName}, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             unsavedWorkKeptDescription:
                 'No se pudieron abrir los cambios sin guardar de {fileName}. No se han eliminado. Se conservan en {path} y la aplicación lo intentará de nuevo en el próximo inicio.',
             openedAsLastSaved: 'El documento se abrió tal como se guardó por última vez.',
@@ -2835,6 +2835,10 @@ export default {
         settings: {
             load: 'No se pudieron cargar los ajustes',
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
+            refusalNotKeptTitle: 'Una opción de privacidad no se ha guardado',
+            refusalNotKept:
+                'Has desactivado los informes de errores o el recuento de uso, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
+            quitAnyway: 'Salir de todos modos',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',
             recovered:

@@ -20,7 +20,8 @@
 //! - A claimed checkpoint is rewritten marked `restoring` until its documents
 //!   opened. Found marked, the last start ended while it was restoring: its
 //!   clean shown documents are not reopened (`closeRestoreDocuments`), so a
-//!   document that stops the viewer cannot do it again on every start.
+//!   document that stops the viewer cannot do it again on every start. With
+//!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
 use crate::{
     bounded_json,
@@ -33,6 +34,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
+        meanwhile,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -94,6 +96,12 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    /// Native: this tab was still opening in a checkpoint marked `restoring`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
+    /// Native: this tab only waited for its password in a checkpoint marked `restoring`. It stopped nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_password: bool,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -239,16 +247,16 @@ pub struct Checkpoints {
 /// exists but cannot be read counts: it is kept for a later start. Without a manifest there is nothing to
 /// give back yet, and `DocumentDirectory::remove_leftover` keeps what may still be work.
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
-    let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
-    match fs::read(&path) {
+    let dir = root.join(DOCUMENTS_DIR).join(directory);
+    match meanwhile::read_manifest(&dir) {
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
-        Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
+        Ok(manifest) => {
             // The copy of a takeover that was under way can be the only one.
             let copied = manifest
                 .taken_file()
-                .is_some_and(|file| path.with_file_name(file).try_exists().unwrap_or(true));
+                .is_some_and(|file| dir.join(file).try_exists().unwrap_or(true));
             copied || manifest.is_dirty() && !manifest.is_unedited_prepared_open()
-        }),
+        }
         Err(error) => !fsio::is_missing(&error),
     }
 }
@@ -401,9 +409,7 @@ impl Checkpoints {
         for id in fsio::list(&dir).unwrap_or_default() {
             if !manifest::is_store_id(&id)
                 || waiting.copies.contains(&id)
-                || !fs::read(dir.join(&id).join(MANIFEST_NAME)).is_ok_and(|bytes| {
-                    manifest::decode_bytes(&bytes).is_ok_and(|m| m.is_discarded())
-                })
+                || !meanwhile::read_manifest(&dir.join(&id)).is_ok_and(|m| m.is_discarded())
             {
                 continue;
             }
@@ -561,11 +567,10 @@ impl Checkpoints {
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the
             // start reports, and the directory stays for a later start (#1609).
-            let read = fs::read(dir.join(&id).join(MANIFEST_NAME));
-            let manifest = match read.as_deref().map(manifest::decode_bytes) {
-                Ok(Ok(manifest)) => manifest,
-                Err(error) if fsio::is_missing(error) => continue,
-                _ => {
+            let manifest = match meanwhile::read_manifest(&dir.join(&id)) {
+                Ok(manifest) => manifest,
+                Err(error) if fsio::is_missing(&error) => continue,
+                Err(_) => {
                     found.push(Recovered {
                         directory: id,
                         file_name: RECOVERED_NAME.to_owned(),
@@ -769,7 +774,16 @@ fn plan(
         let mut not_reopened = stored.workspace.not_reopened.take().unwrap_or_default();
         let directories = &stored.directories;
         let tabs = std::mem::take(&mut stored.workspace.tabs);
+        let clean = |tab: &TabState| {
+            tab.has_document() && !directories.get(&tab.tab_id).is_some_and(|d| unsaved(d))
+        };
+        // The one in front first. Without one, a file behind it stopped the start: it must not stop each.
+        let front = tabs
+            .iter()
+            .any(|tab| shown.contains(&tab.tab_id) && clean(tab) && !tab.asks_password);
         for mut tab in tabs {
+            let opening = std::mem::take(&mut tab.opening) && !front;
+            let asked = std::mem::take(&mut tab.asks_password);
             let directory = directories.get(&tab.tab_id);
             let returns = tab.transfer_from.take().is_some() && stays(&tab);
             if returns || newest[&tab.tab_id] > tab.holders {
@@ -784,8 +798,7 @@ fn plan(
                 // The orphan, if still on disk, is offered separately by its directory.
                 tab = TabState::blank(tab.tab_id, tab.pane_id);
             }
-            let dirty = directory.is_some_and(|d| unsaved(d));
-            if restoring && !dirty && tab.has_document() && shown.contains(&tab.tab_id) {
+            if restoring && clean(&tab) && !asked && (opening || shown.contains(&tab.tab_id)) {
                 let entry = NotReopened {
                     file_name: tab.file_name.clone(),
                     source_ref: tab.source_ref.clone(),
@@ -1139,6 +1152,19 @@ mod tests {
         );
         assert_eq!(last.workspace.panes[0].tab_ids.len(), 2);
         assert_eq!(claim.unreadable, ["w3"]);
+    }
+
+    #[test]
+    fn a_tab_left_at_its_password_question_lets_the_documents_in_front_come_back() {
+        let stored = window(1, &[("tab-front", None, None), ("tab-locked", None, None)]);
+        let claim = plan(
+            vec![("w1".into(), Ok(Some(stored)))],
+            &|_| false,
+            |_| vec![],
+        );
+        let workspace = &claim.windows[0].workspace;
+        assert!(workspace.tabs.iter().all(TabState::has_document));
+        assert_eq!(workspace.not_reopened, None);
     }
 
     /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
