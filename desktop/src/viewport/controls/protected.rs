@@ -18,8 +18,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Subscription, Window,
+    div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
