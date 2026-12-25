@@ -407,31 +407,6 @@ fn run_untracked(
     })
 }
 
-pub fn show_recovery_notice(installer: Option<&str>) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    let repair = installer.map_or_else(
-        || "Download a fresh setup from https://evb-viewer.com/ and run it.".to_owned(),
-        |path| format!("Run this setup file again to repair the app:\n{path}"),
-    );
-    let message: Vec<u16> = format!(
-        "The update was interrupted. Your documents and settings are safe. Wait until any running setup has finished.\n\n{repair}"
-    ).encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = crate::Identity::THIS_BUILD
-        .product_name()
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    // SAFETY: both UTF-16 strings are NUL-terminated and remain alive.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            message.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        )
-    };
-}
-
 impl Platform for WindowsPlatform {
     fn wait_for_app_exit(
         &self,
@@ -548,7 +523,7 @@ impl Platform for WindowsPlatform {
         &self,
         installer: &Path,
         args: &[String; 4],
-        install_dir: &Path,
+        _install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
         // No kill-on-close or breakaway flags: closing the job must not stop
@@ -625,7 +600,7 @@ impl Platform for WindowsPlatform {
             // Never wait for that process, or change successful-update timing.
             return Ok(InstallerExit::Code(code));
         }
-        if !tracked || !image_missing(&install_dir.join(APP_EXECUTABLE)) {
+        if !tracked {
             return Ok(InstallerExit::UntrackedCode(code));
         }
         let deadline = Instant::now() + timeouts.residual;
@@ -662,6 +637,24 @@ impl Platform for WindowsPlatform {
         }
         // The app is a GUI program; the flag only keeps a console from appearing.
         command.creation_flags(CREATE_NO_WINDOW).spawn().map(drop)
+    }
+
+    fn notify(&self, text: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let text = wide(text);
+        let title = wide(crate::Identity::THIS_BUILD.product_name());
+        // SAFETY: both UTF-16 strings are NUL-terminated and remain alive.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            )
+        };
     }
 
     fn sleep(&self, duration: Duration) {

@@ -12,7 +12,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use evb_updater::windows::sys::WindowsPlatform;
-use evb_updater::windows::{APP_EXECUTABLE, AppExit, Platform};
+use evb_updater::windows::{
+    APP_EXECUTABLE, AppExit, HANDOFF_FILE, Handoff, InstallerExit, LAUNCHER_EXECUTABLE, Outcome,
+    Platform, Problem, RESULT_FILE, Recheck, Scope, StagedInstaller, Timeouts, run_handoff,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -251,4 +254,186 @@ fn only_the_proxies_of_this_folder_are_ended_and_only_without_the_app() {
     assert!(runs(&mut other), "another copy keeps its proxy");
     drop(other.stdin.take());
     other.wait().unwrap();
+}
+
+/// The real platform, except for what a test must not do: run a setup, start
+/// the app or show a window.
+struct Handing {
+    setup: Box<dyn Fn(&Path) -> InstallerExit>,
+    starts: std::cell::RefCell<Vec<PathBuf>>,
+    notices: std::cell::RefCell<Vec<String>>,
+}
+
+impl Platform for Handing {
+    fn wait_for_app_exit(&self, _: u32, _: &Path, _: Duration) -> std::io::Result<AppExit> {
+        Ok(AppExit::Exited)
+    }
+    fn processes_inside(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        WindowsPlatform.processes_inside(dir)
+    }
+    fn app_runs(&self, app: &Path) -> std::io::Result<bool> {
+        WindowsPlatform.app_runs(app)
+    }
+    fn end_proxies(&self, app: &Path) {
+        WindowsPlatform.end_proxies(app);
+    }
+    fn is_locked(&self, path: &Path) -> std::io::Result<bool> {
+        WindowsPlatform.is_locked(path)
+    }
+    fn verify_publisher(&self, _: &Path, _: &str) -> Result<(), String> {
+        unreachable!("no publisher is pinned")
+    }
+    fn scope(&self, _: &Path) -> Result<Scope, evb_updater::Blocked> {
+        Ok(Scope::ThisUser)
+    }
+    fn run_installer(
+        &self,
+        _: &Path,
+        _: &[String; 4],
+        dir: &Path,
+        _: Timeouts,
+    ) -> std::io::Result<InstallerExit> {
+        Ok((self.setup)(dir))
+    }
+    fn launch_app(&self, app: &Path) -> std::io::Result<()> {
+        self.starts.borrow_mut().push(app.to_owned());
+        Ok(())
+    }
+    fn notify(&self, text: &str) {
+        self.notices.borrow_mut().push(text.to_owned());
+    }
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+struct Staged(PathBuf);
+
+impl StagedInstaller for Staged {
+    fn version(&self) -> &str {
+        "0.1.700"
+    }
+    fn installer(&self) -> &Path {
+        &self.0
+    }
+    fn sha256_hex(&self) -> String {
+        String::new()
+    }
+}
+
+struct Accepts;
+
+impl Recheck for Accepts {
+    fn policy(&self) -> evb_updater::PublisherPolicy {
+        evb_updater::PublisherPolicy::WindowsUnenrolled
+    }
+    fn recheck(
+        &self,
+        staging: &Path,
+        _: &Handoff,
+        _: &dyn evb_updater::PublisherVerifier,
+    ) -> Result<Box<dyn StagedInstaller>, evb_updater::Refusal> {
+        Ok(Box::new(Staged(staging.join("setup.exe"))))
+    }
+}
+
+/// Another program that holds `file` open, as a backup or a scanner does.
+fn foreign_holder(file: &Path) -> Child {
+    let script = "$f = [IO.File]::Open($env:HELD, 'Open', 'Read', 'None'); \
+                  [Console]::Out.WriteLine('held'); [void][Console]::In.ReadLine(); $f.Close()";
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("HELD", file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let mut said = [0; 4];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut said)
+        .unwrap();
+    assert_eq!(&said, b"held");
+    child
+}
+
+#[test]
+fn the_old_app_comes_back_when_another_program_holds_a_file() {
+    // A library, the launcher that is compared first, and a file that is taken
+    // only once setup runs, which then gives up by itself.
+    for (held, during_setup) in [
+        ("engine.dll", false),
+        (LAUNCHER_EXECUTABLE, false),
+        ("engine.dll", true),
+    ] {
+        let install = installation();
+        let staging = install.dir.parent().unwrap().join("staging");
+        fs::create_dir(&staging).unwrap();
+        for dir in [&install.dir, &staging] {
+            fs::write(dir.join(LAUNCHER_EXECUTABLE), b"this launcher").unwrap();
+        }
+        fs::write(install.dir.join("engine.dll"), b"engine").unwrap();
+        fs::write(staging.join("setup.exe"), b"setup").unwrap();
+        fs::write(
+            staging.join(HANDOFF_FILE),
+            serde_json::json!({
+                "schema": 1, "app_pid": 4242, "install_dir": install.dir,
+                "version": "0.1.700", "channel": "nightly",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let holder = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let taken = holder.clone();
+        if !during_setup {
+            *holder.borrow_mut() = Some(foreign_holder(&install.dir.join(held)));
+        }
+        let platform = Handing {
+            setup: Box::new(move |dir| {
+                assert!(during_setup, "setup ran over a held file");
+                *taken.borrow_mut() = Some(foreign_holder(&dir.join(held)));
+                InstallerExit::Code(32)
+            }),
+            starts: Default::default(),
+            notices: Default::default(),
+        };
+
+        let outcome = run_handoff(
+            &staging,
+            &platform,
+            &Accepts,
+            Timeouts {
+                residual: Duration::from_millis(300),
+                poll: Duration::from_millis(50),
+                ..Timeouts::default()
+            },
+        );
+
+        let mut holder = holder.borrow_mut().take().unwrap();
+        assert!(holder.try_wait().unwrap().is_none(), "it is left alone");
+        drop(holder.stdin.take());
+        holder.wait().unwrap();
+        assert_eq!(
+            outcome.problem(),
+            Some(Problem::StillRunning),
+            "{outcome:?}"
+        );
+        assert_eq!(platform.starts.borrow().len(), 1, "{held}: {outcome:?}");
+        assert!(platform.notices.borrow().is_empty());
+        let result = fs::read_to_string(staging.join(RESULT_FILE)).unwrap();
+        assert!(result.contains("\"problem\":\"still-running\""), "{result}");
+        assert!(matches!(
+            outcome,
+            Outcome::Deferred {
+                relaunched: true,
+                ..
+            } | Outcome::InstallerFailed {
+                relaunched: true,
+                ..
+            }
+        ));
+    }
 }

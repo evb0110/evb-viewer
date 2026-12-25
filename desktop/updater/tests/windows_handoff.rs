@@ -136,6 +136,9 @@ struct FakePlatform {
     events: RefCell<Vec<String>>,
     installer_args: RefCell<Vec<[String; 4]>>,
     launches: RefCell<Vec<PathBuf>>,
+    notices: RefCell<Vec<String>>,
+    /// A file that a failed setup takes away.
+    loses: Option<&'static str>,
     verified: RefCell<Vec<PathBuf>>,
 }
 
@@ -158,6 +161,8 @@ impl FakePlatform {
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
+            notices: RefCell::new(Vec::new()),
+            loses: None,
             verified: RefCell::new(Vec::new()),
         }
     }
@@ -276,6 +281,10 @@ impl Platform for FakePlatform {
                 fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
             }
         }
+        if let Some(name) = self.loses {
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
+            fs::remove_file(dir.join(name)).unwrap();
+        }
         Ok(self.installer_exit)
     }
 
@@ -297,6 +306,10 @@ impl Platform for FakePlatform {
         self.event("launch");
         self.launches.borrow_mut().push(app_exe.to_owned());
         Ok(())
+    }
+
+    fn notify(&self, text: &str) {
+        self.notices.borrow_mut().push(text.to_owned());
     }
 
     fn sleep(&self, duration: Duration) {
@@ -571,15 +584,13 @@ fn failed_or_noop_install_never_starts_the_wrong_binary() {
                 "{outcome:?}"
             );
         } else {
-            assert_eq!(
-                outcome,
-                Outcome::InstallerFailed {
-                    code,
-                    relaunched: false
-                }
+            assert!(
+                matches!(outcome, Outcome::RecoveryRequired { .. }),
+                "{outcome:?}"
             );
         }
         assert!(platform.launches.borrow().is_empty());
+        assert_eq!(platform.notices.borrow().len(), 1);
     }
 }
 
@@ -1064,6 +1075,69 @@ fn failed_installer_starts_the_working_version_again() {
     );
 }
 
+/// The app is closed by then, so a window of the launcher is all the user can see.
+#[test]
+fn an_update_that_leaves_the_app_closed_says_so() {
+    let with_exit = |installer_exit| FakePlatform {
+        installer_exit,
+        ..FakePlatform::new()
+    };
+    for (platform, notice) in [
+        (FakePlatform::new(), None),
+        // The old version is back and shows its own notice.
+        (with_exit(InstallerExit::Code(32)), None),
+        (
+            FakePlatform {
+                loses: Some("worker.dll"),
+                ..with_exit(InstallerExit::Code(2))
+            },
+            Some("The update was interrupted."),
+        ),
+        // Setup may still replace files.
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(2)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::TimedOut),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::Code(3010)),
+            Some("The update is only complete after a restart."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..FakePlatform::new()
+            },
+            Some("The update was installed, but the new version did not start."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(32))
+            },
+            Some("The update was not installed."),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.install.join("worker.dll"), b"worker").unwrap();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let notices = platform.notices.borrow();
+        assert_eq!(notices.is_empty(), notice.is_none(), "{outcome:?}");
+        assert_eq!(
+            platform.launches.borrow().len(),
+            usize::from(notice.is_none())
+        );
+        if let Some(notice) = notice {
+            assert!(notices[0].starts_with(notice), "{notices:?}");
+        }
+    }
+}
+
 #[test]
 fn the_result_names_what_was_in_the_way() {
     for (code, problem) in [
@@ -1324,6 +1398,7 @@ fn a_locked_worker_resource_or_another_app_instance_prevents_install() {
     ));
     assert!(!platform.ran_installer());
     assert!(platform.launches.borrow().is_empty());
+    assert!(platform.notices.borrow().is_empty(), "the app is open");
 }
 
 #[cfg(feature = "fixture")]
