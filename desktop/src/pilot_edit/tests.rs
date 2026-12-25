@@ -3354,14 +3354,26 @@ fn cr2_reducing_imported_outline_cannot_undo_to_unsaveable_depth() {
 
 /// An adopted result over a small file: one undoable file entry, without the engine.
 fn with_file_entry(root: &std::path::Path) -> PilotEdit {
+    std::fs::write(root.join("source.pdf"), ORIGINAL).unwrap();
+    let mut edits = opened(root, &Store::open(&root.join("store")).unwrap());
+    adopt(&mut edits, root, b"% searchable\n");
+    edits
+}
+
+/// A document of its own for the `source.pdf` that is in `root` now.
+fn opened(root: &std::path::Path, store: &Store) -> PilotEdit {
     let path = root.join("source.pdf");
-    std::fs::write(&path, ORIGINAL).unwrap();
     let revision = engine::file_revision(&path).unwrap();
-    let mut edits = PilotEdit::new(path, Some(Store::open(&root.join("store")).unwrap()));
+    let mut edits = PilotEdit::new(path, Some(store.clone()));
     edits.import(Vec::new(), &revision).unwrap();
+    edits
+}
+
+fn adopt(edits: &mut PilotEdit, root: &std::path::Path, added: &[u8]) {
+    let revision = engine::file_revision(&root.join("source.pdf")).unwrap();
     let basis = edits.ocr_basis().unwrap();
     let candidate = root.join("candidate.pdf");
-    std::fs::write(&candidate, [ORIGINAL, b"% searchable\n"].concat()).unwrap();
+    std::fs::write(&candidate, [ORIGINAL, added].concat()).unwrap();
     let adopted = edits
         .adopt_ocr(
             &basis,
@@ -3372,7 +3384,38 @@ fn with_file_entry(root: &std::path::Path) -> PilotEdit {
         )
         .unwrap();
     edits.ocr_adopted(adopted);
-    edits
+}
+
+/// A file that was written just before it was opened, and was edited then, opens in a second tab when it is
+/// chosen again. Neither tab writes over what the other one saved.
+#[test]
+fn two_documents_of_one_file_never_save_over_each_other() {
+    for knows_bytes in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut documents = [opened(root.path(), &store), opened(root.path(), &store)];
+        // Results of one length, so the size does not tell them apart.
+        for (edits, added) in documents.iter_mut().zip([b"% first \n", b"% second\n"]) {
+            if knows_bytes {
+                edits.remember_content(u64::MAX);
+            }
+            adopt(edits, root.path(), added);
+        }
+        let [first, second] = &mut documents;
+        assert_eq!(first.save(None, "", &[]), Ok(super::Saved::Done));
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(saved, [ORIGINAL, b"% first \n"].concat());
+        for _ in 0..2 {
+            let refused = second.save(None, "", &[]).unwrap_err();
+            assert_eq!(refused.code, "conflict", "knows bytes: {knows_bytes}");
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+        }
+        assert!(second.dirty(), "the refused edits stay");
+        assert_eq!(first.save(None, "", &[]), Ok(super::Saved::Done));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
 }
 
 /// The UI thread begins and records a file step without the directory, which a worker can hold for long.
