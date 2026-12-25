@@ -6,7 +6,8 @@
 //!
 //! `word/document.xml` streams through DEFLATE with a data descriptor, so a book is never held whole.
 //! `desktop/tests/fixtures/docx-document.json` holds the TypeScript writer's `document.xml` for each
-//! case; this port writes the same bytes.
+//! case; this port writes the same bytes, apart from the empty paragraph between two tables that touch,
+//! which Word would show as one.
 use super::{
     layout::{self, Direction, Kind, Layout, Region, Table},
     review,
@@ -443,6 +444,22 @@ impl Body {
         follows_folio
     }
 
+    /// Opens a table, apart from one that ended right before it.
+    fn start_table(&mut self, out: &mut Vec<Part>, markup: String) {
+        if self.ends_with_table {
+            out.push(Part::Markup("<w:p/>".into()));
+        }
+        out.push(Part::Markup(markup));
+    }
+
+    fn page_break(&mut self, out: &mut Vec<Part>) {
+        if self.has_content {
+            out.push(Part::Markup(PAGE_BREAK.into()));
+            self.ends_with_table = false;
+        }
+        self.has_content = true;
+    }
+
     fn table(&mut self, out: &mut Vec<Part>, table: &Table, region: usize) {
         #[derive(Clone)]
         enum Slot {
@@ -494,7 +511,7 @@ impl Body {
             }
         }
         let unit = FULL_WIDTH / table.cols;
-        out.push(Part::Markup(structured_table_start(table.cols)));
+        self.start_table(out, structured_table_start(table.cols));
         for row in &grid {
             out.push(Part::Markup("<w:tr>".into()));
             for slot in row {
@@ -584,10 +601,7 @@ impl Body {
             .filter(|layout| !layout.regions.is_empty());
         let Some(raw) = raw else {
             self.flush_pending(&mut out);
-            if self.has_content {
-                out.push(Part::Markup(PAGE_BREAK.into()));
-            }
-            self.has_content = true;
+            self.page_break(&mut out);
             let lines: Vec<String> = page
                 .text
                 .split('\n')
@@ -649,9 +663,7 @@ impl Body {
             }
             _ => {
                 self.flush_pending(&mut out);
-                if self.has_content {
-                    out.push(Part::Markup(PAGE_BREAK.into()));
-                }
+                self.page_break(&mut out);
             }
         }
         self.has_content = true;
@@ -695,10 +707,10 @@ impl Body {
                 }
                 continue;
             }
-            out.push(Part::Markup(columns_table_start(
-                region.columns.len(),
-                region.direction == Direction::Rtl,
-            )));
+            self.start_table(
+                &mut out,
+                columns_table_start(region.columns.len(), region.direction == Direction::Rtl),
+            );
             let width = FULL_WIDTH / region.columns.len() as u32;
             for (c, column) in region.columns.iter().enumerate() {
                 out.push(Part::Markup(format!(
