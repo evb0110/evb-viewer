@@ -2573,7 +2573,7 @@ pub async fn start(
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            cx.update(|cx| open_prepared_in(path, grant, false, None, cx));
+            cx.update(|cx| open_prepared_in(path, grant.map(|grant| *grant), false, None, cx));
         }
         Some(Err(Refused { error, .. })) if restored > 0 => {
             cx.update(|cx| {

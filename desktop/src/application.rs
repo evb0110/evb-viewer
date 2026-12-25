@@ -262,7 +262,7 @@ impl<G, T> Queue<G, T> {
 /// share for the file again.
 pub(crate) struct Refused {
     pub error: Error,
-    pub grant: Option<Grant>,
+    pub grant: Option<Box<Grant>>,
 }
 
 impl From<Error> for Refused {
@@ -460,7 +460,7 @@ fn open_granted(
     let opened =
         Opened::from_grant(grant.clone(), None, readers, None).map_err(|error| Refused {
             error,
-            grant: Some(grant),
+            grant: Some(Box::new(grant)),
         })?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
@@ -573,7 +573,7 @@ fn pump(cx: &mut App) {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, grant, new_tab, target, cx)
+                    session::open_prepared_in(path, grant.map(|grant| *grant), new_tab, target, cx)
                 }
                 Err(Refused { error, .. }) if error.code == "image" => {
                     session::open_image_in(path, target, cx)
