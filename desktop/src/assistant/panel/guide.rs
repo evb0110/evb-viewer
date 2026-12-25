@@ -173,7 +173,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             Dialog::new(&open.focus, t(title))
                 .description(t(message))
                 .on_dismiss(t("common.close"), dismiss)
-                .button(DialogButton::secondary(t(cancel), move |window, cx| {
+                .button(DialogButton::ghost(t(cancel), move |window, cx| {
                     runtime::answer(false, cx);
                     close_guide(window_id, window, cx);
                 }))
@@ -464,7 +464,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 
     Some(
         dialog
-            .button(DialogButton::secondary(t("settings.close"), dismiss))
+            .button(DialogButton::ghost(t("settings.close"), dismiss))
             .selected(Some(0))
             .child(
                 body.child(automatic_setup)

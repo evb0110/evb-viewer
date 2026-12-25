@@ -1284,7 +1284,7 @@ impl Viewer {
                     .text_size(s(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.dimmed)
-                    .child(text(cx, "taskManager.sectionTasks").to_uppercase()),
+                    .child(text(cx, "taskManager.sectionTasks")),
             )
             .when(show_pause_hint, |el| {
                 el.child(

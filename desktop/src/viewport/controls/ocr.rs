@@ -1678,10 +1678,11 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.inventoryLoading")),
                         );
                     }
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
-                            .leading(),
-                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::EditorCancel,
+                        ButtonKind::Ghost,
+                        t("common.cancel"),
+                    ));
                     footer_buttons.push(
                         FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
                             .enabled(false),
@@ -1988,10 +1989,11 @@ impl Viewer {
                         );
                     }
                     body = body.child(available);
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
-                            .leading(),
-                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::EditorCancel,
+                        ButtonKind::Ghost,
+                        t("common.cancel"),
+                    ));
                     footer_buttons.push(FooterAction::new(
                         Act::EditorDone,
                         ButtonKind::Primary,
@@ -2613,6 +2615,12 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Cancel stands beside Done, not at the other end of the footer.
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        let done = cx.debug_bounds("dialog-button-1").unwrap();
+        assert!(cancel.right() < done.left());
+        assert!(done.left() - cancel.right() < px(24.));
 
         let selectors = ["ocr-selected-row-eng", "ocr-language-available"];
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {

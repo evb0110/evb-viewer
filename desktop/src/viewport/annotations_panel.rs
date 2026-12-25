@@ -399,6 +399,7 @@ impl Viewer {
             .flex_wrap()
             .items_center()
             .gap(px(tokens::SPACE_XS * scale))
+            .pt(px(tokens::SPACE_SM * scale))
             .ml(px(-tokens::SPACE_SM * scale));
         whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
             "annotation-new-whiteboard",
@@ -437,6 +438,7 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
                     .px(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
                     .child(keep_active_row)
                     .child(pen_tablet_row)
@@ -519,7 +521,7 @@ impl Viewer {
                         )
                     }),
             )
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().whitespace_normal().child(label))
             .into_any_element()
     }
 

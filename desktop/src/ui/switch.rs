@@ -3,7 +3,7 @@
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
 //! localized label/description strings, and updates state in [`Switch::on_change`].
-use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
+use super::tokens::{FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -99,6 +99,9 @@ impl Switch {
     }
 }
 
+/// The line height GPUI gives text that asks for none.
+const LABEL_LINE_HEIGHT: f32 = 1.618;
+
 impl RenderOnce for Switch {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dark = cx
@@ -113,6 +116,7 @@ impl RenderOnce for Switch {
 
         let copy_id = (self.id.clone(), "label");
         let selector = self.id.clone();
+        let label_selector = format!("{}-label", self.id);
         let mut control = Base::new(self.id)
             .checked(self.checked)
             .with_size(self.size.to_library())
@@ -145,7 +149,9 @@ impl RenderOnce for Switch {
         if let Some(label) = self.label {
             copy = copy.child(
                 div()
+                    .debug_selector(move || label_selector)
                     .text_size(crate::ui::scaled(font_size))
+                    .line_height(gpui::relative(LABEL_LINE_HEIGHT))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if disabled { theme.muted } else { theme.text })
                     .child(label),
@@ -167,7 +173,8 @@ impl RenderOnce for Switch {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(tokens::CONTROL_ICON_SM))
+                    // As high as the first line of the label, so both share a middle.
+                    .h(crate::ui::scaled(font_size * LABEL_LINE_HEIGHT))
                     .debug_selector(move || selector.to_string())
                     .child(control),
             )
@@ -244,6 +251,13 @@ mod tests {
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.refresh().unwrap();
         cx.run_until_parked();
+
+        let control = cx.debug_bounds("test-switch").unwrap();
+        let label = cx.debug_bounds("test-switch-label").unwrap();
+        assert!(
+            (control.center().y - label.center().y).abs() < px(1.),
+            "{control:?} beside {label:?}"
+        );
 
         // Focus next tab stop (the switch), Space toggles it on, Enter toggles it off.
         cx.update(|window, cx| {

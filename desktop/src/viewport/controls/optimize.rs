@@ -1966,7 +1966,7 @@ impl Viewer {
                             Badge::new(strings.text("optimizePdf.recommended").to_owned())
                                 .tone(BadgeTone::Primary)
                                 .variant(BadgeVariant::Subtle)
-                                .size(BadgeSize::Xs),
+                                .size(BadgeSize::Sm),
                         );
                     }
                     card

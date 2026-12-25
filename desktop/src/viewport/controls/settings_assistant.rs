@@ -2491,7 +2491,7 @@ pub(super) fn render_modal(
     let strings = &cx.global::<Settings>().active.strings;
     let close = act(state, |s, window, cx| s.close_modal(window, cx));
     let close_label = strings.text("common.close").to_owned();
-    let cancel = ui::DialogButton::secondary(strings.text("common.cancel").to_owned(), {
+    let cancel = ui::DialogButton::ghost(strings.text("common.cancel").to_owned(), {
         let close = close.clone();
         move |window, cx| close(window, cx)
     });

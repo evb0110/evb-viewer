@@ -187,7 +187,22 @@ impl Dialog {
         self
     }
 
+    /// Adds a footer button. The footer reads: leading extras, Cancel as plain text, then the
+    /// filled main button last.
     pub fn button(mut self, button: DialogButton) -> Self {
+        let filled =
+            |button: &DialogButton| matches!(button.kind, ButtonKind::Primary | ButtonKind::Danger);
+        debug_assert!(
+            button.leading
+                || filled(&button)
+                || !self
+                    .buttons
+                    .iter()
+                    .any(|other| !other.leading && filled(other)),
+            "{} follows the main button of {}",
+            button.label,
+            self.title
+        );
         self.buttons.push(button);
         self
     }

@@ -1407,7 +1407,12 @@ impl Render for ToastHost {
                                     .debug_selector(|| format!("toast-bar-{id}"))
                                     .h_full()
                                     .rounded_full()
-                                    .bg(tone_color);
+                                    // Work done keeps its colour; the time left stays quiet.
+                                    .bg(if item.progress_percent.is_some() {
+                                        tone_color
+                                    } else {
+                                        muted_fg
+                                    });
                                 let fill = |bar: gpui::Div, fraction| bar.w(relative(fraction));
                                 if item.progress_percent.is_some() {
                                     super::motion::glide(bar, "progress", fraction, fill)
@@ -1614,6 +1619,33 @@ mod tests {
                 host.contains("recovery"),
                 "persistent stays until dismissed"
             );
+        });
+    }
+
+    /// The time an error has left is not the brightest thing on its card.
+    #[gpui::test]
+    fn the_countdown_line_of_an_error_is_grey(cx: &mut TestAppContext) {
+        // Judges the finished card, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (toasts, visual) = setup(cx);
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(ToastItem::new("fail", ToastTone::Error, "Open failed"), cx);
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("toast-bar-fail").is_some());
+        visual.update(|window, cx| {
+            let theme = gpui_component::Theme::global(cx);
+            let painted = |color| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == gpui::solid_background(color))
+            };
+            assert!(painted(theme.muted_foreground));
+            assert!(!painted(theme.danger));
         });
     }
 

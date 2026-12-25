@@ -2323,7 +2323,8 @@ impl Viewer {
             };
             if let Some(path) = retry {
                 let retry_viewer = weak.clone();
-                item = item.action(
+                // The offer to try again stays until it is taken or closed.
+                item = item.lifetime(ToastLifetime::Persistent).action(
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
                             viewer.controls.error = None;
@@ -2363,7 +2364,7 @@ impl Viewer {
                 Some(text(cx, "errors.file.openDescription")),
                 details,
             )
-            .lifetime(if keep_unsaved {
+            .lifetime(if keep_unsaved || self.options.file.is_some() {
                 ToastLifetime::Persistent
             } else {
                 ToastLifetime::Failure
@@ -2445,6 +2446,7 @@ impl Viewer {
                     Some(detail),
                     Some(technical),
                 )
+                .lifetime(ToastLifetime::Persistent)
                 .action(
                     ToastAction::new("retry-render", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_render(cx));
@@ -3720,9 +3722,8 @@ impl Viewer {
                 };
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear, index) {
-                        (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                        (_, 0) => crate::ui::DialogButton::ghost(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
-                        (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
                         (false, 2) => crate::ui::DialogButton::new(
                             crate::ui::dialog::ButtonKind::DangerGhost,
                             label,
