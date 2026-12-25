@@ -4,7 +4,7 @@
 //! control is a tab stop with a label and answers Enter and Space.
 mod composer;
 mod guide;
-pub(crate) use guide::OpenGuide;
+pub(crate) use guide::{OpenGuide, retire_guide};
 mod header;
 mod picker;
 pub(crate) mod provider_icon;
