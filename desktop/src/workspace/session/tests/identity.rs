@@ -643,3 +643,84 @@ fn a_tab_says_that_its_file_cannot_be_read_again(cx: &mut TestAppContext) {
     assert_eq!(tabs(handle, cx), 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The copy of a protected file is ready, but the file is a newer one by now, which is open. The copy is a
+/// document of its own: the open one has other content.
+#[gpui::test]
+fn a_finished_copy_never_joins_a_newer_version_of_its_file(cx: &mut TestAppContext) {
+    drill::let_time_pass();
+    let root = scratch("copy-of-the-version-before");
+    let book = root.join("book.pdf");
+    std::fs::write(&book, b"%PDF-1.4\n%before\n").unwrap();
+    let copy_now = || {
+        let mut edits = PilotEdit::new(book.clone(), None);
+        let revision = crate::engine::file_revision(&book).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        edits
+    };
+    let before = copy_now();
+    std::fs::remove_file(&book).unwrap();
+    let (_, documents) = window_with(&root, &["book.pdf"], cx);
+    let same = copy_now();
+    cx.update(|cx| {
+        let joined = document::prepared(book.clone(), same, cx);
+        assert!(joined == documents[0], "one version has one document");
+        let own = document::prepared(book.clone(), before, cx);
+        assert!(own != documents[0], "the copy went for another version");
+    });
+    cx.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A share can stop answering when a protected file on it is looked up. The window goes on, and a tab used
+/// otherwise meanwhile keeps what it has.
+#[gpui::test]
+fn looking_up_a_protected_file_holds_no_window(cx: &mut TestAppContext) {
+    drill::let_time_pass();
+    let root = scratch("protected-file-on-a-dead-share");
+    let book = root.join("book.pdf");
+    let (handle, documents) = window_with(&root, &["book.pdf", "other.pdf"], cx);
+    for is_closed in [false, true] {
+        handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let asking = active(handle, cx);
+        let gate = cx.read(|cx| cx.global::<Session>().readers.push_open_gate());
+        handle
+            .update(cx, |_, window, cx| {
+                asking.update(cx, |viewer, cx| viewer.unlock(book.clone(), window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert!(asking.read(cx).owner().is_none(), "the window waited"));
+        if is_closed {
+            asking.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+        gate.send(Ok(())).unwrap();
+        cx.run_until_parked();
+        let found = cx.read(|cx| asking.read(cx).owner().cloned());
+        assert!(found.as_ref() == (!is_closed).then_some(&documents[0]));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The worker found the file protected and had it in hand. The tab is looked for by that, without asking the
+/// disk again.
+#[gpui::test]
+fn a_refused_file_is_looked_for_as_the_worker_had_it(cx: &mut TestAppContext) {
+    drill::let_time_pass();
+    let root = scratch("refused-file");
+    let book = root.join("book.pdf");
+    let (handle, documents) = window_with(&root, &["book.pdf", "other.pdf"], cx);
+    let grant = Grant::acquire(book.clone()).unwrap();
+    show(handle, &documents[1], cx);
+    std::fs::rename(&book, root.join("gone.pdf")).unwrap();
+    cx.update(|cx| open_prepared_in(book.clone(), Some(grant), false, None, cx));
+    cx.run_until_parked();
+    assert!(front_document(handle, cx).1 == documents[0]);
+    assert_eq!(tabs(handle, cx), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -11,6 +11,7 @@
 //! reaches the engine only on its standard input, and is never logged, stored, drafted or shown.
 use super::{Error, PilotEdit, store_error};
 use crate::{
+    application::grant::Version,
     engine::{self, Scratch},
     store::{
         Store,
@@ -115,7 +116,7 @@ impl PilotEdit {
         store: &Store,
         password: Option<&Secret>,
     ) -> Result<Unlock, Error> {
-        let version = witness::path_fact(source)?;
+        let version = seen_now(source)?;
         let scratch = Scratch::create()?;
         let mut options = json!({"operation": "decryptFile"});
         if let Some(password) = password.filter(|password| !password.is_empty()) {
@@ -149,7 +150,7 @@ impl PilotEdit {
     /// `normalizePdfAppendBase` at open: the PDF at `source`, whose cross-reference table is damaged,
     /// as its repaired copy in a new store directory. On a worker.
     pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
-        let version = witness::path_fact(source)?;
+        let version = seen_now(source)?;
         let repaired = repaired_copy(source, None, &|| false)?;
         let kind = if repaired.pages_missing {
             PreparedOpen::Incomplete
@@ -162,7 +163,7 @@ impl PilotEdit {
     /// A document whose working revision is the open's own copy at `prepared` of `version` of `source`.
     fn from_prepared(
         source: &Path,
-        version: Option<String>,
+        version: Version,
         store: &Store,
         prepared: &Path,
         kind: PreparedOpen,
@@ -178,7 +179,8 @@ impl PilotEdit {
         // new one for the version this copy is of. Another file id is another version here, whatever its
         // size and time.
         let baseline = directory.snapshot().baseline.clone().unwrap_or_default();
-        if !witness::same(version.as_deref(), Some(&baseline)) {
+        let read = witness::approved_fact(&version.witness).unwrap_or(&version.witness);
+        if !witness::same(Some(read), Some(&baseline)) {
             let _ = directory.remove();
             return Err(Error::new(
                 "revision",
@@ -223,6 +225,7 @@ impl PilotEdit {
             }
         }
         let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
+        edits.is_copy_of(version);
         Arc::make_mut(&mut edits.history).set_revision(super::history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
@@ -236,6 +239,12 @@ impl PilotEdit {
             .as_ref()
             .is_some_and(|directory| directory.snapshot().opened_decrypted())
     }
+}
+
+/// The file at `path` before the engine reads it.
+fn seen_now(path: &Path) -> Result<Version, Error> {
+    let file = std::fs::File::open(path)?;
+    Ok(Version::of(&file, &witness::stat(&file)?))
 }
 
 /// The open failures a working copy answers: a password or restrictions, and a damaged
@@ -301,7 +310,7 @@ mod secret_tests {
         let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
         std::fs::write(&source, b"%PDF-1.4\n").unwrap();
         std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
-        let version = witness::path_fact(&source).unwrap();
+        let version = seen_now(&source).unwrap();
         // Same size and time: another file is another version all the same.
         let (time, new) = (
             std::fs::metadata(&source).unwrap().modified().unwrap(),
@@ -316,7 +325,37 @@ mod secret_tests {
             PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
         };
         assert_eq!(open(version).err().unwrap().code, "revision");
-        assert!(open(witness::path_fact(&source).unwrap()).is_ok());
+        assert!(open(seen_now(&source).unwrap()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Other bytes under the same size and time: the copy can be of either, so it proves nothing.
+    #[test]
+    fn a_copy_is_of_a_known_version_only_if_nothing_touched_the_file_meanwhile() {
+        crate::store::drill::testing::let_time_pass();
+        let dir = crate::store::testing::scratch("prepared-touched");
+        let store = Store::open(&dir.join("store")).unwrap();
+        let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
+        let proved = |version| {
+            let edits =
+                PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
+                    .unwrap();
+            let version = edits.projection().version.unwrap();
+            let proved = edits.seen_at_open(&version).unwrap().lasts;
+            edits.retire(true).unwrap();
+            proved
+        };
+        let before = seen_now(&source).unwrap();
+        assert!(before.lasts && proved(before.clone()));
+        let time = std::fs::metadata(&source).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&source, b"%PDF-1.5\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&source).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        assert!(!proved(before), "the file was touched");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

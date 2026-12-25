@@ -258,8 +258,21 @@ impl<G, T> Queue<G, T> {
     }
 }
 
+/// A file that did not open, with the grant the worker refused it under: the window's thread must not ask a
+/// share for the file again.
+pub(crate) struct Refused {
+    pub error: Error,
+    pub grant: Option<Grant>,
+}
+
+impl From<Error> for Refused {
+    fn from(error: Error) -> Self {
+        Self { error, grant: None }
+    }
+}
+
 struct Workspace {
-    queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
+    queue: Queue<Result<Grant, Error>, Result<Opened, Refused>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
@@ -443,8 +456,12 @@ fn open_granted(
     grant: Grant,
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
-) -> Result<Opened, Error> {
-    let opened = Opened::from_grant(grant, None, readers, None)?;
+) -> Result<Opened, Refused> {
+    let opened =
+        Opened::from_grant(grant.clone(), None, readers, None).map_err(|error| Refused {
+            error,
+            grant: Some(grant),
+        })?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
 }
@@ -555,11 +572,13 @@ fn pump(cx: &mut App) {
             cx.update(|cx| match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
-                Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, new_tab, target, cx)
+                Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
+                    session::open_prepared_in(path, grant, new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => {
+                Err(Refused { error, .. }) if error.code == "image" => {
+                    session::open_image_in(path, target, cx)
+                }
+                Err(Refused { error, .. }) => {
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
                         path.display(),
@@ -852,8 +871,9 @@ pub fn run(
         let initial = options.file.clone().map(|path| {
             let edits = options.edits.clone();
             let readers = cx.global::<session::Session>().readers.clone();
-            cx.background_executor()
-                .spawn(async move { Opened::open(path, edits, readers, None) })
+            cx.background_executor().spawn(async move {
+                Opened::open(path, edits, readers, None).map_err(Refused::from)
+            })
         });
         cx.spawn(async move |cx| {
             let initial = if wait {
