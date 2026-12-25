@@ -1,5 +1,6 @@
 use super::*;
 use crate::store::drill::testing;
+use std::collections::BTreeMap;
 use tempfile::TempDir;
 
 struct Batch {
@@ -335,7 +336,8 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         kept,
         [Kept {
             target: b.path("one.png"),
-            copy: b.path("one (original).png")
+            copy: b.path("one (original).png"),
+            exported: false,
         }]
     );
     assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
@@ -391,6 +393,37 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
     fs::copy(journal.path().join(PLAN), folder.join(PLAN)).unwrap();
     (batch, files, folder)
+}
+
+/// A child that another thread forks shares the open files until its exec, and with them the lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_waits_is_free_while_a_forked_child_shares_its_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let (batch, _files, folder) = abandoned();
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (owner, child) = (folder.join(scratch::OWNER_FILE), shared.clone());
+    testing::on("export-settle", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == owner) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the recovery that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::Error::other(drill::Forced))
+    });
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    testing::clear();
+    assert!(!shared.borrow().is_empty());
+    settled(&batch.store);
+    assert!(!folder.exists());
 }
 
 /// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
@@ -523,18 +556,197 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     }
 }
 
+const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
+const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
+
+/// An export of two files whose process was killed. `old.tif` was there before, `new.tif` was not.
+pub(crate) struct Cut {
+    folder: PathBuf,
+    at: &'static str,
+}
+
+impl Cut {
+    pub const POINTS: [&str; 4] = [
+        "s4-displaced",
+        "export-installed",
+        "export-installed#2",
+        "export-committed",
+    ];
+
+    /// Exports to `folder` and kills the export at `at`. Its record stays under `store`.
+    pub fn new(folder: PathBuf, store: &Path, at: &'static str) -> Self {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("old.tif"), b"old").unwrap();
+        fs::write(folder.join("spool"), b"firstsecond").unwrap();
+        fs::write(folder.join(".0123456789abcdef.tmp"), b"unrelated").unwrap();
+        let marker = folder.join("paused");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "output::publication::tests::interrupted_batch"])
+            .env(CHILD, folder.canonicalize().unwrap())
+            .env(CHILD_STORE, store)
+            .env(testing::PAUSE_ENV, at)
+            .env(testing::MARKER_ENV, &marker)
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !marker.exists() && Instant::now() < end {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before {at}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(marker.exists(), "did not reach {at}");
+        fs::remove_file(marker).unwrap();
+        let cut = Self { folder, at };
+        assert_ne!(cut.files(), cut.settled(), "{at}");
+        cut
+    }
+
+    /// Disconnects the drive of `folder`.
+    pub fn unplug(&self) {
+        fs::rename(&self.folder, self.folder.with_extension("away")).unwrap();
+    }
+
+    /// The drive is back.
+    pub fn plug(&self) {
+        fs::rename(self.folder.with_extension("away"), &self.folder).unwrap();
+    }
+
+    /// The drive of `folder` has another number now than the record under `store` knows.
+    pub fn renumber(&self, store: &Path) {
+        let path = Self::record(store).unwrap();
+        let mut files: Vec<Entry> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for file in &mut files {
+            let own = format!(":{}:", file.device);
+            file.device += 1;
+            let other = format!(":{}:", file.device);
+            for fact in [&mut file.staged, &mut file.before] {
+                *fact = fact.as_ref().map(|fact| fact.replace(&own, &other));
+            }
+        }
+        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+    }
+
+    /// Makes the record one of 0.1.638, which knew no contents.
+    pub fn forget_contents(&self, store: &Path) {
+        let path = Self::record(store).unwrap();
+        let mut files: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for file in files.as_array_mut().unwrap() {
+            let file = file.as_object_mut().unwrap();
+            assert!(file.remove("exported").is_some());
+            assert!(file.remove("approved").is_some());
+            let names: Vec<_> = file.keys().map(String::as_str).collect();
+            assert_eq!(
+                names.into_iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([
+                    "target", "temp", "backup", "before", "device", "inode", "staged"
+                ])
+            );
+        }
+        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+    }
+
+    /// `settled` for such a record. What is under a visible name stays there, and the replaced file beside it.
+    pub fn settled_without_contents(&self) -> BTreeMap<String, String> {
+        let mut files = self.settled();
+        let mut add = |name: &str, text: &str| files.insert(name.to_owned(), text.to_owned());
+        if self.at != "s4-displaced" {
+            add("old.tif", "first");
+            add("old (original).tif", "old");
+        }
+        if self.at == "export-installed#2" {
+            add("new.tif", "second");
+        }
+        files
+    }
+
+    /// The record of the only unsettled export under `store`.
+    pub fn record(store: &Path) -> Option<PathBuf> {
+        let mut folders = fs::read_dir(store.join("export-recovery")).unwrap();
+        let folder = folders.next()?.unwrap().path();
+        assert!(folders.next().is_none());
+        Some(folder.join(PLAN))
+    }
+
+    pub fn files(&self) -> BTreeMap<String, String> {
+        fs::read_dir(&self.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                let text = fs::read_to_string(entry.path()).unwrap();
+                (entry.file_name().into_string().unwrap(), text)
+            })
+            .collect()
+    }
+
+    /// The text of the file that the only notice in `notices` names beside its folder and its name.
+    pub fn named(&self, notices: &[String]) -> String {
+        let [notice] = notices else {
+            panic!("{notices:?}")
+        };
+        assert!(notice.contains("old.tif → .") && !notice.contains("new.tif"));
+        let folder = self.folder.canonicalize().unwrap();
+        let folder = fsio::resolve_destination(&folder.join("old.tif")).unwrap();
+        let folder = folder.parent().unwrap().display().to_string();
+        assert!(notice.contains(&folder), "{notice}");
+        let files = self.files();
+        let mut named = files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".tmp") && notice.contains(name.as_str()));
+        let text = named.next().unwrap().1.clone();
+        assert!(named.next().is_none());
+        text
+    }
+
+    /// FAT keeps every second second, and in local time: with another time zone all times move by hours.
+    pub fn round_times(&self, hours: i64) {
+        use std::time::{Duration, UNIX_EPOCH};
+        for name in self.files().keys() {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(self.folder.join(name))
+                .unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            let seconds = modified.duration_since(UNIX_EPOCH).unwrap().as_secs();
+            let seconds = (seconds / 2 * 2).checked_add_signed(hours * 3600).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+    }
+
+    /// The files once the record is settled: both exports after the commit, none before it.
+    pub fn settled(&self) -> BTreeMap<String, String> {
+        let is_committed = self.at == "export-committed";
+        let old = if is_committed { "first" } else { "old" };
+        let mut files = vec![
+            ("old.tif", old),
+            ("spool", "firstsecond"),
+            (".0123456789abcdef.tmp", "unrelated"),
+        ];
+        files.extend(is_committed.then_some(("new.tif", "second")));
+        files
+            .into_iter()
+            .map(|(name, text)| (name.to_owned(), text.to_owned()))
+            .collect()
+    }
+}
+
 // The same admission and journal as a real batch. The test parent terminates the
 // process while it owns the journal lock, with no Rust destructors running.
 #[test]
 fn interrupted_batch() {
-    use std::{
-        env,
-        process::Command,
-        time::{Duration, Instant},
-    };
-    const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
+    use std::env;
     if let Some(folder) = env::var_os(CHILD).map(PathBuf::from) {
-        let store = folder.join("store");
+        let store = PathBuf::from(env::var_os(CHILD_STORE).unwrap());
         let target = folder.join("old.tif");
         let input = folder.join("spool");
         let old = Destination::select(&target, &[&input], &store).unwrap();
@@ -564,66 +776,876 @@ fn interrupted_batch() {
         .unwrap();
         panic!("missed export interruption");
     }
-    for at in [
-        "s4-displaced",
-        "export-installed",
-        "export-installed#2",
-        "export-committed",
-    ] {
+    for at in Cut::POINTS {
         let b = Batch::new();
-        let marker = b.path("paused");
-        fs::write(b.path("old.tif"), b"old").unwrap();
-        fs::write(b.path(".0123456789abcdef.tmp"), b"unrelated").unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "output::publication::tests::interrupted_batch"])
-            .env(CHILD, b.dir.path().canonicalize().unwrap())
-            .env(testing::PAUSE_ENV, at)
-            .env(testing::MARKER_ENV, &marker)
-            .spawn()
-            .unwrap();
-        let end = Instant::now() + Duration::from_secs(30);
-        while !marker.exists() && Instant::now() < end {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "child exited before {at}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(marker.exists(), "did not reach {at}");
-        let installed = at == "export-committed";
+        let cut = Cut::new(b.dir.path().to_owned(), &b.store, at);
         for _ in 0..2 {
             assert!(settled(&b.store).is_empty());
-            assert_eq!(
-                fs::read(b.path("old.tif")).unwrap(),
-                if installed {
-                    b"first".as_slice()
-                } else {
-                    b"old"
-                }
-            );
-            if installed {
-                assert_eq!(fs::read(b.path("new.tif")).unwrap(), b"second");
-            } else {
-                assert!(!b.path("new.tif").exists());
-            }
-            assert_eq!(
-                fs::read(b.path(".0123456789abcdef.tmp")).unwrap(),
-                b"unrelated"
-            );
-            assert_eq!(
-                fs::read_dir(b.path("store/export-recovery"))
-                    .unwrap()
-                    .count(),
-                0
-            );
-            assert_eq!(
-                fs::read_dir(b.dir.path()).unwrap().count(),
-                5 + usize::from(installed)
-            );
+            assert_eq!(cut.files(), cut.settled(), "{at}");
+            assert_eq!(Cut::record(&b.store), None);
         }
     }
+}
+
+/// The folder of an export is on a drive that is not connected at this start.
+#[test]
+fn a_record_waits_for_the_drive_of_its_files() {
+    for at in Cut::POINTS {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        cut.unplug();
+        // Some systems leave the empty folder in which the drive is connected.
+        for is_mount_point_there in [false, true] {
+            if is_mount_point_there {
+                fs::create_dir(b.path("out")).unwrap();
+            }
+            let recovered = recover([b.store.as_path()]);
+            assert_eq!(recovered.problems.len(), 1, "{at}");
+            assert!(recovered.kept.is_empty());
+            assert!(Cut::record(&b.store).unwrap().is_file(), "{at}");
+        }
+        fs::remove_dir(b.path("out")).unwrap();
+        cut.plug();
+        assert!(settled(&b.store).is_empty());
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+        assert_eq!(Cut::record(&b.store), None);
+    }
+}
+
+/// The reader is told once that an export waits, and again when its reason changes or it is settled.
+#[test]
+fn a_waiting_export_is_told_once_for_each_reason() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let start = || recover([b.store.as_path()]);
+    let cut = Cut::new(b.path("out"), &b.store, "s4-displaced");
+    cut.unplug();
+    let waits = [strings.text("errors.export.restoredOnNextStart")];
+    // A start that ended before its window opened told nothing.
+    for _ in 0..2 {
+        assert_eq!(start().notices(&strings), waits);
+    }
+    start().told();
+    for _ in 0..2 {
+        let recovered = start();
+        assert!(recovered.notices(&strings).is_empty());
+        // The log names it at every start.
+        assert!(recovered.problems[0].record.as_ref().unwrap().is_dir());
+        recovered.told();
+    }
+    cut.plug();
+    testing::on("export-restore", || Err(io::Error::other(drill::Forced)));
+    // The replaced file is there, but only under its hidden name.
+    for _ in 0..3 {
+        let recovered = start();
+        assert_eq!(cut.named(&recovered.notices(&strings)), "old");
+        recovered.told();
+    }
+    testing::clear();
+    assert_eq!(
+        start().notices(&strings),
+        [strings.text("errors.export.settledOnStart")]
+    );
+    assert_eq!(cut.files(), cut.settled());
+    assert_eq!(Cut::record(&b.store), None);
+    assert!(start().notices(&strings).is_empty());
+}
+
+/// The record of an older version tells an export only by size, time and number. That is enough for its hidden
+/// staging file, and no proof for removing a file the reader can see.
+#[test]
+fn a_record_without_contents_is_settled_and_removes_no_visible_file() {
+    for at in Cut::POINTS {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        cut.forget_contents(&b.store);
+        let kept = settled(&b.store);
+        assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+        assert_eq!(kept.len(), usize::from(at != "s4-displaced"), "{at}");
+        let is_committed = at == "export-committed";
+        assert!(kept.iter().all(|kept| kept.exported == is_committed));
+        assert_eq!(Cut::record(&b.store), None);
+        assert!(settled(&b.store).is_empty());
+        assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+    }
+}
+
+/// Another program writes into an installed export and puts its size and time back.
+#[test]
+fn a_changed_export_of_a_record_without_contents_stays() {
+    for at in ["export-installed", "export-installed#2", "export-committed"] {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        cut.forget_contents(&b.store);
+        change_unseen(&b.path("out").join("old.tif"), b"other").unwrap();
+        settled(&b.store);
+        let mut files = cut.settled_without_contents();
+        files.insert("old.tif".into(), "other".into());
+        assert_eq!(cut.files(), files, "{at}");
+    }
+}
+
+/// The drive is away, and another one is connected under its name, with files of the same names. It can have
+/// the number of the first one. Its files are not touched, and the record waits for the first one.
+#[test]
+fn a_record_waits_while_another_drive_has_the_name_of_its_own() {
+    for at in Cut::POINTS {
+        for (is_renumbered, is_older) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let b = Batch::new();
+            let cut = Cut::new(b.path("out"), &b.store, at);
+            if is_older {
+                cut.forget_contents(&b.store);
+            }
+            if is_renumbered {
+                cut.renumber(&b.store);
+            }
+            let record = fs::read(Cut::record(&b.store).unwrap()).unwrap();
+            cut.unplug();
+            // Other files, then copies of the replaced file and of the exports.
+            for (old, new) in [("other", None), ("old", None), ("first", Some("second"))] {
+                fs::create_dir(b.path("out")).unwrap();
+                fs::write(b.path("out").join("old.tif"), old).unwrap();
+                if let Some(new) = new {
+                    fs::write(b.path("out").join("new.tif"), new).unwrap();
+                }
+                let there = cut.files();
+                for _ in 0..2 {
+                    let recovered = recover([b.store.as_path()]);
+                    assert_eq!(recovered.problems.len(), 1, "{at}: {old}");
+                    assert!(recovered.kept.is_empty());
+                    assert_eq!(cut.files(), there, "{at}");
+                    let path = Cut::record(&b.store).unwrap();
+                    assert_eq!(fs::read(path).unwrap(), record, "{at}");
+                }
+                fs::remove_dir_all(b.path("out")).unwrap();
+            }
+            cut.plug();
+            if is_renumbered && is_older {
+                continue; // The next test.
+            }
+            settled(&b.store);
+            let expected = if is_older {
+                cut.settled_without_contents()
+            } else {
+                cut.settled()
+            };
+            assert_eq!(cut.files(), expected, "{at}");
+            assert_eq!(Cut::record(&b.store), None);
+        }
+    }
+}
+
+/// The same drive is connected again: it can have another number, FAT rounds the times, and with another time
+/// zone or in summer they move by hours. The contents tell the files then. A record of an older version that
+/// cannot be settled without them waits, and every start names the replaced file.
+#[test]
+fn a_drive_with_another_number_or_other_times_is_known_by_its_files() {
+    let strings = crate::shell::catalog::Strings::default();
+    for at in Cut::POINTS {
+        for (is_renumbered, hours) in [
+            (true, None),
+            (false, Some(0)),
+            (false, Some(1)),
+            (true, Some(-9)),
+        ] {
+            for is_older in [false, true] {
+                let b = Batch::new();
+                let cut = Cut::new(b.path("out"), &b.store, at);
+                if is_renumbered {
+                    cut.renumber(&b.store);
+                }
+                if let Some(hours) = hours {
+                    cut.round_times(hours);
+                }
+                if !is_older {
+                    settled(&b.store);
+                    assert_eq!(cut.files(), cut.settled(), "{at} {hours:?}");
+                    assert_eq!(Cut::record(&b.store), None);
+                    continue;
+                }
+                cut.forget_contents(&b.store);
+                for _ in 0..3 {
+                    let recovered = recover([b.store.as_path()]);
+                    let notices = recovered.notices(&strings);
+                    recovered.told();
+                    let files = cut.files();
+                    let is_visible =
+                        |(name, text): (&String, &String)| !name.ends_with(".tmp") && text == "old";
+                    if !files.iter().any(is_visible) {
+                        assert!(Cut::record(&b.store).is_some(), "{at} {hours:?}");
+                        assert_eq!(cut.named(&notices), "old", "{at} {hours:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The reader takes the replaced file back by the name in the notice. Then no start names it any more.
+#[test]
+fn a_hidden_file_that_the_reader_took_back_is_named_no_more() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let cut = Cut::new(b.path("out"), &b.store, "s4-displaced");
+    cut.renumber(&b.store);
+    cut.forget_contents(&b.store);
+    let recovered = recover([b.store.as_path()]);
+    recovered.told();
+    assert_eq!(cut.named(&recovered.notices(&strings)), "old");
+    let (target, hidden) = &recovered.problems[0].hidden[0];
+    fs::rename(hidden, target).unwrap();
+    for _ in 0..2 {
+        let recovered = recover([b.store.as_path()]);
+        recovered.told();
+        assert!(recovered.notices(&strings).is_empty());
+        assert_eq!(cut.files()["old.tif"], "old");
+    }
+}
+
+/// The drive goes away after the first of its files is settled. Nothing is there for the next one, which looks
+/// settled then.
+#[test]
+fn a_drive_that_goes_away_while_its_record_is_settled_keeps_the_record() {
+    for at in Cut::POINTS {
+        for is_older in [false, true] {
+            let b = Batch::new();
+            let cut = Cut::new(b.path("out"), &b.store, at);
+            if is_older {
+                cut.forget_contents(&b.store);
+            }
+            let (folder, away) = (b.path("out"), b.path("out").with_extension("away"));
+            let mut seen = 0;
+            testing::on("export-settle", move || {
+                seen += 1;
+                if seen == 2 {
+                    fs::rename(&folder, &away)?;
+                }
+                Ok(())
+            });
+            let recovered = recover([b.store.as_path()]);
+            testing::clear();
+            assert_eq!(recovered.problems.len(), 1, "{at}");
+            assert!(recovered.problems[0].hidden.is_empty());
+            assert!(recovered.kept.is_empty());
+            assert!(Cut::record(&b.store).unwrap().is_file(), "{at}");
+            cut.plug();
+            settled(&b.store);
+            let expected = if is_older {
+                cut.settled_without_contents()
+            } else {
+                cut.settled()
+            };
+            assert_eq!(cut.files(), expected, "{at}");
+            assert_eq!(Cut::record(&b.store), None);
+        }
+    }
+}
+
+/// Nothing tells a deleted folder from a drive that is away, so the record stays and is told once.
+#[test]
+fn a_record_whose_folder_was_deleted_waits_in_silence() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let folder = b.path("out");
+    Cut::new(folder.clone(), &b.store, "export-installed");
+    fs::remove_dir_all(folder).unwrap();
+    for told in [1, 0, 0] {
+        let recovered = recover([b.store.as_path()]);
+        assert_eq!(recovered.notices(&strings).len(), told);
+        recovered.told();
+        assert!(Cut::record(&b.store).is_some());
+    }
+}
+
+/// An export of new files only, whose files show other times: nothing proves the drive. The record waits, but
+/// no earlier file does, so only the log says it. A record that cannot be read could name one.
+#[test]
+fn a_waiting_export_of_new_files_only_is_not_told() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+    let mut input = File::open(&b.output).unwrap();
+    let mut files = Vec::new();
+    for (name, size) in [("one.png", 5), ("two.png", 6)] {
+        let mut entry = Entry::reserve(b.select(name)).unwrap();
+        entry
+            .stage(&mut input, size, &mut [0; 3], &|| Ok(()))
+            .unwrap();
+        entry.install().unwrap();
+        files.push(entry);
+    }
+    record(journal.path(), &files).unwrap();
+    let abandoned = journal.path().with_file_name("evb-job-abandoned");
+    fs::create_dir(&abandoned).unwrap();
+    File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+    fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+    drop(journal);
+    for file in &files {
+        let file = OpenOptions::new().write(true).open(&file.target).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified + std::time::Duration::from_secs(3600))
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let recovered = recover([b.store.as_path()]);
+        assert_eq!(recovered.problems.len(), 1);
+        assert!(recovered.notices(&strings).is_empty());
+        recovered.told();
+        assert!(abandoned.join(PLAN).is_file() && !abandoned.join(TOLD).exists());
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"second");
+    }
+    let mut unread = serde_json::to_value(&files).unwrap();
+    unread[1]["later"] = serde_json::json!("a field of a later version");
+    fs::write(abandoned.join(PLAN), serde_json::to_vec(&unread).unwrap()).unwrap();
+    assert_eq!(
+        recover([b.store.as_path()]).notices(&strings),
+        [strings.text("errors.export.restoredOnNextStart")]
+    );
+}
+
+/// The drive goes away while the export is made, and another one can have its name at once.
+#[test]
+fn an_export_whose_drive_goes_away_keeps_its_record() {
+    // The drive that takes the name can hold another file there, or the same export from before.
+    let others = [None, Some(b"other's!".as_slice()), Some(b"complete")];
+    for (point, replaces) in [
+        ("export-installed", true),
+        ("export-installed", false),
+        ("export-committed", true),
+    ] {
+        for other in others {
+            let case = format!("{point} {replaces} {other:?}");
+            let b = Batch::new();
+            let (folder, away) = (b.path("out"), b.path("away"));
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("book.docx");
+            if replaces {
+                fs::write(&path, b"approved").unwrap();
+            }
+            let target = Destination::select(&path, &[&b.output], &b.store).unwrap();
+            let is_committed = point == "export-committed";
+            let (from, to) = (folder.clone(), away.clone());
+            testing::on(point, move || {
+                fs::rename(&from, &to)?;
+                if let Some(other) = other {
+                    fs::create_dir(&from)?;
+                    fs::write(from.join("book.docx"), other)?;
+                }
+                if is_committed {
+                    return Ok(());
+                }
+                Err(io::ErrorKind::NotFound.into())
+            });
+            let result = target.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+            testing::clear();
+            // Beside another file, only the number of the volume tells of a new one. Here it is the same.
+            if !replaces && other == Some(b"other's!") {
+                assert!(matches!(result, Err(Failure::Failed(_))), "{case}");
+                assert_eq!(fs::read(&path).unwrap(), b"other's!", "{case}");
+                continue;
+            }
+            let Err(Failure::Recovery(_, pending)) = result else {
+                panic!("the record is lost: {case}")
+            };
+            assert_eq!(pending, std::slice::from_ref(&path), "{case}");
+            // This process holds the record until it ends. The next one finds it like this.
+            let kept = Cut::record(&b.store).unwrap();
+            let next = b.path("next");
+            let record = next.join("export-recovery").join("evb-job-abandoned");
+            fs::create_dir_all(&record).unwrap();
+            File::create_new(record.join(scratch::OWNER_FILE)).unwrap();
+            for name in [PLAN, COMMIT] {
+                if kept.with_file_name(name).exists() {
+                    fs::copy(kept.with_file_name(name), record.join(name)).unwrap();
+                }
+            }
+            assert_eq!(record.join(COMMIT).exists(), is_committed, "{case}");
+            // A start with the other drive settles nothing.
+            assert_eq!(recover([next.as_path()]).problems.len(), 1, "{case}");
+            assert!(record.join(PLAN).is_file(), "{case}");
+            if let Some(other) = other {
+                assert_eq!(fs::read(&path).unwrap(), other, "{case}");
+                fs::remove_dir_all(&folder).unwrap();
+            }
+            // The drive is back.
+            fs::rename(&away, &folder).unwrap();
+            assert!(settled(&next).is_empty(), "{case}");
+            assert!(!record.exists(), "{case}");
+            let left: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                .collect();
+            let expected: &[&[u8]] = match (is_committed, replaces) {
+                (true, _) => &[b"complete"],
+                (false, true) => &[b"approved"],
+                (false, false) => &[],
+            };
+            assert_eq!(left, expected, "{case}");
+        }
+    }
+}
+
+/// Another program changes the approved file while the export is made, and puts its size and time back.
+#[test]
+fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
+    for (crash, has_change_time) in [(false, true), (true, true), (false, false), (true, false)] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        let chosen = b.select("book.docx");
+        let change = || {
+            // The system's clock for the last change moves in steps of some milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            change_unseen(&path, b"other's!")
+        };
+        let copy = b.path("book (original).docx");
+        if crash {
+            // The commit record is written, and the process ends before the cleanup.
+            let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+            let mut files = [Entry::reserve(chosen).unwrap()];
+            files[0].write(|file| file.write_all(b"complete")).unwrap();
+            record(journal.path(), &files).unwrap();
+            change().unwrap();
+            promote(&files, journal.path(), CancelUntil::Replacement, &|| Ok(())).unwrap();
+            let read: Vec<Entry> =
+                serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
+            let mut kept = Vec::new();
+            read[0].settle(true, &mut kept).unwrap();
+            assert_eq!(kept[0].copy, copy);
+        } else {
+            let result = chosen.write(&b.store, &|| Ok(()), |out| {
+                change()?;
+                out.write_all(b"complete")
+            });
+            let Err(failure) = result else {
+                panic!("the reader was not told")
+            };
+            assert!(matches!(&failure, Failure::Kept(_, kept) if kept[0].copy == copy));
+            let line = failure
+                .report(&crate::shell::catalog::Strings::default())
+                .line;
+            assert!(
+                line.starts_with("Saved.") && line.contains("book (original).docx"),
+                "{line}"
+            );
+        }
+        testing::clear();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+    }
+}
+
+/// Writes over the file at `path` and puts its size and time back.
+fn change_unseen(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let fact = witness::path_fact(path)?;
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let modified = file.metadata()?.modified()?;
+    file.write_all(bytes)?;
+    file.set_modified(modified)?;
+    drop(file);
+    assert_eq!(witness::path_fact(path)?, fact);
+    Ok(())
+}
+
+/// The replacement gives both files another id. With `changes`, the replaced one also gets other bytes.
+fn renumber_on_replace(folder: &Path, changes: bool) {
+    testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+    let folder = folder.to_owned();
+    testing::on("s4-displaced", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_none_or(|kind| kind != "tmp") {
+                continue;
+            }
+            let modified = fs::metadata(&hidden)?.modified()?;
+            let mut bytes = fs::read(&hidden)?;
+            if changes && bytes == b"approved" {
+                bytes = b"other's!".into();
+            }
+            let next = hidden.with_extension("next");
+            fs::write(&next, bytes)?;
+            let file = OpenOptions::new().write(true).open(&next)?;
+            file.set_modified(modified)?;
+            drop(file);
+            fs::rename(next, hidden)?;
+        }
+        Ok(())
+    });
+}
+
+/// On FAT under Windows and on some shares a move gives a file another id. The content decides then.
+#[test]
+fn a_move_that_gives_another_id_is_no_change_of_the_file() {
+    for (has_change_time, renumbers, changes) in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        if renumbers {
+            renumber_on_replace(path.parent().unwrap(), changes);
+        }
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        let copy = b.path("book (original).docx");
+        if changes {
+            // Where the volume moves the time too, the change shows before the export is in its place.
+            let other = if matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported) {
+                assert_eq!(fs::read(&path).unwrap(), b"complete");
+                &copy
+            } else {
+                assert!(result.is_err());
+                assert!(!copy.exists());
+                &path
+            };
+            assert_eq!(fs::read(other).unwrap(), b"other's!");
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
+            result.unwrap();
+            assert!(!copy.exists());
+        }
+    }
+}
+
+/// The volume shows the time of the move for both files. Their bytes decide.
+#[test]
+fn a_move_that_shows_another_time_is_no_change_of_the_file() {
+    for changes in [None, Some("target"), Some("replaced")] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let folder = path.parent().unwrap().to_owned();
+        testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        testing::on("s4-displaced", move || {
+            for entry in fs::read_dir(&folder)? {
+                let hidden = entry?.path();
+                if hidden.extension().is_none_or(|kind| kind != "tmp") {
+                    continue;
+                }
+                let is_replaced = fs::read(&hidden)? == b"approved";
+                let mut file = OpenOptions::new().write(true).open(&hidden)?;
+                let modified = file.metadata()?.modified()?;
+                if changes == Some(if is_replaced { "replaced" } else { "target" }) {
+                    file.write_all(b"other's!")?;
+                }
+                file.set_modified(modified + std::time::Duration::from_secs(6))?;
+            }
+            Ok(())
+        });
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_ok(), changes.is_none(), "{changes:?}");
+        let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name() != b.output.file_name())
+            .filter_map(|path| fs::read(path).ok())
+            .collect();
+        if changes.is_none() {
+            assert_eq!(beside, [b"complete"]);
+        } else {
+            assert!(beside.contains(&b"other's!".to_vec()), "{changes:?}");
+        }
+        if changes == Some("target") {
+            assert!(beside.contains(&b"approved".to_vec()));
+        }
+    }
+}
+
+/// The process ends at each point of an export that gave its files another id. The next start settles it.
+#[test]
+fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
+    for (stop, is_remounted) in [
+        ("export-installed", false),
+        ("export-committed", false),
+        ("export-installed", true),
+        ("export-committed", true),
+    ] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+        let mut files = [Entry::reserve(b.select("book.docx")).unwrap()];
+        files[0].write(|file| file.write_all(b"complete")).unwrap();
+        record(journal.path(), &files).unwrap();
+        renumber_on_replace(path.parent().unwrap(), false);
+        testing::on(stop, || Err(io::Error::other("the end")));
+        let until = CancelUntil::Replacement;
+        assert!(promote(&files, journal.path(), until, &|| Ok(())).is_err());
+        testing::clear();
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        for name in [PLAN, COMMIT] {
+            if journal.path().join(name).exists() {
+                fs::copy(journal.path().join(name), abandoned.join(name)).unwrap();
+            }
+        }
+        drop(journal);
+        if is_remounted {
+            // The volume had another number when the record was written.
+            let device = files[0].device;
+            let plan = fs::read_to_string(abandoned.join(PLAN)).unwrap();
+            let plan = plan
+                .replace(&format!(":{device}:"), ":77:")
+                .replace(&format!("\"device\":{device},"), "\"device\":77,");
+            assert!(plan.contains("\"device\":77,") && plan.contains(":77:"));
+            fs::write(abandoned.join(PLAN), plan).unwrap();
+        }
+        assert!(settled(&b.store).is_empty(), "{stop}");
+        assert!(!abandoned.exists());
+        let expected: &[u8] = if stop == "export-committed" {
+            b"complete"
+        } else {
+            b"approved"
+        };
+        assert_eq!(fs::read(&path).unwrap(), expected, "{stop}");
+        // The file, the store and the spool.
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3, "{stop}");
+    }
+}
+
+/// Another program writes over the first export before the batch fails, and puts its size and time back.
+#[test]
+fn an_export_changed_without_a_trace_survives_the_rollback() {
+    for has_change_time in [true, false] {
+        let b = Batch::new();
+        let (journal, files) = b.prepare();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        fail_second();
+        let target = files[0].target.clone();
+        testing::on("export-installed", move || change_unseen(&target, b"other"));
+        let until = CancelUntil::CommitRecord;
+        let result = promote(&files, journal.path(), until, &|| Ok(()));
+        let Err(Failure::Kept(_, kept)) = finish(&files, journal.path(), result) else {
+            panic!("the reader was not told")
+        };
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"other");
+        assert_eq!(kept[0].copy, b.path("one (original).png"));
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    }
+}
+
+/// Another program writes into the replaced file before it is removed.
+#[test]
+fn a_replaced_file_changed_before_its_removal_is_kept() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let folder = path.parent().unwrap().to_owned();
+    testing::on("export-committed", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_some_and(|kind| kind == "tmp") {
+                change_unseen(&hidden, b"other's!")?;
+            }
+        }
+        Ok(())
+    });
+    let result = b
+        .select("book.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"other's!"
+    );
+}
+
+type Change = fn(&Path) -> io::Result<()>;
+
+/// Another program writes into the replaced file while its bytes are checked, at each check of the export.
+#[test]
+fn a_replaced_file_written_during_its_check_is_kept() {
+    // Longer, as long with another time, and as long with the old time: only the last change tells that one.
+    let changes: [(Change, bool); 5] = [
+        (|path| fs::write(path, b"other's, longer"), true),
+        (|path| fs::write(path, b"other's, longer"), false),
+        (|path| fs::write(path, b"other's!"), true),
+        (|path| fs::write(path, b"other's!"), false),
+        (|path| change_unseen(path, b"other's!"), true),
+    ];
+    for (change, has_change_time) in changes {
+        let mut changed_at = 0;
+        for at in 1..=8 {
+            let b = Batch::new();
+            let path = b.path("book.docx");
+            fs::write(&path, b"approved").unwrap();
+            let old = OpenOptions::new().write(true).open(&path).unwrap();
+            let hour = std::time::Duration::from_secs(3600);
+            old.set_modified(std::time::SystemTime::now() - hour)
+                .unwrap();
+            drop(old);
+            if !has_change_time {
+                testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+            }
+            let chosen = b.select("book.docx");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let folder = path.parent().unwrap().to_owned();
+            let bytes = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (seen, mut checks) = (bytes.clone(), 0);
+            testing::on("content-read", move || {
+                checks += 1;
+                for entry in fs::read_dir(&folder)? {
+                    let hidden = entry?.path();
+                    let is_hidden = hidden.extension().is_some_and(|kind| kind == "tmp");
+                    if checks == at && is_hidden && fs::read(&hidden)? == b"approved" {
+                        change(&hidden)?;
+                        *seen.borrow_mut() = Some(fs::read(&hidden)?);
+                    }
+                }
+                Ok(())
+            });
+            let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+            testing::clear();
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
+            let Some(bytes) = bytes.take() else {
+                result.unwrap();
+                continue;
+            };
+            changed_at += 1;
+            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+            assert_eq!(fs::read(b.path("book (original).docx")).unwrap(), bytes);
+        }
+        assert!(changed_at > 0);
+    }
+}
+
+/// The same where the volume tells no last change, and its clock did not move: a second read finds the write.
+#[test]
+fn a_write_no_time_tells_during_a_check_is_found_by_the_second_read() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let content = witness::content_of_path(&path, 8).unwrap();
+    testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+    assert!(holds(&path, Some(&content)));
+    let (target, mut is_written) = (path.clone(), false);
+    testing::on("content-read", move || {
+        if std::mem::replace(&mut is_written, true) {
+            return Ok(());
+        }
+        change_unseen(&target, b"other's!")
+    });
+    assert!(!holds(&path, Some(&content)));
+    testing::clear();
+    assert_eq!(fs::read(&path).unwrap(), b"other's!");
+}
+
+/// Another program writes into the staged export while its bytes are checked.
+#[test]
+fn a_staged_export_written_during_its_check_is_not_removed() {
+    let b = Batch::new();
+    let (_journal, files) = b.prepare();
+    let temp = files[0].temp.clone();
+    testing::on("content-read", move || fs::write(&temp, b"another length"));
+    assert!(files[0].settle(false, &mut Vec::new()).is_err());
+    testing::clear();
+    assert_eq!(fs::read(&files[0].temp).unwrap(), b"another length");
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+}
+
+/// The volume answers a swap with success, but renames over the replaced file. A batch that fails later then
+/// leaves this export where it is: without it the reader has neither version.
+#[cfg(unix)]
+#[test]
+fn an_export_whose_swap_lost_the_replaced_file_stays() {
+    for fails in [false, true] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        testing::swap_renames_over(&path);
+        if fails {
+            testing::on("export-installed", || Err(io::Error::other("full")));
+        }
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_err(), fails);
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        // The file, the store and the spool.
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+/// Another program changes the file between the reader's choice and the export, and puts its size and time back.
+#[test]
+fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
+    for has_change_time in [true, false] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        let chosen = b.select("book.docx");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        change_unseen(&path, b"other's!").unwrap();
+        let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(
+            fs::read(b.path("book (original).docx")).unwrap(),
+            b"other's!"
+        );
+    }
+}
+
+/// Another program writes to the new name before the export is done: that is no success, and its file stays.
+#[test]
+fn an_export_replaced_before_it_is_done_is_no_success() {
+    for (point, bytes) in [
+        ("export-installed", b"other's!".as_slice()),
+        ("export-committed", b"other's!"),
+        ("export-committed", b"another length"),
+    ] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        let target = path.clone();
+        testing::on(point, move || fs::write(&target, bytes));
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert!(matches!(result, Err(Failure::Failed(error)) if replace::is_changed(&error)));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        // The file, the store and the spool.
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+/// Another program writes into the staged export, and puts its size and time back.
+#[test]
+fn a_staged_export_changed_without_a_trace_is_not_removed() {
+    let b = Batch::new();
+    let (_journal, files) = b.prepare();
+    change_unseen(&files[0].temp, b"other").unwrap();
+    assert!(files[0].settle(false, &mut Vec::new()).is_err());
+    assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
 }
 
 #[cfg(unix)]

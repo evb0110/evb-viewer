@@ -208,6 +208,14 @@ impl Pages {
             Self::Ranges(ranges) => ranges.iter().map(|(a, b)| b - a + 1).sum(),
         }
     }
+
+    pub fn numbers(&self) -> impl Iterator<Item = u32> + use<> {
+        let ranges = match self {
+            Self::All { count } => vec![(1, *count)],
+            Self::Ranges(ranges) => ranges.clone(),
+        };
+        ranges.into_iter().flat_map(|(first, last)| first..=last)
+    }
 }
 
 /// A typed comma list as merged ranges, `None` unless every part is a page or an ascending span
