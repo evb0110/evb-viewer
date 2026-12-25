@@ -361,6 +361,81 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
+/// Starts again after a session whose one file has gone since. The rest must outlive the test.
+fn start_without_its_file(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::TestAppContext, impl Sized + use<>) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store);
+    let path = root.path().join("gone.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let readers = &cx.global::<Session>().readers;
+        let opened = readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    std::fs::remove_file(&path).unwrap();
+
+    let restarted = cx.new_app();
+    let (sender, later_writes) = mpsc::channel();
+    let options = restarted.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints),
+        });
+        options
+    });
+    restarted
+        .spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    restarted.run_until_parked();
+    (restarted, (root, later_writes))
+}
+
+/// The update does not depend on last time's files: one that is gone holds no work back.
+#[gpui::test]
+fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
+    let viewer = restarted.read(|cx| {
+        let window = workspaces(cx)[0].read(cx).unwrap();
+        window.agent_tabs().1[0].3.clone()
+    });
+    let mut waits = 0;
+    while !restarted.read(|cx| viewer.read(cx).settled()) {
+        assert!(!restarted.read(can_restart), "the tab is still opening");
+        waits += 1;
+        assert!(waits < 500, "the missing file was never reported");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        restarted.run_until_parked();
+    }
+    restarted.run_until_parked();
+    restarted.read(|cx| {
+        assert!(!viewer.read(cx).opened_ok());
+        assert!(can_restart(cx));
+        assert!(
+            cx.global::<Session>().inspected.is_none(),
+            "a start with a missing file is no evidence for the update"
+        );
+    });
+}
+
 /// A diagnostic run can have the store of the real profile, but does not own it. The records of
 /// interrupted exports wait for the app that does.
 #[gpui::test]
@@ -12269,4 +12344,22 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     }
     let _ = handle.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
+}
+
+/// The window went while its tab was still opening: the start waits for that tab no longer.
+#[gpui::test]
+fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
+    restarted.update(|cx| {
+        let window = workspaces(cx)[0];
+        window
+            .update(cx, |workspace, _, cx| workspace.finish_close(cx))
+            .unwrap();
+    });
+    restarted.run_until_parked();
+    restarted.read(|cx| {
+        let session = cx.global::<Session>();
+        assert!(session.inspection.is_none(), "nothing is waited for");
+        assert!(session.inspected.is_none(), "and nothing was proved");
+    });
 }
