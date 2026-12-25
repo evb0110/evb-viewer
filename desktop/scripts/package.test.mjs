@@ -517,7 +517,9 @@ test('a damaged new version goes only for a proven old one, and never a version 
         ]);
         inOrder(macros.customSectionStart, [
             'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged',
-            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
+            'ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion',
+            'ReadRegStr $R5 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion',
+            '${if} $R2 == $R5\n            ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
             '${if} $R3 != ""\n      ${andIf} $R3 == $R4\n',
             'Call evbPutBack',
             'evbReturn:',
@@ -558,6 +560,22 @@ test('a file lost after the new version is registered ends setup like an earlier
             inOrder(back, [`!insertmacro evbReturnEntry ${type} ${name}\n`, 'evbFlushRegistry', 'Rename "$R0" "$R2"']);
             assert.ok(macros.evbForgetRepair.includes(`"\${EVB_REPAIR_KEY}" ${name}\n`));
         }
+    }
+});
+
+test('a failed flush never makes a good new version look unfinished', () => {
+    for (const macros of setupMacros()) {
+        inOrder(macros.customAfterReplace, [
+            'evbFlushFile "$newStartMenuLink"',
+            'evbFlushFile "$newDesktopLink"',
+            // Only what comes after this counts.
+            'StrCpy $evbFlushed "true"',
+            'evbFlushFile "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+            '!insertmacro evbEndSetup\n    ${endIf}\n',
+            'ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
+            'evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"',
+            '${if} $evbFlushed == "true"\n      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
+        ]);
     }
 });
 

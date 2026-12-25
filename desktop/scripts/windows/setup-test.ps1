@@ -14,6 +14,8 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
 
+# As Windows spells it: the path can come with other slashes.
+$Setup = (Get-Item -LiteralPath $Setup).FullName
 $oldVersion = '0.1.637'
 $oldHash = '6b96bb11eb4cb6fbbac4f0c7fb973913916f466e44cba2edcc96e12edf64ffc5'
 $id = 'b68c769c-a90b-5bb3-99a0-27aba9c7c4f1'
@@ -144,17 +146,18 @@ using System.Threading;
 public static class Scanner {
     public static volatile bool Stop, Taken, Held;
     static Thread thread;
-    // Waits until this version is registered for the user.
-    public static void Start(string file, string hold, string key = null, string version = null) {
+    // Waits until this version is registered for the user, if a key is given.
+    // PowerShell passes $null as "".
+    public static void Start(string file, string hold, string key, string version) {
         Stop = Taken = Held = false;
         thread = new Thread(() => {
             FileStream held = null;
-            while (!Stop && key != null &&
+            while (!Stop && key != "" &&
                 Microsoft.Win32.Registry.GetValue("HKEY_CURRENT_USER\\" + key, "DisplayVersion", null) as string != version) { }
             while (!Stop) {
                 if (!File.Exists(file)) continue;
                 try {
-                    if (hold != null && held == null) {
+                    if (hold != "" && held == null) {
                         held = File.Open(hold, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                         Held = true;
                     }
@@ -316,6 +319,10 @@ function Close-Notice($when, $picture) {
     while (-not $notice -and $watch.Elapsed.TotalSeconds -lt 30) {
         Start-Sleep -Milliseconds 500
         $notice = Get-Process | Where-Object { $_.Path -eq $Setup -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    }
+    if (-not $notice) {
+        Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Path -like '*setup*' } |
+            ForEach-Object { Write-Host "process: $($_.Path) window: $($_.MainWindowHandle) $($_.MainWindowTitle)" }
     }
     Assert $notice "$when gave no notice"
     $texts = [Windows]::Texts($notice.MainWindowHandle).Values -join ' | '
@@ -732,7 +739,10 @@ switch ($Part) {
         $said = Invoke-VisibleSetup "/allusers /D=$third" 'is still installed for your account only' 'last-page'
         Write-Host "the last page says: $said"
         Assert ($said.StartsWith("EVB Viewer $oldVersion ")) 'the last page does not name the old version'
-        Assert (Test-Path -LiteralPath (Join-Path $third 'EVB Viewer.exe')) 'the visible setup installed nothing'
+        # Its folder page adds a folder with the name of the app.
+        $place = Value "HKLM:\Software\$id" InstallLocation
+        Assert ($place -and $place.StartsWith($third)) "the visible setup is registered in $place"
+        Assert (Test-Path -LiteralPath (Join-Path $place 'EVB Viewer.exe')) 'the visible setup installed nothing'
         Assert (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe')) 'the version of the user is gone'
         Assert-UserFiles $second 'A visible setup for all users'
         Write-Host 'ok: the last page names the version that stays'
@@ -773,7 +783,7 @@ switch ($Part) {
             Start-Process -FilePath (Join-Path $other 'EVB Viewer.exe') -ArgumentList '-e "setTimeout(()=>{},170000)"' -PassThru
         }
         $engine = Join-Path $app 'evb-engine.exe'
-        [Scanner]::Start($engine, $null)
+        [Scanner]::Start($engine, '', '', '')
         Invoke-Setup $Setup '--updated /S /currentuser' 2
         [Scanner]::End()
         Assert ([Scanner]::Taken) 'no file of the new version was taken'
@@ -782,7 +792,7 @@ switch ($Part) {
 
         # The scanner takes the file only after the first check, when the new version is
         # registered. Setup must not succeed, nor start the app it was asked to start.
-        [Scanner]::Start($engine, $null, $uninstall, $Version)
+        [Scanner]::Start($engine, '', $uninstall, $Version)
         Invoke-Setup $Setup '--updated --force-run /S /currentuser' 2
         [Scanner]::End()
         Assert ([Scanner]::Taken) 'no file of the registered version was taken'
@@ -793,7 +803,7 @@ switch ($Part) {
 
         # The scanner holds the folder too, so the old version cannot return at once. It
         # returns with the next setup, although that one meets the same scanner.
-        [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'))
+        [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'), '', '')
         Invoke-Setup $Setup '--updated /S /currentuser' 2
         [Scanner]::End()
         Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
@@ -804,26 +814,34 @@ switch ($Part) {
         Assert-UserFiles $aside 'A setup whose damaged version was held'
         # The user keeps something new in the damaged version.
         Set-Content -LiteralPath (Join-Path $app 'Later notes.txt') -Value 'later'
-        [Scanner]::Start($engine, $null)
+        [Scanner]::Start($engine, '', '', '')
         Invoke-Setup $Setup '--updated /S /currentuser' 2
         [Scanner]::End()
         Assert ([Scanner]::Taken) 'the next setup met no scanner'
         Assert-Old 'The setup after a damaged version'
         Assert ((Get-Content -LiteralPath (Join-Path $app 'Later notes.txt')) -eq 'later') 'the later notes are gone'
-        # A cut before the new version is judged: its file is changed and has the right
-        # size, and the record does not say so. The complete old version must return.
-        [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'))
-        Invoke-Setup $Setup '--updated /S /currentuser' 2
-        [Scanner]::End()
-        Close-Notice 'The second held version' 'notice-one-user'
-        [IO.File]::WriteAllBytes($engine, [byte[]]::new($size))
-        Remove-ItemProperty -LiteralPath "HKCU:\$record" -Name Damaged
-        Assert (Value "HKCU:\$record" NewApp) 'the record has lost the new version'
-        # The setup stops before it unpacks anything, so what is in place now stays.
-        $running = Start-Other
-        Invoke-Setup $Setup '--updated /S /currentuser' 32
-        $running.Kill()
-        $running.WaitForExit()
+        # The new version is in place, one file is changed and has the right size, and the
+        # record does not say so. The setup cannot judge it, like that of another version.
+        function Set-Unjudged {
+            [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'), '', '')
+            Invoke-Setup $Setup '--updated /S /currentuser' 2
+            [Scanner]::End()
+            Close-Notice 'A held version' 'notice-one-user'
+            [IO.File]::WriteAllBytes($engine, [byte[]]::new($size))
+            Remove-ItemProperty -LiteralPath "HKCU:\$record" -Name Damaged
+            Assert (Value "HKCU:\$record" NewApp) 'the record has lost the new version'
+        }
+        # It stops before it unpacks anything, so what is in place then stays.
+        function Invoke-StoppedSetup {
+            $running = Start-Other
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            $running.Kill()
+            $running.WaitForExit()
+        }
+
+        # A cut before it was registered: the complete old version returns.
+        Set-Unjudged
+        Invoke-StoppedSetup
         foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar') {
             Assert (Test-Path -LiteralPath (Join-Path $app $name)) "a cut before the check cost $name of the old version"
         }
@@ -831,9 +849,31 @@ switch ($Part) {
         Assert-UserFiles $app 'The setup after a cut before the check'
         Write-Host 'ok: only the check of every file proves a new version'
 
+        # It was registered, so it can be in use: it stays, and so does the old one.
+        Set-Unjudged
+        $aside = Value "HKCU:\$record" Aside
+        Set-ItemProperty -LiteralPath "HKCU:\$uninstall" -Name DisplayVersion -Value $Version
+        Invoke-StoppedSetup
+        Close-Notice 'A setup beside a version it cannot judge' 'notice-one-user'
+        Assert (Test-Path -LiteralPath $engine) 'the older version returned over a registered one'
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'EVB Viewer.exe')) 'the older version went without a proof'
+        # Its setup had found every file good, and only a flush had failed.
+        $good = Value "HKCU:\$record" NewApp
+        Set-ItemProperty -LiteralPath "HKCU:\$record" -Name OldApp -Value $good
+        Remove-ItemProperty -LiteralPath "HKCU:\$record" -Name NewApp
+        Invoke-StoppedSetup
+        Assert (Test-Path -LiteralPath $engine) 'the older version returned over a good one'
+        Assert (-not (Test-Path -LiteralPath $aside)) 'the older version stayed beside a good one'
+        Assert-UserFiles $app 'The setup after a failed flush'
+        Write-Host 'ok: a registered version stays'
+
+        # A read-only shortcut cannot be flushed. It does not keep the record.
+        $link = Get-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'EVB Viewer.lnk')
+        $link.IsReadOnly = $true
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert-Installed $app 'The setup without a scanner'
         Assert-UserFiles $app 'The setup without a scanner'
+        $link.IsReadOnly = $false
         Write-Host 'ok: the old version returned with the next setup'
 
         # A program of this name runs elsewhere, as for another signed-in user.
