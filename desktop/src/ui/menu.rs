@@ -802,7 +802,8 @@ fn parse_hex_rgb(hex: &str) -> Option<u32> {
             }
             Some(value)
         }
-        6 => u32::from_str_radix(trimmed, 16).ok(),
+        6 => crate::shell::settings::normalize_hex_color_opt(hex)
+            .and_then(|color| u32::from_str_radix(&color[1..], 16).ok()),
         _ => None,
     }
 }
@@ -2780,6 +2781,14 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn menu_rgb_is_strict_with_supported_shorthand() {
+        assert_eq!(parse_hex_rgb("#+12345"), None);
+        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
+        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rgb("#fffffff"), None);
+    }
 
     struct Host {
         menu: Entity<Menu<&'static str>>,

@@ -934,3 +934,34 @@ fn each_visible_copy_of_a_label_is_findable_at_its_own_position() {
         .collect();
     assert_eq!(offsets, [0, label.len() as u32, 2 * label.len() as u32]);
 }
+
+#[test]
+fn a_refused_djvu_page_is_unavailable_but_a_changed_file_or_dead_worker_fails() {
+    use super::djvu_reply;
+    use crate::engine::{Error, Reply};
+    let refused = |generation| {
+        Some(Ok(Reply::Failed {
+            generation,
+            error: Error::new("failed", "corrupt text"),
+        }))
+    };
+    let code = |reply: Result<PageText, Error>| reply.unwrap_err().code;
+    assert_eq!(
+        djvu_reply(3, refused(Some(3)), || Ok(())),
+        Ok(PageText::Unavailable)
+    );
+    let changed = || Err(Error::new("stale-revision", "changed"));
+    assert_eq!(
+        code(djvu_reply(3, refused(Some(3)), changed)),
+        "stale-revision"
+    );
+    for generation in [None, Some(4)] {
+        assert_eq!(
+            code(djvu_reply(3, refused(generation), || Ok(()))),
+            "failed"
+        );
+    }
+    let ended = Some(Err(Error::new("exited", "gone")));
+    assert_eq!(code(djvu_reply(3, ended, || Ok(()))), "exited");
+    assert_eq!(code(djvu_reply(3, None, || Ok(()))), "timeout");
+}

@@ -11,6 +11,7 @@ fn main() {
         .expect("Node.js is required to export the desktop locale and command catalog");
     assert!(status.success(), "desktop locale and command export failed");
 
+    println!("cargo:rerun-if-env-changed=EVB_APP_DISTRIBUTION");
     let commit = ["EVB_BUILD_GIT_SHA", "GITHUB_SHA"]
         .into_iter()
         .filter_map(|key| env::var(key).ok())

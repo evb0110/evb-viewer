@@ -1,6 +1,7 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
 use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
+use crate::version::Identity;
 use std::{
     env,
     ffi::OsStr,
@@ -10,7 +11,11 @@ use std::{
     time::Duration,
 };
 
-const DESKTOP_ID: &str = "evb-viewer-next.desktop";
+/// The desktop entry electron-builder names after the package.
+fn desktop_id() -> String {
+    format!("{}.desktop", Identity::THIS_BUILD.package_name())
+}
+
 const MIME_TYPES: &[&str] = &[
     "application/pdf",
     "image/vnd.djvu",
@@ -98,7 +103,7 @@ fn exec_matches_current_exe(exec: &str, current_exe: &Path) -> bool {
 
 fn find_installed_desktop_entry(current_exe: Option<&Path>) -> Option<PathBuf> {
     for dir in xdg_application_dirs() {
-        let candidate = dir.join(DESKTOP_ID);
+        let candidate = dir.join(desktop_id());
         if !candidate.is_file() {
             continue;
         }
@@ -144,7 +149,7 @@ fn query_mime_is_default(mime: &str) -> Result<bool, String> {
         ));
     }
     let handler = String::from_utf8_lossy(&output.stdout);
-    if handler.trim() == DESKTOP_ID {
+    if handler.trim() == desktop_id() {
         return Ok(true);
     }
     // Some xdg-utils versions misread quoted Exec paths containing spaces.
@@ -157,7 +162,7 @@ fn query_mime_is_default(mime: &str) -> Result<bool, String> {
         && gio_out.status.success()
     {
         let gio_text = String::from_utf8_lossy(&gio_out.stdout);
-        if parse_gio_mime_default(&gio_text, mime) == Some(DESKTOP_ID) {
+        if parse_gio_mime_default(&gio_text, mime) == Some(desktop_id().as_str()) {
             return Ok(true);
         }
     }
@@ -185,10 +190,10 @@ pub(super) fn status() -> Status {
 pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let current_exe = env::current_exe().ok();
     if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
-        return Err("EVB Viewer Next desktop entry is not installed".to_owned());
+        return Err(format!("{} is not installed", desktop_id()));
     }
     let mut cmd = Command::new("xdg-mime");
-    cmd.arg("default").arg(DESKTOP_ID).args(MIME_TYPES);
+    cmd.arg("default").arg(desktop_id()).args(MIME_TYPES);
     let output = run_command_with_timeout(&mut cmd, COMMAND_TIMEOUT)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
