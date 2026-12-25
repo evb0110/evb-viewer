@@ -769,6 +769,12 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let written = work.await;
             cx.update(|cx| session::scan_write_ended(serial, cx));
+            let _ = this.update(cx, |document, _| {
+                let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
+                if now == Some(&revision) && !matches!(written, Some(Err(_))) {
+                    document.scan.carried_from = None;
+                }
+            });
             let Some(written) = written else {
                 return;
             };
@@ -815,6 +821,7 @@ impl SharedDocument {
     /// now, and to no file that has taken the name since.
     pub(super) fn scan_file_saved(&mut self, receipt: Receipt, cx: &mut Context<Self>) {
         let replaced = self.scan.on_disk.take();
+        let source = self.scan.carried_from.take().or(replaced);
         self.scan.on_disk =
             crate::engine::file_revision(&self.destination())
                 .ok()
@@ -829,9 +836,9 @@ impl SharedDocument {
         if matches!(
             self.scan.load_state,
             LoadState::Unloaded | LoadState::Loading
-        ) && let Some(replaced) = replaced
+        ) && let Some(source) = source
         {
-            self.carry_stored_choices(replaced, cx);
+            self.carry_stored_choices(source, cx);
         }
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())
@@ -842,21 +849,22 @@ impl SharedDocument {
         }
     }
 
-    /// The review has not read the choices stored for the file that a Save `replaced`: a worker takes them
-    /// along to the new one, also when the document closes now.
-    fn carry_stored_choices(&mut self, replaced: OnDisk, cx: &mut Context<Self>) {
+    /// The review has not read the choices stored for `source`, a file that Saves replaced since: a worker
+    /// takes them along to the saved one, also when the document closes now.
+    fn carry_stored_choices(&mut self, source: OnDisk, cx: &mut Context<Self>) {
         let (Some(profile), Some(file)) = (
             session::profile(cx),
             self.scan.on_disk.as_ref().map(|saved| saved.file.clone()),
         ) else {
             return;
         };
-        let Ok(changes) = self.changes_since(replaced.generation) else {
+        let Ok(changes) = self.changes_since(source.generation) else {
             return;
         };
         let changes: Vec<_> = changes
             .map(|(map, carried)| (map.clone(), carried.clone()))
             .collect();
+        self.scan.carried_from = Some(source.clone());
         let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let to = preferences::DocumentWrite {
             path: self.destination(),
@@ -874,8 +882,8 @@ impl SharedDocument {
             preferences::carry_document(
                 &profile,
                 || {
-                    let known = replaced.sha256.clone();
-                    known.or_else(|| opened.as_ref()?(&replaced.file.revision))
+                    let known = source.sha256.clone();
+                    known.or_else(|| opened.as_ref()?(&source.file.revision))
                 },
                 |options| {
                     review::replay(options, changes.iter().map(|(map, carried)| (map, carried)));
@@ -2540,6 +2548,78 @@ mod tests {
             }
             assert_eq!(stored_exclusions(&profile, &pdf), [left_out], "{case}");
         }
+    }
+
+    /// Two Saves in a row, the second at `second`, while a write holds back what the first one stores.
+    /// Returns what is stored for the file of each in the end.
+    fn save_twice_at_once(second: &str, cx: &mut gpui::TestAppContext) -> [Vec<u32>; 2] {
+        use crate::history::pages::PageMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let opened = crate::whiteboard::build_blank_pdf(3);
+        fs::write(&pdf, &opened).unwrap();
+        write_old_choices(&profile, &pdf);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let grant = Grant::acquire(pdf.clone()).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+        let (release, held) = oneshot::channel();
+        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), held, cx));
+        // What a Save leaves: a new file at the name, and the receipt of what it wrote.
+        let save = |path: &std::path::Path, note: &str, cx: &mut gpui::TestAppContext| {
+            let bytes = [opened.as_slice(), note.as_bytes()].concat();
+            fs::write(dir.path().join("new.pdf"), bytes).unwrap();
+            fs::rename(dir.path().join("new.pdf"), path).unwrap();
+            let receipt = Receipt {
+                witness: witness::path_fact(path).unwrap().unwrap(),
+                sha256: crate::preview_cache::hash_file(path).ok(),
+            };
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.set_test_destination(path.to_owned());
+                    doc.advance_generation(None);
+                    doc.scan_file_saved(receipt, cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+        save(&pdf, "% one", cx);
+        assert!(stored_exclusions(&profile, &pdf).is_empty(), "held back");
+        // Page 2 goes last between the Saves.
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.commit_moved(PageMap::move_pages(3, &[1], 3).unwrap(), cx);
+            });
+        });
+        let target = dir.path().join(second);
+        save(&target, "% one, two", cx);
+        let _ = release.send(());
+        cx.update(|cx| session::scan_write_ended(holding, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(document.read(cx).scan.not_stored, None);
+        });
+        [&pdf, &target].map(|path| stored_exclusions(&profile, path))
+    }
+
+    #[gpui::test]
+    fn a_second_save_before_the_choices_moved_still_takes_them(cx: &mut gpui::TestAppContext) {
+        assert_eq!(save_twice_at_once("scan.pdf", cx), [[3], [3]]);
+    }
+
+    #[gpui::test]
+    fn a_save_as_before_the_choices_moved_still_takes_them(cx: &mut gpui::TestAppContext) {
+        assert_eq!(save_twice_at_once("copy.pdf", cx), [[2], [3]]);
     }
 
     #[gpui::test]

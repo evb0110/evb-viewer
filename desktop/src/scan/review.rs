@@ -555,6 +555,9 @@ pub struct Review {
     pub load_state: LoadState,
     /// The file whose pages the choices fit: as opened, or as last saved.
     pub on_disk: Option<OnDisk>,
+    /// The file that the stored choices are still read from, while no write has taken them along to
+    /// `on_disk`. Saves that follow each other read them there, not from a file in between.
+    pub carried_from: Option<OnDisk>,
     /// This document's own choices changed since they were last written.
     pub document_dirty: bool,
     /// The general preferences a flush read before the first load brought this document's own
