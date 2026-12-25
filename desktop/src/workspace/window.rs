@@ -12,6 +12,8 @@
 #[cfg(test)]
 mod first_frame;
 #[cfg(test)]
+mod focus_redraw;
+#[cfg(test)]
 mod same_place;
 pub(crate) mod teardown;
 
@@ -481,6 +483,8 @@ pub struct WorkspaceWindow {
     _split_menu_closed: Subscription,
     _menu_keys: Subscription,
     _restore_focus: Subscription,
+    /// The focus the last frame was drawn with, and whether the window was active.
+    drawn_focus: (Option<gpui::WeakFocusHandle>, bool),
 }
 
 /// Scrolls an overflowing horizontal tab list from either horizontal or vertical
@@ -808,7 +812,10 @@ impl WorkspaceWindow {
                 if !kept {
                     workspace.focus_active(window, cx);
                 }
+                // GPUI draws no frame for a focus moved here.
+                cx.defer_in(window, |_, _, cx| cx.notify());
             }),
+            drawn_focus: (None, false),
         };
         Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
@@ -1088,6 +1095,17 @@ impl WorkspaceWindow {
         }
         self.activate(tab, window, cx);
         true
+    }
+
+    /// Draws once more after a frame with a new focus. Its focus listeners run at the end of that
+    /// draw, when GPUI drops their request for the next frame.
+    fn redraw_after_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx).map(|focus| focus.downgrade());
+        let now = (focused, window.is_window_active());
+        if self.drawn_focus != now {
+            self.drawn_focus = now;
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
@@ -5372,6 +5390,7 @@ impl Render for WorkspaceWindow {
         Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
+        self.redraw_after_focus(window, cx);
         // Before the chrome is built, so it names a document on the frame it appears.
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
