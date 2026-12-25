@@ -121,7 +121,12 @@ pub(super) fn secret_row(
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();
                 if !value.is_empty() {
-                    let _ = runtime::store_secret(&paste_instance, &paste_name, &value, cx);
+                    drop(runtime::store_secret(
+                        &paste_instance,
+                        &paste_name,
+                        &value,
+                        cx,
+                    ));
                 }
                 cx.refresh_windows();
             },
@@ -132,7 +137,7 @@ pub(super) fn secret_row(
             remove_label,
             theme,
             move |_, cx| {
-                let _ = runtime::revoke_secret(&remove_instance, &remove_name, cx);
+                drop(runtime::revoke_secret(&remove_instance, &remove_name, cx));
                 cx.refresh_windows();
             },
             "✕".into(),

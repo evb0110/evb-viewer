@@ -2526,7 +2526,7 @@ pub(super) fn render_modal(
             );
         }
     };
-    let submit = act(state, |s, window, cx| s.submit_add(window, cx));
+    let submit = act(state, |s, _, cx| s.submit_add(cx));
     let dialog = ui::Dialog::new(
         &modal.focus,
         strings.text("assistant.addProvider").to_owned(),
@@ -2534,10 +2534,13 @@ pub(super) fn render_modal(
     .keyboard(false)
     .on_dismiss(close_label, close.clone())
     .button(cancel)
-    .button(ui::DialogButton::primary(
-        strings.text("assistant.addProvider").to_owned(),
-        submit.clone(),
-    ))
+    .button(
+        ui::DialogButton::primary(
+            strings.text("assistant.addProvider").to_owned(),
+            submit.clone(),
+        )
+        .disabled(state.read(cx).storing),
+    )
     .child(render_add_form(state, form, layout, cx))
     .children(
         state
@@ -4015,7 +4018,7 @@ mod tests {
         second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.environment.push(EnvEntry {
                 name: "KEY".into(),
                 secret: true,
@@ -4082,7 +4085,7 @@ mod tests {
         let cx = &mut cx;
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.enabled = false;
             i.launch_args_secret = true;
         })
@@ -4123,6 +4126,7 @@ mod tests {
         for (case, read) in reads.into_iter().enumerate() {
             forget(cx);
             cx.update(|_, cx| read(cx));
+            draw(cx);
             assert!(shown(cx), "case {case}");
             toggle(cx);
             kept(&rig);
