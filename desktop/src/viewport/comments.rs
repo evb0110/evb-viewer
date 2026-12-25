@@ -1840,6 +1840,24 @@ mod tests {
                     crate::selection::tests::linked_page(json!([]));
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                // The Assistant's list has them before the sidebar reads any.
+                let list = viewer.agent_action(
+                    "annotation.list",
+                    &serde_json::Map::new(),
+                    false,
+                    window,
+                    cx,
+                );
+                let Ok(crate::viewport::agent::Run::Done(list)) = list else {
+                    panic!("the page's text is here");
+                };
+                let mut shown: Vec<_> = (0..2)
+                    .map(|at| &list["annotations"][at])
+                    .map(|mark| (mark["id"].as_str().unwrap(), &mark["previewText"]))
+                    .collect();
+                shown.sort_by_key(|(id, _)| *id);
+                assert_eq!(shown, [("bare", &json!("😀")), ("noted", &json!("A😀"))]);
+                assert!(list.get("marksWithUnreadText").is_none());
                 viewer.read_marked_words(cx);
                 let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
                     let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
@@ -1860,6 +1878,37 @@ mod tests {
             assert!(tree.contains("Page 1 · Highlight · Check · A😀"), "{tree}");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_assistants_list_says_which_marks_it_could_not_read(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("unread-words", cx);
+        // The page's text is not here, and its file is gone.
+        std::fs::remove_dir_all(dir).unwrap();
+        let run = view.update_in(cx, |viewer, window, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let quad = json!({"left": 0.1, "top": 0.1, "width": 0.1, "height": 0.05});
+            let mut mark = entity(
+                "mark",
+                0,
+                Kind::TextMarkup,
+                json!({"subtype": "Highlight", "contents": "", "color": "#ffd400",
+                    "opacity": 0.5, "quadPoints": [quad]}),
+            );
+            mark.identity.pdf_ref = Some("4 0 R".into());
+            edits.import(vec![mark], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            let input = serde_json::Map::new();
+            viewer.agent_action("annotation.list", &input, false, window, cx)
+        });
+        let Ok(crate::viewport::agent::Run::Wait(mut wait)) = run else {
+            panic!("the page has to be read first");
+        };
+        cx.run_until_parked();
+        let list = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["annotations"][0]["previewText"], json!(null));
+        assert_eq!(list["marksWithUnreadText"], 1);
     }
 
     #[gpui::test]

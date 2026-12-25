@@ -1,6 +1,8 @@
 //! One in-memory environment for all assistant launches, like Stable's
 //! assistantShellEnvironment.ts. A desktop launch may lack the user's PATH.
 //! Never print or persist a shell path, its output, or its exported values.
+#[cfg(unix)]
+use super::process::{self, Children};
 use std::ffi::{OsStr, OsString};
 
 pub type Vars = Vec<(OsString, OsString)>;
@@ -15,6 +17,12 @@ pub struct ShellEnvironment {
     inherited: Vars,
     #[cfg(unix)]
     login: std::sync::OnceLock<Option<Vars>>,
+    /// The login shell being asked.
+    #[cfg(unix)]
+    asking: Children,
+    /// How long it may take.
+    #[cfg(unix)]
+    limit: std::time::Duration,
 }
 
 impl ShellEnvironment {
@@ -38,7 +46,17 @@ impl ShellEnvironment {
             inherited,
             #[cfg(unix)]
             login: Default::default(),
+            #[cfg(unix)]
+            asking: Default::default(),
+            #[cfg(unix)]
+            limit: std::time::Duration::from_secs(5),
         }
+    }
+
+    /// Ends a login shell that is still being asked, with what its profile started, and asks no more.
+    pub fn end(&self) {
+        #[cfg(unix)]
+        self.asking.end();
     }
 
     /// External server overrides belong to the app, not to the login shell.
@@ -57,10 +75,15 @@ impl ShellEnvironment {
             {
                 return None;
             }
-            unix::capture(
-                unix::spawn(&self.inherited)?,
-                std::time::Duration::from_secs(5),
-            )
+            // Listed until it is reaped, so a quit ends it too.
+            let (shell, _listed) = process::start(Some(&self.asking), || {
+                let shell = unix::spawn(&self.inherited)
+                    .ok_or_else(|| std::io::Error::other("no login shell"))?;
+                let group = shell.id() as libc::pid_t;
+                Ok((shell, Some(group)))
+            })
+            .ok()?;
+            unix::capture(shell, self.limit)
         }) {
             return login;
         }
@@ -313,6 +336,37 @@ exit 1"#,
         // chance-ok: tells stopping the shell from waiting ten minutes for it
         assert!(start.elapsed() < Duration::from_secs(60));
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[test]
+    fn a_quit_ends_a_login_shell_that_is_still_being_asked() {
+        let (dir, vars) = fixture(
+            r#"echo $$ > "$HOME/new"; mv "$HOME/new" "$HOME/pid"
+exec /bin/sleep 600"#,
+        );
+        let mut shell = ShellEnvironment::new(vars.clone());
+        shell.limit = Duration::from_secs(600);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            let asking = scope.spawn(|| shell.get().clone());
+            let pid: libc::pid_t = loop {
+                if let Ok(pid) = std::fs::read_to_string(dir.path().join("pid")) {
+                    break pid.trim().parse().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            shell.end();
+            assert_eq!(asking.join().unwrap(), vars);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        });
+        // chance-ok: tells ending the shell from waiting ten minutes for it
+        assert!(start.elapsed() < Duration::from_secs(60));
+        // No shell starts after the quit.
+        std::fs::remove_file(dir.path().join("pid")).unwrap();
+        let late = ShellEnvironment::new(vars.clone());
+        late.end();
+        assert_eq!(late.get(), &vars);
+        assert!(!dir.path().join("pid").exists());
     }
 
     #[test]

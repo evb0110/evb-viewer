@@ -415,7 +415,7 @@ fn mount_with_state(
         .flatten()
         .enumerate()
         .map(|(index, (name, secret))| {
-            header::secret_row(&instance_id, index, name, secret, theme, cx)
+            header::secret_row(&owner, &instance_id, index, name, secret, theme, cx)
         })
         .collect();
     let buttons = panel.buttons.clone();

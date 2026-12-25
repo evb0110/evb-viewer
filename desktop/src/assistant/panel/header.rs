@@ -8,7 +8,10 @@ use crate::{
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
-    shell::theme::{KeyboardControl, Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
     ui::{IconButton, TooltipExt as _, tokens},
     viewport::Viewer,
 };
@@ -77,10 +80,32 @@ pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Says in the panel why a change of a secret was refused, once the credential service answers.
+pub(super) fn show_refusal(owner: &DocumentTab, saved: runtime::Saved, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.error = None;
+    }
+    let owner = owner.clone();
+    cx.spawn(async move |cx| {
+        let Ok(Err(refused)) = saved.await else {
+            return;
+        };
+        cx.update(|cx| {
+            let why = refused.render(&cx.global::<Settings>().active.strings);
+            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+                panel.error = Some(why);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 /// One secret field of the selected instance. A value comes from the
 /// clipboard and goes straight to the credential service: it is never shown
 /// or placed in a text field.
 pub(super) fn secret_row(
+    owner: &DocumentTab,
     instance: &str,
     index: usize,
     name: &str,
@@ -95,6 +120,7 @@ pub(super) fn secret_row(
     };
     let (paste_name, remove_name) = (name.to_owned(), name.to_owned());
     let (paste_instance, remove_instance) = (instance.to_owned(), instance.to_owned());
+    let (paste_owner, remove_owner) = (owner.clone(), owner.clone());
     let paste_label = format!(
         "{} · {} {name}",
         text(cx, "menu.paste"),
@@ -121,12 +147,8 @@ pub(super) fn secret_row(
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();
                 if !value.is_empty() {
-                    drop(runtime::store_secret(
-                        &paste_instance,
-                        &paste_name,
-                        &value,
-                        cx,
-                    ));
+                    let saved = runtime::store_secret(&paste_instance, &paste_name, &value, cx);
+                    show_refusal(&paste_owner, saved, cx);
                 }
                 cx.refresh_windows();
             },
@@ -137,7 +159,8 @@ pub(super) fn secret_row(
             remove_label,
             theme,
             move |_, cx| {
-                drop(runtime::revoke_secret(&remove_instance, &remove_name, cx));
+                let saved = runtime::revoke_secret(&remove_instance, &remove_name, cx);
+                show_refusal(&remove_owner, saved, cx);
                 cx.refresh_windows();
             },
             "✕".into(),

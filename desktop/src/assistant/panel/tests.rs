@@ -1,6 +1,6 @@
 use super::{
     composer::{PRESETS, composer_field_width, paste_image, remove_image, workflow},
-    header::next_instance,
+    header::{next_instance, show_refusal},
     timeline::{busy_status_text, copy_transcript_text, render_markdown},
     *,
 };
@@ -46,6 +46,45 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
         assert_eq!(panel.field.read(cx).entry(), Some("private draft"));
         assert!(cx.global::<Assistant>().chats.is_none());
     });
+}
+
+#[gpui::test]
+fn a_refused_key_says_why_until_the_next_change(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::secrets::double::{Memory, Mode};
+    let profile = tempfile::tempdir().unwrap();
+    let path = crate::assistant::providers::store_path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Disabled, so a saved key does not start a check of its models.
+    std::fs::write(
+        &path,
+        r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": false, "environment": [{"name": "KEY", "secret": true}]}]}"#,
+    )
+    .unwrap();
+    let memory = Memory::new();
+    let owner = DocumentTab {
+        tab: "a".into(),
+        document: Some(17),
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        runtime::install_with(Some(profile.path().to_owned()), false, Vec::new(), cx);
+        cx.global_mut::<Assistant>().test_keyring = Some(memory.clone());
+    });
+    let (_, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
+    let paste = |mode, cx: &mut gpui::VisualTestContext| {
+        *memory.mode.lock().unwrap() = mode;
+        cx.update(|_, cx| {
+            ensure(&owner, cx);
+            let saved = runtime::store_secret("codex", "KEY", "synthetic", cx);
+            show_refusal(&owner, saved, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| cx.global::<Assistant>().panels[&owner].error.clone())
+    };
+    let why = paste(Mode::Locked, cx).expect("the refusal shows");
+    assert!(!why.is_empty() && !why.contains("synthetic"), "{why}");
+    assert_eq!(paste(Mode::Normal, cx), None);
 }
 
 #[gpui::test]

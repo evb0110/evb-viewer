@@ -1569,7 +1569,14 @@ mod tests {
                 .error = None;
             cx.refresh_windows();
         });
+        // The smallest window keeps the input whole under a long provider notice too.
         visual.simulate_scale_factor_change(2.0);
+        visual.update(|_, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(Vec::new());
+            assistant.instances_error = Some("The provider list cannot be read. ".repeat(20));
+            cx.refresh_windows();
+        });
         for height in [350., 320., 300.] {
             visual.simulate_resize(size(px(480.), px(height)));
             assert_visible(&mut visual);

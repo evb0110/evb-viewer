@@ -86,13 +86,31 @@ impl Children {
     }
 }
 
+/// Starts a child, listed in `within` before an `end` there can miss it. `spawn` also gives what ends it.
+pub(super) fn start(
+    within: Option<&Children>,
+    spawn: impl FnOnce() -> io::Result<(Child, Option<Root>)>,
+) -> io::Result<(Child, Arc<Tree>)> {
+    let mut roster = within.map(|children| children.0.lock().unwrap());
+    if roster.as_ref().is_some_and(|roster| roster.ended) {
+        return Err(io::Error::other("the assistant is closing"));
+    }
+    let (child, root) = spawn()?;
+    let tree = Arc::new(Tree(Mutex::new(root)));
+    if let Some(roster) = &mut roster {
+        roster.trees.retain(|tree| tree.strong_count() > 0);
+        roster.trees.push(Arc::downgrade(&tree));
+    }
+    Ok((child, tree))
+}
+
 /// What ends a child and everything it started, from any thread: its process
 /// group on Unix, the launcher's control pipe on Windows. `None` once reaped.
-struct Tree(Mutex<Option<Root>>);
+pub(super) struct Tree(Mutex<Option<Root>>);
 #[cfg(unix)]
-type Root = libc::pid_t;
+pub(super) type Root = libc::pid_t;
 #[cfg(windows)]
-type Root = std::fs::File;
+pub(super) type Root = std::fs::File;
 
 impl Tree {
     /// Asks for the end of the tree; never waits for it.
@@ -128,30 +146,22 @@ pub struct Finished {
 
 impl Provider {
     pub fn spawn(spec: Spec, lines: mpsc::Sender<Line>) -> io::Result<Self> {
-        // Held until the child is listed, so `end` never misses one that starts.
-        let mut roster = spec.within.map(|children| children.0.lock().unwrap());
-        if roster.as_ref().is_some_and(|roster| roster.ended) {
-            return Err(io::Error::other("the assistant is closing"));
-        }
-        let (mut command, _job) = command(spec.program, &spec.args)?;
-        command
-            .env_clear()
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(spec.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        #[cfg(unix)]
-        let root = Some(child.id() as libc::pid_t);
-        #[cfg(windows)]
-        let root = _job;
-        let tree = Arc::new(Tree(Mutex::new(root)));
-        if let Some(roster) = &mut roster {
-            roster.trees.retain(|tree| tree.strong_count() > 0);
-            roster.trees.push(Arc::downgrade(&tree));
-        }
-        drop(roster);
+        let (mut child, tree) = start(spec.within, || {
+            let (mut command, _job) = command(spec.program, &spec.args)?;
+            command
+                .env_clear()
+                .envs(spec.env.iter().map(|(k, v)| (k, v)))
+                .current_dir(spec.cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let child = command.spawn()?;
+            #[cfg(unix)]
+            let root = Some(child.id() as libc::pid_t);
+            #[cfg(windows)]
+            let root = _job;
+            Ok((child, root))
+        })?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::Builder::new()

@@ -29,6 +29,7 @@ pub struct AgentTab {
     pub saving: bool,
     /// Counts the Saves that left out recovered metadata: the document stays `dirty` after those.
     pub partial_saves: u64,
+    pub saves: u64,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
     pub page_labels: Option<crate::page_labels::PageLabels>,
@@ -59,6 +60,13 @@ pub fn saved_in_part(mut answer: Value) -> Value {
     answer["pendingChangesAfterSave"] = true.into();
     answer["recoveredChangesNotWritten"] = true.into();
     answer["message"] = "The Save was written, except for recovered changes to bookmarks, page labels or the opening page: this PDF could not be read fully. EVB Viewer keeps these changes and tries them again on the next start. Do not repeat the Save.".into();
+    answer
+}
+
+/// The answer of a Save that landed while the user edited on.
+pub fn saved_before_newer_edits(mut answer: Value) -> Value {
+    answer["pendingChangesAfterSave"] = true.into();
+    answer["message"] = "The Save was written. The document has newer edits that are not in the file yet. Do not repeat the Save unless the user asks for it.".into();
     answer
 }
 
@@ -201,8 +209,10 @@ impl Viewer {
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),
             dirty: self.unsaved(cx),
-            saving: shared.is_some_and(|s| s.saving),
+            // A Save first applies the open label, off this thread.
+            saving: shared.is_some_and(|s| s.saving) || self.editor.applying(),
             partial_saves: shared.map_or(0, |s| s.partial_saves()),
+            saves: shared.map_or(0, |s| s.saves()),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
             page_labels: document.map(|d| {
@@ -252,12 +262,12 @@ impl Viewer {
                 .is_some_and(|shared| shared.read(cx).asks_before_save(cx))
     }
 
-    /// The Save command, as the toolbar runs it. Its outcome shows in
-    /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
+    /// The Save command, as the toolbar runs it, with what an open note says. Its outcome shows in
+    /// `agent_tab`: `saving` while it runs, one more in `saves` when it lands.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
         if self.finish_image(true, cx) {
-            self.save(cx);
+            self.keep_note_open_then(window, cx, |viewer, _, cx| viewer.save(cx));
         }
     }
 

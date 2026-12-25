@@ -1,7 +1,9 @@
 //! OCR, page operations, files, exports, printing and the page image (`useDocumentWorkspaceAgent.ts`,
 //! `createDocumentAgentFilePageHistoryActions.ts`, `createDocumentAgentPageImageCapture.ts`). Each runs
 //! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
-use super::{AgentTab, PageReceipt, Run, Viewer, Wait, later, saved_in_part};
+use super::{
+    AgentTab, PageReceipt, Run, Viewer, Wait, later, saved_before_newer_edits, saved_in_part,
+};
 use crate::{
     assistant::limits::{CAPTURE_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT},
     ocr::{
@@ -319,8 +321,12 @@ impl Viewer {
         let tab = self.agent_tab(cx);
         if tab.partial_saves != before.partial_saves {
             Ok(saved_in_part(self.agent_maintenance("repaired", cx)))
-        } else if tab.dirty || tab.revision == before.revision {
+        } else if tab.saves == before.saves {
             Err("Repair save did not complete.".into())
+        } else if tab.dirty {
+            Ok(saved_before_newer_edits(
+                self.agent_maintenance("repaired", cx),
+            ))
         } else {
             Ok(self.agent_maintenance("repaired", cx))
         }

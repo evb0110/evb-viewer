@@ -427,6 +427,11 @@ impl Editor {
         self.busy.is_some() || self.picture_pending()
     }
 
+    /// A written label is being shaped into the history.
+    pub(super) fn applying(&self) -> bool {
+        self.busy == Some(BusyKind::Other)
+    }
+
     /// Busy for a local operation other than an in-flight `publish` Save (e.g.
     /// shaping a committed FreeText label or an open native Save As picker).
     pub(super) fn busy_non_save(&self) -> bool {

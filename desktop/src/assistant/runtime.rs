@@ -648,6 +648,7 @@ pub fn shutdown(cx: &mut App) {
         chats.shutdown();
     }
     assistant.probing.end();
+    assistant.shell.end();
     assistant.external = None;
     assistant.embedded.lock().unwrap().take();
 }

@@ -79,6 +79,8 @@ pub struct SharedDocument {
     /// How many Saves ended so. A caller that started one knows by it that the Save was written, though
     /// the document still counts as unsaved.
     partial_saves: u64,
+    /// How many wrote the file, with or without that metadata.
+    saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -177,6 +179,7 @@ impl SharedDocument {
             saving_intent: None,
             saved_without_waiting: false,
             partial_saves: 0,
+            saves: 0,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -549,6 +552,11 @@ impl SharedDocument {
     /// Whether the last Save left out recovered metadata, whatever else was edited since.
     pub fn saved_without_waiting(&self) -> bool {
         self.saved_without_waiting
+    }
+
+    /// Counts the Saves that wrote this document's file.
+    pub fn saves(&self) -> u64 {
+        self.saves
     }
 
     pub fn partial_saves(&self) -> u64 {
@@ -1054,6 +1062,7 @@ impl SharedDocument {
         if let Ok(saved) = &result {
             self.grant = None;
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
+                self.saves += 1;
                 self.unsaved_pages.clear();
                 if save_as {
                     session::opened_file(&self.destination, cx);

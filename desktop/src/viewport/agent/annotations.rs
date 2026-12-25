@@ -4,11 +4,17 @@
 use super::{Run, Viewer, later};
 use crate::{
     history::annotations::{Entity, Kind},
+    jobs::Stop,
     pilot_edit::{Commit, Committed, NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
+    viewport::marked_words::AllWords,
 };
 use gpui::{Context, Window};
 use serde_json::{Map, Value, json};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 fn string<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     input
@@ -23,6 +29,8 @@ fn number(input: &Map<String, Value>, key: &str) -> Option<f64> {
 }
 
 const MARKUPS: [&str; 4] = ["highlight", "underline", "strikethrough", "squiggly"];
+/// How long a list reads the words under its marks. It then answers with those it has.
+const WORDS_LIMIT: Duration = Duration::from_secs(20);
 const SHAPES: [&str; 5] = ["draw", "rectangle", "circle", "line", "arrow"];
 
 /// The parse steps of the annotation handlers.
@@ -201,6 +209,24 @@ fn summary(entity: &Entity) -> Value {
     })
 }
 
+/// Puts the words under the text marks among `items` into their `previewText`, and answers how many
+/// marks have none because their page was not read.
+fn put_words(items: &mut [Value], words: &AllWords) -> usize {
+    let mut unread = 0;
+    for item in items {
+        let id = item["id"].as_str().unwrap_or_default();
+        if let Some(Some(text)) = words.found.get(id) {
+            item["previewText"] = text.as_str().into();
+        } else if matches!(
+            item["subtype"].as_str(),
+            Some("Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+        ) {
+            unread += 1;
+        }
+    }
+    unread
+}
+
 fn note_eligible(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::Note | Kind::TextMarkup)
 }
@@ -279,10 +305,26 @@ impl Viewer {
         self.agent_edits()
             .ok()
             .and_then(|edits| edits.get(id))
-            .map_or(Value::Null, summary)
+            .map_or(Value::Null, |entity| self.agent_comment(entity))
     }
 
-    fn agent_inventory(&self, uri: Value, key: &str, items: Vec<Value>, cx: &gpui::App) -> Value {
+    /// `summary`, with the marked words when their page is here.
+    fn agent_comment(&self, entity: &Entity) -> Value {
+        let words = self.words_of(&HashSet::from([entity.identity.id.as_str()]));
+        let mut comment = [summary(entity)];
+        put_words(&mut comment, &words);
+        let [comment] = comment;
+        comment
+    }
+
+    /// The answer of a list. The words of marks on pages that are not on the screen are read first.
+    fn agent_inventory(
+        &self,
+        uri: Value,
+        key: &'static str,
+        mut items: Vec<Value>,
+        cx: &gpui::App,
+    ) -> Run {
         let total = self.pages().len();
         let ready = self.agent_edits().is_ok_and(PilotEdit::ready);
         let inventory = self.shared().and_then(|doc| doc.read(cx).inventory());
@@ -324,8 +366,36 @@ impl Viewer {
             inventory.map_or(total, |i| i.total_page_count).into(),
         );
         out.insert("inventoryFailedPageCount".into(), 0.into());
-        out.insert(key.into(), items.into());
-        Value::Object(out)
+        let mut words = {
+            let ids = items.iter().filter_map(|item| item["id"].as_str());
+            self.words_of(&ids.collect())
+        };
+        let mut finish = move |words: &AllWords| {
+            let unread = put_words(&mut items, words);
+            if unread > 0 {
+                out.insert("marksWithUnreadText".into(), unread.into());
+            }
+            out.insert(key.into(), std::mem::take(&mut items).into());
+            Value::Object(std::mem::take(&mut out))
+        };
+        let document = self.document.as_ref().filter(|_| words.pages_to_read() > 0);
+        let Some(document) = document else {
+            return Run::Done(finish(&words));
+        };
+        let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+        let (answer, wait) = later(WORDS_LIMIT * 3);
+        cx.background_executor()
+            .spawn(async move {
+                let (stop, begun) = (Stop::default(), Instant::now());
+                words.read(grant, revision, &stop, &|_| {
+                    if begun.elapsed() > WORDS_LIMIT {
+                        stop.stop();
+                    }
+                });
+                answer.send(Ok(finish(&words)));
+            })
+            .detach();
+        Run::Wait(wait)
     }
 
     pub(super) fn agent_annotation(
@@ -345,7 +415,7 @@ impl Viewer {
         match id {
             "annotation.list" => {
                 let items = self.agent_edits()?.live().map(summary).collect();
-                done(self.agent_inventory(uri("annotations"), "annotations", items, cx))
+                Ok(self.agent_inventory(uri("annotations"), "annotations", items, cx))
             }
             "annotation.list_notes" => {
                 let open = self.editor.note_draft(cx);
@@ -372,12 +442,12 @@ impl Viewer {
                         note
                     })
                     .collect();
-                done(self.agent_inventory(uri("notes"), "notes", notes, cx))
+                Ok(self.agent_inventory(uri("notes"), "notes", notes, cx))
             }
             "annotation.focus" => {
                 let entity = self.agent_find(input)?;
                 self.focus_note(&entity.identity.id, window, cx);
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.open_note" => {
                 let entity = self.agent_find(input)?;
@@ -391,7 +461,7 @@ impl Viewer {
                         self.tab.id
                     ));
                 }
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
                 let entity = self.agent_find(input)?;
