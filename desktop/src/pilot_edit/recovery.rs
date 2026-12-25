@@ -25,6 +25,9 @@ const DRAFT_STYLE: &str = "draftStyle";
 /// On the same identity: what `DRAFT_STYLE` replaced. The predecessor commits a colour or a size at once
 /// and reads them on the entity, among its changed fields, so the proposal stands there for it.
 const DRAFT_COMMITTED: &str = "draftCommitted";
+/// On an identity whose changes only its open editor proposes: the revision the entity has without them.
+/// The predecessor takes a changed entity only at a revision above its saved one, so the record shows one.
+const DRAFT_REVISION: &str = "draftRevision";
 /// A native editor whose original annotation has been removed.
 const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
@@ -360,11 +363,22 @@ fn withdraw(changed: &mut BTreeMap<String, Vec<String>>, id: &str, names: &[&str
 }
 
 impl Payload {
-    /// Takes the editors `DRAFT_EDITOR` holds, and the style `DRAFT_COMMITTED` stands aside for, back
-    /// out of their entities.
+    /// Takes the editors `DRAFT_EDITOR` holds, the style `DRAFT_COMMITTED` stands aside for and the
+    /// revision that stood for both back out of their entities.
     fn unfold_editors(&mut self, value: &Value) -> Option<()> {
         for entity in &mut self.entities {
             let id = &entity.identity.id;
+            if let Some(revision) = marker(value, id, DRAFT_REVISION) {
+                let revision = revision
+                    .as_i64()
+                    .filter(|revision| (0..=entity.persisted_revision).contains(revision))?;
+                entity.revision = revision;
+                for draft in self.drafts.iter_mut().filter(|d| d.annotation_id == *id) {
+                    draft
+                        .fields
+                        .insert("canonicalRevision".into(), json!(revision));
+                }
+            }
             if let Some(committed) = marker(value, id, DRAFT_COMMITTED) {
                 let fields = committed.get("fields")?.as_object()?;
                 if fields.keys().any(|key| key != "color" && key != "fontSize") {
@@ -506,6 +520,7 @@ pub(super) fn encode(
         changes.insert(entity.identity.id.clone(), json!(fields));
         entities.push(json!(portable(entity.clone())));
     }
+    let committed: BTreeSet<String> = changes.keys().cloned().collect();
     for (tab, note) in notes {
         if note.text.encode_utf16().count() > MAX_TEXT {
             return Err(Error::new("drafts", "The open note is too long to recover")
@@ -631,6 +646,28 @@ pub(super) fn encode(
             }
         }
         recorded["identity"][DRAFT_EDITOR] = folded;
+    }
+    for entity in &mut entities {
+        let id = entity["identity"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let (Some(revision), Some(persisted)) = (
+            entity["revision"].as_i64(),
+            entity["persistedRevision"].as_i64(),
+        ) else {
+            continue;
+        };
+        if !changes.contains_key(&id) || revision > persisted {
+            continue;
+        }
+        entity["revision"] = json!(persisted + 1);
+        if !committed.contains(&id) {
+            entity["identity"][DRAFT_REVISION] = json!(revision);
+        }
+        for draft in drafts.iter_mut().filter(|d| d["annotationId"] == id) {
+            draft["canonicalRevision"] = json!(persisted + 1);
+        }
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.

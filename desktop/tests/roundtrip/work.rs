@@ -36,11 +36,11 @@ pub(super) struct Work {
     rewrite: Option<Rewrite>,
 }
 
-/// The accepted text of the saved label, and what its editor holds after it was opened again.
+/// The accepted text of the saved label, if any, and what its editor holds after it was opened again.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Label {
-    accepted: String,
+    accepted: Option<String>,
     text: String,
     font_size: Value,
     color: Value,
@@ -253,9 +253,11 @@ pub(super) fn record(
     if let Some(label) = &work.label {
         let saved = edits.live().find(|e| e.kind == Kind::TextBox).unwrap();
         let id = saved.identity.id.clone();
-        let mut patch = Map::new();
-        patch.insert("text".into(), json!(label.accepted));
-        edits.update(&id, patch).unwrap();
+        if let Some(accepted) = &label.accepted {
+            let mut patch = Map::new();
+            patch.insert("text".into(), json!(accepted));
+            edits.update(&id, patch).unwrap();
+        }
         let mut draft = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
         draft.text = label.text.clone();
         draft.restyle_label("fontSize", label.font_size.clone());

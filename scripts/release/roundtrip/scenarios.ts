@@ -78,6 +78,7 @@ export const SCENARIOS = {
     'draft-metadata-crash': UNSAVED,
     'draft-saved-crash': UNSAVED,
     'draft-saved-label-crash': UNSAVED,
+    'draft-saved-label-style-crash': UNSAVED,
     'draft-page-change-crash': UNSAVED_ON_REWRITE,
     'draft-recognized-crash': UNSAVED_ON_REWRITE,
 } as const satisfies Readonly<Record<TScenario, IScenario>>;

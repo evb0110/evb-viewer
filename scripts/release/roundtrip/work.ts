@@ -14,6 +14,7 @@ export const workScenarioSchema = v.picklist([
     'draft-metadata-crash',
     'draft-saved-crash',
     'draft-saved-label-crash',
+    'draft-saved-label-style-crash',
     'draft-page-change-crash',
     'draft-recognized-crash',
 ]);
@@ -35,10 +36,10 @@ interface IWork {
     /** What becomes of the saved notes, by their order in `SAVED`. Kept as they are when absent. */
     readonly saved?: readonly [string, null];
     /**
-     * The saved label got the accepted text; then its editor was opened again for another text, size and colour, and is
-     * still open when the app dies.
+     * The saved label got the accepted text, if there is one; then its editor was opened again for another text, size
+     * and colour, and is still open when the app dies.
      */
-    readonly label?: { readonly accepted: string; readonly text: string; readonly fontSize: number; readonly color: string };
+    readonly label?: { readonly accepted?: string; readonly text: string; readonly fontSize: number; readonly color: string };
     readonly metadata?: {
         readonly bookmarks: readonly unknown[];
         readonly pageLabels: readonly unknown[];
@@ -287,6 +288,7 @@ export const WORK = {
         added: [],
         label: { accepted: 'Accepted first', text: 'Then typed again', fontSize: 19, color: '#dc2626' },
     },
+    'draft-saved-label-style-crash': { added: [], label: { text: SAVED_LABEL.text, fontSize: 19, color: '#dc2626' } },
     'draft-page-change-crash': { added: [INK, highlight('')], saved: ['Changed after the pages', null], rewrite: 'before' },
     'draft-recognized-crash': { added: [INK, highlight('')], rewrite: 'recognized' },
 } as const satisfies Readonly<Record<TWorkScenario, IWork>>;

@@ -94,7 +94,9 @@ function recordWork(name: TWorkScenario, revision: string) {
     if (label) {
         const { id } = SAVED_LABEL.identity;
         const { accepted, text, ...style } = label;
-        annotations.updateTextBox(id, { text: accepted });
+        if (accepted !== undefined) {
+            annotations.updateTextBox(id, { text: accepted });
+        }
         // The released app commits a colour or a size at once, also while the editor is open.
         annotations.updateTextBox(id, style);
         drafts.push({ annotationId: id, kind: 'text-box', canonicalRevision: annotations.get(id)!.revision, text, generation: 1 });
