@@ -1,0 +1,36 @@
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 1653,1659
+desktop/updater/src/macos/successor.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 91,105,220,230
+desktop/src/updates/successor.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 120-126
+desktop/updater/src/macos/handoff.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 10,16-18,22-23,261-270,274-278,299-310,314-317,326-351,361-371,374-383,385-386,391-392,394-399,416,426-430,432-442,444,446-530,532-535,537-566
+  s_fb7e263c258a8e::t_05c058d84a1030 384,387-390,393,531,536
+desktop/updater/src/macos/process.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 8,19-20,36-37,40-49,54-59,67,71-73,239-244
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 267
+desktop/updater/src/successor.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 53,62
+desktop/ARCHITECTURE.md
+  ai_agent 65
+desktop/src/updates/macos.rs
+  s_fb7e263c258a8e::t_086ce9d425747b 114,130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c6a63717a374cb1f27b8dd1f5a1ca725c3240c79",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
