@@ -1,32 +1,15 @@
-//! DjVu geometry and the rectangle protocol for the shared viewport.
-//!
-//! Search matches (M16) are painted from the page's text zones, as
-//! Electron's `addDjvuMatchGeometry` does: the zones whose span in the page's
-//! search text meets the match. They are read through the view session only
-//! for placed pages with a match in the current result window.
-
-/// Highlight quads of one match in upright page pixels.
-pub type Quads = Arc<[[f64; 8]]>;
-
-/// One page's text zones, and the highlight boxes already worked out from them.
-struct PageZones {
-    text: Vec<u16>,
-    /// The page's size and each zone's span and box, in raw image pixels.
-    size: (f64, f64),
-    zones: Vec<((usize, usize), [f64; 4])>,
-    /// Quads in upright pixels by match span.
-    quads: Mutex<HashMap<(usize, usize), Quads>>,
-}
+//! DjVu geometry and the rectangle protocol for the shared viewport. The page's text is read and
+//! painted by `selection::layer`, as in a PDF.
 use crate::{
     engine::{DjvuCounters, DjvuDocument, DjvuPageSize, DjvuTile, Error},
     layout::PageBox,
     session::DjvuTileRequest,
     tiles::TileKey,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, PoisonError},
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
 };
 
 #[derive(Clone)]
@@ -35,18 +18,12 @@ pub struct Djvu {
     pub components: Arc<[(crate::engine::ComponentGrant, String)]>,
     pub counters: DjvuCounters,
     unavailable: BTreeSet<u32>,
-    /// Text zones of pages with matches in view; `None` when unreadable.
-    zones: BTreeMap<u32, Option<Arc<PageZones>>>,
     /// Pages whose raw pixels are turned to show upright, by degrees.
-    turns: BTreeMap<u32, u16>,
-    /// The zone read in flight: its generation and page.
-    reading: Option<(u64, u32)>,
+    pub turns: Arc<BTreeMap<u32, u16>>,
     /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3); `None` when unavailable.
     pub outline: Option<Arc<Vec<Value>>>,
     /// Representative source DPI of the opened DjVu pages (for DjVu Convert dialog).
     pub source_dpi: Option<u32>,
-    /// Where this frame placed each page, for painting matches.
-    pub places: BTreeMap<u32, crate::selection::layer::Placement>,
 }
 
 /// The engine reports upright image pixels. As in resolveDjvuPageSizeInPoints,
@@ -110,111 +87,12 @@ impl Djvu {
                     ..Default::default()
                 },
                 unavailable,
-                zones: BTreeMap::new(),
-                turns,
-                reading: None,
+                turns: Arc::new(turns),
                 outline: Some(Arc::default()),
                 source_dpi,
-                places: BTreeMap::new(),
             },
             pages,
         ))
-    }
-
-    pub fn reading(&self) -> bool {
-        self.reading.is_some()
-    }
-
-    /// The next zone read for `wanted` pages; zones of other pages go.
-    pub fn zone_request(&mut self, generation: u64, wanted: &BTreeSet<u32>) -> Option<Value> {
-        if self.reading.is_some() {
-            return None;
-        }
-        self.zones.retain(|page, _| wanted.contains(page));
-        let page = *wanted
-            .iter()
-            .find(|page| !self.zones.contains_key(page) && !self.unavailable.contains(page))?;
-        self.reading = Some((generation, page));
-        Some(json!({"op": "page-text", "pageNumber": page, "includeZones": true}))
-    }
-
-    /// A zone reply, or `None` for a refused read. Stale replies are dropped.
-    pub fn receive_zones(&mut self, generation: u64, value: Option<&Value>) {
-        let Some((sent, page)) = self.reading.take() else {
-            return;
-        };
-        if sent == generation {
-            let zones = value.map(|value| {
-                let read = crate::search::djvu_zones(value);
-                Arc::new(PageZones {
-                    text: read.text.encode_utf16().collect(),
-                    size: read.size,
-                    zones: read.zones,
-                    quads: Default::default(),
-                })
-            });
-            self.zones.insert(page, zones);
-        }
-    }
-
-    /// Whether this page's zones have arrived (or cannot be read).
-    pub fn settled(&self, page: u32) -> bool {
-        self.zones.contains_key(&page) || self.unavailable.contains(&page)
-    }
-
-    /// A match's quads in the page's upright pixels (y up), when the page
-    /// reads as the index read it. Zones lie in raw, unturned pixels. The
-    /// boxes of a span are worked out once for as long as the zones are held.
-    pub fn mark_quads(
-        &self,
-        page: u32,
-        (start, end): (usize, usize),
-        matched: &str,
-        upright: (f64, f64),
-    ) -> Option<Quads> {
-        let zones = self.zones.get(&page)?.as_ref()?;
-        let turn = self.turns.get(&page).copied().unwrap_or(0);
-        let (width, height) = zones.size;
-        let turned = if turn % 180 == 0 {
-            (width, height)
-        } else {
-            (height, width)
-        };
-        if turned != upright
-            || !matched
-                .encode_utf16()
-                .eq(zones.text.get(start..end)?.iter().copied())
-        {
-            return None;
-        }
-        let quads = zones
-            .quads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry((start, end))
-            .or_insert_with(|| {
-                zones
-                    .zones
-                    .iter()
-                    .filter(|((s, e), _)| *s < end && start < *e)
-                    .filter_map(|(_, [x0, y0, x1, y1])| {
-                        let (l, r) = (x0.clamp(0.0, width), x1.clamp(0.0, width));
-                        let (b, t) = (y0.clamp(0.0, height), y1.clamp(0.0, height));
-                        if r <= l || t <= b {
-                            return None;
-                        }
-                        let [l, b, r, t] = match turn {
-                            90 => [height - t, l, height - b, r],
-                            180 => [width - r, height - t, width - l, height - b],
-                            270 => [b, width - r, t, width - l],
-                            _ => [l, b, r, t],
-                        };
-                        Some([l, t, r, t, l, b, r, b])
-                    })
-                    .collect()
-            })
-            .clone();
-        (!quads.is_empty()).then_some(quads)
     }
 
     pub fn unavailable(&self, page: u32) -> bool {
@@ -396,73 +274,5 @@ mod tests {
             .map(bordered)
             .sum();
         assert_eq!(ledger.peak(), (page + 514 * 514 * 4, page));
-    }
-
-    /// M16: the P06 page's one word zone paints where the zone lies, and a
-    /// page whose text root does not match its upright size is left alone.
-    #[test]
-    fn a_match_paints_the_zones_its_span_meets() {
-        let (mut view, _) = book();
-        let wanted = BTreeSet::from([1]);
-        assert_eq!(
-            view.zone_request(7, &wanted),
-            Some(json!({"op": "page-text", "pageNumber": 1, "includeZones": true}))
-        );
-        assert!(view.reading() && view.zone_request(8, &wanted).is_none());
-        let value = json!({"text": "djvuwin", "pageWidth": 640, "pageHeight": 480, "zones": [
-            {"type": "word", "lineId": 0, "text": "djvuwin", "xmin": 0, "ymin": 0, "xmax": 200, "ymax": 30}
-        ]});
-        view.receive_zones(7, Some(&value));
-        assert!(!view.reading());
-        assert_eq!(
-            view.mark_quads(1, (0, 7), "djvuwin", (640.0, 480.0))
-                .as_deref(),
-            Some(&[[0.0, 30.0, 200.0, 30.0, 0.0, 0.0, 200.0, 0.0]][..])
-        );
-        assert_eq!(view.mark_quads(1, (0, 7), "djvuwim", (640.0, 480.0)), None);
-        assert_eq!(view.mark_quads(1, (0, 7), "djvuwin", (480.0, 640.0)), None);
-        // Zones of pages no longer wanted are dropped at the next request.
-        assert!(view.zone_request(9, &BTreeSet::new()).is_none());
-        assert_eq!(view.mark_quads(1, (0, 7), "djvuwin", (640.0, 480.0)), None);
-    }
-
-    /// The boxes lie on the ink of `search-marker.djvu` as measured for each
-    /// orientation: 300x140 raw pixels, the word at (45, 94)-(105, 116).
-    #[test]
-    fn a_match_on_a_turned_page_paints_over_its_word() {
-        let value = json!({"text": "MARKER", "pageWidth": 300, "pageHeight": 140, "zones": [
-            {"type": "word", "lineId": 0, "text": "MARKER", "xmin": 45, "ymin": 94, "xmax": 105, "ymax": 116}
-        ]});
-        for (rotation, upright, [l, b, r, t]) in [
-            (0, (300, 140), [45., 94., 105., 116.]),
-            (90, (140, 300), [24., 45., 46., 105.]),
-            (180, (300, 140), [195., 24., 255., 46.]),
-            (270, (140, 300), [94., 195., 116., 255.]),
-        ] {
-            let (mut view, _) = Djvu::new(DjvuDocument {
-                epoch: 1,
-                page_count: 1,
-                doc_type: "single".into(),
-                pages: vec![Some(DjvuPageSize {
-                    width: upright.0,
-                    height: upright.1,
-                    dpi: 300,
-                    rotation,
-                })],
-            })
-            .unwrap();
-            view.zone_request(1, &BTreeSet::from([1])).unwrap();
-            view.receive_zones(1, Some(&value));
-            let size = (f64::from(upright.0), f64::from(upright.1));
-            let quads = view.mark_quads(1, (0, 6), "MARKER", size);
-            assert_eq!(
-                quads.as_deref(),
-                Some(&[[l, t, r, t, l, b, r, b]][..]),
-                "{rotation}"
-            );
-            // A repaint reuses the boxes.
-            let again = view.mark_quads(1, (0, 6), "MARKER", size);
-            assert!(Arc::ptr_eq(&quads.unwrap(), &again.unwrap()));
-        }
     }
 }

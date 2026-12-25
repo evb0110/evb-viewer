@@ -125,7 +125,9 @@ fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
         ..Default::default()
     };
     let result = convert(MIXED, &options, |_, _| true).unwrap();
+    // Nothing draws the text here, so the page that has some is named.
     assert!(result.source_text_not_preserved);
+    assert_eq!(result.source_text_lost_pages, [1]);
     let pdf = read(&result.pdf);
     for (n, width, height, points) in [(1, 320, 240, [640., 480.]), (2, 256, 256, [122.88, 122.88])]
     {
@@ -156,6 +158,7 @@ fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
     )
     .unwrap();
     assert!(!one.source_text_not_preserved);
+    assert!(one.source_text_lost_pages.is_empty());
 }
 
 #[test]

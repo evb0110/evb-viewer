@@ -73,6 +73,12 @@ impl FileRequestIo for &Stage<'_> {
         self.host.files.tile_source()
     }
 
+    // Tile jobs draw the pages and the Optimize previews of the web and
+    // Electron apps. Neither can say yet that rows are missing.
+    fn shows_partial_tile(&self) -> bool {
+        true
+    }
+
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
         let cancelled = self.host.control.cancelled.clone();
