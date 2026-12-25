@@ -339,6 +339,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// The words under the text marks that list shows.
+    pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
@@ -364,6 +366,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,

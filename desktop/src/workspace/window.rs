@@ -5416,6 +5416,7 @@ impl Render for WorkspaceWindow {
             commands::PenTabletMode => Action::PenTabletMode,
             commands::NewWhiteboard => Action::NewWhiteboard,
             commands::CopyPath => Action::CopyPath,
+            commands::CopyAsParagraphs => Action::CopyAsParagraphs,
             // Focused `Field` elements consume these before they reach `Workspace`.
             field::SelectAll => Action::SelectAll,
             field::Copy => Action::Copy,
