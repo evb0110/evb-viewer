@@ -37,8 +37,8 @@ const CARRY_EDGE: f64 = 40.;
 const CARRY_STEP: f64 = 6.;
 const CARRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// Edge scrolling belongs to the one current carry, never the wheel stream.
-pub(super) struct CarryScroll {
+/// Scrolls the page under a carry held at the edge. Dropping it stops the timer.
+struct CarryScroll {
     position: Point<Pixels>,
     shift: bool,
     _task: gpui::Task<()>,
@@ -63,7 +63,6 @@ pub(super) enum Grip {
 }
 
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
-#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Carry {
     pub id: String,
     pub page_index: u32,
@@ -83,6 +82,8 @@ pub(super) struct Carry {
     open_on_click: bool,
     /// False for read-only notes that open on click but cannot be dragged.
     movable: bool,
+    /// Runs while the pointer rests near an edge the page continues behind.
+    scroll: Option<CarryScroll>,
 }
 
 impl Carry {
@@ -433,8 +434,8 @@ impl Viewer {
             inline: None,
             open_on_click: false,
             movable: true,
+            scroll: None,
         });
-        self.editor.carry_scroll = None;
         true
     }
 
@@ -466,8 +467,8 @@ impl Viewer {
             inline: Some(rect),
             open_on_click: false,
             movable: true,
+            scroll: None,
         });
-        self.editor.carry_scroll = None;
     }
 
     /// Modified presses on empty paper still extend text or zoom to an area.
@@ -581,7 +582,6 @@ impl Viewer {
         }
         if movable || is_note {
             self.document.as_mut().unwrap().text.clear();
-            self.editor.carry_scroll = None;
             self.editor.carry = Some(Carry {
                 id,
                 page_index,
@@ -594,6 +594,7 @@ impl Viewer {
                 inline: None,
                 open_on_click: is_note,
                 movable,
+                scroll: None,
             });
             return true;
         }
@@ -728,51 +729,55 @@ impl Viewer {
         shift: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.carry_scroll_delta(position) == (0., 0.) {
-            self.editor.carry_scroll = None;
+        let scrolls = self.carry_scroll_delta(position) != (0., 0.);
+        let Some(carry) = &mut self.editor.carry else {
             return;
-        }
-        if let Some(scroll) = self.editor.carry_scroll.as_mut() {
+        };
+        if !scrolls {
+            carry.scroll = None;
+        } else if let Some(scroll) = &mut carry.scroll {
             scroll.position = position;
             scroll.shift = shift;
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(CARRY_INTERVAL).await;
-                if !this
-                    .update(cx, |viewer, cx| viewer.tick_carry_scroll(cx))
-                    .unwrap_or(false)
-                {
-                    break;
+        } else {
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(CARRY_INTERVAL).await;
+                    if !this
+                        .update(cx, |viewer, cx| viewer.tick_carry_scroll(cx))
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
                 }
-            }
-        });
-        self.editor.carry_scroll = Some(CarryScroll {
-            position,
-            shift,
-            _task: task,
-        });
+            });
+            carry.scroll = Some(CarryScroll {
+                position,
+                shift,
+                _task: task,
+            });
+        }
     }
 
+    /// One step toward the held edge; false once there is nothing more to reveal.
     pub(super) fn tick_carry_scroll(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((position, shift)) = self
             .editor
-            .carry_scroll
+            .carry
             .as_ref()
+            .and_then(|carry| carry.scroll.as_ref())
             .map(|scroll| (scroll.position, scroll.shift))
         else {
             return false;
         };
         let (dx, dy) = self.carry_scroll_delta(position);
-        if (dx, dy) == (0., 0.) {
-            self.editor.carry_scroll = None;
-            return false;
-        }
         let before = self.scroll;
-        self.scroll_by(dx, dy);
+        if (dx, dy) != (0., 0.) {
+            self.scroll_by(dx, dy);
+        }
         if self.scroll == before {
-            self.editor.carry_scroll = None;
+            if let Some(carry) = &mut self.editor.carry {
+                carry.scroll = None;
+            }
             return false;
         }
         self.carry_to(position, shift);
@@ -782,7 +787,6 @@ impl Viewer {
 
     /// Remove the transient display edit both on drop and on cancellation.
     pub(super) fn take_carry(&mut self) -> Option<Carry> {
-        self.editor.carry_scroll = None;
         let carry = self.editor.carry.take()?;
         if carry.press.is_none()
             && carry.inline.is_none()

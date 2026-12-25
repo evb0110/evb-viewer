@@ -274,7 +274,6 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
-    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -335,7 +334,6 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
-            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -821,7 +819,6 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -1088,7 +1085,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1315,7 +1311,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1395,7 +1390,6 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()
