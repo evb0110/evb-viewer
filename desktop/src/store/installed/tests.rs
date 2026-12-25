@@ -1258,7 +1258,8 @@ fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() 
         let checkpoints = checkpoints(&copy, refused);
         checkpoints.remove_leftovers();
         assert_eq!(checkpoints.unshown(&none), []);
-        assert_eq!(fsio::list(&dir).unwrap(), ["manifest.json", "r2.pdf"]);
+        let there: BTreeSet<_> = fsio::list(&dir).unwrap().into_iter().collect();
+        assert_eq!(there, ["manifest.json", "r2.pdf"].map(str::to_owned).into());
         assert_eq!(start_notices(&copy), [&*dir]);
     }
     // Also after the reader wanted to hear no more of it.
