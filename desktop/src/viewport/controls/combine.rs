@@ -1549,8 +1549,8 @@ mod tests {
         assert_eq!(moved.notice, page.notice);
         moved.set_notice("second".into(), false);
         assert_ne!(
-            moved.notice.map(|notice| notice.seq),
-            page.notice.map(|notice| notice.seq)
+            moved.notice.as_ref().map(|notice| notice.seq),
+            page.notice.as_ref().map(|notice| notice.seq)
         );
     }
 
