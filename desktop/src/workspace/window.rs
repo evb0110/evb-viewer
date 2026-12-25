@@ -5118,6 +5118,12 @@ fn display_follower() -> impl IntoElement {
             window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
                 Settings::follow_display(window, cx);
             });
+            window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::ScrollEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
         },
     )
     .absolute()
