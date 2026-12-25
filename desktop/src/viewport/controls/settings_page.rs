@@ -3076,6 +3076,7 @@ mod tests {
             "emptyState.searchRecentFiles",
             "emptyState.removeFromRecent",
             "emptyState.noRecentFiles",
+            "emptyState.noRecentFilesHint",
             "emptyState.noSearchResults",
             "emptyState.columnName",
             "emptyState.columnLocation",

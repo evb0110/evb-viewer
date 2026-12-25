@@ -188,7 +188,7 @@ fn settled_chrome_controls_fit() {
                 vec![480, 1920]
             };
             let inset = -reader_toolbar_inner_width(0., scale);
-            for breakpoint in [15., 17., 20., 22., 28.5, 31., 34., 36., 38.]
+            for breakpoint in [15., 17., 20., 22., 26., 28.5, 32., 35., 37., 38.]
                 .map(|em| em * tokens::TOOLBAR_CONTROL_SIZE * scale)
                 .into_iter()
                 .chain([520.])
@@ -297,6 +297,19 @@ fn settled_chrome_controls_fit() {
                         &mut failures,
                     );
                 }
+                let navigation = cx.debug_bounds("navigation-slot");
+                if let Some(slot) = navigation {
+                    // Also while it is blank, its place belongs to Back.
+                    buttons.retain(|(id, _)| !id.starts_with("navigate-"));
+                    buttons.push(("navigation-slot", slot));
+                    check_bar(
+                        "reader-toolbar",
+                        cx.debug_bounds("reader-toolbar").unwrap(),
+                        &buttons,
+                        &case,
+                        &mut failures,
+                    );
+                }
                 cx.update(|window, cx| {
                     let style = gpui::TextStyle {
                         font_family: crate::ui::FONT.into(),
@@ -313,7 +326,7 @@ fn settled_chrome_controls_fit() {
                     let task_ids = ["toolbar-annotate", "toolbar-scan-ocr"];
                     let bounds = |id| buttons.iter().find(|(key, _)| *key == id).map(|(_, bounds)| *bounds);
                     if let [Some((annotate, a)), Some((scan, b))] = task_ids.map(|id| layouts.get(id)) {
-                        let first = bounds("navigate-back").or_else(|| bounds("first-page")).unwrap();
+                        let first = navigation.or_else(|| bounds("first-page")).unwrap();
                         let last = bounds("mode").or_else(|| bounds("fit-page")).or_else(|| bounds("zoom-in")).unwrap();
                         let left = bounds("redo").or_else(|| bounds("print")).unwrap();
                         let right = bounds("drag-mode").unwrap_or_else(|| bounds("toolbar-annotate").unwrap());

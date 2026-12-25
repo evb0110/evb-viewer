@@ -262,6 +262,8 @@ pub(super) struct ToolbarLayout {
     pub(super) interaction: bool,
     pub(super) fit: bool,
     pub(super) continuous_scroll: bool,
+    /// Back has its place beside the page number, also without Forward.
+    pub(super) nav_back: bool,
     pub(super) nav_history: bool,
 }
 
@@ -290,7 +292,8 @@ impl ToolbarState {
             ToggleAssistant => self.layout.edges && self.assistant_enabled,
             Reader(Save | SaveAs | Print) => self.layout.file,
             Reader(Undo | Redo) => self.layout.history,
-            Reader(NavigateBack | NavigateForward) => self.layout.nav_history,
+            Reader(NavigateBack) => self.layout.nav_back,
+            Reader(NavigateForward) => self.layout.nav_history,
             Reader(Zoom) | ZoomOut => self.layout.zoom_steps,
             Reader(FitWidth | FitHeight) => self.layout.fit,
             Reader(ContinuousScroll) => self.layout.fit && self.layout.continuous_scroll,
@@ -332,11 +335,14 @@ impl ToolbarLayout {
             file: width >= 20.0 * em,
             history: width >= 22.0 * em,
             tasks: width >= 28.5 * em,
-            interaction: width >= 31.0 * em,
-            fit: width >= 34.0 * em,
+            // These three fold one step before Stable's 31, 34 and 36em, so that
+            // Back has a place at every width with zoom steppers.
+            interaction: width >= 32.0 * em,
+            fit: width >= 35.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
             // folds away before Fit Width / Fit Height on narrow windows.
-            continuous_scroll: width >= 36.0 * em,
+            continuous_scroll: width >= 37.0 * em,
+            nav_back: zoom_steps,
             nav_history: wide,
         }
     }
@@ -485,6 +491,18 @@ impl Viewer {
             Action::Reader(Command::NavigateBack | Command::NavigateForward)
         ) {
             button = button.navigates();
+        }
+        if action == Action::Reader(Command::NavigateBack)
+            && let Some(page) = self.back_target(cx)
+        {
+            let name = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.labels.label(page))
+                .unwrap_or_else(|| page.to_string());
+            let tip = text(cx, "toolbar.navigateBackTo")
+                .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
+            button = button.aria_description(tip.clone()).tooltip_text(tip);
         }
         if action == Action::Reader(Command::ContinuousScroll) {
             button = button.pressed(selected);
@@ -736,6 +754,24 @@ impl Viewer {
         (minimum, preferred, group_minimum)
     }
 
+    /// The smallest page group on any page, so what it leaves room for does
+    /// not come and go with the page number.
+    fn widest_page_group(&self, layout: ToolbarLayout, scale: f32) -> f32 {
+        let (minimum, _, group) = self.page_control_minimum(layout, scale);
+        let labelled = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.labels.present());
+        if !labelled || !layout.page_edges {
+            return f32::from(group);
+        }
+        let digits = self.pages().len().to_string().len() as f32;
+        let ch = 8.5 * scale;
+        // " (123)" and an ellipsis, then " / 123", as in `page_control_minimum`.
+        let widest = (digits + 4.) * ch + 2. + 12. * scale + (digits.max(3.) + 2.) * ch;
+        f32::from(group) + (widest - f32::from(minimum)).max(0.)
+    }
+
     pub(super) fn toolbar_state(
         &self,
         toolbar_width: gpui::Pixels,
@@ -745,15 +781,43 @@ impl Viewer {
     ) -> ToolbarState {
         let scale = cx.global::<Settings>().active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
-        let layout = ToolbarLayout::for_width(width, scale);
+        let mut layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+        let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+        let segmented = (control_h * 0.85).round();
+        let edge_count = if focus.assistant_enabled { 4. } else { 3. };
+        let edges = edge_count * control_h + (edge_count - 1.) * group_gap;
+        // Above 26em the menus of the tasks group give way instead.
+        if has_document && layout.nav_back && width < 26. * tokens::TOOLBAR_CONTROL_SIZE * scale {
+            let pair = 2. * control_h + group_gap;
+            let left =
+                pair + if layout.file {
+                    (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
+                        + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round()
+                        + group_gap
+                        + control_h
+                        + section_gap
+                } else {
+                    0.
+                } + if layout.history {
+                    pair + section_gap
+                } else {
+                    0.
+                };
+            let center = segmented
+                + section_gap
+                + self.widest_page_group(layout, scale)
+                + section_gap
+                + f32::from(layout.zoom_field_width) * scale
+                + 2. * (segmented + group_gap);
+            layout.nav_back = left + center + edges + 2. * section_gap
+                <= f32::from(toolbar_width) - 2. * tokens::SPACE_7XL * scale;
+        }
         let task_widths = (has_document && layout.tasks)
             .then(|| {
-                let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
                 let (_, _, page_minimum) = self.page_control_minimum(layout, scale);
-                let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
-                let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
-                let segmented = (control_h * 0.85).round();
                 // The tasks breakpoint includes Edges, File, History and zoom steppers.
                 let left = 5. * control_h
                     + 3. * group_gap
@@ -766,6 +830,8 @@ impl Viewer {
                     + section_gap
                     + if layout.nav_history {
                         2. * segmented + group_gap + section_gap
+                    } else if layout.nav_back {
+                        segmented + section_gap
                     } else {
                         0.
                     }
@@ -775,9 +841,7 @@ impl Viewer {
                     } else {
                         0.
                     };
-                let edge_count = if focus.assistant_enabled { 4. } else { 3. };
-                let right = edge_count * control_h
-                    + (edge_count - 1.) * group_gap
+                let right = edges
                     + if layout.interaction {
                         3. * control_h + 2. * group_gap + 1. + 2. * section_gap
                     } else {
@@ -1912,41 +1976,32 @@ impl Viewer {
                 .justify_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if layout.nav_history {
-                let has_nav_history = focus.back || focus.forward;
-                if has_nav_history {
-                    center = center.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.icon_control(
-                                Reader(NavigateBack),
-                                None,
-                                true,
-                                focus,
-                                window,
-                                cx,
-                            ))
-                            .child(self.icon_control(
-                                Reader(NavigateForward),
-                                None,
-                                true,
-                                focus,
-                                window,
-                                cx,
-                            )),
-                    );
+            if layout.nav_back {
+                // Without a place to go to, the slot stays and nothing moves.
+                let steps: &[Action] = if layout.nav_history {
+                    &[Reader(NavigateBack), Reader(NavigateForward)]
                 } else {
-                    let seg_w = (control_h * 0.85).round();
-                    center = center.child(
-                        div()
-                            .flex_none()
-                            .w(px(seg_w * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
-                            .h(px(control_h)),
-                    );
+                    &[Reader(NavigateBack)]
+                };
+                let shown = focus.back || (layout.nav_history && focus.forward);
+                let seg_w = (control_h * 0.85).round();
+                let count = steps.len() as f32;
+                let mut slot = div()
+                    .debug_selector(|| "navigation-slot".into())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                    .w(px(
+                        seg_w * count + tokens::TOOLBAR_GROUP_GAP * scale * (count - 1.)
+                    ))
+                    .h(px(control_h));
+                if shown {
+                    for &step in steps {
+                        slot = slot.child(self.icon_control(step, None, true, focus, window, cx));
+                    }
                 }
+                center = center.child(slot);
             }
 
             let (page_group, _) = self.page_control_group(layout, focus, window, cx);
@@ -2819,15 +2874,15 @@ impl Viewer {
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                    .child(
-                        div()
-                            .when(narrow_controls, |d| {
-                                d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
-                            })
-                            .child(search_box),
-                    )
                     .when(!entries.is_empty(), |row| {
                         row.child(
+                            div()
+                                .when(narrow_controls, |d| {
+                                    d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                                })
+                                .child(search_box),
+                        )
+                        .child(
                             div()
                                 .id("clear-history")
                                 .role(Role::Button)
@@ -2902,6 +2957,9 @@ impl Viewer {
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
+            let hint = entries
+                .is_empty()
+                .then(|| text(cx, "emptyState.noRecentFilesHint"));
             let (icon, empty_key) = if entries.is_empty() {
                 ("ph:folder-open", "emptyState.noRecentFiles")
             } else {
@@ -2928,6 +2986,15 @@ impl Viewer {
                         .text_color(theme.dimmed.opacity(0.7)),
                 )
                 .child(text(cx, empty_key))
+                .when_some(hint, |body, hint| {
+                    body.child(
+                        div()
+                            .debug_selector(|| "recent-empty-hint".into())
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_center()
+                            .child(hint),
+                    )
+                })
                 .into_any_element()
         } else {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
@@ -4107,7 +4174,7 @@ mod tests {
                 });
             }
             let mut annotate_widths = Vec::new();
-            for (width, inline) in [(1280., false), (1282., true)] {
+            for (width, inline) in [(1316., false), (1318., true)] {
                 cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4124,6 +4191,64 @@ mod tests {
             assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_stays_in_the_toolbar_of_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("narrow-back", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        cx.simulate_accessibility_activation();
+        for width in [700., 1000., 1180., 1280., 1366.] {
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
+            draw(cx);
+            assert!(cx.debug_bounds("navigate-back").is_none(), "{width}");
+            let slot = cx.debug_bounds("navigation-slot").expect("reserved place");
+            let next = cx.debug_bounds("next-page").unwrap();
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
+            draw(cx);
+            let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
+            assert!(slot.contains(&back.center()), "{width}");
+            assert_eq!(cx.debug_bounds("next-page"), Some(next), "nothing moves");
+            assert!(cx.debug_bounds("navigate-forward").is_none(), "{width}");
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(
+                tree.contains("Back to page \u{2068}1\u{2069}"),
+                "Back names its page at {width}"
+            );
+            cx.simulate_click(back.center(), gpui::Modifiers::default());
+            draw(cx);
+            assert_eq!(cx.read(|cx| view.read(cx).page), 1, "{width}");
+        }
+        cx.simulate_window_resize(handle, gpui::size(px(600.), px(820.)));
+        draw(cx);
+        assert!(cx.debug_bounds("navigation-slot").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_empty_recent_list_says_what_to_do_and_has_no_search(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            let recent = Recent::load(None, false).unwrap();
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("recent-search").is_none());
+        assert!(cx.debug_bounds("recent-empty-hint").is_some());
     }
 
     #[gpui::test]
@@ -4272,7 +4397,7 @@ mod tests {
         let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
         assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
 
-        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
+        // Continuous Scroll (37em = 1332 px) folds away before Fit Width / Fit Height (35em = 1260 px).
         let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
         assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
@@ -4280,7 +4405,11 @@ mod tests {
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
+        assert!(w1280.nav_back, "Back stays without Forward");
         let w1024 = ToolbarLayout::for_width(1024.0, 1.0);
+        assert!(w1024.nav_back);
+        assert!(ToolbarLayout::for_width(612.0, 1.0).nav_back);
+        assert!(!ToolbarLayout::for_width(611.0, 1.0).nav_back);
         assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
         assert!(
             !w1024.tasks
@@ -4302,8 +4431,8 @@ mod tests {
                 && !min.nav_history
         );
 
-        // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
-        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
+        // Collapse order: nav_history (1368) -> continuous_scroll (1332) -> fit (1260) -> interaction (1152)
+        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps and nav_back (612) -> edges (540) -> page_edges (520).
         let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
         assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
         let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
@@ -5647,14 +5776,14 @@ mod tests {
                                 px(zoom * scale_factor),
                             );
                         }
-                        if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                        if eff >= 37.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             let fit_h = pos("fit-page").expect("fit-page present");
                             let mode = pos("mode").expect("continuous-scroll present");
                             assert!(
                                 f32::from(mode.left()) >= f32::from(fit_h.right()),
                                 "continuous-scroll must sit right after fit-height ({loc}, {scale_factor}, {w})"
                             );
-                        } else if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                        } else if eff >= 35.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             assert!(
                                 pos("fit-page").is_some() && pos("mode").is_none(),
                                 "continuous-scroll must fold before fit-width/fit-height ({loc}, {scale_factor}, {w})"

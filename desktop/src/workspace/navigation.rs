@@ -181,7 +181,21 @@ impl History {
     }
 
     pub fn can(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> bool {
-        key.is_some() && self.key == key && self.peek(step, here, rows).is_some()
+        self.target(key, step, here, rows).is_some()
+    }
+
+    /// The page a step from `here` leads to.
+    pub fn target(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> Option<usize> {
+        if key.is_none() || self.key != key {
+            return None;
+        }
+        let (rest, index) = self.peek(step, here, rows)?;
+        let anchor = match step {
+            Step::Back if rest => self.rest.as_ref()?,
+            Step::Back => &self.back[index],
+            Step::Forward => &self.forward[index],
+        };
+        Some(rows.clamp(anchor.page))
     }
 
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.

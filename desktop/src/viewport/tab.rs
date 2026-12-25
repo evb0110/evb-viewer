@@ -1709,6 +1709,16 @@ impl Viewer {
         )
     }
 
+    /// The page Back leads to.
+    pub(super) fn back_target(&self, cx: &gpui::App) -> Option<usize> {
+        self.tab.history.target(
+            self.history_key(cx),
+            Step::Back,
+            self.page,
+            self.navigation_rows(),
+        )
+    }
+
     pub(super) fn navigation_rows(&self) -> navigation::Rows {
         navigation::Rows {
             mode: self.view_mode,
