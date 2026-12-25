@@ -397,42 +397,6 @@ fn exact_png_ppm(dpi: f64) -> Option<u32> {
         .then_some(value as u32)
 }
 
-/// Writer-side memory and metadata eligibility, checked before choosing the
-/// source-exact route. Source decode/orientation admission remains independent.
-pub(super) fn exact_scan_writer_peak(
-    options: &ExportOptions,
-    row_bytes: u64,
-    height: u32,
-    dpi_x: f64,
-    dpi_y: f64,
-) -> Option<u64> {
-    if options.is_print() || !matches!(options.source, ExportSource::Pdf) {
-        return None;
-    }
-    match options.format {
-        ExportFormat::Png => {
-            exact_png_ppm(dpi_x)?;
-            exact_png_ppm(dpi_y)?;
-            let bound = exact_png_output_bound(row_bytes, height)?;
-            row_bytes
-                .checked_mul(u64::from(height))?
-                .checked_add(bound)?
-                .checked_add(4 * 1024 * 1024)
-        }
-        ExportFormat::Tiff | ExportFormat::MultipageTiff => {
-            let limit = f64::from(u32::MAX);
-            if ![dpi_x, dpi_y]
-                .into_iter()
-                .all(|dpi| (1.0 / limit..=limit).contains(&dpi))
-            {
-                return None;
-            }
-            tiff::exact_tiff_writer_peak(row_bytes, height)
-        }
-        _ => None,
-    }
-}
-
 struct ExactPngOutput<'a> {
     bytes: &'a mut Vec<u8>,
     limit: usize,
@@ -501,13 +465,16 @@ pub(super) fn encode_exact_scan(
                 limit,
             };
             let mut encoder = png::Encoder::new(sink, scan.width, scan.height);
-            encoder.set_pixel_dims(Some(png::PixelDimensions {
-                xppu: exact_png_ppm(scan.dpi_x)
-                    .ok_or("Exact scan resolution cannot be represented in PNG pHYs")?,
-                yppu: exact_png_ppm(scan.dpi_y)
-                    .ok_or("Exact scan resolution cannot be represented in PNG pHYs")?,
-                unit: png::Unit::Meter,
-            }));
+            // A density PNG cannot hold is left out; the samples stay exact.
+            encoder.set_pixel_dims(
+                exact_png_ppm(scan.dpi_x)
+                    .zip(exact_png_ppm(scan.dpi_y))
+                    .map(|(xppu, yppu)| png::PixelDimensions {
+                        xppu,
+                        yppu,
+                        unit: png::Unit::Meter,
+                    }),
+            );
             encoder.set_color(color);
             encoder.set_depth(depth);
             encoder.set_filter(png::Filter::Up);

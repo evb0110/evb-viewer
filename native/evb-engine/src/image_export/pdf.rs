@@ -484,30 +484,36 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 Some(ExportPageCoverage::Mixed)
             ) {
                 cancel()?;
-                let plan = plan_exact_scan(&mut session, page, max_pixels, exact_budget)?;
+                let plan = plan_exact_scan(&mut session, page, max_pixels)?;
                 session.finish_request();
-                if let Some(ScanExport::Samples(plan)) = plan {
-                    let (width, height, bits, components) = plan.output_layout();
-                    let row =
-                        (u64::from(width) * u64::from(bits) * u64::from(components)).div_ceil(8);
-                    if super::exact_scan_writer_peak(options, row, height, plan.dpi_x, plan.dpi_y)
-                        .is_some_and(|peak| peak <= exact_budget)
-                    {
-                        exact_scans.insert(page, plan);
-                        continue;
-                    }
-                }
-                let grid = plan.map(|plan| match plan {
-                    ScanExport::Samples(plan) => plan.grid(),
-                    ScanExport::Grid(grid) => grid,
-                });
-                if let Some(grid) = grid.filter(|grid| {
+                let fits = |grid: &ScanGrid| {
                     grid.width.max(grid.height) <= MAX_EDGE
                         && u64::from(grid.width) * u64::from(grid.height) <= max_pixels
                         && [grid.dpi_x, grid.dpi_y].iter().all(|dpi| *dpi >= 1.0)
-                }) {
-                    grids.insert(page, grid);
-                    continue;
+                };
+                match plan {
+                    Some(ScanExport::Samples(plan)) => {
+                        exact_scans.insert(page, plan);
+                        continue;
+                    }
+                    Some(ScanExport::Grid(grid)) if fits(&grid) => {
+                        grids.insert(page, grid);
+                        continue;
+                    }
+                    // Drawing keeps every pixel of an 8-bit scan on its own grid.
+                    Some(ScanExport::TooLarge { grid, bits }) if bits <= 8 && fits(&grid) => {
+                        grids.insert(page, grid);
+                        continue;
+                    }
+                    Some(ScanExport::TooLarge { grid, bits }) => {
+                        return Err(too_large(format!(
+                            "Page {page} is one scan of {} x {} pixels with {bits} bits per \
+                             color. That is too large to export without losing pixels or colors. \
+                             Export this page as JPEG, or leave it out.",
+                            grid.width, grid.height
+                        )));
+                    }
+                    Some(ScanExport::Grid(_)) | None => {}
                 }
             }
             let requested = picture_resolution(detected, evidence, || {
@@ -537,8 +543,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     };
     let mut report = export_encoded(host, options, &pages, |page| {
         if let Some(&plan) = exact_scans.get(&page) {
-            let scan =
-                read_exact_scan(&mut session, page, plan, max_pixels, exact_budget, &cancel)?;
+            let scan = read_exact_scan(&mut session, page, plan, max_pixels, &cancel)?;
             session.finish_request();
             let lanes = (host.workers(), exact_budget);
             return super::encode_exact_scan(options, &scan, lanes, &cancel);

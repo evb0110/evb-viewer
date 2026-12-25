@@ -3028,9 +3028,10 @@ pub(crate) fn decode_transport_stages<'a>(
     stream_bytes: &'a [u8],
     filters: &[&[u8]],
     params: &[Option<&Dictionary>],
+    max_bytes: usize,
 ) -> Result<std::borrow::Cow<'a, [u8]>> {
     if filters.is_empty() {
-        if stream_bytes.len() > MAX_DECOMPRESSED_PDF_STREAM_BYTES {
+        if stream_bytes.len() > max_bytes {
             return Err(domain_error(
                 NativeErrorCode::TooLarge,
                 "image stream exceeds the decode budget",
@@ -3052,19 +3053,16 @@ pub(crate) fn decode_transport_stages<'a>(
             dict.set("DecodeParms", Object::Dictionary(resolved_parms));
         }
         let stage = lopdf::Stream::new(dict, current.into_owned());
-        let decoded = crate::load_policy::decompressed_stream_with_limit(
-            &stage,
-            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-        )
-        .map_err(|error| match error {
-            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => {
-                domain_error(
+        let decoded = crate::load_policy::decompressed_stream_with_limit(&stage, max_bytes)
+            .map_err(|error| match error {
+                lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                    ..
+                }) => domain_error(
                     NativeErrorCode::TooLarge,
                     "image stream exceeds the decode budget",
-                )
-            }
-            other => format!("image stream is not decodable: {other}").into(),
-        })?;
+                ),
+                other => format!("image stream is not decodable: {other}").into(),
+            })?;
         current = std::borrow::Cow::Owned(decoded);
     }
     Ok(current)
@@ -3396,6 +3394,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             let stride = (width as usize)
                 .checked_mul(components)
@@ -3481,6 +3480,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             refuse_cut(evb_pdf_tile::CodecData::Group4 {
                 data: &payload,
@@ -3504,6 +3504,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             // The decoder covers the generic-region streams scans carry; a
             // valid stream outside that subset is drawn by the general renderer.
@@ -3524,6 +3525,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             refuse_cut(evb_pdf_tile::CodecData::Jpeg {
                 data: &payload,
@@ -3555,6 +3557,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             if strict_jpx_header
                 && validate_jpx_header(&payload, width, height, components as u8).is_err()
@@ -5146,6 +5149,8 @@ pub(crate) fn extract_mrc_decoded_source<S: ByteSource>(
 // Exact scan export.
 const EXACT_SCAN_MAX_PACKED_PIXELS: u64 = 512_000_000;
 const EXACT_SCAN_MAX_PACKED_BYTES: u64 = 64 * 1024 * 1024;
+/// Plain and Flate samples of one page: colour at 16 bits on A4 at 600 dpi fits.
+const EXACT_SCAN_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExactScanCodec {
@@ -5191,21 +5196,9 @@ pub enum ScanExport {
     /// Colour management, a palette, ink or a codec this path cannot copy:
     /// render the page on the picture's own grid instead.
     Grid(ScanGrid),
-}
-
-impl ExactScanPlan {
-    pub fn grid(&self) -> ScanGrid {
-        ScanGrid {
-            width: self.width,
-            height: self.height,
-            dpi_x: self.dpi_x,
-            dpi_y: self.dpi_y,
-        }
-    }
-
-    pub fn output_layout(&self) -> (u32, u32, u8, u8) {
-        (self.width, self.height, self.bits, self.components)
-    }
+    /// The stored samples could be the output samples, but the picture is above
+    /// a fixed limit of this path. Drawing it gives at most 8 bits.
+    TooLarge { grid: ScanGrid, bits: u8 },
 }
 
 /// Physically oriented top-down source samples, one-is-white for packed gray.
@@ -5386,7 +5379,6 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     source: &crate::SourcePdf<S>,
     page_id: ObjectId,
     max_pixels: u64,
-    budget: u64,
     inspect_codec: bool,
 ) -> Result<Option<ScanExport>> {
     let document = &source.document;
@@ -5612,12 +5604,13 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
         return Ok(None);
     }
-    let grid = Some(ScanExport::Grid(ScanGrid {
+    let size = ScanGrid {
         width,
         height,
         dpi_x,
         dpi_y,
-    }));
+    };
+    let grid = Some(ScanExport::Grid(size));
     if managed {
         return Ok(grid);
     }
@@ -5673,28 +5666,6 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     if inverted && components != 1 {
         return Ok(grid);
     }
-    if exact_scan_stride(source_width, components, bits).is_none_or(|row| row > 1024 * 1024)
-        || exact_scan_stride(width, components, bits).is_none_or(|row| row > 1024 * 1024)
-    {
-        return Ok(grid);
-    }
-    let Some(raw_bytes) = exact_scan_size(source_width, source_height, components, bits) else {
-        return Ok(grid);
-    };
-    let Some(out_bytes) = exact_scan_size(width, height, components, bits) else {
-        return Ok(grid);
-    };
-    if bits == 1 {
-        if pixels > EXACT_SCAN_MAX_PACKED_PIXELS
-            || raw_bytes.max(out_bytes) > EXACT_SCAN_MAX_PACKED_BYTES
-        {
-            return Ok(grid);
-        }
-    } else if pixels > max_pixels
-        || raw_bytes.max(out_bytes) > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64
-    {
-        return Ok(grid);
-    }
     let Some(encoded_len) = source
         .stream_range(id)
         .map(|(_, _, len)| len)
@@ -5702,11 +5673,6 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     else {
         return Ok(grid);
     };
-    if encoded_len > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64 {
-        return Ok(grid);
-    }
-    // The source codec, optional physical orientation and output writer are
-    // sequential. Account for their largest simultaneous buffers, not a full RGBA page.
     let Some(codec) = exact_scan_codec(
         document,
         dict,
@@ -5717,30 +5683,25 @@ fn exact_scan_plan_from_page<S: ByteSource>(
     ) else {
         return Ok(grid);
     };
-    if codec == ExactScanCodec::Transport {
-        if let Some(Some(params)) = exact_scan_params(document, dict) {
-            if matches!(
-                dictionary_value(document, params, &[b"Predictor"]).and_then(|v| v.as_i64().ok()),
-                Some(10..=15)
-            ) && raw_bytes.saturating_add(u64::from(source_height))
-                > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64
-            {
-                return Ok(grid);
-            }
-        }
-    }
-    let decode_peak = match codec {
-        ExactScanCodec::Dct { .. } => raw_bytes.saturating_mul(12),
-        ExactScanCodec::Transport => raw_bytes.saturating_mul(3),
-        ExactScanCodec::G4 => raw_bytes.saturating_add(u64::from(source_width) * 40),
-        ExactScanCodec::Jbig2 => raw_bytes.saturating_add(1024 * 1024),
-    }
-    .saturating_add(encoded_len.saturating_mul(2));
-    let peak = decode_peak
-        .max(raw_bytes.saturating_add(out_bytes))
-        .saturating_add(2 * 1024 * 1024);
-    if peak > budget {
-        return Ok(grid);
+    // Fixed limits only. The memory a job may use decides what runs side by
+    // side, never whether a page keeps its samples: pages are read one by one.
+    let (max_pixels_here, max_bytes) = match (bits, codec) {
+        (1, _) => (EXACT_SCAN_MAX_PACKED_PIXELS, EXACT_SCAN_MAX_PACKED_BYTES),
+        (_, ExactScanCodec::Transport) => (max_pixels, EXACT_SCAN_MAX_BYTES),
+        _ => (max_pixels, MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64),
+    };
+    // A PNG predictor stores one more byte in front of each row.
+    let fits = |width, height| {
+        exact_scan_stride(width, components, bits).is_some_and(|row| row <= 1024 * 1024)
+            && exact_scan_size(width, height, components, bits)
+                .is_some_and(|size| size + u64::from(height) <= max_bytes)
+    };
+    if pixels > max_pixels_here
+        || encoded_len > max_bytes
+        || !fits(source_width, source_height)
+        || !fits(width, height)
+    {
+        return Ok(Some(ScanExport::TooLarge { grid: size, bits }));
     }
     if inspect_codec && matches!(codec, ExactScanCodec::Jbig2 | ExactScanCodec::Dct { .. }) {
         let loaded = source
@@ -5802,13 +5763,12 @@ pub fn plan_exact_scan<S: ByteSource>(
     session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
     page: u32,
     max_pixels: u64,
-    budget: u64,
 ) -> Result<Option<ScanExport>> {
     use evb_pdf_reader::pdf_source::viewer::PageRead;
     let Ok((source, id)) = session.page(page, PageRead::Paint) else {
         return Ok(None);
     };
-    exact_scan_plan_from_page(&source, id, max_pixels, budget, true)
+    exact_scan_plan_from_page(&source, id, max_pixels, true)
 }
 
 fn orient_exact_samples(
@@ -5898,14 +5858,12 @@ pub fn read_exact_scan<S: ByteSource>(
     page: u32,
     plan: ExactScanPlan,
     max_pixels: u64,
-    budget: u64,
     mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<ExactScanRaster> {
     use evb_pdf_reader::pdf_source::viewer::PageRead;
     cancel()?;
     let (source, id) = session.page(page, PageRead::Paint)?;
-    if exact_scan_plan_from_page(&source, id, max_pixels, budget, false)?
-        != Some(ScanExport::Samples(plan))
+    if exact_scan_plan_from_page(&source, id, max_pixels, false)? != Some(ScanExport::Samples(plan))
     {
         return Err("Exact scan changed after source admission".into());
     }
@@ -5927,6 +5885,41 @@ pub fn read_exact_scan<S: ByteSource>(
             plan.source_height,
             pixels,
         )?
+    } else if plan.codec == ExactScanCodec::Transport {
+        let max_bytes = usize::try_from(EXACT_SCAN_MAX_BYTES)?;
+        let loaded = source
+            .with_bytes(plan.id, stream, max_bytes)
+            .map_err(|error| format!("Exact scan image could not be read: {error}"))?;
+        let filters =
+            image_filters(doc, &stream.dict).ok_or("Exact scan filter changed after admission")?;
+        let params = exact_scan_params(doc, &stream.dict)
+            .ok_or("Exact scan parameters changed after admission")?;
+        let mut data =
+            decode_transport_stages(doc, &loaded.content, &filters, &[params], max_bytes)?
+                .into_owned();
+        let size = exact_scan_size(
+            plan.source_width,
+            plan.source_height,
+            plan.components,
+            plan.bits,
+        )
+        .ok_or("Exact scan byte overflow")?;
+        let size = usize::try_from(size)?;
+        if data.len() < size {
+            return Err(domain_error(
+                NativeErrorCode::DamagedImage,
+                "image stream is shorter than its size",
+            ));
+        }
+        data.truncate(size);
+        evb_image_codecs::pdf_image_samples::DecodedSamples {
+            width: plan.source_width,
+            height: plan.source_height,
+            components: plan.components,
+            bits_per_component: plan.bits,
+            data,
+            matches_poppler: true,
+        }
     } else {
         image_samples_read(
             doc,

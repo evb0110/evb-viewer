@@ -35,18 +35,28 @@ fn job(
     kind: &str,
     options: Value,
 ) -> (Vec<u8>, Value) {
+    let event = event(root, name, inputs, kind, options, 2048);
+    assert_eq!(event["type"], "result", "{name}: {event}");
+    let result = &event["result"];
+    let output = fs::read(root.join(name).join(result["output"].as_str().unwrap())).unwrap();
+    (output, result["report"].clone())
+}
+fn event(
+    root: &Path,
+    name: &str,
+    inputs: &[PathBuf],
+    kind: &str,
+    options: Value,
+    memory_mb: u32,
+) -> Value {
     let scratch = root.join(name);
-    let request = json!({"inputs": inputs, "scratch": scratch, "job": {"kind":kind, "options":options}, "cores":1, "memoryMb":2048});
-    let event = serde_json::to_value(run(
+    let request = json!({"inputs": inputs, "scratch": scratch, "job": {"kind":kind, "options":options}, "cores":1, "memoryMb":memory_mb});
+    serde_json::to_value(run(
         &serde_json::to_vec(&request).unwrap(),
         &Control::default(),
         &|_, _| {},
     ))
-    .unwrap();
-    assert_eq!(event["type"], "result", "{name}: {event}");
-    let result = &event["result"];
-    let output = fs::read(scratch.join(result["output"].as_str().unwrap())).unwrap();
-    (output, result["report"].clone())
+    .unwrap()
 }
 fn export(root: &Path, name: &str, input: &Path, format: &str) -> Vec<u8> {
     let (bytes, report) = job(
@@ -792,6 +802,93 @@ fn native_packed_gray_and_sixteen_bit_samples_are_not_downconverted() {
             u32::from(channels),
             dpi,
             |y, row| assert_eq!(row, &pixels[y as usize * stride..(y as usize + 1) * stride]),
+        );
+    }
+}
+
+/// The memory a job may use changes how fast it runs, never what it writes.
+#[test]
+fn a_tiny_memory_budget_keeps_every_sample_of_a_large_scan() {
+    let dir = Scratch::new();
+    let dpi = 600.;
+    // The second page holds more than 64 MiB of samples.
+    for (w, h, channels) in [(4000u32, 5000u32, 1u8), (4000, 3000, 3)] {
+        let stride = w as usize * usize::from(channels) * 2;
+        let mut pixels = Vec::with_capacity(stride * h as usize);
+        for i in 0..w * u32::from(channels) * h {
+            pixels.extend_from_slice(&((i.wrapping_mul(40_503) >> 7) as u16).to_be_bytes());
+        }
+        let input = save(
+            &dir.0,
+            &format!("deep-{channels}.pdf"),
+            &scan_pdf(w, h, 16, channels, dpi, 0, "", "", "", "", &pixels, &[]),
+        );
+        for format in ["png", "multipage-tiff"] {
+            let name = format!("tiny-{channels}-{format}");
+            let event = event(
+                &dir.0,
+                &name,
+                std::slice::from_ref(&input),
+                "image-export",
+                json!({"source":"pdf","format":format,"desktop":true}),
+                1,
+            );
+            assert_eq!(event["type"], "result", "{name}: {event}");
+            let output = event["result"]["output"].as_str().unwrap();
+            let out = fs::read(dir.0.join(&name).join(output)).unwrap();
+            if format == "png" {
+                let (info, _, raw) = png(&out);
+                assert_eq!(
+                    (info.width, info.height, info.bit_depth),
+                    (w, h, png::BitDepth::Sixteen)
+                );
+                assert!(raw == pixels, "{name}");
+            } else {
+                let pages = frames(&out);
+                assert_eq!(pages.len(), 1);
+                assert_frame(
+                    &out,
+                    &pages[0],
+                    w,
+                    h,
+                    16,
+                    u32::from(channels),
+                    dpi,
+                    |y, row| {
+                        let at = y as usize * stride;
+                        assert!(row == &pixels[at..at + stride], "{name} row {y}");
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scan_above_the_fixed_limit_is_refused_and_not_made_smaller() {
+    let dir = Scratch::new();
+    // 288 MB of samples by its size; the refusal comes before they are read.
+    let input = save(
+        &dir.0,
+        "huge.pdf",
+        &scan_pdf(12000, 12000, 16, 1, 600., 0, "", "", "", "", &[0; 64], &[]),
+    );
+    for format in ["png", "tiff"] {
+        let event = event(
+            &dir.0,
+            &format!("huge-{format}"),
+            std::slice::from_ref(&input),
+            "image-export",
+            json!({"source":"pdf","format":format,"desktop":true}),
+            2048,
+        );
+        assert_ne!(event["type"], "result", "{event}");
+        assert!(
+            event.to_string().contains(
+                "Page 1 is one scan of 12000 x 12000 pixels with 16 bits per color. \
+                 That is too large to export without losing pixels or colors."
+            ),
+            "{event}"
         );
     }
 }

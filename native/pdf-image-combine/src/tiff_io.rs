@@ -4373,7 +4373,10 @@ fn palette_stream_plan<R: BufRead + Seek>(
     if colors.len() != entries * 3 {
         return Err("TIFF palette length does not match index depth".into());
     }
-    // Some writers store 8-bit colours in the 16-bit map; libtiff scales such a map the same way.
+    // Exception to the TIFF rule that a map holds 16-bit values. Old writers stored
+    // 8-bit colours there. Like libtiff (`checkcmap` in `tif_getimage.c`), a map
+    // with no entry above 255 in any of the three channels is read as 8-bit. A map
+    // that really means such values would show an almost black page.
     if colors.iter().all(|&color| color < 256) {
         colors.iter_mut().for_each(|color| *color *= 257);
     }

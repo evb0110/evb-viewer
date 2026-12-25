@@ -3839,6 +3839,37 @@ fn a_palette_of_8_bit_colours_keeps_its_brightness() {
 }
 
 #[test]
+fn one_palette_entry_above_255_in_any_channel_keeps_the_map_at_16_bits() {
+    let small = [0u16, 200, 0, 255, 0, 100, 128, 255, 0, 0, 64, 255];
+    let decode = |map: &[u16]| {
+        let mut decoder = Decoder::new(Cursor::new(palette_stream_fixture(map))).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        (page, spool.into_inner())
+    };
+    let (page, _) = decode(&small);
+    let TiffColorSpace::Indexed(lut) = page.color_space else {
+        panic!("expected an 8-bit map");
+    };
+    assert_eq!(lut, [0, 0, 0, 200, 100, 0, 0, 128, 64, 255, 255, 255]);
+    for entry in [3, 7, 11] {
+        let mut map = small;
+        map[entry] = 256;
+        let (page, spool) = decode(&map);
+        assert!(matches!(page.color_space, TiffColorSpace::Rgb), "{entry}");
+        assert_eq!(page.bits_per_component, 16);
+        let expected = [0usize, 1, 2, 3, 3, 2, 1, 0]
+            .into_iter()
+            .flat_map(|i| [map[i], map[4 + i], map[8 + i]])
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(inflate_up_filtered(&spool, 8, 2, 3), expected, "{entry}");
+    }
+}
+
+#[test]
 fn jpeg_strips_may_be_padded_and_the_last_one_full_height() {
     let mut strips = [
         small_gray_jpeg(8, 8, &(0..64).map(|v| v * 3).collect::<Vec<_>>()),
