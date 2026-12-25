@@ -429,4 +429,38 @@ mod tests {
             "the Clean detector must retain its existing behavior"
         );
     }
+
+    #[test]
+    fn grain_between_bright_letters_on_a_dark_page_is_not_kept_as_dots() {
+        const W: usize = 512;
+        const H: usize = 256;
+        let is_letter = |x: usize, y: usize| {
+            (100..140).contains(&y) && (40..480).contains(&x) && (x - 40) % 40 < 12
+        };
+        // Specks of 2 x 2 px all over the page, clear of the letters.
+        let is_speck = |x: usize, y: usize| {
+            x % 10 < 2
+                && y % 10 < 2
+                && !(x.saturating_sub(3)..x + 4)
+                    .any(|x| (y.saturating_sub(3)..y + 4).any(|y| is_letter(x, y)))
+        };
+        let mut rgb = vec![24u8; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                if is_letter(x, y) || is_speck(x, y) {
+                    rgb[(y * W + x) * 3..(y * W + x + 1) * 3].fill(220);
+                }
+            }
+        }
+        let out = preprocess_ocr_rgb(W, H, &rgb, 300., OcrCleanupMode::PolarityOnly).unwrap();
+        let OcrPreprocessPixels::Gray(pixels) = out.pixels else {
+            panic!("OCR grayscale raster required")
+        };
+        assert_eq!(pixels[120 * W + 45], 0, "the letters are read as ink");
+        let kept = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_speck(x, y) && pixels[y * W + x] != 255)
+            .count();
+        assert_eq!(kept, 0, "grain was kept beside the letters");
+    }
 }

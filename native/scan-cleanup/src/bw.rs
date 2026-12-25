@@ -4041,6 +4041,7 @@ fn dark_background_ocr_mask_impl(
         }
         let mut keep = seeds.clone();
         protect_line_supported_marks_impl(components.components(), &seeds, dpi, &mut keep, true);
+        drop_marks_in_grain(&components, &seeds, dpi, &mut keep);
         components.retain(|component| keep[component.label as usize])
     } else {
         components.retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA)
@@ -6443,6 +6444,44 @@ fn protect_line_supported_marks_impl(
         }
         if supported_left && supported_right {
             keep[label] = true;
+        }
+    }
+}
+
+/// A printed dot has few small marks around it. Grain between two letters looks
+/// like a dot to the row rule, but it comes in crowds.
+fn drop_marks_in_grain(map: &ComponentMap, seeds: &[bool], dpi: f64, keep: &mut [bool]) {
+    const MOST_MARKS_AROUND_A_DOT: usize = 8;
+    let cell = (24.0 * (dpi / 300.0).clamp(0.5, 4.0)).round() as usize;
+    let columns = map.width() / cell + 1;
+    let rows = map.height() / cell + 1;
+    let cell_of = |mark: &scan_primitives::Component| {
+        (
+            (mark.left + mark.right) / 2 / cell,
+            (mark.top + mark.bottom) / 2 / cell,
+        )
+    };
+    let marks = || {
+        map.components()
+            .iter()
+            .filter(|mark| mark.area >= 2 && !seeds[mark.label as usize])
+    };
+    let mut counts = vec![0usize; columns * rows];
+    for mark in marks() {
+        let (column, row) = cell_of(mark);
+        counts[row * columns + column] += 1;
+    }
+    for mark in marks() {
+        let (column, row) = cell_of(mark);
+        let around = (row.saturating_sub(1)..=(row + 1).min(rows - 1))
+            .flat_map(|y| {
+                (column.saturating_sub(1)..=(column + 1).min(columns - 1))
+                    .map(move |x| y * columns + x)
+            })
+            .map(|index| counts[index])
+            .sum::<usize>();
+        if around > MOST_MARKS_AROUND_A_DOT {
+            keep[mark.label as usize] = false;
         }
     }
 }
