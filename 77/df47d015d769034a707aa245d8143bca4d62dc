@@ -1,0 +1,11 @@
+desktop/Cargo.toml
+  ai_agent 85
+desktop/src/application/getting_ready.rs
+  ai_agent 388,414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "77df47d015d769034a707aa245d8143bca4d62dc",
+  "prompts": {}
+}
