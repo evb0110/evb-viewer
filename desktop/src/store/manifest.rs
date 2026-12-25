@@ -19,7 +19,7 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
-/// The `witness::Look::lasting` of the destination, from the look that made it the baseline.
+/// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 /// The last `meanwhile` number whose files later drafts replaced.
 const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
@@ -286,7 +286,7 @@ impl Manifest {
         self.extra.get(OPENED_MARKS)?.as_str()
     }
 
-    /// Notes the `witness::Look::lasting` of the look that made the destination the baseline.
+    /// Notes the `witness::Seen::lasting` of the look that made the destination the baseline.
     pub(super) fn note_approval(&mut self, approval: Option<String>) {
         match approval {
             Some(approval) => self.extra.insert(BASELINE_APPROVAL.into(), approval.into()),
