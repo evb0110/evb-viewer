@@ -131,6 +131,12 @@ impl Stream {
         // post-contact part of an AppKit scroll. Other platforms can emit
         // actual GPUI touch pans, with no separate inertia flag.
         let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
+        // The zoom owns the rest of its gesture. A whole wheel notch is no such
+        // rest but a new turn of the wheel. Lines alone do not tell: Windows and
+        // X11 report touchpads in lines too, in parts of a notch.
+        if !zoom && notches(event.delta).is_some_and(|notches| notches >= 1.) {
+            self.zoom = None;
+        }
         self.observe(event.touch_phase, momentum, delta, zoom, now)
     }
 
@@ -602,6 +608,29 @@ mod tests {
             assert_eq!(viewer.scroll, landing);
         });
     }
+
+    #[gpui::test]
+    fn a_whole_wheel_notch_scrolls_right_after_a_zoom(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.jump(2);
+            let notch = |lines| gpui::ScrollEvent {
+                delta: ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            };
+            let mut zoom = notch(-3.);
+            zoom.modifiers.platform = true;
+            viewer.on_wheel(&zoom, cx);
+            let landing = viewer.scroll;
+            // On macOS each event in lines is a whole notch.
+            if !cfg!(target_os = "macos") {
+                viewer.on_wheel(&notch(-0.3), cx);
+                assert_eq!(viewer.scroll, landing, "a touchpad ends its pinch");
+            }
+            viewer.on_wheel(&notch(-3.), cx);
+            assert_ne!(viewer.scroll, landing, "the wheel turns on");
+        });
+    }
+
     #[test]
     fn page_turns_match_the_stable_wheel_traces() {
         // Recorded at 7c7a15f337 from createWheelFlipGate. Each sample
