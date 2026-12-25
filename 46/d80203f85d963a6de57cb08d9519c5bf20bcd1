@@ -1,0 +1,25 @@
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 37-38,45,48-52,139-158
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 151-152
+tests/unit/scripts/publishReleaseMirror.test.ts
+  ai_agent 882-885,925-927
+scripts/release/publish-release-mirror.mjs
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 1843-1846,1868-1875
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "46d80203f85d963a6de57cb08d9519c5bf20bcd1",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
