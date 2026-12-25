@@ -1226,11 +1226,22 @@ impl ViewProcess {
 pub struct Scratch(
     PathBuf,
     // Held for its lock.
-    #[allow(dead_code)] Option<OwnedScratch>,
+    Option<OwnedScratch>,
 );
 
 impl Scratch {
+    /// A folder the next start's sweep also removes if this process dies first: it can hold pages
+    /// of the document.
     pub fn create() -> io::Result<Self> {
+        match OwnedScratch::create(&crate::jobs::root()) {
+            Ok(owned) => Ok(Self(owned.path().to_owned(), Some(owned))),
+            // Documents still open where the shared root cannot be used or locked.
+            Err(_) => Self::unlocked(),
+        }
+    }
+
+    /// Known by the process id in its name (`jobs::scratch::sweep_unlocked`).
+    fn unlocked() -> io::Result<Self> {
         // The page-size and catalog jobs can start in the same clock tick.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = env::temp_dir();
@@ -1247,19 +1258,16 @@ impl Scratch {
         }
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
+            let path = root.join(format!(
+                "{}{pid}-{nanos}-{sequence}",
+                crate::jobs::scratch::UNLOCKED_PREFIX
+            ));
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path, None)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         }
-    }
-
-    /// Job scratch, which the next start's sweep also removes if this process dies first.
-    pub fn swept() -> io::Result<Self> {
-        let owned = OwnedScratch::create(&crate::jobs::root())?;
-        Ok(Self(owned.path().to_owned(), Some(owned)))
     }
 
     pub fn path(&self) -> &Path {
@@ -1269,7 +1277,10 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // The owner of a locked folder removes it.
+        if self.1.is_none() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -1294,6 +1305,24 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn scratch_is_where_the_next_start_sweeps() {
+        let scratch = Scratch::create().unwrap();
+        assert_eq!(scratch.path().parent(), Some(&*crate::jobs::root()));
+        assert!(
+            scratch
+                .path()
+                .join(crate::jobs::scratch::OWNER_FILE)
+                .is_file()
+        );
+        // Locked while this process lives.
+        crate::jobs::scratch::sweep(&crate::jobs::root());
+        assert!(scratch.path().is_dir());
+        let path = scratch.path().to_owned();
+        drop(scratch);
+        assert!(!path.exists());
     }
 
     /// The caller draws the window, so it must not wait for the process.
