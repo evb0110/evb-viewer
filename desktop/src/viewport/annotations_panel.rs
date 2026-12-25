@@ -1566,7 +1566,7 @@ mod tests {
     }
 
     /// The upper one of two panes in a window of normal height.
-    struct ShortPane(gpui::Entity<Viewer>);
+    struct ShortPane(gpui::Entity<crate::viewport::Viewer>);
 
     impl gpui::Render for ShortPane {
         fn render(
@@ -1574,6 +1574,7 @@ mod tests {
             _: &mut gpui::Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
             let pane = size(px(455.0), px(150.0));
             self.0.update(cx, |viewer, _| viewer.set_pane(pane));
             gpui::div()
