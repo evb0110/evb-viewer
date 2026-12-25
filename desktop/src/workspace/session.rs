@@ -2007,9 +2007,11 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         let strings = &settings.active.strings;
         let refusal = strings.text("errors.settings.refusalNotKept");
         let work = notice.render(strings);
-        let (title, description) = match (work_written, settings.refusal_unsaved()) {
-            (true, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
-            (false, true) => (title, format!("{work}\n{refusal}")),
+        // Another window can have changed a document since the work was written.
+        let work_lost = !work_written || at_risk;
+        let (title, description) = match (work_lost, settings.refusal_unsaved()) {
+            (false, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (true, true) => (title, format!("{work}\n{refusal}")),
             (_, false) => (title, work),
         };
         (

@@ -13047,6 +13047,50 @@ fn a_quit_that_loses_the_tabs_and_a_refusal_names_both(cx: &mut gpui::TestAppCon
     });
 }
 
+/// The work was written, and then another window changed a document: the privacy choice is not all that
+/// can be lost.
+#[gpui::test]
+fn a_refusal_does_not_hide_an_edit_made_after_the_work_was_written(cx: &mut gpui::TestAppContext) {
+    use crate::{pilot_edit::NoteDraft, shell::settings::PreferenceEdit};
+    let (profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = profile.path().join("Book.pdf");
+    let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    note.text = "late".into();
+    let _document = cx.update(|cx| {
+        let edits = PilotEdit::new(path.clone(), None);
+        let shared = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
+        register(&shared, cx);
+        shared.update(cx, |shared, cx| shared.set_note("tab", Some(note), cx));
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers: Confirmations::default(),
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: true,
+            windowless: false,
+            ended: false,
+        });
+        quit_held(7, cx);
+        shared
+    });
+    cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let title = strings.text("errors.workspace.recoveryProtectionTitle");
+        assert_eq!(item.title.as_ref(), title);
+        let shown = item.description.as_ref().unwrap();
+        for lost in ["errors.save.writeFailed", "errors.settings.refusalNotKept"] {
+            assert!(shown.contains(strings.text(lost)), "{lost}");
+        }
+    });
+}
+
 /// The window went while its tab was still opening: the start waits for that tab no longer.
 #[gpui::test]
 fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppContext) {

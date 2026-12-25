@@ -155,6 +155,8 @@ struct Drafts {
     retry: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
+    /// The last write left out a picture being placed that no page can take. The rest is in `stored`.
+    partial: bool,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -921,8 +923,11 @@ impl SharedDocument {
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
             || self.placed_pictures().next().is_some();
-        // A running Save counts work as stored before its own record of it is written.
-        let is_stored = !self.saving
+        // A write that runs can still replace `stored` on the disk. So can the change of the pages. A Save
+        // counts work as stored before its own record of it is written.
+        let settled = !self.saving && !self.paging && !self.drafts.writing;
+        let is_stored = settled
+            && !self.drafts.partial
             && self
                 .edits
                 .as_ref()
@@ -1028,6 +1033,7 @@ impl SharedDocument {
                 }
             }
         }
+        self.drafts.partial = !complete;
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);

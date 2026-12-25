@@ -797,22 +797,24 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
 
 /// The notice of a quit held on a full disk: its title and its text.
 fn held_on_a_full_disk(answers: Confirmations, cx: &mut TestAppContext) -> (String, String) {
-    cx.update(|cx| {
-        cx.global_mut::<Session>().quitting = Some(Quitting {
-            attempt: 7,
-            answers,
-            allow_unpreserved: false,
-            preserving: true,
-            work_written: false,
-            windowless: false,
-            ended: false,
-        });
-        quit_held(7, cx);
-        let toasts = workspaces(cx)[0].read(cx).unwrap().toasts().read(cx);
-        let held = toasts.item_for_test("quit-preservation-held").unwrap();
-        let text = held.description.clone().unwrap();
-        (held.title.to_string(), text.to_string())
-    })
+    cx.update(|cx| held_now(answers, cx))
+}
+
+fn held_now(answers: Confirmations, cx: &mut App) -> (String, String) {
+    cx.global_mut::<Session>().quitting = Some(Quitting {
+        attempt: 7,
+        answers,
+        allow_unpreserved: false,
+        preserving: true,
+        work_written: false,
+        windowless: false,
+        ended: false,
+    });
+    quit_held(7, cx);
+    let toasts = workspaces(cx)[0].read(cx).unwrap().toasts().read(cx);
+    let held = toasts.item_for_test("quit-preservation-held").unwrap();
+    let text = held.description.clone().unwrap();
+    (held.title.to_string(), text.to_string())
 }
 
 #[gpui::test]
@@ -857,4 +859,93 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, "The open tabs could not be recorded");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+const PROTECT: &str = "Latest edits are not protected";
+const TABS: &str = "The open tabs could not be recorded";
+
+/// A window with one document, whose open note `text` is on the disk.
+fn stored_note(
+    disk: &Disk,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> (String, Entity<SharedDocument>) {
+    let held = cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written(text)), cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
+        let tab = seed.tab.tab_id.clone().unwrap();
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        (tab, shared)
+    });
+    disk.settle(cx);
+    let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+    assert_eq!(title, TABS);
+    held
+}
+
+/// The note goes back to what the disk holds, while the write of another text still replaces that.
+#[gpui::test]
+fn a_held_quit_counts_a_running_write_as_not_yet_safe(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("quit-held-writing");
+    let disk = Disk::open(&root, cx);
+    let (tab, document) = stored_note(&disk, "first", cx);
+    let title = cx.update(|cx| {
+        document.update(cx, |document, cx| {
+            let first = document.note(&tab).cloned().unwrap();
+            document.set_note(&tab, Some(written("second")), cx);
+            document.set_note(&tab, Some(first), cx);
+        });
+        held_now(Confirmations::default(), cx).0
+    });
+    assert_eq!(title, PROTECT);
+    // The corrective write is on the disk.
+    cx.run_until_parked();
+    let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+    assert_eq!(title, TABS);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_held_quit_counts_a_change_of_the_pages_as_not_yet_safe(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("quit-held-paging");
+    let disk = Disk::open(&root, cx);
+    let (_, document) = stored_note(&disk, "kept", cx);
+    document.update(cx, |document, _| document.paging = true);
+    let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+    assert_eq!(title, PROTECT);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The record is written, but without the picture: the reader must know before Quit anyway.
+#[gpui::test]
+fn a_held_quit_warns_about_a_picture_that_its_record_left_out(cx: &mut TestAppContext) {
+    let mut png = io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for refused in [false, true] {
+        let cx = &mut cx.new_app();
+        let root = crate::store::testing::scratch(&format!("quit-held-picture-{refused}"));
+        let disk = Disk::open(&root, cx);
+        let (_, document) = stored_note(&disk, "kept", cx);
+        let mut picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
+        if refused {
+            // Only a new annotation is accepted.
+            picture.revision = 1;
+        }
+        let _placing = document.update(cx, |document, cx| {
+            let lease = document.reserve_picture(document.generation, cx).unwrap();
+            document.set_picture(&lease, Some(picture), cx);
+            lease
+        });
+        disk.settle(cx);
+        // The write itself did not fail: the note is safe.
+        document.read_with(cx, |document, _| {
+            assert!(document.recovery_failure().is_none());
+        });
+        let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+        assert_eq!(title, if refused { PROTECT } else { TABS }, "{refused}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
