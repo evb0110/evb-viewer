@@ -13,6 +13,7 @@ use super::{
     codex_registration::{self as codex, State as Registration},
     http::Cancel,
     models::{self, Choice, Model},
+    process::Children,
     providers::{
         self, Instance,
         account::{self, Auth, Status},
@@ -124,6 +125,8 @@ pub struct Assistant {
     /// The last catalog run of an instance; an earlier one is dropped.
     probes: HashMap<String, u64>,
     next_probe: u64,
+    /// The CLIs those runs started; they end with the assistant.
+    probing: Children,
     /// Persisted default model, effort and speed per instance (W38).
     pub choices: HashMap<String, Choice>,
     /// Per-tab model, effort and speed choices so switching in one tab leaves others intact (§7 C9).
@@ -422,6 +425,7 @@ pub fn install_with(
         statuses: HashMap::new(),
         probes: HashMap::new(),
         next_probe: 0,
+        probing: Children::default(),
         choices: stored_prefs.choices,
         tab_choices: HashMap::new(),
         favorites: stored_prefs.favorites,
@@ -892,6 +896,7 @@ pub fn shutdown(cx: &mut App) {
     if let Some(mut chats) = assistant.chats.take() {
         chats.shutdown();
     }
+    assistant.probing.end();
     assistant.close_external();
     assistant.embedded.lock().unwrap().take();
 }
@@ -1557,6 +1562,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     assistant.probes.insert(instance.id.clone(), run);
     let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
+    let children = assistant.probing.clone();
     sync_checking_delay(cx);
     let instance = instance.clone();
     let strings = cx.global::<Settings>().active.strings.clone();
@@ -1572,9 +1578,9 @@ pub fn probe(instance: &Instance, cx: &mut App) {
         let driver = instance.driver;
         let result = match providers::prepare(&instance, &store(&profile), &shell) {
             Ok(launch) => {
-                status.version = account::version(driver, &launch, &cwd);
+                status.version = account::version(driver, &launch, &cwd, &children);
                 status.home = account::home(driver, &launch);
-                providers::probe(driver, launch, &cwd)
+                providers::probe(driver, launch, &cwd, &children)
             }
             Err(providers::Blocked::MissingNode) => {
                 Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
@@ -1582,6 +1588,9 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
         };
+        if children.ended() {
+            return;
+        }
         status.checked = Instant::now();
         status.auth = match &result {
             Ok(report) => report.auth.clone(),

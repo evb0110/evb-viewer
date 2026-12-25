@@ -2691,6 +2691,11 @@ export default {
             unencryptedDontShowAgain: 'Nicht mehr fragen',
             unencryptedContinue: 'Ohne Passwort speichern',
             unencryptedSaveCopy: 'Kopie speichern…',
+            assistantRemovedTitle: 'Ohne die entfernten Seiten speichern?',
+            assistantRemovedDescription: plural({
+                one: 'Der Assistent hat seit dem letzten Speichern {count} Seite aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlt diese Seite auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+                other: 'Der Assistent hat seit dem letzten Speichern {count} Seiten aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlen diese Seiten auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+            }),
         },
         export: {
             documentChanged:

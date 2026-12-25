@@ -292,6 +292,7 @@ fn codex(args: &[String]) {
     let disabled_github = args.iter().any(|a| a == "mcp_servers.github.enabled=false");
     let stop = Arc::new(AtomicBool::new(false));
     let mut turns = 0;
+    let mut uncompleted: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -335,6 +336,28 @@ fn codex(args: &[String]) {
             "turn/start" => {
                 turns += 1;
                 let turn = format!("turn-{turns}");
+                let asked = message["params"]["input"][0]["text"].to_string();
+                let error = json!({"jsonrpc": "2.0", "method": "error",
+                    "params": {"threadId": message["params"]["threadId"], "turnId": turn,
+                        "willRetry": false, "error": {"message": "Network unavailable."}}});
+                if asked.contains("[error-then-refusal]") {
+                    out(error);
+                    out(json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32603, "message": "The turn could not start."}}));
+                    continue;
+                }
+                // The completion a failed turn never sent arrives during the next one.
+                if let Some(completed) = uncompleted.take() {
+                    out(completed);
+                }
+                if asked.contains("[error-without-completion]") {
+                    reply(json!({"turn": {"id": turn}}));
+                    out(error);
+                    uncompleted = Some(json!({"jsonrpc": "2.0", "method": "turn/completed",
+                        "params": {"threadId": message["params"]["threadId"],
+                            "turn": {"id": turn, "status": "failed"}}}));
+                    continue;
+                }
                 reply(json!({"turn": {"id": turn}}));
                 if behavior("malformed") {
                     println!("this is not json");
