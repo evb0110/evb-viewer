@@ -241,7 +241,7 @@ impl AnnotationCommand {
 }
 
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Frontier {
     key: u64,
     pub token: Option<String>,

@@ -42,7 +42,7 @@ pub struct Step {
     pub fields: Map<String, Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Plan {
     pub steps: Vec<Step>,
     /// What the read-back must find, as the store held it at the frontier.

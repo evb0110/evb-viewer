@@ -379,9 +379,6 @@ impl Viewer {
         let key = match error.code.as_str() {
             // A refusal names its catalog key.
             "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
-            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
-                Some("annotations.inventoryIncompleteDocumentParseFailure")
-            }
             "busy" => Some("pageOps.operationInProgress"),
             "stale" => Some("errors.pageOps.changed"),
             "note" | "picture" | "revision" | "extract" => None,

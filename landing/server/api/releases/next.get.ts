@@ -104,8 +104,6 @@ export default defineEventHandler(async (event): Promise<INextReleaseResponse> =
         if (catalogResult.stale || !catalogResult.catalog.exhausted) {
             throw temporarilyUnavailable();
         }
-        // As in the Stable feed: a proxy in front of this route can answer 503 too.
-        setHeader(event, 'x-evb-release-catalog', 'none-eligible');
         throw unavailable();
     }
     if (catalogResult.stale) {

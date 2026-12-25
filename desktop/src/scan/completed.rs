@@ -12,8 +12,7 @@ use crate::{
         directory::{DocumentDirectory, Init, Name},
         fsio,
         kept_notices::KeptOriginal,
-        manifest::{DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
-        meanwhile,
+        manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
     },
     workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
 };
@@ -76,7 +75,12 @@ fn save(journal: &Path, entries: &[Value]) -> io::Result<()> {
 }
 
 fn manifest_of(store: &Store, id: &str) -> Option<Manifest> {
-    meanwhile::read_manifest(&store.root().join(DOCUMENTS_DIR).join(id)).ok()
+    let path = store
+        .root()
+        .join(DOCUMENTS_DIR)
+        .join(id)
+        .join(MANIFEST_NAME);
+    manifest::decode_bytes(&fs::read(path).ok()?).ok()
 }
 
 fn stays(what: &str, error: &dyn std::fmt::Display) {

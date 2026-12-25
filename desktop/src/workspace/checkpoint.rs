@@ -32,7 +32,6 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
-        meanwhile,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -234,16 +233,16 @@ pub struct Checkpoints {
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
 /// exists but cannot be read counts: it is kept for a later start.
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
-    let dir = root.join(DOCUMENTS_DIR).join(directory);
-    match meanwhile::read_manifest(&dir) {
+    let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
+    match fs::read(&path) {
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
-        Ok(manifest) => {
+        Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
             // The copy of a takeover that was under way can be the only one.
             let copied = manifest
                 .taken_file()
-                .is_some_and(|file| dir.join(file).try_exists().unwrap_or(true));
+                .is_some_and(|file| path.with_file_name(file).try_exists().unwrap_or(true));
             copied || manifest.is_dirty() && !manifest.is_unedited_prepared_open()
-        }
+        }),
         Err(error) => !fsio::is_missing(&error),
     }
 }
@@ -526,10 +525,11 @@ impl Checkpoints {
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the
             // start reports, and the directory stays for a later start (#1609).
-            let manifest = match meanwhile::read_manifest(&dir.join(&id)) {
-                Ok(manifest) => manifest,
-                Err(error) if fsio::is_missing(&error) => continue,
-                Err(_) => {
+            let read = fs::read(dir.join(&id).join(MANIFEST_NAME));
+            let manifest = match read.as_deref().map(manifest::decode_bytes) {
+                Ok(Ok(manifest)) => manifest,
+                Err(error) if fsio::is_missing(error) => continue,
+                _ => {
                     found.push(Recovered {
                         directory: id,
                         file_name: RECOVERED_NAME.to_owned(),

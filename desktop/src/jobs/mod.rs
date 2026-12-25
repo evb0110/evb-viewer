@@ -195,7 +195,6 @@ pub fn app() -> io::Result<Supervisor> {
         let _ = waiting.send(supervisor.clone());
     }
     supervisor.sweep();
-    scratch::sweep_unlocked(&env::temp_dir());
     Ok(supervisor)
 }
 

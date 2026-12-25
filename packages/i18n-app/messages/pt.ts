@@ -2596,7 +2596,6 @@ export default {
                 'Esse ficheiro está danificado e pode ainda conter páginas que faltam aqui. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
             reservedTarget:
                 'Não é possível guardar o ficheiro nesse local. Escolha outra pasta. As suas alterações continuam disponíveis no editor.',
-            signatureUnknown: 'Não é possível saber se este ficheiro está assinado. Escolha outro nome e o original ficará como está.',
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',

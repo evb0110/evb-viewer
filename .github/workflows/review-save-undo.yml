@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025]
+        os: [ubuntu-22.04]
     defaults:
       run:
         shell: bash
@@ -81,7 +81,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cache: desktop-test }
-          - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
     defaults:
       run:
         shell: bash
@@ -348,7 +347,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04]
     defaults:
       run:
         shell: bash
@@ -381,8 +380,8 @@ jobs:
           [ -n "$list" ]
           pass=0; failed=()
           n=0
-          # The new one first.
-          for test in $(grep -E 'an_open_note_survives|a_plain_save_keeps_a_signed|the_signature_check|new_annotations_are_saved_into|saves_of_one_session' <<< "$list") $(grep -vE 'an_open_note_survives|a_plain_save_keeps_a_signed|the_signature_check|new_annotations_are_saved_into|saves_of_one_session' <<< "$list"); do
+          # Only the two proofs on the old code. Both must fail.
+          for test in $(grep -E 'an_open_note_survives|a_plain_save_keeps_a_signed' <<< "$list"); do
             # It builds its document with c44, which the Windows package of DjVuLibre does not put on the path.
             if [ "$RUNNER_OS" = Windows ] && [ "${test##*::}" = cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch ]; then echo "SKIP $test"; continue; fi
             n=$((n+1))
@@ -408,17 +407,6 @@ jobs:
           done
           echo "ENGINE $pass passed, ${#failed[@]} failed: ${failed[*]}"
           [ "${#failed[@]}" = 0 ]
-      - name: Store, edit and session tests
-        if: ${{ !cancelled() }}
-        run: |
-          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          set -o pipefail
-          "$exe" store:: pilot_edit:: workspace:: 2>&1 | tee "$RUNNER_TEMP/logs/unit.txt" | grep -E "^test .*FAILED|panicked|test result|^failures" 
-      - name: The first window with a large file
-        if: ${{ !cancelled() }}
-        run: |
-          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          "$exe" the_first_window_after_a_crash --ignored --nocapture 2>&1 | grep -E "FIRST WINDOW|panicked|test result"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:

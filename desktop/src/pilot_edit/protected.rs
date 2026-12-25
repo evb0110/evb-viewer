@@ -82,29 +82,17 @@ impl Drop for Secret {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// For the unit tests, which have no engine to ask.
-    pub static NO_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the PDF at `path` is signed; `None` where that cannot be told.
-pub(super) fn signed(path: &Path) -> Option<bool> {
-    #[cfg(test)]
-    if NO_SIGNATURE.get() {
-        return Some(false);
-    }
-    let scratch = Scratch::create().ok()?;
+/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
+pub(super) fn signed_or_inconclusive(path: &Path) -> bool {
+    let Ok(scratch) = Scratch::create() else {
+        return true;
+    };
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
     engine::run(&[path], &scratch, job)
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
-}
-
-/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-fn signed_or_inconclusive(path: &Path) -> bool {
-    signed(path).unwrap_or(true)
+        .unwrap_or(true)
 }
 
 /// What one attempt to open a protected PDF found.

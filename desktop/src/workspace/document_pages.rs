@@ -113,11 +113,7 @@ impl SharedDocument {
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
-            return Some(if self.annotations_unreadable() {
-                "annotations.inventoryIncompleteDocumentParseFailure"
-            } else {
-                "errors.pageOps.prepare"
-            });
+            return Some("errors.pageOps.prepare");
         }
         if self.saving || self.paging || self.correcting || self.ocr.applying() {
             return Some("pageOps.operationInProgress");
@@ -478,47 +474,6 @@ mod draft_receipts {
                 ));
             })
         });
-    }
-
-    /// While a Save runs, its worker has the notes that are open in every view, as they are at that moment.
-    #[gpui::test]
-    fn a_save_knows_the_open_notes_of_every_view(cx: &mut TestAppContext) {
-        let root = tempfile::tempdir().unwrap();
-        let shared = open_generated(root.path(), cx);
-        let note = |text: &str| {
-            let mut note = NoteDraft::sticky(1, PAGE, [80., 700.], "#ffd400").unwrap();
-            note.text = text.into();
-            note
-        };
-        let during = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                doc.set_note("a", Some(note("before the Save")), cx);
-                let target = root.path().join("copy.pdf");
-                let intent = FailedSave::SaveAs {
-                    path: target,
-                    fact: None,
-                };
-                let revision = doc.revision.clone();
-                let ticket = doc.begin_save(intent, &revision, Arc::from([PAGE; 2]), cx);
-                ticket.unwrap().unwrap().during()
-            })
-        });
-        let texts = |during: &crate::pilot_edit::DuringSave| {
-            let notes = during.notes_for_test();
-            let texts = notes
-                .iter()
-                .map(|(tab, note)| (tab.clone(), note.text.clone()));
-            texts.collect::<Vec<_>>()
-        };
-        let a = ("a".to_owned(), "before the Save".to_owned());
-        assert_eq!(texts(&during), [a.clone()]);
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_note("b", Some(note("while it runs")), cx)
-            })
-        });
-        assert_eq!(texts(&during), [a, ("b".into(), "while it runs".into())]);
     }
 
     /// An emptied label is kept for its style and stops no page operation. A record that names its

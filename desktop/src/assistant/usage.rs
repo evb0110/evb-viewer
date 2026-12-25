@@ -9,13 +9,7 @@
 //! new: no path, document, query or identifier. Diagnostics consent
 //! (`clientDiagnosticsPreference`) is a separate preference this never reads.
 use serde_json::{Value, json};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const INITIAL_DELAY: Duration = Duration::from_secs(60);
 pub const INTERVAL: Duration = Duration::from_secs(3600);
@@ -220,16 +214,6 @@ pub fn due(elapsed: Duration, last: Option<Duration>) -> bool {
     }
 }
 
-/// Asks for the user's choice right before a count goes out: it can have changed since the attempt
-/// was queued.
-pub struct WhileAllowed<S>(pub Arc<AtomicBool>, pub S);
-
-impl<S: Sender> Sender for WhileAllowed<S> {
-    fn send(&self, endpoint: &str, body: &Value) -> bool {
-        self.0.load(Ordering::Relaxed) && self.1.send(endpoint, body)
-    }
-}
-
 /// The HTTPS sender for released builds. Bodies are JSON sent as text, as
 /// the shared sender does to avoid a CORS preflight.
 pub struct Https;
@@ -259,7 +243,7 @@ impl Sender for Https {
 mod tests {
     use super::*;
     use crate::assistant::http::{self, Cancel, Handler, Request, Response};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// A loopback stand-in for the endpoint that records what reaches it.
     struct Recorder(Mutex<Vec<Value>>, bool);
@@ -319,56 +303,6 @@ mod tests {
         };
         assert!(!attempted(crate::version::NEXT_NAME));
         assert!(attempted("EVB Viewer"));
-    }
-
-    #[gpui::test]
-    fn a_count_that_waits_is_not_sent_once_the_setting_is_off(cx: &mut gpui::TestAppContext) {
-        use crate::shell::settings::{PreferenceEdit, Settings};
-        struct Counted(std::sync::atomic::AtomicUsize);
-        impl Sender for Counted {
-            fn send(&self, _: &str, _: &Value) -> bool {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
-        let (state, consent) = cx.read(|cx| {
-            let settings = cx.global::<Settings>();
-            (
-                State::from_settings(settings.raw()),
-                settings.usage_consent(),
-            )
-        });
-        assert!(state.enabled);
-        let sender = WhileAllowed(consent, Counted(Default::default()));
-        let attempts = |enabled| {
-            cx.update(|cx| Settings::set_preference(PreferenceEdit::UsageCount(enabled), cx));
-            cx.run_until_parked();
-            // Reading the settings again keeps the same answer for who asked before.
-            cx.update(Settings::reload);
-            let recorded = attempt(
-                &released(),
-                &state,
-                at("2026-12-22", 0),
-                DEFAULT_ENDPOINT,
-                DESKTOP_WEBSITE_ID,
-                &Count::this_build(),
-                &sender,
-            );
-            let sent = sender.1.0.load(Ordering::Relaxed);
-            (recorded.is_some(), sent)
-        };
-        assert_eq!(attempts(false), (false, 0));
-        assert_eq!(attempts(true), (true, 1));
-
-        // Another program changed the file, so the refusal is not saved before the Retry above.
-        let file = dir.path().join("settings.json");
-        std::fs::write(&file, r#"{"usageCountEnabled":true}"#).unwrap();
-        assert_eq!(attempts(false), (false, 1));
-        cx.run_until_parked();
-        assert!(!cx.read(|cx| cx.global::<Settings>().active.usage_count));
-        assert!(!Settings::load(Some(dir.path())).active.usage_count);
     }
 
     /// Simulates a session on a fake clock: one attempt whenever one is due.

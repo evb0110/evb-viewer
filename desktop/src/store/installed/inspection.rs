@@ -7,7 +7,7 @@ use crate::{
     store::{
         drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
-        meanwhile, publication, replace, signed, witness,
+        publication, replace, signed, witness,
     },
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
@@ -147,7 +147,8 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
-    let manifest = manifest_of(dir)?;
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     Ok(manifest.is_unedited_prepared_open()
         || (!manifest.is_dirty()
             && manifest.destination.is_some()
@@ -161,7 +162,8 @@ pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
     if !dir.join(MANIFEST_NAME).try_exists()? {
         return Ok(false);
     }
-    let manifest = manifest_of(dir)?;
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     // The copy an open made of its own is the reader's version once it was saved.
     let is_saved_open =
         !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
@@ -216,14 +218,6 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
         return Err(fsio::invalid("invalid document store record"));
     }
     fs::read(path)
-}
-
-/// The manifest as the next open takes it (`meanwhile::read_manifest`), read with this pass's bounds.
-fn manifest_of(dir: &Path) -> io::Result<manifest::Manifest> {
-    let bytes = read(&dir.join(MANIFEST_NAME))?;
-    let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
-    let adopted = meanwhile::adopted(dir, &fsio::list(dir)?, &manifest)?;
-    Ok(adopted.unwrap_or(manifest))
 }
 
 pub(super) fn interrupted_write(name: &str) -> Option<&str> {
@@ -308,7 +302,8 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         // Nothing claims this directory, and recovery skips it.
         return Ok(());
     }
-    let manifest = manifest_of(dir)?;
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     for revision in manifest
         .current
         .iter()

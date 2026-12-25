@@ -17,8 +17,8 @@ use crate::{
     history::pages::PageMap,
     jobs::Stop,
     pilot_edit::{
-        AnnotationInventory, DocumentProjection, DuringSave, NoteDraft, NoteDrafts, PilotEdit,
-        SaveDone, SaveTicket,
+        AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
+        SaveTicket,
     },
     scan::{
         preferences::FileId,
@@ -79,8 +79,6 @@ pub struct SharedDocument {
     version: Option<String>,
     pub saving: bool,
     saving_intent: Option<FailedSave>,
-    /// Where edits and notes go meanwhile.
-    during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
     saved_without_waiting: bool,
@@ -160,20 +158,6 @@ struct Drafts {
     flushes: Vec<futures::channel::oneshot::Sender<bool>>,
 }
 
-/// `edits` as a recovery record holds them: a picture being placed is an image already on its page.
-fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> PilotEdit {
-    let mut edits = edits.clone();
-    if !pictures.is_empty() {
-        edits.set_author(crate::shell::settings::Settings::author_name(cx));
-        for picture in pictures {
-            if let Err(error) = edits.accept_image(picture.clone()) {
-                stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
-            }
-        }
-    }
-    edits
-}
-
 /// How long a refused draft write waits: a full disk may have room again.
 const DRAFTS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -229,7 +213,6 @@ impl SharedDocument {
             generation: 0,
             saving: false,
             saving_intent: None,
-            during_save: None,
             saved_without_waiting: false,
             partial_saves: 0,
             failed_save: None,
@@ -302,15 +285,6 @@ impl SharedDocument {
     /// Completeness of the background annotation inventory, once settled (ED-36).
     pub fn inventory(&self) -> Option<&AnnotationInventory> {
         self.inventory.as_ref()
-    }
-
-    /// Whether the last read of the file's annotations failed.
-    pub fn annotations_unreadable(&self) -> bool {
-        self.inventory.as_ref().is_some_and(|inventory| {
-            inventory
-                .omissions
-                .contains(&crate::pilot_edit::InventoryOmission::DocumentParseFailure)
-        })
     }
 
     /// A job of the user's works on this document, so the machine has no time for guesses.
@@ -453,10 +427,7 @@ impl SharedDocument {
                             serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
                             cx,
                         );
-                        if let Some(edits) = document.edits.as_mut() {
-                            edits.go_on_without_read();
-                        }
-                        document.persist_drafts(cx);
+                        document.settle_flushes();
                         cx.notify();
                         return;
                     }
@@ -977,11 +948,9 @@ impl SharedDocument {
         let Some(edits) = &self.edits else {
             return;
         };
-        if !self.persist || self.paging || edits.recovering_drafts() {
-            return;
-        }
-        if self.saving {
-            self.write_during_save(cx);
+        // A save writes a frozen revision. Only its settlement knows the
+        // working revision the next set of drafts belongs to.
+        if !self.persist || self.saving || self.paging || edits.recovering_drafts() {
             return;
         }
         // Even a return to the previous text needs a follow-up when an
@@ -998,7 +967,16 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let edits = with_pictures(edits, &wanted.pictures, cx);
+        let mut edits = edits.clone();
+        // The record holds a picture being placed as an image already on its page.
+        if !wanted.pictures.is_empty() {
+            edits.set_author(crate::shell::settings::Settings::author_name(cx));
+            for picture in &wanted.pictures {
+                if let Err(error) = edits.accept_image(picture.clone()) {
+                    stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
+                }
+            }
+        }
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1013,26 +991,6 @@ impl SharedDocument {
             });
         })
         .detach();
-    }
-
-    /// The Save's worker holds the directory: the latest state goes beside its drafts, and into the
-    /// revision the Save commits.
-    fn write_during_save(&mut self, cx: &mut Context<Self>) {
-        let (Some(during), Some(edits)) = (self.during_save.clone(), &self.edits) else {
-            return;
-        };
-        let wanted = self.drafting(edits);
-        if self.drafts.stored.as_ref() == Some(&wanted) {
-            return;
-        }
-        during.update(
-            with_pictures(edits, &wanted.pictures, cx),
-            wanted.notes.clone(),
-        );
-        self.drafts.stored = Some(wanted);
-        cx.background_executor()
-            .spawn(async move { during.write() })
-            .detach();
     }
 
     /// A worker result belongs to one permit and byte generation. A newer
@@ -1117,25 +1075,13 @@ impl SharedDocument {
                 "Saving removes this PDF's password protection.",
             )));
         }
-        let unread = self.importing.is_none()
-            && self.inventory.is_some()
-            && self
-                .edits
-                .as_ref()
-                .is_some_and(PilotEdit::needs_import_for_save);
-        let unreadable = unread && self.annotations_unreadable();
-        if unread {
-            // The last read failed or was cancelled. Without a new one the answer below would stay for good.
-            self.import(cx);
-        }
-        if unreadable {
-            return Some(Err(Error::new(
-                "busy",
-                "Existing annotations could not be read from this PDF.",
-            )
-            .with_reason(crate::engine::UserReason::AnnotationsUnreadable)));
-        }
-        if unread || self.importing.is_some() {
+        if self.importing.is_some()
+            || (self.inventory.is_some()
+                && self
+                    .edits
+                    .as_ref()
+                    .is_some_and(PilotEdit::needs_import_for_save))
+        {
             return Some(Err(Error::new(
                 "busy",
                 "Finish reading the annotations before saving.",
@@ -1174,21 +1120,7 @@ impl SharedDocument {
         if self.saving {
             self.saving_intent = Some(intent);
             self.failed_save = None;
-            let stored = self.drafts.stored.take();
             self.drafts.reset();
-            if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
-                let wanted = self.drafting(edits);
-                let during = ticket.during();
-                during.update(
-                    with_pictures(edits, &wanted.pictures, cx),
-                    wanted.notes.clone(),
-                );
-                if stored.as_ref() == Some(&wanted) {
-                    during.mark_stored();
-                }
-                self.drafts.stored = Some(wanted);
-                self.during_save = Some(during);
-            }
         }
         cx.notify();
         Some(ticket)
@@ -1201,9 +1133,6 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> Result<crate::pilot_edit::Saved, Error> {
         self.saving = false;
-        if let Some(during) = self.during_save.take() {
-            during.end();
-        }
         let intent = self.saving_intent.take();
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);

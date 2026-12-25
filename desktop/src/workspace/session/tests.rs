@@ -11262,96 +11262,6 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
-/// The power goes after a Save has recorded that its file holds everything, and before the drafts are written
-/// anew: only the file beside the drafts has what was typed while the Save ran. The start must not take the
-/// document for a finished one, whether a window names it or not.
-#[test]
-fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
-    use crate::store::directory::DraftGuard;
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    for (left, is_named) in [
-        ("typed", true),
-        ("typed", false),
-        ("nothing", true),
-        ("nothing", false),
-        ("damaged", true),
-        ("damaged", false),
-    ] {
-        let case = format!("{left}, named: {is_named}");
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::open(&root.path().join("store")).unwrap();
-        let checkpoints = Checkpoints::new(store.clone());
-        let path = root.path().join("book.pdf");
-        std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path, Some(store.clone()));
-        edits.import(vec![], &revision).unwrap();
-        let mut note =
-            crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
-        note.text = "Typed while it saved".into();
-        let notes = [("tab".to_owned(), note)].into_iter().collect();
-        let permit = Arc::new(());
-        let directory = edits
-            .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
-            .unwrap()
-            .unwrap();
-        if is_named {
-            let claimed = checkpoints.plan_claim().unwrap();
-            checkpoints.write("w-1", &claimed.windows[0]).unwrap();
-        }
-        let mut document = DocumentDirectory::open(&store, &directory).unwrap();
-        let typed = document.drafts().unwrap().unwrap();
-        document
-            .set_drafts(None, None, DraftGuard::default())
-            .unwrap();
-        let (files, _) = document.begin_meanwhile();
-        let drafts = if left == "nothing" {
-            json!(null)
-        } else {
-            typed
-        };
-        files.write(1, &drafts).unwrap();
-        let folder = document.path("");
-        assert!(!document.state().dirty);
-        drop(document);
-        if left == "damaged" {
-            let names = crate::store::fsio::list(&folder).unwrap();
-            let name = names.iter().find(|name| name.contains("meanwhile"));
-            std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
-        }
-
-        // There is no engine here to read the pages.
-        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
-            Box::new(move |_| Some(page))
-        })
-        .unwrap();
-        let recovered = restored.recovered.remove(&directory);
-        match left {
-            "typed" => {
-                let notes = recovered.expect(&case).expect(&case).notes;
-                let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
-                assert_eq!(texts, ["Typed while it saved"], "{case}");
-            }
-            "nothing" => {
-                assert!(recovered.is_none(), "{case}");
-                assert!(!folder.exists(), "{case}");
-            }
-            _ => {
-                assert!(recovered.expect(&case).is_err(), "{case}");
-                assert_eq!(
-                    crate::store::fsio::list(&folder).unwrap().len(),
-                    2,
-                    "{case}"
-                );
-            }
-        }
-    }
-}
-
 #[test]
 fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
     use crate::scan::completed::{self, testing};
@@ -12264,7 +12174,6 @@ fn a_restored_whiteboard_on_a_renumbered_volume_asks_once_where_nothing_is_known
 }
 
 fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
-    crate::pilot_edit::NO_SIGNATURE.set(true);
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,

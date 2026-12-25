@@ -4759,14 +4759,10 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
 }
 
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
-fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
-    during.update(edits.clone(), notes.clone());
-    during.write();
-}
+fn carry_notes(_: &PilotEdit, _: &super::NoteDrafts) {}
 
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
-/// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
-/// last words and the mark.
+/// on. The Save is cut at each of its points, or fails there, or ends. The next start has the last words.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
@@ -4774,7 +4770,6 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
         directory::DocumentDirectory,
         drill::{Forced, testing},
     };
-    use crate::workspace::checkpoint::Checkpoints;
     let points = [
         "none",
         "s2-drafts-written",
@@ -4820,26 +4815,17 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         edits.store_drafts(&check.revision, notes, &permit).unwrap();
                     };
                     store(&check.edits, &notes);
-                    // One document that a window names, and one that none does.
-                    let folder = check.edits.document.store.clone().unwrap();
-                    let checkpoints = Checkpoints::new(folder.clone());
-                    if editor == "new" {
-                        let claimed = checkpoints.plan_claim().unwrap();
-                        checkpoints.write("w-1", &claimed.windows[0]).unwrap();
-                    }
 
                     let ticket = check
                         .edits
                         .begin_save(None, &check.revision, pages.clone(), false)
                         .unwrap();
-                    let during = ticket.during();
-                    carry_notes(&during, &check.edits, &notes);
+                    carry_notes(&check.edits, &notes);
                     if let Some(at) = typed {
                         notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
-                        check.edits.highlight(1, pages[1], &[INK_QUAD]).unwrap();
                         let (edits, notes) = (check.edits.clone(), notes.clone());
                         testing::on(points[at], move || {
-                            carry_notes(&during, &edits, &notes);
+                            carry_notes(&edits, &notes);
                             Ok(())
                         });
                     }
@@ -4859,6 +4845,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     testing::clear();
 
                     let wanted = notes["tab"].text.clone();
+                    let folder = check.edits.document.store.clone().unwrap();
                     let directory = {
                         let slot = check.edits.document.directory.lock();
                         let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4866,15 +4853,6 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     };
                     let source = check.source.clone();
                     drop(check);
-                    // The start decides what comes back and what goes before it opens the document.
-                    let claimed = checkpoints.plan_claim().unwrap();
-                    checkpoints.remove_leftovers();
-                    if !(claimed.windows.iter())
-                        .any(|window| window.directories.values().any(|id| *id == directory))
-                    {
-                        lost.push(format!("{case}: does not come back"));
-                        continue;
-                    }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
                     let left: Vec<_> = fs::read_dir(directory.path(""))
                         .unwrap()
@@ -4891,13 +4869,6 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
                         lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
                         continue;
-                    }
-                    let drawn = |edits: &PilotEdit| {
-                        let marks = edits.live().filter(|mark| mark.page_index == 1);
-                        marks.count()
-                    };
-                    if drawn(&edits) != usize::from(typed.is_some()) {
-                        lost.push(format!("{case}: {} marks drawn meanwhile", drawn(&edits)));
                     }
                     // The mark of the Save is there once, in the bytes or in the drafts.
                     let bytes = edits
@@ -4917,291 +4888,6 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
     }
     println!("OPEN NOTE {runs} runs, {} lost", lost.len());
     assert!(lost.is_empty(), "{lost:#?}");
-}
-
-/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
-/// adds is saved all the same, after every byte the file had.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
-    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
-    let source = root.join("unreadable.pdf");
-    let list = "6 0 R ".repeat(100_001);
-    let sheet = |rest: &str| {
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
-    };
-    write_pdf(
-        &source,
-        vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".into(),
-            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
-            sheet(""),
-            sheet(""),
-            sheet(&format!(" /Annots [{list}]")),
-            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
-        ],
-    );
-    let original = fs::read(&source).unwrap();
-    assert!(PilotEdit::read_annotations(&source).is_err());
-
-    let revision = engine::file_revision(&source).unwrap();
-    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
-    let store = Store::open(&store).unwrap();
-    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
-    let page = PageBox {
-        view_box: [0., 0., 300., 200.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    // What a reader finds once the list is empty.
-    let marks = |path: &Path| {
-        let mut bytes = fs::read(path).unwrap();
-        assert!(bytes.starts_with(&original), "the file's own bytes stay");
-        let mut parts = bytes.windows(list.len());
-        let at = parts.position(|part| part == list.as_bytes()).unwrap();
-        bytes[at..at + list.len()].fill(b' ');
-        let readable = root.join("unreadable-checked.pdf");
-        fs::write(&readable, bytes).unwrap();
-        let read = PilotEdit::read_annotations(&readable).unwrap();
-        read.iter().map(|mark| mark.page_index).collect::<Vec<_>>()
-    };
-
-    edits.highlight(0, page, &[INK_QUAD]).unwrap();
-    assert!(!edits.needs_import_for_save());
-    // A crash before the Save: the recovered mark waits for the read until that has failed.
-    let permit = Arc::new(());
-    let directory = edits
-        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
-        .unwrap()
-        .unwrap();
-    let directory = crate::store::directory::DocumentDirectory::open(&store, &directory).unwrap();
-    let (mut edits, _) =
-        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(page)).unwrap();
-    assert!(edits.needs_import_for_save());
-    edits.go_on_without_read();
-    assert!(!edits.needs_import_for_save());
-    edits.save(None, &revision, &[page; 3]).unwrap();
-    assert!(!edits.dirty());
-    assert_eq!(marks(&source), [0]);
-    edits.highlight(1, page, &[INK_QUAD]).unwrap();
-    assert!(!edits.needs_import_for_save());
-    let copy = root.join("unreadable copy.pdf");
-    edits.save(Some(&copy), &revision, &[page; 3]).unwrap();
-    assert_eq!(marks(&copy), [0, 1]);
-    assert_eq!(marks(&source), [0]);
-
-    // A change of what a file holds waits for the read.
-    let saved = edits.live().next().unwrap().identity.id.clone();
-    edits
-        .update(
-            &saved,
-            [("contents".into(), "Later".into())].into_iter().collect(),
-        )
-        .unwrap();
-    assert!(edits.needs_import_for_save());
-}
-
-/// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
-/// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
-/// version of the file open, as a second window or another program does.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn saves_of_one_session_follow_each_other_on_this_volume() {
-    let mut check = check("one-session", 6);
-    let folder = check.source.parent().unwrap().to_owned();
-    let copy = check.source.with_file_name("one-session copy.pdf");
-    let (mut failed, mut held, mut wanted) = (Vec::new(), Vec::new(), Vec::new());
-    for step in [
-        "first",
-        "second",
-        "third",
-        "undo",
-        "save as",
-        "after save as",
-    ] {
-        let on_copy = step.ends_with("save as");
-        let target = if on_copy { &copy } else { &check.source }.clone();
-        if step == "undo" {
-            assert!(check.edits.undo());
-            wanted.pop();
-        } else {
-            highlight(&mut check, wanted.len() as u32);
-            wanted.push(wanted.len() as u32);
-        }
-        held.extend(fs::File::open(&target));
-        let pages = boxes(&check);
-        let to = (step == "save as").then_some(copy.as_path());
-        let saved = check.edits.save(to, &check.revision, &pages);
-        let answer = match &saved {
-            Ok(saved) => format!("{saved:?}"),
-            Err(error) => format!("REFUSED [{}] {}", error.code, error.message),
-        };
-        let found = target.exists().then(|| highlighted(&target));
-        let mut beside: Vec<_> = fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| !["one-session.pdf", "one-session copy.pdf"].contains(&name.as_str()))
-            .collect();
-        beside.sort();
-        println!("VOLUME SAVE {step}: {answer}, marks {found:?}, beside {beside:?}");
-        if saved.is_err() || found.as_ref() != Some(&wanted) {
-            failed.push(step);
-        }
-        if saved.is_ok() {
-            reread(&mut check);
-        }
-    }
-    drop((check, held));
-    let mut left: Vec<_> = fs::read_dir(&folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    left.sort();
-    println!("VOLUME SAVE after the session: {left:?}, refused {failed:?}");
-    assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(left, ["one-session copy.pdf", "one-session.pdf"]);
-}
-
-/// A signed file is never replaced by a plain Save, whatever was edited: a signature holds for the bytes it
-/// was made on. The edits go to another file, also when the page with the signature is gone from them.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn a_plain_save_keeps_a_signed_original() {
-    use crate::engine::UserReason;
-    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>";
-    let mut kept = Vec::new();
-    for case in [
-        "mark",
-        "rotate",
-        "delete signature",
-        "move",
-        "repair",
-        "unsigned",
-    ] {
-        let mut check = check_pdf(&format!("signed-{case}"), |path| {
-            let value = if case == "unsigned" { "" } else { " /V 7 0 R" };
-            write_pdf(
-                path,
-                vec![
-                    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /SigFlags 3 >> >>"
-                        .into(),
-                    "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
-                    page.replace(" >>", " /Annots [6 0 R] >>"),
-                    page.into(),
-                    page.into(),
-                    format!(
-                        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R{value} >>"
-                    ),
-                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-                     /ByteRange [0 10 20 30] /Contents <00112233> >>"
-                        .into(),
-                ],
-            );
-            if case == "unsigned" {
-                // Its dictionary alone would count as a signature.
-                let text = String::from_utf8(fs::read(path).unwrap()).unwrap();
-                fs::write(
-                    path,
-                    text.replace("/Type /Sig /Filter", "/Type /Xxx /Filxer")
-                        .replace("/ByteRange", "/ByteXxxxx"),
-                )
-                .unwrap();
-            }
-        });
-        match case {
-            "rotate" => run(
-                &mut check,
-                PageOp::Rotate {
-                    pages: vec![1],
-                    angle: 90,
-                },
-            )
-            .map(drop),
-            "delete signature" => run(&mut check, PageOp::Delete { pages: vec![0] }).map(drop),
-            "move" => run(
-                &mut check,
-                PageOp::Move {
-                    pages: vec![2],
-                    insert_at: 1,
-                },
-            )
-            .map(drop),
-            _ => {
-                highlight(&mut check, 1);
-                Ok(())
-            }
-        }
-        .unwrap();
-        let pages = boxes(&check);
-        let ticket = check
-            .edits
-            .begin_save(None, &check.revision, pages.clone(), case == "repair")
-            .unwrap();
-        let saved = check.edits.finish_save(ticket.run());
-        let same = fs::read(&check.source).unwrap() == check.original;
-        println!("SIGNED {case}: {saved:?}, original kept {same}");
-        if case == "unsigned" {
-            assert_eq!(saved.unwrap(), super::Saved::Done);
-            continue;
-        }
-        let refused = saved.err().filter(|error| {
-            error.code == "save-as" && error.user_reason == Some(UserReason::SignedOriginal)
-        });
-        kept.push((case, same && refused.is_some() && check.edits.dirty()));
-        if refused.is_none() {
-            continue;
-        }
-        let onto = check
-            .edits
-            .save(Some(&check.source.clone()), &check.revision, &pages);
-        assert_eq!(onto.unwrap_err().code, "signed-original");
-        let copy = check
-            .source
-            .with_file_name(format!("signed-{case} copy.pdf"));
-        check
-            .edits
-            .save(Some(&copy), &check.revision, &pages)
-            .unwrap();
-        assert!(copy.exists() && !check.edits.dirty());
-        assert!(fs::read(&check.source).unwrap() == check.original);
-    }
-    assert!(kept.iter().all(|(_, kept)| *kept), "{kept:?}");
-}
-
-/// Prints what the question for a signature costs a Save of a large file: one with many bytes, one with many
-/// objects.
-#[test]
-#[ignore = "a measurement; requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn the_signature_check_of_a_large_file() {
-    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
-    for (pages, bytes) in [(5_000, 80_000), (60_000, 100)] {
-        let path = root.join(format!("signature-{pages}.pdf"));
-        let content = " ".repeat(bytes);
-        let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
-        let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
-        ];
-        for i in 0..pages {
-            objects.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {} 0 R >>",
-                4 + 2 * i
-            ));
-            objects.push(format!(
-                "<< /Length {bytes} >>\nstream\n{content}\nendstream"
-            ));
-        }
-        write_pdf(&path, objects);
-        let size = fs::metadata(&path).unwrap().len() / 1_000_000;
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            let signed = super::protected::signed(&path);
-            let took = started.elapsed().as_millis();
-            println!("SIGNATURE CHECK {size} MB, {pages} pages: {took} ms");
-            assert_eq!(signed, Some(false));
-        }
-        fs::remove_file(path).unwrap();
-    }
 }
 
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
@@ -5415,4 +5101,107 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
         }
     }
+}
+
+/// A signed file is never replaced by a plain Save, whatever was edited: a signature holds for the bytes it
+/// was made on. The edits go to another file, also when the page with the signature is gone from them.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_plain_save_keeps_a_signed_original() {
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>";
+    let mut kept = Vec::new();
+    for case in [
+        "mark",
+        "rotate",
+        "delete signature",
+        "move",
+        "repair",
+        "unsigned",
+    ] {
+        let mut check = check_pdf(&format!("signed-{case}"), |path| {
+            let value = if case == "unsigned" { "" } else { " /V 7 0 R" };
+            write_pdf(
+                path,
+                vec![
+                    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /SigFlags 3 >> >>"
+                        .into(),
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+                    page.replace(" >>", " /Annots [6 0 R] >>"),
+                    page.into(),
+                    page.into(),
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R{value} >>"
+                    ),
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                     /ByteRange [0 10 20 30] /Contents <00112233> >>"
+                        .into(),
+                ],
+            );
+            if case == "unsigned" {
+                // Its dictionary alone would count as a signature.
+                let text = String::from_utf8(fs::read(path).unwrap()).unwrap();
+                fs::write(
+                    path,
+                    text.replace("/Type /Sig /Filter", "/Type /Xxx /Filxer")
+                        .replace("/ByteRange", "/ByteXxxxx"),
+                )
+                .unwrap();
+            }
+        });
+        match case {
+            "rotate" => run(
+                &mut check,
+                PageOp::Rotate {
+                    pages: vec![1],
+                    angle: 90,
+                },
+            )
+            .map(drop),
+            "delete signature" => run(&mut check, PageOp::Delete { pages: vec![0] }).map(drop),
+            "move" => run(
+                &mut check,
+                PageOp::Move {
+                    pages: vec![2],
+                    insert_at: 1,
+                },
+            )
+            .map(drop),
+            _ => {
+                highlight(&mut check, 1);
+                Ok(())
+            }
+        }
+        .unwrap();
+        let pages = boxes(&check);
+        let ticket = check
+            .edits
+            .begin_save(None, &check.revision, pages.clone(), case == "repair")
+            .unwrap();
+        let saved = check.edits.finish_save(ticket.run());
+        let same = fs::read(&check.source).unwrap() == check.original;
+        println!("SIGNED {case}: {saved:?}, original kept {same}");
+        if case == "unsigned" {
+            assert_eq!(saved.unwrap(), super::Saved::Done);
+            continue;
+        }
+        let refused = saved.err().filter(|error| error.code == "save-as");
+        kept.push((case, same && refused.is_some() && check.edits.dirty()));
+        if refused.is_none() {
+            continue;
+        }
+        let onto = check
+            .edits
+            .save(Some(&check.source.clone()), &check.revision, &pages);
+        assert_eq!(onto.unwrap_err().code, "signed-original");
+        let copy = check
+            .source
+            .with_file_name(format!("signed-{case} copy.pdf"));
+        check
+            .edits
+            .save(Some(&copy), &check.revision, &pages)
+            .unwrap();
+        assert!(copy.exists() && !check.edits.dirty());
+        assert!(fs::read(&check.source).unwrap() == check.original);
+    }
+    assert!(kept.iter().all(|(_, kept)| *kept), "{kept:?}");
 }

@@ -22,7 +22,6 @@ import {
     DESKTOP_NATIVE_OWN_INPUTS,
     DOCS_INPUTS,
     LANDING_OWN_INPUTS,
-    PACKAGING_SCRIPT_INPUTS,
     buildCiRunLaneSummary,
     isDesktopFocusMode,
     listAfterMergeLaneIds,
@@ -496,14 +495,6 @@ export function matchesChangedAreaPattern(filePath, pattern) {
 /** @param {string} file @param {readonly string[]} patterns @returns {boolean} */
 function matchesAny(file, patterns) {
     return patterns.some((pattern) => matchesChangedAreaPattern(file, pattern));
-}
-
-/**
- * The packaging script tests run on every event but a pull request that touches nothing they read.
- * @param {readonly string[] | null} files @param {string} event @returns {boolean}
- */
-export function selectsPackagingScripts(files, event) {
-    return event !== 'pull_request' || !files || files.some((file) => matchesAny(normalizePath(file), PACKAGING_SCRIPT_INPUTS));
 }
 
 /** @param {string} file @returns {boolean} */
@@ -994,11 +985,6 @@ export function requireWorkflowGates(needs, event) {
         const result = needs[job]?.result ?? 'missing';
         return result === 'success' || (result === 'skipped' && !jobs.has(job)) ? [] : [`${job}: ${result}`];
     });
-    const packagingResult = needs.packaging_scripts?.result ?? 'missing';
-    const packagingRequired = event !== 'pull_request' || outputs.packaging_scripts !== 'false';
-    if (!(packagingResult === 'success' || (packagingResult === 'skipped' && !packagingRequired))) {
-        rejected.push(`packaging_scripts: ${packagingResult}`);
-    }
     const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
     const nativeBuildValid =
         desktopCompleteRequired || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
@@ -2053,7 +2039,6 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     const { docsOnly, desktopOnly = false, desktopFocus: activeDesktopFocus = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set);
-    const packagingScripts = selectsPackagingScripts(files, event);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
@@ -2067,7 +2052,6 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `browser_shards=${JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs))}`,
         `browser_esbuild_shards=${JSON.stringify(splitBrowserShards.esbuild)}`,
         `browser_nuxt_shards=${JSON.stringify(splitBrowserShards.nuxt)}`,
-        `packaging_scripts=${JSON.stringify(packagingScripts)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,
@@ -2091,7 +2075,6 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
             mode: resolvePolicyMode(activeDesktopFocus),
             selected: selection.selected,
             completeSet: selection.complete_set,
-            packagingScripts,
         });
         appendFileSync(summaryFile, `${laneSummary}\n`);
     }

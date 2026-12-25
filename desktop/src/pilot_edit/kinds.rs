@@ -154,13 +154,7 @@ pub(crate) fn read_inventory(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job()).or_else(|error| {
-        if stop.stopped() {
-            Err(error)
-        } else {
-            run(annotation_job())
-        }
-    })?;
+    let (output, _) = run(annotation_job())?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(&output.path)?),
