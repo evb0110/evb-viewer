@@ -3,7 +3,8 @@ name: Platform Breakpoint
 # Runs the slower cross-OS EVB Viewer Next gates (macOS clippy/tests, Windows
 # clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
 # dry-runs across Linux, macOS, and Windows) at breakpoints:
-#   1. Every 2 hours on main (skipped when main HEAD already passed green).
+#   1. Daily on main (skipped when main HEAD already passed green). Every push to
+#      main already runs the macOS and Windows tests and the Windows exe in ci.yml.
 #   2. In parallel with Next Nightly builds via `cut-next.mjs --build` (required green by `--publish`).
 #   3. On demand via `workflow_dispatch` on main or any pushed topic branch
 #      (producing the `evb-viewer-next-x86_64-pc-windows-msvc` artifact).
@@ -15,7 +16,7 @@ concurrency:
 
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '30 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -561,7 +562,7 @@ jobs:
               commit_range="${HEAD_SHA:0:10} (no prior green breakpoint found)"
             fi
             body="$(printf '%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n' \
-              "The scheduled 2-hourly platform breakpoint on \`main\` failed. This blocks the next EVB Viewer Next Nightly cut." \
+              "The scheduled daily platform breakpoint on \`main\` failed. This blocks the next EVB Viewer Next Nightly cut." \
               "- **Run:** ${RUN_URL}" \
               "- **Commit range since last green breakpoint:** ${commit_range}" \
               "### Failing jobs" \

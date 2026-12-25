@@ -208,7 +208,7 @@ again, in one line.
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
-  macOS, and Windows. Triggered every 2 hours on `main` (skipped when `main`
+  macOS, and Windows. Triggered daily on `main` (skipped when `main`
   HEAD already passed green), started in parallel with Next builds by
   `cut-next.mjs --build` (and required green by `cut-next.mjs --publish`), and via `workflow_dispatch`. A red
   scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and
