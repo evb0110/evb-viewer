@@ -975,7 +975,6 @@ fn an_unreadable_volume_keeps_the_record_until_it_returns() {
     assert_eq!(fixture.beside(), ["Book.pdf"]);
 }
 
-#[cfg(unix)]
 fn save_fails(doc: &mut DocumentDirectory) -> bool {
     let state = doc.state();
     doc.save(SaveOptions {
