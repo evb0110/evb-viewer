@@ -1,0 +1,9 @@
+drill/mac.sh
+  ai_agent 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f448d167b8fc4c9e86154263c12e6cd66e4d1b4a",
+  "prompts": {}
+}
