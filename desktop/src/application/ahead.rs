@@ -101,6 +101,10 @@ pub(crate) fn chosen(path: &Path, cx: &mut App) {
 }
 
 fn prepare(path: &Path, wait: Duration, cx: &mut App) {
+    // Importing an image creates a new document; only a real open may do it.
+    if crate::pilot_edit::combine::is_image(path) {
+        return;
+    }
     // A machine this small has neither cores nor memory for guesses.
     if !cfg!(test) && crate::jobs::host_tier() == HostTier::Low {
         return;

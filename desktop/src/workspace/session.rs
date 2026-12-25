@@ -1028,50 +1028,35 @@ pub(crate) fn open_prepared_in(
     }
 }
 
-/// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
-/// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
-pub fn open_image(path: PathBuf, cx: &mut App) {
-    open_image_in(path, None, cx);
+/// A generated image copy belongs to its open request until delivery. Cancellation
+/// after the worker kept it must remove it from the store, not offer it on restart.
+pub(crate) struct PendingImage(Option<(PilotEdit, PathBuf)>);
+
+impl PendingImage {
+    pub(crate) fn present(
+        mut self,
+        path: &Path,
+        target: Option<crate::application::OpenTarget>,
+        cx: &mut App,
+    ) {
+        let (edits, name) = self.0.take().expect("undelivered image");
+        log(
+            json!({"event":"image-opened","name":name.file_name().unwrap_or_default().to_string_lossy()}),
+            cx,
+        );
+        let document = super::document::recovered(name, edits, Default::default(), cx);
+        open_shared_in(document, path, target, cx);
+    }
 }
 
-pub(crate) fn open_image_in(
-    path: PathBuf,
-    target: Option<crate::application::OpenTarget>,
-    cx: &mut App,
-) {
-    let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_in("errors.file.open", Some(path), target, cx);
-        return;
-    };
-    let task = import_image(path.clone(), store, crate::jobs::Stop::default(), cx);
-    cx.spawn(async move |cx| {
-        let made = task.await;
-        cx.update(|cx| match made {
-            Ok((edits, name)) => {
-                log(
-                    json!({"event": "image-opened", "name": name.file_name().unwrap_or_default().to_string_lossy()}),
-                    cx,
-                );
-                let document = super::document::recovered(name, edits, Default::default(), cx);
-                open_shared_in(document, &path, target, cx);
-            }
-            Err(error) => {
-                crate::app_log::error(&format!(
-                    "cannot open image {}: [{}] {}",
-                    path.display(),
-                    error.code,
-                    error.message
-                ));
-                log(json!({"event": "open-failed", "error": error.code}), cx);
-                let key = crate::application::open_error_key(&error.code, Some(&path));
-                let reason = format!("[{}] {}", error.code, error.message);
-                with_front_window(cx, move |cx| {
-                    show_error_with_reason(key, Some(path), Some(reason), target, cx)
-                });
-            }
-        });
-    })
-    .detach();
+impl Drop for PendingImage {
+    fn drop(&mut self) {
+        if let Some((edits, _)) = self.0.take()
+            && let Err(error) = edits.retire(true)
+        {
+            crate::app_log::error(&format!("cannot retire cancelled image import: {error}"));
+        }
+    }
 }
 
 // A test can hold the engine reply without sleeping or blocking the GPUI scheduler.
@@ -1083,12 +1068,13 @@ struct ImageReply {
 #[cfg(test)]
 impl Global for ImageReply {}
 
-fn import_image(
-    image: PathBuf,
-    store: Store,
+pub(crate) fn import_image(
+    grant: crate::application::grant::Grant,
     stop: crate::jobs::Stop,
     cx: &mut App,
-) -> gpui::Task<Result<(PilotEdit, PathBuf), Error>> {
+) -> gpui::Task<Result<crate::application::Incoming, Error>> {
+    let store = cx.global::<Session>().store.clone();
+    let owner = next_key(cx);
     #[cfg(test)]
     let reply = if cx.try_global::<ImageReply>().is_some() {
         let reply = cx.global_mut::<ImageReply>();
@@ -1098,16 +1084,35 @@ fn import_image(
         None
     };
     cx.background_executor().spawn(async move {
-        let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
+        use crate::{application::Incoming, pilot_edit::combine};
+        let store = store.ok_or_else(|| Error::new("storage-unavailable", "No document store"))?;
+        grant.recheck()?;
+        let image = &grant.path;
+        let name = combine::combined_name(std::slice::from_ref(image));
+        let keep = |pdf: &Path| {
+            let edits = PilotEdit::generated_in(&store, name.clone(), pdf)?;
+            Ok(Incoming::Image(Box::new(PendingImage(Some((edits, name))))))
+        };
         #[cfg(test)]
         if let Some(reply) = reply {
             let pdf = reply.await.map_err(|e| Error::new("cancelled", e))?;
-            let edits = PilotEdit::generated_in(&store, name.clone(), &pdf)?;
-            return Ok((edits, name));
+            return keep(&pdf);
         }
-        let _ = stop;
-        let (_scratch, pdf, _) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
-        PilotEdit::generated_in(&store, name.clone(), &pdf).map(|edits| (edits, name))
+        let supervisor = crate::jobs::app()?;
+        let result = combine::combine(
+            &supervisor,
+            owner,
+            std::slice::from_ref(image),
+            false,
+            &stop,
+            &mut |_, _| {},
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Cancelled")))?;
+        if stop.stopped() {
+            return Err(Error::new("cancelled", "Cancelled"));
+        }
+        grant.recheck()?;
+        keep(&result.output.path)
     })
 }
 
@@ -1762,9 +1767,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
 
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
 /// front. Without a profile (diagnostic runs) only `initial` opens.
-pub async fn start(
+pub(crate) async fn start(
     options: Options,
-    initial: Option<Result<Opened, Error>>,
+    initial: Option<Result<crate::application::Incoming, Error>>,
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
@@ -1857,14 +1862,19 @@ pub async fn start(
         Some(strings.count("errors.workspace.panicRecovery", tabs))
     });
     match initial {
-        // M18: an image given at start opens as a new PDF of its pages.
-        Some(Err(error)) if error.code == "image" && options.file.is_some() => {
-            let path = options.file.clone().unwrap_or_default();
-            cx.update(|cx| open_image(path, cx));
+        Some(Ok(crate::application::Incoming::Image(image))) => {
+            let source = options.file.as_deref().expect("initial image path");
+            cx.update(|cx| image.present(source, None, cx));
         }
-        Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, false, cx)),
+        Some(Ok(crate::application::Incoming::Document(opened))) if restored > 0 => {
+            cx.update(|cx| present(*opened, false, cx))
+        }
         Some(Err(error))
             if restored > 0
+                && !options
+                    .file
+                    .as_deref()
+                    .is_some_and(crate::pilot_edit::combine::is_image)
                 && crate::pilot_edit::opens_prepared(&error.code)
                 && options.file.is_some() =>
         {
@@ -1885,15 +1895,16 @@ pub async fn start(
             });
         }
         initial if restored == 0 => {
+            let seed = match initial {
+                Some(Ok(crate::application::Incoming::Document(opened))) => {
+                    Seed::opened(Ok(*opened))
+                }
+                Some(Ok(crate::application::Incoming::Image(_))) => unreachable!(),
+                Some(Err(err)) => Seed::opened(Err(err)),
+                None => Seed::blank(),
+            };
             let (ready, done) = oneshot::channel();
-            cx.update(|cx| {
-                window::open(
-                    options,
-                    vec![initial.map_or_else(Seed::blank, Seed::opened)],
-                    Some(ready),
-                    cx,
-                )
-            });
+            cx.update(|cx| window::open(options, vec![seed], Some(ready), cx));
             let _ = done.await;
         }
         _ => {}

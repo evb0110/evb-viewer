@@ -72,9 +72,9 @@ fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
 }
 
 /// The result must reopen with the pages the engine reports.
-fn checked(output: &Path, report: &serde_json::Value) -> Result<(), Error> {
+fn checked(read: usize, report: &serde_json::Value) -> Result<(), Error> {
     let reported = report["pageCount"].as_u64();
-    let read = engine::read_page_sizes(output)?.pages.len() as u64;
+    let read = read as u64;
     if read == 0 || reported != Some(read) {
         return Err(Error::new(
             "protocol",
@@ -195,7 +195,9 @@ pub fn combine(
     });
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
-    checked(&output.path, &report).map_err(Some)?;
+    let sizes = engine::read_page_sizes_cancellable(&output.path, &|| stop.stopped())
+        .map_err(|error| (!stop.stopped()).then_some(error))?;
+    checked(sizes.pages.len(), &report).map_err(Some)?;
     source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
     Ok(Combined {
         output,
@@ -203,7 +205,7 @@ pub fn combine(
     })
 }
 
-/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
+/// `sources` as one PDF for insertion: a single PDF as it is,
 /// anything else converted first into scratch that lives as long as the returned holder. On a worker.
 pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, bool), Error> {
     match sources {
@@ -231,7 +233,10 @@ pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, bool), 
                 job(&effective, false),
             )?;
             let output = result.output.ok_or_else(no_pdf)?;
-            checked(&output, &result.report)?;
+            checked(
+                engine::read_page_sizes(&output)?.pages.len(),
+                &result.report,
+            )?;
             source_text_not_preserved |=
                 result.report["sourceTextNotPreserved"].as_bool() == Some(true);
             Ok((Some(scratch), output, source_text_not_preserved))
