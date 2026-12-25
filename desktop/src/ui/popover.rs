@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Shared UI primitive for Tracks D, H, J, and K.
 //! Anchored floating popover: Stable's `AppPopover`.
 //!
 //! Built on GPUI's `deferred(anchored().snap_to_window_with_margin(..))` at the
@@ -31,8 +30,6 @@ pub enum PopoverSide {
     #[default]
     Bottom,
     Top,
-    Left,
-    Right,
 }
 
 /// How the popover aligns along the trigger edge.
@@ -148,7 +145,6 @@ pub fn popover(
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
         offset: None,
-        role: Role::Dialog,
         disabled: false,
     }
 }
@@ -164,7 +160,6 @@ pub struct PopoverElement {
     side: PopoverSide,
     align: PopoverAlign,
     offset: Option<Pixels>,
-    role: Role,
     disabled: bool,
 }
 
@@ -184,11 +179,6 @@ impl PopoverElement {
         self
     }
 
-    pub fn role(mut self, role: Role) -> Self {
-        self.role = role;
-        self
-    }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -202,7 +192,6 @@ fn anchor_position_and_corner(
     offset: Pixels,
 ) -> (Point<Pixels>, Anchor) {
     let center_x = trigger.origin.x + trigger.size.width / 2.0;
-    let center_y = trigger.origin.y + trigger.size.height / 2.0;
     match (side, align) {
         (PopoverSide::Bottom, PopoverAlign::Start) => (
             point(trigger.origin.x, trigger.bottom() + offset),
@@ -227,30 +216,6 @@ fn anchor_position_and_corner(
         (PopoverSide::Top, PopoverAlign::End) => (
             point(trigger.right(), trigger.origin.y - offset),
             Anchor::BottomRight,
-        ),
-        (PopoverSide::Left, PopoverAlign::Start) => (
-            point(trigger.origin.x - offset, trigger.origin.y),
-            Anchor::TopRight,
-        ),
-        (PopoverSide::Left, PopoverAlign::Center) => (
-            point(trigger.origin.x - offset, center_y),
-            Anchor::RightCenter,
-        ),
-        (PopoverSide::Left, PopoverAlign::End) => (
-            point(trigger.origin.x - offset, trigger.bottom()),
-            Anchor::BottomRight,
-        ),
-        (PopoverSide::Right, PopoverAlign::Start) => (
-            point(trigger.right() + offset, trigger.origin.y),
-            Anchor::TopLeft,
-        ),
-        (PopoverSide::Right, PopoverAlign::Center) => (
-            point(trigger.right() + offset, center_y),
-            Anchor::LeftCenter,
-        ),
-        (PopoverSide::Right, PopoverAlign::End) => (
-            point(trigger.right() + offset, trigger.bottom()),
-            Anchor::BottomLeft,
         ),
     }
 }
@@ -310,7 +275,7 @@ impl RenderOnce for PopoverElement {
             let surface = div()
                 .id((self.id.clone(), "content"))
                 .debug_selector(|| format!("{}-content", self.id))
-                .role(self.role)
+                .role(Role::Dialog)
                 .aria_label(self.label)
                 .track_focus(&content_focus)
                 .occlude()
@@ -451,19 +416,6 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
         assert_eq!(view.read_with(&cx, |h, _| h.closed_count), 2);
-    }
-
-    #[test]
-    fn left_and_right_center_use_center_anchors() {
-        let trigger = Bounds::new(point(px(100.), px(100.)), size(px(40.), px(32.)));
-        assert_eq!(
-            anchor_position_and_corner(trigger, PopoverSide::Left, PopoverAlign::Center, px(8.)),
-            (point(px(92.), px(116.)), Anchor::RightCenter)
-        );
-        assert_eq!(
-            anchor_position_and_corner(trigger, PopoverSide::Right, PopoverAlign::Center, px(8.)),
-            (point(px(148.), px(116.)), Anchor::LeftCenter)
-        );
     }
 
     struct PopoverTabHarness {
