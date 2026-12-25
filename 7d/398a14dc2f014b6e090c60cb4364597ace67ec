@@ -1,0 +1,37 @@
+desktop/src/application.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 59-62,351-363,610,613-614,625,711-715,777-779,781-782,784-791,851,858,882,885
+desktop/src/viewport/controls/combine.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 256,262-270,310
+desktop/src/main.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 217,227-228,273-274,307
+desktop/scripts/windows/stable.nsh
+  s_451c95bed59f39::t_4a9eaa8b2de300 25-28,31-34,45
+desktop/src/workspace/window.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 818-862,2574
+desktop/scripts/package.test.mjs
+  s_451c95bed59f39::t_4a9eaa8b2de300 244-248
+desktop/src/workspace/session.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 844-855
+desktop/src/application/instance.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 2,79-80,88,94-108,151,170-172,254,261,273-295,300,308,329,336-340,356
+desktop/ARCHITECTURE.md
+  ai_agent 87
+desktop/src/workspace/session/tests.rs
+  s_451c95bed59f39::t_4a9eaa8b2de300 7636-7668
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7d398a14dc2f014b6e090c60cb4364597ace67ec",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
