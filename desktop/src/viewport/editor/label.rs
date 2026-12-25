@@ -642,7 +642,10 @@ mod tests {
         }
         cx.read(|cx| {
             let viewer = view.read(cx);
-            assert!(viewer.label_draft().is_none(), "a box over the first one");
+            assert!(
+                viewer.editor.label_draft().is_none(),
+                "a box over the first one"
+            );
             assert!(!viewer.editor.selected.is_empty());
         });
         app.quit();
