@@ -2291,12 +2291,17 @@ export default {
         noNewerVersionWithLatestDescription: 'No newer version is available. Latest published version: {version}.',
         errorTitle: 'Update failed',
         errorDescription: 'Unable to complete the update: {message}',
-        checkFailed: 'The update check failed. Try again later.',
+        checkFailed: 'The update check failed, but your current version keeps working: try again in a few minutes.',
         checkTimedOut: 'The update check timed out. Try again later.',
-        networkUnavailable: 'The update service could not be reached. Check your internet connection and try again.',
+        networkUnavailable:
+            'The update service could not be reached, but your current version keeps working: check your internet connection and try again.',
         feedUnavailable: 'Version {version} has no updater feed. Download this release manually.',
-        downloadFailed: 'The update download failed. Try downloading it again.',
+        downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
+        downloadStorageFailed:
+            'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
         installFailed: 'The update could not be installed. Download the release manually.',
+        installNotConfirmed:
+            'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
             'You do not have permission to update this app. Ask your administrator to install the update, or use a copy in your Applications folder.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
@@ -2597,6 +2602,8 @@ export default {
                 other: 'The app closed unexpectedly. {count} tabs were restored.',
             }),
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
+            documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             documentNotReopenedTitle: 'Document not reopened',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',

@@ -1059,7 +1059,11 @@ impl DocumentDirectory {
     }
 
     /// `remove` for a directory no view holds, without settling or checking it first.
+    /// A refused directory stays, however little its manifest says it holds.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
+        if store.refused.contains(id) {
+            return Ok(());
+        }
         fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
         signed::clear(store.root(), id);
         Ok(())

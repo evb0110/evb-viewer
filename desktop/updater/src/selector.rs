@@ -56,6 +56,13 @@ pub enum Selection {
     Available(Candidate),
 }
 
+impl Selection {
+    /// Whether `tag` is the release to install.
+    pub fn selects(&self, tag: &ReleaseTag) -> bool {
+        matches!(self, Self::Available(candidate) if candidate.tag == *tag)
+    }
+}
+
 /// An eligible, strictly newer release whose installer is bound to this target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -279,7 +286,13 @@ impl Updater {
             if progress(None).is_break() {
                 return Err(Refusal::Cancelled);
             }
+            let request = CheckRequest {
+                cohort: candidate.cohort.as_deref().or(request.cohort),
+                ..*request
+            };
             if !self.holds(dir, candidate)? {
+                // An offer can be hours old. Do not fetch what was replaced.
+                self.still_selected(&request, &candidate.tag)?;
                 clear_stage(dir)?;
                 self.download(candidate, dir, &mut progress)?;
                 write_receipt(dir, candidate)?;
@@ -287,10 +300,6 @@ impl Updater {
             if progress(None).is_break() {
                 return Err(Refusal::Cancelled);
             }
-            let request = CheckRequest {
-                cohort: candidate.cohort.as_deref().or(request.cohort),
-                ..*request
-            };
             let fresh = self.reselect(&request, &candidate.tag)?;
             if candidate.artifact != fresh.artifact {
                 return Err(Refusal::Integrity(
@@ -501,18 +510,26 @@ impl Updater {
     ) -> Result<Candidate, Refusal> {
         // A different selection invalidates the stage immediately, even when the
         // replacement's GitHub record is unavailable.
+        let cohort = self.still_selected(request, staged)?;
+        let artifact = self.authenticate(staged)?.ok_or_else(|| {
+            Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
+        })?;
+        Ok(Candidate {
+            tag: staged.clone(),
+            cohort,
+            artifact,
+        })
+    }
+
+    /// Returns the cohort when Landing still selects `staged`.
+    fn still_selected(
+        &self,
+        request: &CheckRequest<'_>,
+        staged: &ReleaseTag,
+    ) -> Result<Option<String>, Refusal> {
         let (now, cohort) = self.select_tag(request)?;
         match now {
-            Some(tag) if tag == *staged => {
-                let artifact = self.authenticate(&tag)?.ok_or_else(|| {
-                    Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
-                })?;
-                Ok(Candidate {
-                    tag,
-                    cohort,
-                    artifact,
-                })
-            }
+            Some(tag) if tag == *staged => Ok(cohort),
             Some(now) if now > *staged => Err(Refusal::Superseded {
                 staged: staged.clone(),
                 now,
@@ -572,6 +589,7 @@ impl Updater {
             }
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
             Err(TransportError::Cancelled) => Refusal::Cancelled,
+            Err(TransportError::Sink(message)) => Refusal::Storage(message),
             Err(error) => unavailable(error),
         };
         drop(file);

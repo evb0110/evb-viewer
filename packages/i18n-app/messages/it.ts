@@ -2319,12 +2319,19 @@ export default {
         noNewerVersionWithLatestDescription: 'Nessuna versione più recente disponibile. Ultima versione pubblicata: {version}.',
         errorTitle: 'Controllo aggiornamenti non riuscito',
         errorDescription: 'Impossibile controllare gli aggiornamenti: {message}',
-        checkFailed: 'La ricerca degli aggiornamenti non è riuscita. Riprova più tardi.',
+        checkFailed:
+            'La ricerca degli aggiornamenti non è riuscita, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         checkTimedOut: 'Il tempo per la ricerca degli aggiornamenti è scaduto. Riprova più tardi.',
-        networkUnavailable: 'Il servizio di aggiornamento non è raggiungibile. Controlla la connessione a Internet e riprova.',
+        networkUnavailable:
+            'Il servizio di aggiornamento non è raggiungibile, ma la versione attuale continua a funzionare: controlla la connessione a Internet e riprova.',
         feedUnavailable: 'La versione {version} non dispone di un canale di aggiornamento. Scarica questa versione manualmente.',
-        downloadFailed: 'Il download dell’aggiornamento non è riuscito. Prova a scaricarlo di nuovo.',
+        downloadFailed:
+            'Non è stato possibile scaricare l’aggiornamento, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
+        downloadStorageFailed:
+            'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
         installFailed: 'Non è stato possibile installare l’aggiornamento. Scarica la versione manualmente.',
+        installNotConfirmed:
+            'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
             'Non hai il permesso di aggiornare questa app. Chiedi all’amministratore di installare l’aggiornamento o usa una copia nella tua cartella Applicazioni.',
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
@@ -2644,6 +2651,10 @@ export default {
             }),
             sessionRestoreDescription:
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
+            documentLeftOut:
+                'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            windowLeftOut:
+                'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             documentNotReopenedTitle: 'Documento non riaperto',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
