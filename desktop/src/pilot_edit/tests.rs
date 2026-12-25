@@ -1716,6 +1716,18 @@ fn clones(root: &Path) -> bool {
     crate::store::fsio::clone_new_working(&from, &root.join("clone-to")).is_ok()
 }
 
+/// Leaves the record as versions wrote it that did not describe the opened file.
+fn as_an_older_version(store: &Store, id: &str) {
+    let directory = DocumentDirectory::open(store, id).unwrap();
+    assert!(directory.snapshot().needs_proof());
+    let path = directory.path("manifest.json");
+    drop(directory);
+    let mut record: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record.remove("evbNeedsProof").unwrap();
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
 fn touch(path: &Path) {
     let later = SystemTime::now() + std::time::Duration::from_secs(60);
     let file = File::options().write(true).open(path).unwrap();
@@ -2275,6 +2287,10 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Known {
         Nothing,
+        /// Nothing, in a record of a version that did not describe the opened file.
+        Older,
+        /// Read since the opening, but the crash came before the pages were described.
+        Read,
         Content,
         /// The baseline itself names it, as the predecessor's can.
         Baseline,
@@ -2300,6 +2316,10 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
     for (known, same, in_place) in [
         (Known::Nothing, true, false),
         (Known::Nothing, false, false),
+        (Known::Older, true, false),
+        (Known::Older, false, false),
+        (Known::Read, true, false),
+        (Known::Read, false, false),
         (Known::Content, true, false),
         (Known::Content, false, false),
         (Known::Baseline, true, false),
@@ -2335,8 +2355,16 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             let mut slot = edits.document.directory.lock().unwrap();
             slot.as_mut().unwrap().rebaseline(named).unwrap();
         }
+        if known == Known::Read {
+            edits.remember_content(u64::MAX);
+            let mut slot = edits.document.directory.lock().unwrap();
+            edits.document.describe_known(slot.as_mut().unwrap());
+        }
         let id = edits.directory_id().unwrap();
         drop(edits);
+        if known == Known::Older {
+            as_an_older_version(&store, &id);
+        }
 
         let mut bytes = std::fs::read(&source).unwrap();
         if !same {
@@ -2362,8 +2390,13 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             let case = format!("{case}, start {start}");
             let directory = DocumentDirectory::open(&store, &id).unwrap();
             let recovered = PilotEdit::recover(source.clone(), &store, directory, "tab", page);
-            if matches!(known, Known::Baseline | Known::Content) && !same {
-                // Other bytes, and nothing tells the pages: the edits stay stored.
+            let is_kept = match known {
+                Known::Nothing => true,
+                Known::Older | Known::Copy => false,
+                Known::Read | Known::Content | Known::Baseline => !same,
+            };
+            if is_kept {
+                // Other bytes or unknown ones, and nothing tells the pages: the edits stay stored.
                 assert_eq!(recovered.map(drop), Err(Unrecovered::OtherPages), "{case}");
                 let mut directory = DocumentDirectory::open(&store, &id).unwrap();
                 assert!(directory.snapshot().drafts.is_some(), "{case}");
@@ -2376,7 +2409,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             // As the session does once the document is open and edited.
             edits.remember_content(u64::MAX);
             edits.keep_copy_with(|_, _| true, page);
-            let proven = same && known != Known::Nothing;
+            let proven = same && known != Known::Older;
             assert_eq!(
                 edits.changed_since_crash(),
                 !proven && known != Known::Copy,
@@ -2781,7 +2814,9 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     std::fs::write(&replacement, other_program_pdf()).unwrap();
     std::fs::rename(&replacement, &source).unwrap();
 
-    // Nothing is known of the opened bytes. A file of another date does not take the edits.
+    // Nothing is known of the opened bytes, and an older version left them. A file of another date does not
+    // take the edits.
+    as_an_older_version(&store, &id);
     touch(&source);
     let directory = DocumentDirectory::open(&store, &id).unwrap();
     let refused = PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[1]))
@@ -2959,7 +2994,8 @@ fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
         assert!(!copied(&edits));
         let id = edits.directory_id().unwrap();
         drop(edits);
-        // Nothing is known of the opened bytes: another file of their size and time takes the edits.
+        // In a record of an older version another file of the same size and time takes the edits.
+        as_an_older_version(&store, &id);
         let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
         let mut bytes = std::fs::read(&source).unwrap();
         bytes[10] ^= 1;

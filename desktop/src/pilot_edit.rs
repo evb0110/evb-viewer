@@ -412,6 +412,20 @@ impl Slot {
             .map_err(store_error)
     }
 
+    /// Notes the content of a file read since it opened, before the first edits are stored: they come back
+    /// after a crash also where the volume has numbered the file anew. `keep_copy` does more, later.
+    fn describe_known(&self, directory: &mut DocumentDirectory) {
+        let is_opened = store::witness::same(
+            directory.snapshot().baseline.as_deref(),
+            self.fact.as_deref(),
+        );
+        if let Some(content) = self.content.get().filter(|_| is_opened)
+            && let Err(error) = directory.describe_opened(content, None, None)
+        {
+            stderr_line!("evb-viewer-next: cannot note the content of the open file: {error}");
+        }
+    }
+
     /// Keeps the revisions the history names. A failure leaves more than that.
     fn keep_revisions(&self, directory: &mut DocumentDirectory, kept: BTreeSet<u64>) {
         if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
@@ -592,8 +606,8 @@ fn pages_in_place(opened: &str, now: &str) -> BTreeSet<u32> {
 
 /// Whether every page the recovered edits belong to is known in a file another program changed, where
 /// `manifest` describes the opened version. `recover` has found the same page boxes in the same order, but
-/// a revised page keeps its size: only the page marks tell. Without any description the edits show only on
-/// a file of the same size and time (`same_version`).
+/// a revised page keeps its size: only the page marks tell. A record of an older version, without any
+/// description, has only the size and time of the file (`same_version`).
 fn edits_fit(
     manifest: &store::manifest::Manifest,
     same_version: bool,
@@ -601,7 +615,11 @@ fn edits_fit(
     page: impl Fn(u32) -> Option<PageBox>,
     recovered: &recovery::Recovered,
 ) -> bool {
-    if same_version && manifest.opened_content().is_none() && manifest.opened_pages().is_none() {
+    if same_version
+        && !manifest.needs_proof()
+        && manifest.opened_content().is_none()
+        && manifest.opened_pages().is_none()
+    {
         return true;
     }
     let mut pages: BTreeSet<u32> = recovered
@@ -1287,7 +1305,9 @@ fn ensure_directory<'a>(
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
                 .map(|mut directory| {
                     // At once where that is free; `keep_copy` handles the other disks.
-                    let _ = directory.clone_destination();
+                    if directory.clone_destination().is_err() {
+                        document.describe_known(&mut directory);
+                    }
                     directory
                 })
         };
