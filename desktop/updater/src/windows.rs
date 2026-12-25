@@ -185,12 +185,14 @@ pub trait Platform {
     fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
     /// Whether another handle prevents opening `path` exclusively.
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
+    /// Whether setup registered the installation in `dir` for all users.
+    fn installed_for_all_users(&self, dir: &Path) -> bool;
     /// Checks a valid Authenticode signature from exactly `publisher`.
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String>;
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit>;
@@ -288,12 +290,20 @@ impl Outcome {
 
 /// Arguments for the electron-builder NSIS template. `--updated` selects the
 /// upgrade path, whose running-app check waits instead of prompting; `/S` is
-/// silent; `/D=` must come last and unquoted. `--force-run` is left out: the
+/// silent. The scope is named because a version of the user and one for all
+/// users can both be registered, and setup would then choose the wrong one.
+/// `/D=` must come last and unquoted. `--force-run` is left out: the
 /// launcher starts the app itself once it knows how the installer ended.
-pub fn nsis_arguments(install_dir: &str) -> [String; 3] {
+pub fn nsis_arguments(install_dir: &str, all_users: bool) -> [String; 4] {
+    let scope = if all_users {
+        "/allusers"
+    } else {
+        "/currentuser"
+    };
     [
         "--updated".to_owned(),
         "/S".to_owned(),
+        scope.to_owned(),
         format!("/D={install_dir}"),
     ]
 }
@@ -709,7 +719,7 @@ impl Launcher<'_> {
         let installer = installer.to_owned();
         let version = stage.version().to_owned();
         let digest = stage.sha256_hex();
-        let args = nsis_arguments(nsis_dir);
+        let args = nsis_arguments(nsis_dir, self.platform.installed_for_all_users(install_dir));
         let exit = self
             .platform
             .run_installer(&installer, &args, install_dir, self.timeouts);

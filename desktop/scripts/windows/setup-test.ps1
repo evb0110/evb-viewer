@@ -251,6 +251,44 @@ $left = @(Get-ChildItem -LiteralPath $first -Recurse -File | ForEach-Object { $_
 Assert (-not (Compare-Object $left $userFiles)) "setup in another folder left: $($left -join ', ')"
 Write-Host 'ok: another folder'
 
+# The uninstaller of the old version fails, and something takes the name of its
+# folder. The version stays aside, complete, until the next setup brings it back.
+$moved = Join-Path $root 'moved'
+$failing = Join-Path $second 'Uninstall EVB Viewer.exe'
+$good = Join-Path $root 'uninstaller.exe'
+Copy-Item -LiteralPath $failing $good
+Copy-Item -LiteralPath "$env:SystemRoot\System32\where.exe" $failing -Force
+Add-UserFiles $second
+[NameTaker]::Start($second)
+Invoke-Setup $Setup "/S /currentuser /D=$moved"
+[NameTaker]::Stop = $true
+Assert ([NameTaker]::Taken) 'the name of the old folder was never free'
+Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $moved) 'setup beside a failing uninstaller is not registered'
+$aside = @(Get-Leftovers $second)
+Assert ($aside.Count -eq 1) 'the version whose uninstaller failed is gone'
+$aside = $aside[0].FullName
+Assert (Value "HKCU:\$record\Back" $aside) 'setup forgot that a version must return'
+Assert ((Value "HKCU:\$record\Folders" $aside) -eq $second) 'setup forgot where a version must return to'
+foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'vcruntime140.dll') {
+    Assert (Test-Path -LiteralPath (Join-Path $aside $name)) "the version that must return lost $name"
+}
+Assert-UserFiles $aside 'A failed uninstaller'
+Assert (Test-Path -LiteralPath "$second\intruder.txt") 'setup deleted a file of somebody else'
+Remove-Item -LiteralPath $second -Recurse
+Invoke-Setup $Setup '--updated /S /currentuser'
+Assert-Installed $moved 'The setup after a failed uninstaller'
+foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'vcruntime140.dll') {
+    Assert (Test-Path -LiteralPath (Join-Path $second $name)) "the version that returned has no $name"
+}
+Assert ((Get-Leftovers $second).Count -eq 0) 'the version returned only in part'
+Assert-UserFiles $second 'The way back'
+Copy-Item -LiteralPath $good $failing -Force
+Invoke-Setup $Setup "/S /currentuser /D=$second"
+Assert-Installed $second 'Setup in the folder of the version that returned'
+Assert (-not (Test-Path -LiteralPath (Join-Path $moved 'EVB Viewer.exe'))) 'the version in the other folder is still there'
+Assert-UserFiles $second 'Setup in the folder of the version that returned'
+Write-Host 'ok: a failed uninstaller and a blocked way back'
+
 # A second administrator, whose tasks run with full rights in another session.
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $password = [guid]::NewGuid().ToString() + 'aA1!'
@@ -318,8 +356,44 @@ Assert-UserFiles $second 'The repair of a second administrator'
 Assert ((Value $machine User) -eq $person) 'the repair of a second administrator forgot the first user'
 Write-Host 'ok: a second administrator leaves the first user alone'
 
+# Explorer starts the part that removes the version of the user. With the rights of
+# an administrator, as on a computer without UAC, that version must stay whole.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ShellRights {
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int needed);
+    // The handles stay open until this process ends.
+    public static string Read() {
+        uint id; IntPtr token; int elevated, needed;
+        if (GetWindowThreadProcessId(GetShellWindow(), out id) == 0) return "no desktop";
+        if (!OpenProcessToken(OpenProcess(0x1000, false, id), 8, out token)) return "unknown";
+        if (!GetTokenInformation(token, 20, out elevated, 4, out needed)) return "unknown";
+        return elevated == 0 ? "user" : "administrator";
+    }
+}
+'@
+$shell = [ShellRights]::Read()
+Write-Host "rights of the desktop: $shell"
+Assert ($shell -ne 'unknown') 'the rights of the desktop could not be read'
 Invoke-Setup $Setup '--updated /S /allusers'
 Assert-UserFiles $second 'Setup for all users'
+if ($shell -ne 'user') {
+    foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
+        Assert (Test-Path -LiteralPath (Join-Path $second $name)) "setup with the rights of an administrator removed $name of the user"
+    }
+    Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $second) 'setup with the rights of an administrator changed the entries of the user'
+    Assert ((Value $machine User) -eq $person) 'setup for all users forgot the version that stays'
+    Write-Host 'ok: the version of the user stays without the rights of an ordinary user'
+    # The user removes it, and the next setup for all users has nothing left to do.
+    Invoke-Setup (Join-Path $second 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$second"
+    Invoke-Setup $Setup '--updated /S /allusers'
+    Assert-UserFiles $second 'The removal by the user'
+}
 Assert (-not (Test-Path -LiteralPath "HKCU:\$uninstall")) 'the version of the user is still registered'
 Assert (-not (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe'))) 'the version of the user is still there'
 Assert (-not (Test-Path -LiteralPath $combine)) 'the Combine command of the removed version is still there'
@@ -338,6 +412,24 @@ Assert-Installed $third 'A repair for all users' 'HKLM:'
 Assert ((Value $combine '') -eq $elsewhere) 'a repair for all users changed the Combine command of another version'
 $shared = Value $combine.Replace('HKCU:', 'HKLM:') ''
 Assert ($shared -eq "`"$third\EVB Viewer.exe`" --combine `"%1`"") "the Combine command for all users is $shared"
+
+# Both kinds of installation are registered. The launcher names the scope, and
+# only that one is updated.
+$own = Join-Path $root 'own'
+Invoke-Setup $old "/S /currentuser /D=$own"
+$marker = Join-Path $third 'ffmpeg.dll'
+Set-Content -LiteralPath $marker -Value 'a file of the old version'
+Invoke-Setup $Setup "--updated /S /currentuser /D=$own"
+Assert-Installed $own 'The update of one of two installations'
+Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $third) 'the update for one user changed the installation for all users'
+Assert (Test-Path -LiteralPath $marker) 'the update for one user replaced the installation for all users'
+Invoke-Setup (Join-Path $own 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$own"
+Invoke-Setup $Setup "--updated /S /allusers /D=$third"
+Assert-Installed $third 'The update for all users in its folder' 'HKLM:'
+Write-Host 'ok: the launcher updates the installation it was started from'
+New-Item -Force $combine | Out-Null
+Set-ItemProperty -LiteralPath $combine -Name '(default)' -Value $elsewhere
+
 Invoke-Setup (Join-Path $third 'Uninstall EVB Viewer.exe') "/S /allusers _?=$third"
 Assert ((Value $combine '') -eq $elsewhere) 'the removal for all users changed the Combine command of another version'
 Assert (-not (Test-Path -LiteralPath $combine.Replace('HKCU:', 'HKLM:'))) 'the removal left the Combine command for all users'

@@ -118,6 +118,44 @@ fn process_id_of_another_program_is_not_waited_for() {
     assert!(child.wait().unwrap().success());
 }
 
+/// An installation for all users: the launcher may read it but not write to it.
+#[test]
+fn lock_is_found_in_a_folder_the_user_cannot_write_to() {
+    let install = installation();
+    let platform = WindowsPlatform;
+    let icacls = |arguments: &[&str]| {
+        let status = Command::new("icacls")
+            .arg(&install.dir)
+            .args(arguments)
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls {arguments:?}");
+    };
+    icacls(&["/deny", "*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA)"]);
+    let write = fs::OpenOptions::new().write(true).open(&install.app);
+    let idle = platform.is_locked(&install.app);
+    let reader = fs::File::open(&install.app).unwrap();
+    let held = platform.is_locked(&install.app);
+    drop(reader);
+    // The temporary folder must be removable again before an assertion ends the test.
+    icacls(&["/remove:d", "*S-1-1-0"]);
+
+    assert_eq!(
+        write.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!idle.unwrap());
+    assert!(held.unwrap());
+}
+
+#[test]
+fn unregistered_folder_is_not_installed_for_all_users() {
+    let install = installation();
+    assert!(!WindowsPlatform.installed_for_all_users(&install.dir));
+}
+
 #[test]
 fn unsigned_installer_fails_authenticode() {
     let install = installation();

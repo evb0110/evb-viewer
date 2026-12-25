@@ -32,6 +32,8 @@
     ${endIf}
 !macroend
 
+; Inside a macro this would be the folder of the script that inserts it.
+!define EVB_BUILD_FOLDER "${__FILEDIR__}"
 !include "${__FILEDIR__}\shipped-names.nsh"
 
 ; Setup never leaves the computer without a complete app. It unpacks the new
@@ -48,10 +50,17 @@
 ; so a second cut is covered too.
 ;
 ; The record: Folder and Aside are the replacement under way, OldApp and NewApp
-; the fingerprints of the two versions. Each value under Folders is a folder to
+; the fingerprints of the two versions: the names and sizes of all shipped files,
+; and the hash of the program. Setup also checks every file of its own version by
+; hash, from a list made when it was built. Each value under Folders is a folder to
 ; clear, with the place its other files return to. Setup forgets a replacement
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays.
+;
+; A version in another folder is removed by its own uninstaller. A value under
+; Back, with the fingerprint, says that this version must return first: nothing in
+; its folder is cleared, and every setup tries again, until it is proven in its
+; place. Only an uninstaller that has succeeded takes the value away.
 ;
 ; Setup for all users runs with administrator rights, so it leaves the version of
 ; the person who started it alone. The record keeps the SID of that person, User,
@@ -60,6 +69,7 @@
 ; next setup for all users that this person starts tries again.
 !define EVB_REPAIR_KEY "Software\${APP_GUID}-setup"
 !define EVB_FOLDERS_KEY "${EVB_REPAIR_KEY}\Folders"
+!define EVB_BACK_KEY "${EVB_REPAIR_KEY}\Back"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
 ; Per user, but it repairs an installation for all users after the usual question.
@@ -101,6 +111,24 @@
 !macro evbFlushFile FILE
   Push "${FILE}"
   Call evbFlushFile
+!macroend
+
+; Forgets the new version if a file of it is missing or differs. The old folder
+; and the repair then stay.
+!macro evbVerifyPackage
+  Push "$INSTDIR"
+  Call evbCheckPackage
+  Pop $R3
+  ${if} $R3 != "true"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+  ${endIf}
+!macroend
+
+!macro evbPackageFile NAME SIZE HASH
+  Push "${HASH}"
+  Push "${SIZE}"
+  Push "${NAME}"
+  Call evbCheckFile
 !macroend
 
 ; A value that does not read back counts as not written.
@@ -155,7 +183,6 @@
 !macro evbForgetRepair
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
@@ -163,6 +190,8 @@
     DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
   ${endIf}
   !insertmacro evbClearFolders
+  ; Until here it tells which folder is cleared first, also after a cut.
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
   !ifndef BUILD_UNINSTALLER
     ; A repair cannot delete its own setup file. Windows does at the next start.
     !insertmacro evbOwnSetup $R3
@@ -272,6 +301,39 @@
 !macroend
 
 !macro evbClearFunctions UN
+  ; Writes a file, and with it the NTFS log up to now, through to the disk. A
+  ; virus scanner can hold a new file for a moment.
+  Function ${UN}evbFlushFile
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+
+    StrCpy $R1 0
+    ${Do}
+      System::Call 'kernel32::CreateFile(t R0, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
+      ${if} $R3 != -1
+        System::Call 'kernel32::FlushFileBuffers(p R3) i .R2'
+        System::Call 'kernel32::CloseHandle(p R3)'
+        ${if} $R2 != 0
+          ${ExitDo}
+        ${endIf}
+      ${endIf}
+      IntOp $R1 $R1 + 1
+      ${if} $R1 >= 10
+        DetailPrint "Not written to the disk: $R0"
+        StrCpy $evbFlushed "false"
+        ${ExitDo}
+      ${endIf}
+      Sleep 500
+    ${Loop}
+
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+  FunctionEnd
+
   ; Takes a path inside an app folder, returns "true" or "false".
   Function ${UN}evbIsShipped
     Exch $R0
@@ -351,41 +413,86 @@
   FunctionEnd
 
   ; Clears every recorded folder. One that is still there keeps its record for
-  ; the next setup.
+  ; the next setup. What the last setup set aside comes first: a file of an older
+  ; folder must not take the name of the current one.
   Function ${UN}evbClearFolders
     Push $R0
     Push $R2
     Push $R3
+    Push $R4
+    Push $R5
 
+    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+    StrCpy $R4 $R4 "" -8
+    !ifndef BUILD_UNINSTALLER
+      ${if} $R4 == ""
+        StrCpy $R4 $evbSuffix
+      ${endIf}
+    !endif
+    StrCpy $evbClearFirst "true"
     StrCpy $R2 0
     ${Do}
       EnumRegValue $R3 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" $R2
       ${if} $R3 == ""
-        ${ExitDo}
+        ${if} $evbClearFirst == "false"
+          ${ExitDo}
+        ${endIf}
+        StrCpy $evbClearFirst "false"
+        StrCpy $R2 0
+        ${Continue}
       ${endIf}
       IntOp $R2 $R2 + 1
+      StrCpy $R0 $R3 "" -8
+      StrCpy $R5 "false"
+      ${if} $R0 == $R4
+        StrCpy $R5 "true"
+      ${endIf}
       ${if} $R3 != $EXEDIR
+      ${andIf} $R5 == $evbClearFirst
         ReadRegStr $evbClearHome SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
         StrCpy $evbClearFrom $R3
-        StrCpy $R0 "$R3"
-        !insertmacro evbFileType $R0
-        ${if} $R0 == "folder"
-          Push ""
-          Call ${UN}evbClearFolder
-          RMDir "$R3"
+        ReadRegStr $R0 SHELL_CONTEXT "${EVB_BACK_KEY}" "$R3"
+        ${if} $R0 != ""
+          !ifdef BUILD_UNINSTALLER
+            StrCpy $R0 "stays"
+          !else
+            Push "$R3"
+            Call evbGoBack
+            Pop $R0
+          !endif
+        ${endIf}
+        ${if} $R0 == ""
           StrCpy $R0 "$R3"
           !insertmacro evbFileType $R0
+          ${if} $R0 == "folder"
+            Push ""
+            Call ${UN}evbClearFolder
+            RMDir "$R3"
+            StrCpy $R0 "$R3"
+            !insertmacro evbFileType $R0
+          ${endIf}
         ${endIf}
         ${if} $R0 == "none"
-          ; The moves must reach the disk before the record goes.
-          !ifndef BUILD_UNINSTALLER
-            ${if} ${FileExists} "$evbClearHome\${APP_EXECUTABLE_FILENAME}"
-              !insertmacro evbFlushFile "$evbClearHome\${APP_EXECUTABLE_FILENAME}"
-            ${endIf}
-          !endif
-          DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
-          IntOp $R2 $R2 - 1
-        ${else}
+          ; The moves must reach the disk before the record goes. The place may
+          ; have no app, so a new file beside it is written through.
+          StrCpy $evbFlushed "true"
+          ClearErrors
+          GetTempFileName $R0 "$R3\.."
+          ${if} ${errors}
+            StrCpy $evbFlushed "false"
+          ${else}
+            Push "$R0"
+            Call ${UN}evbFlushFile
+            Delete "$R0"
+          ${endIf}
+          ${if} $evbFlushed == "true"
+            DeleteRegValue SHELL_CONTEXT "${EVB_BACK_KEY}" "$R3"
+            DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
+            IntOp $R2 $R2 - 1
+            StrCpy $R0 ""
+          ${endIf}
+        ${endIf}
+        ${if} $R0 != ""
           DetailPrint "Kept: $R3"
           ClearErrors
           FileOpen $R0 "$TEMP\${APP_FILENAME}-setup.log" a
@@ -397,8 +504,11 @@
         ${endIf}
       ${endIf}
     ${Loop}
+    !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_BACK_KEY}"
     !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_FOLDERS_KEY}"
 
+    Pop $R5
+    Pop $R4
     Pop $R3
     Pop $R2
     Pop $R0
@@ -409,6 +519,7 @@
   Var evbFlushed
   Var evbClearFrom
   Var evbClearHome
+  Var evbClearFirst
   !ifndef BUILD_UNINSTALLER
     Var packageArch
     Var evbRepair
@@ -424,39 +535,6 @@
     Var evbUserFolder
     Var evbUser
     Var evbArmed
-
-    ; Writes a file, and with it the NTFS log up to now, through to the disk. A
-    ; virus scanner can hold a new file for a moment.
-    Function evbFlushFile
-      Exch $R0
-      Push $R1
-      Push $R2
-      Push $R3
-
-      StrCpy $R1 0
-      ${Do}
-        System::Call 'kernel32::CreateFile(t R0, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
-        ${if} $R3 != -1
-          System::Call 'kernel32::FlushFileBuffers(p R3) i .R2'
-          System::Call 'kernel32::CloseHandle(p R3)'
-          ${if} $R2 != 0
-            ${ExitDo}
-          ${endIf}
-        ${endIf}
-        IntOp $R1 $R1 + 1
-        ${if} $R1 >= 10
-          DetailPrint "Not written to the disk: $R0"
-          StrCpy $evbFlushed "false"
-          ${ExitDo}
-        ${endIf}
-        Sleep 500
-      ${Loop}
-
-      Pop $R3
-      Pop $R2
-      Pop $R1
-      Pop $R0
-    FunctionEnd
 
     Function evbFlushFolder
       Exch $R0
@@ -485,7 +563,8 @@
 
     !insertmacro evbClearFunctions ""
 
-    ; Adds the size of a shipped file in folder $R0 to the count $R1 and sum $R2.
+    ; Adds a shipped file in folder $R0 to the count $R1, and its name and size to
+    ; the hash $R2.
     Function evbMeasure
       Exch $R3
       Push $R4
@@ -494,21 +573,92 @@
       ${if} $R4 != "\"
       ${andIf} ${FileExists} "$R0\$R3"
         IntOp $R1 $R1 + 1
+        StrCpy $R5 "unreadable"
         ClearErrors
         FileOpen $R4 "$R0\$R3" r
         ${ifNot} ${errors}
           FileSeek $R4 0 END $R5
           FileClose $R4
-          IntOp $R2 $R2 + $R5
         ${endIf}
+        ${StdUtils.HashText} $R2 "SHA2-256" "$R2 $R3 $R5"
       ${endIf}
       Pop $R5
       Pop $R4
       Pop $R3
     FunctionEnd
 
-    ; Turns an app folder into count and sum of its shipped files and the hash of
-    ; the program, or into "" without a readable program.
+    !ifdef APP_64
+      !tempfile EVB_LIST
+      !system 'node "${EVB_BUILD_FOLDER}/package-files.cjs" evbPackageFiles64 "${APP_64}" "${EVB_LIST}"' = 0
+      !include "${EVB_LIST}"
+      !delfile "${EVB_LIST}"
+      !undef EVB_LIST
+    !endif
+    !ifdef APP_ARM64
+      !tempfile EVB_LIST
+      !system 'node "${EVB_BUILD_FOLDER}/package-files.cjs" evbPackageFilesARM64 "${APP_ARM64}" "${EVB_LIST}"' = 0
+      !include "${EVB_LIST}"
+      !delfile "${EVB_LIST}"
+      !undef EVB_LIST
+    !endif
+
+    ; Takes name, size and hash of a file in folder $R0. Sets $R1 to "false" if it
+    ; is missing or differs.
+    Function evbCheckFile
+      Exch $R2
+      Exch
+      Exch $R3
+      Exch 2
+      Exch $R4
+      Push $R5
+      Push $R6
+      StrCpy $R6 ""
+      ClearErrors
+      FileOpen $R5 "$R0\$R2" r
+      ${ifNot} ${errors}
+        FileSeek $R5 0 END $R6
+        FileClose $R5
+      ${endIf}
+      ${if} $R6 == $R3
+        ${StdUtils.HashFile} $R6 "SHA2-256" "$R0\$R2"
+      ${else}
+        StrCpy $R6 ""
+      ${endIf}
+      ${if} $R6 != $R4
+        DetailPrint "Not complete: $R2"
+        StrCpy $R1 "false"
+      ${endIf}
+      Pop $R6
+      Pop $R5
+      Pop $R4
+      Pop $R2
+      Pop $R3
+    FunctionEnd
+
+    ; Takes a folder, returns "true" if it holds every file of this package.
+    Function evbCheckPackage
+      Exch $R0
+      Push $R1
+      StrCpy $R1 "false"
+      !ifdef APP_64
+        ${if} $packageArch == "64"
+          StrCpy $R1 "true"
+          !insertmacro evbPackageFiles64
+        ${endIf}
+      !endif
+      !ifdef APP_ARM64
+        ${if} $packageArch == "ARM64"
+          StrCpy $R1 "true"
+          !insertmacro evbPackageFilesARM64
+        ${endIf}
+      !endif
+      StrCpy $R0 $R1
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Turns an app folder into the count of its shipped files, a hash of their names
+    ; and sizes and the hash of the program, or into "" without a readable program.
     Function evbFingerprint
       Exch $R0
       Push $R1
@@ -519,7 +669,7 @@
       ${if} $R0 != ""
       ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
         StrCpy $R1 0
-        StrCpy $R2 0
+        StrCpy $R2 ""
         !define EVB_MEASURE
         !insertmacro evbShippedNames
         !undef EVB_MEASURE
@@ -532,6 +682,80 @@
         ${endIf}
       ${endIf}
       StrCpy $R0 $R3
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Takes a folder that holds a version which must return to its place. Returns
+    ; "none" if that version is proven there, or if nothing of it is left, "" if
+    ; the folder can be cleared because another registered version has the place,
+    ; and "stays" otherwise.
+    Function evbGoBack
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      Push $R5
+      ReadRegStr $R1 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R0"
+      ReadRegStr $R2 SHELL_CONTEXT "${EVB_BACK_KEY}" "$R0"
+      ReadRegStr $R3 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+      StrCpy $R5 "stays"
+      ${if} $R1 == ""
+        Goto evbBackEnd
+      ${endIf}
+      ${if} ${FileExists} "$R0"
+        ${if} $R3 == $R1
+        ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+          StrCpy $R5 ""
+          Goto evbBackEnd
+        ${endIf}
+        StrCpy $R4 0
+        ${Do}
+          ; Removes only an empty folder.
+          RMDir "$R1"
+          ${ifNot} ${FileExists} "$R1"
+            Rename "$R0" "$R1"
+          ${endIf}
+          IntOp $R4 $R4 + 1
+          ${ifNot} ${FileExists} "$R0"
+          ${orIf} $R4 >= 5
+            ${ExitDo}
+          ${endIf}
+          Sleep 1000
+        ${Loop}
+        ${if} ${FileExists} "$R0"
+          Goto evbBackEnd
+        ${endIf}
+      ${endIf}
+
+      ${ifNot} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $R5 "none"
+        Goto evbBackEnd
+      ${endIf}
+      Push "$R1"
+      Call evbFingerprint
+      Pop $R4
+      ${if} $R4 == $R2
+      ${orIf} $R3 == $R1
+        StrCpy $R5 "none"
+      ${endIf}
+      ; Cut during its removal: the registered folder was the empty one.
+      ${ifNot} ${FileExists} "$R3\${APP_EXECUTABLE_FILENAME}"
+        WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation "$R1"
+        ${if} $installMode == "all"
+          WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$R1\${UNINSTALL_FILENAME}" /allusers'
+        ${else}
+          WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$R1\${UNINSTALL_FILENAME}" /currentuser'
+        ${endIf}
+      ${endIf}
+
+      evbBackEnd:
+      StrCpy $R0 $R5
+      Pop $R5
       Pop $R4
       Pop $R3
       Pop $R2
@@ -682,8 +906,42 @@
       Exch $R0
     FunctionEnd
 
+    ; Sets $evbArmed to "false" if others can change a folder that a repair clears
+    ; or moves files back to, or the uninstaller it would run.
+    Function evbProtectRecord
+      Push $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${if} ${FileExists} "$R1\${UNINSTALL_FILENAME}"
+        !insertmacro evbProtect $evbArmed "$R1\${UNINSTALL_FILENAME}"
+      ${endIf}
+      StrCpy $R0 0
+      ${Do}
+        EnumRegValue $R1 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" $R0
+        ${if} $R1 == ""
+          ${ExitDo}
+        ${endIf}
+        IntOp $R0 $R0 + 1
+        ReadRegStr $R2 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R1"
+        ${if} ${FileExists} "$R1\*.*"
+          !insertmacro evbProtect $evbArmed "$R1"
+          ${if} $R2 != ""
+          ${andIf} ${FileExists} "$R2\*.*"
+            !insertmacro evbProtect $evbArmed "$R2"
+          ${endIf}
+        ${endIf}
+      ${Loop}
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Pop $R0
+    FunctionEnd
+
     ; Returns the SID of the user this setup runs as, and above it on the stack
-    ; "true" if these are elevated rights, which the user has only after a question.
+    ; "false" if these are the rights of an ordinary user. An administrator without
+    ; a question (UAC off, the built-in account, a service) and doubt are "true".
     Function evbOwnSid
       Push $R0
       Push $R1
@@ -694,10 +952,12 @@
       StrCpy $R4 "true"
       System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .R0) i .R2'
       ${if} $R2 != 0
-        ; 18: the kind of token. 2 is the elevated one of a pair.
-        System::Call 'advapi32::GetTokenInformation(p R0, i 18, *i .R3, i 4, *i .R1) i .R2'
+        ; 20: whether the token is elevated.
+        System::Call 'advapi32::GetTokenInformation(p R0, i 20, *i .R3, i 4, *i .R1) i .R2'
+        System::Call 'shell32::IsUserAnAdmin() i .R1'
         ${if} $R2 != 0
-        ${andIf} $R3 != 2
+        ${andIf} $R3 = 0
+        ${andIf} $R1 = 0
           StrCpy $R4 "false"
         ${endIf}
         StrCpy $R1 ""
@@ -790,41 +1050,18 @@
       ${endIf}
       ; A replacement of this version that is not finished comes first.
       ReadRegStr $R0 HKCU "${EVB_REPAIR_KEY}" Folder
-      ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-      !insertmacro evbTrimFolder $evbUserFolder
       ${if} $R0 != ""
         Return
       ${endIf}
+      ; After a cut during an earlier removal the version returns, and all starts
+      ; again. After its uninstaller has succeeded only the files are left.
+      Call evbClearFolders
+      ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      !insertmacro evbTrimFolder $evbUserFolder
       ${if} $evbUserFolder == ""
-        ; Cut after its uninstaller: only the files are left.
-        Call evbClearFolders
         !insertmacro evbDropEmptyKey HKCU "${EVB_REPAIR_KEY}"
         Return
       ${endIf}
-
-      ; Cut during an earlier removal: the version returns, and all starts again.
-      ; The registered folder can be the empty one of that removal.
-      StrCpy $R2 0
-      ${Do}
-        EnumRegValue $R3 HKCU "${EVB_FOLDERS_KEY}" $R2
-        ${if} $R3 == ""
-        ${orIf} ${FileExists} "$evbUserFolder"
-          ${ExitDo}
-        ${endIf}
-        IntOp $R2 $R2 + 1
-        ReadRegStr $R4 HKCU "${EVB_FOLDERS_KEY}" "$R3"
-        ${if} $R4 != ""
-        ${andIfNot} ${FileExists} "$R4"
-        ${andIf} ${FileExists} "$R3\${APP_EXECUTABLE_FILENAME}"
-          ClearErrors
-          Rename "$R3" "$R4"
-          ${ifNot} ${errors}
-            StrCpy $evbUserFolder $R4
-            WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$R4"
-            WriteRegStr HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$R4\${UNINSTALL_FILENAME}" /currentuser'
-          ${endIf}
-        ${endIf}
-      ${Loop}
 
       ; The version for all users must be there, and not inside this folder.
       ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
@@ -914,6 +1151,7 @@
     ${if} ${FileExists} "$R1\*.*"
       !insertmacro evbProtect $evbArmed "$R1"
     ${endIf}
+    Call evbProtectRecord
     ${if} $evbArmed == "false"
       SetErrorLevel 2
       Quit
@@ -1178,6 +1416,12 @@
   ${if} $evbFlushed == "false"
     Goto evbUnpackFailed
   ${endIf}
+  Push "$evbStage"
+  Call evbCheckPackage
+  Pop $R0
+  ${if} $R0 != "true"
+    Goto evbUnpackFailed
+  ${endIf}
 
   Push "$evbStage"
   Call evbFingerprint
@@ -1209,6 +1453,7 @@
     ${andIf} ${FileExists} "$evbOldFolder\${UNINSTALL_FILENAME}"
       !insertmacro evbProtect $evbArmed "$evbOldFolder\${UNINSTALL_FILENAME}"
     ${endIf}
+    Call evbProtectRecord
     ${if} $evbArmed == "true"
       !insertmacro evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/allusers"
       DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
@@ -1287,6 +1532,7 @@
 
   evbMoved:
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  !insertmacro evbVerifyPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbProven == "false"
     Goto evbStop
@@ -1305,7 +1551,9 @@
 ;
 ; An uninstaller up to 0.1.637 deletes everything in the registered folder, with
 ; the files of the user. It gets an empty one, and does not run if the registry
-; does not prove that. Then, and if it fails, the version returns as it was.
+; does not prove that. Then, and if it fails, the version returns as it was. If it
+; cannot return now, the record makes the next setup try again. evbClearFolders
+; takes the record away.
 ; Sets $evbHidden to "true" if the version is removed.
 !macro evbRemoveOther ROOT LONGROOT FOLDER
   StrCpy $evbHidden "false"
@@ -1314,6 +1562,13 @@
   StrCpy $evbFlushed "true"
   ${ifNot} ${FileExists} "$R0"
     !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"
+    Push "${FOLDER}"
+    Call evbFingerprint
+    Pop $R1
+    ${if} $R1 == ""
+      StrCpy $R1 "unknown"
+    ${endIf}
+    !insertmacro evbRecord "${EVB_BACK_KEY}" "$R0" "$R1"
     !insertmacro evbFlushRegistry
     ${if} $evbFlushed == "true"
       ClearErrors
@@ -1348,15 +1603,16 @@
             DeleteRegKey ${ROOT} "${INSTALL_REGISTRY_KEY}"
           ${endIf}
         ${endIf}
-        ${if} $evbHidden == "false"
-          Rename "$R0" "${FOLDER}"
+        ${if} $evbHidden == "true"
+          DeleteRegValue ${ROOT} "${EVB_BACK_KEY}" "$R0"
+        ${else}
           WriteRegStr ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation "${FOLDER}"
           WriteRegStr ${ROOT} "${UNINSTALL_REGISTRY_KEY}" UninstallString "$R2"
+          Push "$R0"
+          Call evbGoBack
+          Pop $R1
         ${endIf}
       ${endIf}
-    ${endIf}
-    ${ifNot} ${FileExists} "$R0"
-      DeleteRegValue ${ROOT} "${EVB_FOLDERS_KEY}" "$R0"
     ${endIf}
   ${endIf}
 !macroend
@@ -1379,6 +1635,7 @@
     !insertmacro evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"
   ${endIf}
   !insertmacro evbFlushRegistry
+  !insertmacro evbVerifyPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"

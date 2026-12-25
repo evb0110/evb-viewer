@@ -162,6 +162,8 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'IfErrors evbUnpackFailed',
             'Call evbFlushFolder',
             '${if} $evbFlushed == "false"\n    Goto evbUnpackFailed',
+            'Call evbCheckPackage',
+            '${if} $R0 != "true"\n    Goto evbUnpackFailed',
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
             'evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/currentuser"',
             '!insertmacro evbFlushRegistry',
@@ -177,6 +179,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             '${if} $evbProven == "true"\n    !insertmacro evbForgetRepair',
             'Quit',
             'evbMoved:',
+            '!insertmacro evbVerifyPackage',
             '!insertmacro evbProve "$INSTDIR"',
             'Goto evbStop',
             'evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder',
@@ -198,6 +201,8 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
         assert.deepEqual(deletions, [
             ['evbForgetRepair', 'Delete /REBOOTOK "$EXEPATH"'],
             ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
+            // The file of Windows' own making that proves the disk is written.
+            ['evbClearFunctions', 'Delete "$R0"'],
             ['customRemoveFiles', 'Delete "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'],
         ]);
         inOrder(macros.evbClearFunctions, [
@@ -208,9 +213,13 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
             '${elseif} $R4 == "false"\n        ${andIf} $evbClearHome != ""',
             'Rename "$evbClearFrom\\$R3" "$evbClearHome\\$R3"',
             // The record goes only with its folder.
+            'Call evbGoBack',
             '${if} $R0 == "none"',
+            'GetTempFileName $R0 "$R3\\.."',
+            'Call ${UN}evbFlushFile',
+            '${if} $evbFlushed == "true"\n            DeleteRegValue SHELL_CONTEXT "${EVB_BACK_KEY}" "$R3"',
             'DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"',
-            '${else}',
+            '${if} $R0 != ""',
             'FileOpen $R0 "$TEMP\\${APP_FILENAME}-setup.log" a',
         ]);
         // The uninstaller of an old version runs only once the registry proves that
@@ -222,8 +231,7 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
             'StrCpy $evbHidden "true"',
             '${if} $evbHidden == "true"',
             'Call uninstallOldVersion',
-            '${if} $evbHidden == "false"',
-            'Rename "$R0" "${FOLDER}"',
+            'Call evbGoBack',
         ]);
         inOrder(macros.customSectionStart, [
             'evbChooseFolder:',
@@ -251,6 +259,25 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
     assert.throws(() => checkShippedNames(payload), /: resources\\My notes\.pdf$/u);
 });
 
+test('setup knows every file of its package by size and hash', (t) => {
+    const { packageMacro } = createRequire(import.meta.url)('../../build/package-files.cjs');
+    const folder = scratch(t);
+    assert.throws(() => packageMacro('files', folder), /empty/u);
+    mkdirSync(path.join(folder, 'resources'));
+    writeFileSync(path.join(folder, 'evb-engine.exe'), 'engine');
+    writeFileSync(path.join(folder, 'resources', 'a$b.txt'), '');
+    const hash = (text) => createHash('sha256').update(text).digest('hex');
+    assert.equal(
+        packageMacro('files', folder),
+        [
+            '!macro files',
+            `  !insertmacro evbPackageFile "evb-engine.exe" 6 ${hash('engine')}`,
+            `  !insertmacro evbPackageFile "resources\\a$$b.txt" 0 ${hash('')}`,
+            '!macroend\n',
+        ].join('\n'),
+    );
+});
+
 test('setup reads its whole record back before it moves anything, and keeps older records', () => {
     for (const macros of setupMacros()) {
         inOrder(macros.evbRecord, [
@@ -270,7 +297,16 @@ test('setup reads its whole record back before it moves anything, and keeps olde
             '${if} $evbFlushed == "false"\n    Goto evbNotArmed',
             'Rename "$INSTDIR"',
         ]);
-        inOrder(macros.evbRemoveOther, ['evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"', '${if} $evbFlushed == "true"', 'Rename']);
+        inOrder(macros.evbRemoveOther, [
+            'evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"',
+            'evbRecord "${EVB_BACK_KEY}" "$R0" "$R1"',
+            '${if} $evbFlushed == "true"',
+            'Rename',
+            // The way back is given up only after the uninstaller has succeeded.
+            'Call uninstallOldVersion',
+            '${if} $evbHidden == "true"\n          DeleteRegValue ${ROOT} "${EVB_BACK_KEY}"',
+            'Call evbGoBack',
+        ]);
         // The key goes only when it is empty. /ifempty alone deletes values.
         inOrder(macros.evbDropEmptyKey, ['EnumRegValue', '${if} $0 == ""', 'DeleteRegKey /ifempty']);
         const others = Object.entries(macros).filter(([name]) => name !== 'evbDropEmptyKey');
@@ -297,6 +333,7 @@ test('Windows starts an all-users repair only from a folder of administrators', 
             'evbProtect $evbArmed "$evbSetup"',
             'evbProtect $evbArmed "$evbStage',
             'evbProtect $evbArmed "$INSTDIR"',
+            'Call evbProtectRecord',
             '${if} $evbArmed == "true"',
             'evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/allusers"',
             '${else}',
@@ -337,10 +374,27 @@ test('setup for all users leaves the version of a person to that person', () => 
             'ReadRegStr $R2 HKLM "${EVB_REPAIR_KEY}" User',
             '${if} $R0 != "false"',
             '${orIf} $R1 != $R2\n        Return',
+            'Call evbClearFolders',
             'ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation',
             'evbRemoveOther HKCU HKEY_CURRENT_USER $evbUserFolder',
         ]);
         inOrder(macros.customAfterReplace, ['StdUtils.ExecShellAsUser', '"--evb-user', 'evbForgetRepair']);
+        // An administrator whose token has no pair is no ordinary user either.
+        const rights = macros.customHeader.slice(macros.customHeader.indexOf('Function evbOwnSid'));
+        inOrder(rights, ['StrCpy $R4 "true"', 'i 20,', 'IsUserAnAdmin() i .R1', '${andIf} $R3 = 0', '${andIf} $R1 = 0', '"false"']);
+    }
+});
+
+test('the folder just set aside is cleared before an older one', () => {
+    for (const macros of setupMacros()) {
+        const clearing = macros.evbClearFunctions.slice(macros.evbClearFunctions.indexOf('evbClearFolders'));
+        inOrder(clearing, [
+            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside',
+            'StrCpy $evbClearFirst "true"',
+            'StrCpy $evbClearFirst "false"',
+            '${andIf} $R5 == $evbClearFirst',
+        ]);
+        inOrder(macros.evbForgetRepair, ['!insertmacro evbClearFolders', 'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside']);
     }
 });
 
@@ -362,6 +416,7 @@ test('a repair restores a moved folder and respects a removal', () => {
             'evbFlushFile "$INSTDIR\\${UNINSTALL_FILENAME}"',
             'evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"',
             '!insertmacro evbFlushRegistry',
+            '!insertmacro evbVerifyPackage',
             '!insertmacro evbProve "$INSTDIR"',
             '${if} $evbFlushed == "true"\n  ${andIf} $evbProven == "true"',
             '!insertmacro evbForgetRepair',
