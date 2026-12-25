@@ -611,8 +611,11 @@ impl Viewer {
             return false;
         };
         // Pointer delivery can precede the canvas repaint after a scroll.
-        // Use the current geometry for both timer and ordinary input.
-        let pdf = if let Some(geometry) = &self.geometry {
+        // Use the current geometry for both timer and ordinary input, but follow
+        // the picture on screen while a zoom or page turn still holds it.
+        let pdf = if let Some(geometry) = &self.geometry
+            && self.page_turn_hold.is_none()
+        {
             self.placements(&self.place(geometry, self.scale_factor), self.scale_factor)
                 .into_iter()
                 .find(|place| place.number == number)
@@ -676,6 +679,7 @@ impl Viewer {
             .carry
             .as_ref()
             .filter(|carry| carry.press.is_none() && carry.movable && carry.grip == Grip::Move)
+            .filter(|_| self.page_turn_hold.is_none())
         else {
             return (0., 0.);
         };
