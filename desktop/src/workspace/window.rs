@@ -3912,7 +3912,7 @@ impl WorkspaceWindow {
         };
         let blank: Vec<String> = alone
             .into_iter()
-            .filter(|tab| self.tabs[tab].read(cx).vacant())
+            .filter(|tab| self.empty_tab(tab, cx))
             .collect();
         let id = self.add(seed, false, window, cx);
         let (written, receipt) = oneshot::channel();
@@ -4078,6 +4078,12 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    /// A tab with nothing to keep. One that still names a file it could not open is no such tab.
+    fn empty_tab(&self, tab: &str, cx: &App) -> bool {
+        let viewer = self.tabs[tab].read(cx);
+        viewer.vacant() && !viewer.remembers_file()
+    }
+
     /// Moves every tab here into `target`, in layout order; this window closes after the last.
     fn merge_into(&mut self, target: WorkspaceHandle, window: &mut Window, cx: &mut Context<Self>) {
         if !self.outgoing.is_empty()
@@ -4089,9 +4095,9 @@ impl WorkspaceWindow {
         // Only move the tabs the reader asked to merge. Later activations
         // stay here, and a refusal ends the request rather than retrying it.
         let mut tabs = self.model.tabs();
-        if tabs.iter().any(|tab| !self.tabs[tab].read(cx).vacant()) {
+        if tabs.iter().any(|tab| !self.empty_tab(tab, cx)) {
             tabs.retain(|tab| {
-                if self.tabs[tab].read(cx).vacant() {
+                if self.empty_tab(tab, cx) {
                     self.remove_tab(tab, window, cx);
                     false
                 } else {
