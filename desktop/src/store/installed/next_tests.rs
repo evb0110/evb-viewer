@@ -1555,11 +1555,11 @@ fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
         fs::write(pair.root.join("next-imports"), b"").unwrap();
     };
     let gone = |pair: &Pair| fs::remove_dir_all(&pair.root).unwrap();
-    let cases: [(&str, &dyn Fn(&Pair)); 4] = [
-        ("empty", &empty),
-        ("gone", &gone),
-        ("torn", &torn),
-        ("unreadable", &unreadable),
+    let cases: [(&str, fn(&Pair)); 4] = [
+        ("empty", empty),
+        ("gone", gone),
+        ("torn", torn),
+        ("unreadable", unreadable),
     ];
     for (name, damage) in cases {
         let pair = Pair::filled();
