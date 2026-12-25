@@ -1,0 +1,52 @@
+desktop/src/viewport/controls/settings_page.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 1704-1705,1733-1734,1742,2819-2835,3022-3023
+packages/i18n-app/messages/en.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2170-2171,2215-2217,2220,2469,2471-2474
+desktop/src/viewport/controls/settings_providers.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 232-233,317
+desktop/src/workspace/document.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 109,184,874,959-960
+desktop/src/workspace/document_protected.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 29-31,34,42-45
+desktop/src/viewport/controls/protected.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 85-86,91-123,595-609,613,622,626,628,652-662,678-688,695-701,887,889,902,906,922,939,942-948,965-978,1305,1315,1322-1367,1379,1387,1414,1432,1439
+  s_b6831f39ed218e::t_198355c1a54644 706-708,1399-1405
+packages/i18n-app/messages/es.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2189-2190,2234-2236,2239,2500,2502-2505
+packages/i18n-app/messages/ptBr.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2203-2204,2248-2250,2253,2515,2517-2520
+packages/i18n-app/messages/de.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2212-2213,2259-2261,2264,2538,2540-2543
+packages/i18n-app/messages/nl.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2198-2199,2244-2246,2249,2513,2515-2518
+packages/i18n-app/messages/it.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2196-2197,2241-2243,2246,2509,2511-2514
+desktop/src/viewport/controls.rs
+  s_b6831f39ed218e::t_a5a2562a889ab2 2766
+packages/i18n-app/messages/fr.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2213,2261-2263,2266,2531,2533-2536
+  s_b6831f39ed218e::t_198355c1a54644 2214-2215
+packages/i18n-app/messages/pt.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2206-2207,2251-2253,2256,2519,2521-2524
+desktop/src/viewport/controls/settings_assistant.rs
+  s_b6831f39ed218e::t_cb9247c463ce08 3576-3583
+  s_b6831f39ed218e::t_a5a2562a889ab2 804,2845,2847-2848,2860-2861,3129-3149,3501-3520,3524,3767-3768
+packages/i18n-app/messages/ru.ts
+  s_b6831f39ed218e::t_a5a2562a889ab2 2255-2256,2301-2303,2306,2560,2562-2565
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c0c060fcc9ef8adf82b5fff662a9f05f167183cf",
+  "prompts": {},
+  "sessions": {
+    "s_b6831f39ed218e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8bd2e03-015d-45d8-a30b-867ffe64bf4c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
