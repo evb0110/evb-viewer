@@ -1469,6 +1469,12 @@ fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
     let book = pair.root.join("documents/book");
     fs::remove_file(book.join("manifest.json")).unwrap();
     let store = Store::open(&pair.root).unwrap();
+    // What is left of it can be work, until a folder is all there is.
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(book.join("r2.pdf").is_file());
+    for name in fsio::list(&book).unwrap() {
+        fs::remove_file(book.join(name)).unwrap();
+    }
     DocumentDirectory::remove_leftover(&store, "book").unwrap();
     assert!(!book.exists());
     copy_tree(&backup, &pair.next);
