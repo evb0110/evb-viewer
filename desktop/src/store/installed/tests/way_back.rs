@@ -483,7 +483,8 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
                     pointer_y: odd.then_some(12.5),
                 }),
             };
-            assert!(recent.remember(&path, view).unwrap());
+            let left = crate::store::witness::path_fact(&path).unwrap().unwrap();
+            assert!(recent.remember(&path, &left, view).unwrap());
         }
         let book = copy.base.join("book 11.pdf");
 
@@ -600,9 +601,10 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         for file in ["scan-cleanup-settings.json", "assistant/providers.json"] {
             assert_eq!(lost(&report, "read", file), [""; 0], "{file}");
         }
-        // Electron does not know these two parts of a position. Page and point stay.
+        // Electron does not know these three parts of a position. Page and point stay.
         let mut recent = lost(&report, "read", "recentFiles.json");
-        recent.retain(|field| !field.ends_with(".rowGapFraction") && !field.ends_with(".pointerY"));
+        let unknown = [".rowGapFraction", ".pointerY", ".sourceWitness"];
+        recent.retain(|field| !unknown.iter().any(|name| field.ends_with(name)));
         assert_eq!(recent, [""; 0]);
         assert_eq!(report["kept"][&*book.to_string_lossy()], json!(copies[0]));
         assert_eq!(report["tokenKept"], true);
