@@ -902,7 +902,7 @@ async function renderPreview(engine, args, detection, pageNumber, directory, ver
         options: { settings: defaultOptions, preview: pageNumber, detection: !provisional, review, previewDpi: args.previewRenderDpi },
     };
     await writeFile(manifestPath, JSON.stringify(job, null, 2) + '\n');
-    const { report } = await engine.runDesktopEngine(job, provisional ? [args.source] : [args.source, detection.path], { outputPath });
+    const { report } = await engine.runEngine(job, provisional ? [args.source] : [args.source, detection.path], { outputPath });
     const preview = report.preview;
     const bytes = await readFile(outputPath);
     await writeFile(pageMetadataPath, JSON.stringify(preview.pageMetadata, null, 2) + '\n');
@@ -929,7 +929,7 @@ async function main() {
         return;
     }
     await mkdir(args.out, { recursive: true });
-    const engine = await importTs('../scan.ts');
+    const engine = { ...(await importTs('../scan.ts')), ...(await importTs('../lib/runEngine.ts')) };
     const pdftoppm = resolveExternalPdfOracle('pdftoppm');
     if (!process.argv.includes('--final-pdf')) {
         await runFinalConversion(args);

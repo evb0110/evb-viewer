@@ -5,10 +5,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import * as v from 'valibot';
-import { runDesktopEngine } from '@electron/engine';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { SCAN_DETECTION_RECORD_SCHEMA } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { runEngine } from './lib/runEngine';
 
 const DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH = '.devkit/tmp/detection-cache';
 interface IScanCleanupCliArguments {
@@ -288,7 +288,6 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
     };
 }
 
-export { runDesktopEngine };
 export async function detectFile(source: string, settings: IScanCleanupOptions, directory: string, refresh = false) {
     const hash = createHash('sha256').update(JSON.stringify(settings));
     for await (const chunk of createReadStream(source)) {
@@ -298,7 +297,7 @@ export async function detectFile(source: string, settings: IScanCleanupOptions, 
     await mkdir(directory, { recursive: true });
     const path = join(directory, key + '.records');
     if (refresh || !(await stat(path).catch(() => null))) {
-        const result = await runDesktopEngine({ kind: 'scan-detect', options: { settings } }, [source], { outputPath: path });
+        const result = await runEngine({ kind: 'scan-detect', options: { settings } }, [source], { outputPath: path });
         if (!result.output) {
             throw new Error('Missing detection file');
         }
@@ -370,7 +369,7 @@ export async function main() {
         const { diagnosticEvidenceDirectory, diagnosticMaskPages } = args;
         const jobScratch = join(scratch, 'conversion');
         await mkdir(jobScratch);
-        const { report, output: pdf } = await runDesktopEngine(
+        const { report, output: pdf } = await runEngine(
             {
                 kind: 'scan-convert',
                 options: {

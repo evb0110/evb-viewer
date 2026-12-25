@@ -16,15 +16,14 @@ import { deflateSync } from 'node:zlib';
 import * as v from 'valibot';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
-    afterAll,
     afterEach,
     describe,
     expect,
     it,
 } from 'vitest';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { analyzePdfConformancePath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import { runEngine } from '@scripts/lib/runEngine';
+import { analyzePdfConformancePath } from '@tests/helpers/enginePdf';
 import { createPdfConformanceProfile, scanPdfMarkerEvidence } from '@pdf-core/pdfConformanceHelpers';
 
 const TIMEOUT_MS = 120_000;
@@ -138,10 +137,6 @@ describe('desktop evb-engine PDF operations integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it('enforces u32 bounds, crop parity, and immediate AbortSignal cancellation', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-engine-ops-guards-'));
         const inputPdf = join(tempRoot, 'input.pdf');
@@ -149,7 +144,7 @@ describe('desktop evb-engine PDF operations integration', () => {
 
         // Page numbers must reject values above u32::MAX.
         await expect(
-            runDesktopEngine(
+            runEngine(
                 { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [4_294_967_297] } },
                 [inputPdf],
             ),
@@ -158,7 +153,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         // cropFile & removeCropFile parity.
         const croppedPdf = join(tempRoot, 'cropped.pdf');
         const uncroppedPdf = join(tempRoot, 'uncropped.pdf');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -174,7 +169,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         const croppedGeom = v.parse(
             PAGE_GEOMETRY_SCHEMA,
             (
-                await runDesktopEngine(
+                await runEngine(
                     { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
                     [croppedPdf],
                 )
@@ -183,7 +178,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         expect(croppedGeom.cropBox?.width).toBeCloseTo(612 - 72, 1);
         expect(croppedGeom.cropBox?.height).toBeCloseTo(792 - 72, 1);
 
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -197,7 +192,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         const uncroppedGeom = v.parse(
             PAGE_GEOMETRY_SCHEMA,
             (
-                await runDesktopEngine(
+                await runEngine(
                     { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
                     [uncroppedPdf],
                 )
@@ -208,10 +203,9 @@ describe('desktop evb-engine PDF operations integration', () => {
         expect(uncroppedGeom.mediaBox.height).toBeCloseTo(792, 1);
 
         // Cold-start AbortSignal cancellation rejects immediately and leaves the engine healthy for the next call.
-        await shutdownDesktopEngine();
         const controller = new AbortController();
         const abortReason = new Error('Canceled cold engine call');
-        const pending = runDesktopEngine(
+        const pending = runEngine(
             { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
             [inputPdf],
             { signal: controller.signal },
@@ -222,7 +216,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         const recovered = v.parse(
             PAGE_GEOMETRY_SCHEMA,
             (
-                await runDesktopEngine(
+                await runEngine(
                     { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
                     [inputPdf],
                 )
@@ -244,7 +238,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         await mkdir(blockedOutput);
         await writeFile(join(blockedOutput, 'retained'), 'existing-content');
         await expect(
-            runDesktopEngine(
+            runEngine(
                 { kind: 'pdf-operation', options: { operation: 'decryptFile', payload: 'secret123' } },
                 [encryptedPdf],
                 { outputPath: blockedOutput },
@@ -256,7 +250,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         // Plaintext PDF returns outcome 'opened' without touching a pre-existing output path.
         const preservedOut = join(tempRoot, 'preserved-out.pdf');
         await writeFile(preservedOut, 'pre-existing-content');
-        const plainOpen = await runDesktopEngine(
+        const plainOpen = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'decryptFile' } },
             [plainPdf],
             { outputPath: preservedOut },
@@ -268,7 +262,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         // Empty, UTF-8/NUL/CR/LF, and max-ceiling (4095-byte) passwords open plaintext without writing output.
         for (const password of ['', 'é\0\r\n\r', 'x'.repeat(4095)]) {
             const unusedOut = join(tempRoot, 'unused-plain.pdf');
-            const res = await runDesktopEngine(
+            const res = await runEngine(
                 { kind: 'pdf-operation', options: { operation: 'decryptFile', payload: password } },
                 [plainPdf],
                 { outputPath: unusedOut },
@@ -280,7 +274,7 @@ describe('desktop evb-engine PDF operations integration', () => {
 
         // Over-ceiling (> 4096 bytes) password is rejected cleanly.
         await expect(
-            runDesktopEngine(
+            runEngine(
                 { kind: 'pdf-operation', options: { operation: 'decryptFile', payload: 'x'.repeat(4097) } },
                 [plainPdf],
             ),
@@ -289,7 +283,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         // Wrong password rejects with needs-password and writes no output.
         const wrongOut = join(tempRoot, 'wrong-out.pdf');
         await expect(
-            runDesktopEngine(
+            runEngine(
                 { kind: 'pdf-operation', options: { operation: 'decryptFile', payload: 'no' } },
                 [encryptedPdf],
                 { outputPath: wrongOut },
@@ -299,7 +293,7 @@ describe('desktop evb-engine PDF operations integration', () => {
 
         // Correct password decrypts to a valid PDF while leaving the encrypted source untouched.
         const decryptedOut = join(tempRoot, 'decrypted.pdf');
-        const decrypted = await runDesktopEngine(
+        const decrypted = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'decryptFile', payload: 'secret123' } },
             [encryptedPdf],
             { outputPath: decryptedOut },
@@ -307,7 +301,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         expect(decrypted.output).toBe(decryptedOut);
         expect(decrypted.report.data).toMatchObject({ outcome: 'rewritten' });
         expect(await readFile(encryptedPdf)).toEqual(encrypted);
-        const structure = await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [decryptedOut]);
+        const structure = await runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [decryptedOut]);
         expect(structure.report).toEqual({ pageCount: 2, warnings: [] });
         checkWithExternalQpdf(decryptedOut);
     }, TIMEOUT_MS);
@@ -496,7 +490,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         ];
 
         for (const fixture of fixtures) {
-            const { report } = await runDesktopEngine(
+            const { report } = await runEngine(
                 { kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } },
                 [fixture.filePath],
             );
@@ -518,7 +512,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         markerBuf.write('<pdfaid:conformance>u</pdfaid:conformance> /Encrypt 99 0 R', rustChunkBytes + 64, 'latin1');
         const markerFixture = await writeCustomPdf('markers-only-boundary.pdf', { catalogExtra: '', streamBytes: markerBuf });
         const markersOnly = (
-            await runDesktopEngine(
+            await runEngine(
                 { kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 4 } },
                 [markerFixture.filePath],
             )
@@ -584,7 +578,7 @@ describe('desktop evb-engine PDF operations integration', () => {
 
         // Reorder preserves source ID[0] and mints a non-zero 16-byte ID[1].
         const reorderedPath = join(tempRoot, 'id-reordered.pdf');
-        const reordered = await runDesktopEngine(
+        const reordered = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'reorderPages', pages: [2, 1] } },
             [sourcePath],
             { outputPath: reorderedPath },
@@ -599,13 +593,12 @@ describe('desktop evb-engine PDF operations integration', () => {
         // Repeated extracts across fresh engine processes yield distinct non-zero 16-byte equal pairs.
         const extract1Path = join(tempRoot, 'id-extract-1.pdf');
         const extract2Path = join(tempRoot, 'id-extract-2.pdf');
-        await runDesktopEngine(
+        await runEngine(
             { kind: 'pdf-operation', options: { operation: 'extractPages', pages: [1] } },
             [sourcePath],
             { outputPath: extract1Path },
         );
-        await shutdownDesktopEngine();
-        await runDesktopEngine(
+        await runEngine(
             { kind: 'pdf-operation', options: { operation: 'extractPages', pages: [1] } },
             [sourcePath],
             { outputPath: extract2Path },
@@ -662,7 +655,7 @@ describe('desktop evb-engine PDF operations integration', () => {
             const croppedPath = join(tempRoot, `id-${label}-crop.pdf`);
             const rotatedPath = join(tempRoot, `id-${label}-rotate.pdf`);
             await writeFile(indPath, buildIndirectIdPdf(indirectElement));
-            await runDesktopEngine(
+            await runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -680,7 +673,7 @@ describe('desktop evb-engine PDF operations integration', () => {
             expect(cId1).toMatch(/^[0-9a-f]{32}$/u);
             expect(cId1).not.toBe(indId1);
 
-            await runDesktopEngine(
+            await runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -707,7 +700,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         const ocrOutPath = join(tempRoot, 'ocr-output.pdf');
         await createMultiPagePdf(inputPath, 1);
 
-        const admission = await runDesktopEngine(
+        const admission = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'appendAdmission', afterPage: 1 } },
             [inputPath],
         );
@@ -717,7 +710,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         });
 
         const sizesPath = join(tempRoot, 'sizes.jsonl');
-        await runDesktopEngine(
+        await runEngine(
             { kind: 'pdf-operation', options: { operation: 'readPageSizesSidecar', afterPage: 1 } },
             [inputPath],
             { outputPath: sizesPath },
@@ -746,7 +739,7 @@ describe('desktop evb-engine PDF operations integration', () => {
                 ],
             }),
         );
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -758,7 +751,7 @@ describe('desktop evb-engine PDF operations integration', () => {
             [inputPath, layerPath],
             { outputPath: ocrOutPath },
         );
-        const visibility = await runDesktopEngine(
+        const visibility = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -776,7 +769,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         checkWithExternalQpdf(ocrOutPath);
 
         const original = await readFile(inputPath);
-        const save = await runDesktopEngine(
+        const save = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -804,7 +797,7 @@ describe('desktop evb-engine PDF operations integration', () => {
         const sparseIn = join(sparseDir, 'input.pdf');
         const sparseOut = join(sparseDir, 'output.pdf');
         const sourceLength = await createSparsePdf(sparseIn, 32 * 1024 * 1024);
-        const sparseSave = await runDesktopEngine(
+        const sparseSave = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {

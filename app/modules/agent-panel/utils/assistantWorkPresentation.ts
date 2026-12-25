@@ -9,7 +9,7 @@ import type { IAssistantItem, TAssistantItemStatus } from '@contracts/assistant'
 
 export type TAssistantWorkState = 'running' | 'completed' | 'failed' | 'interrupted';
 
-// EVB's own MCP tool names (electron/features/agent/mcp/mcpToolDefinitions.ts) and the
+// EVB's own MCP tool names (packages/contracts/mcp/mcpToolDefinitions.ts) and the
 // Codex item types the service reports as tools. Anything else is a generic tool.
 const TOOL_KINDS = {
     evb_workspace_snapshot: 'workspace',
