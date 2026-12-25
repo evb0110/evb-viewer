@@ -633,12 +633,12 @@ mod tests {
                 });
                 edits.create(Kind::TextBox, 0, first).unwrap();
                 viewer.commit_edits(edits, cx);
+                viewer.arm(Tool::Text, cx);
             })
         });
+        cx.run_until_parked();
         // On the box, then on the free page beside it.
         for (across, new) in [(0.2, false), (0.7, true)] {
-            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
-            cx.run_until_parked();
             let at = cx.read(|cx| {
                 let doc = view.read(cx).document.as_ref().unwrap();
                 let page = doc.text.placement(1).unwrap().bounds;
