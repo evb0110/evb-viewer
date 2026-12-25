@@ -126,28 +126,29 @@ fn rect(x1: f64, y1: f64, x2: f64, y2: f64) -> Object {
 }
 
 #[test]
-fn l52_flags_fixture_demotes_restricted_notes_and_refuses_mutations() {
+fn l52_flags_fixture_shows_locked_notes_read_only_and_refuses_mutations() {
     let fixture = fixture_path("flags.pdf");
     let original_bytes = fs::read(&fixture).unwrap();
     let entries = parse_annotations(&fixture);
     assert_eq!(entries.len(), 9);
 
-    for (expected_name, expected_kind) in [
-        ("invisible", "note"),
-        ("hidden", "foreign"),
-        ("print", "note"),
-        ("nozoom", "note"),
-        ("norotate", "note"),
-        ("noview", "foreign"),
-        ("readonly", "foreign"),
-        ("locked", "foreign"),
-        ("lockedcontents", "foreign"),
+    for (expected_name, expected_kind, read_only) in [
+        ("invisible", "note", false),
+        ("hidden", "foreign", false),
+        ("print", "note", false),
+        ("nozoom", "note", false),
+        ("norotate", "note", false),
+        ("noview", "foreign", false),
+        ("readonly", "note", true),
+        ("locked", "note", true),
+        ("lockedcontents", "note", true),
     ] {
         let entry = entries
             .iter()
             .find(|item| item["name"] == expected_name)
             .unwrap_or_else(|| panic!("missing entry {expected_name}"));
         assert_eq!(entry["kind"], expected_kind, "entry {expected_name}");
+        assert_eq!(entry["readOnly"] == true, read_only, "entry {expected_name}");
     }
 
     let work = temp_path("flags-work", "pdf");
@@ -361,8 +362,10 @@ fn l52_refuses_popup_alias_legacy_conversion_freetext_and_foreign_targets_for_al
 
         let entries = parse_annotations(&work);
         assert!(
-            entries.iter().all(|entry| entry["kind"] == "foreign"),
-            "all annotations must parse as foreign for F={flag} ({flag_name}): {entries:?}"
+            entries
+                .iter()
+                .all(|entry| entry["kind"] == "foreign" || entry["readOnly"] == true),
+            "nothing may parse as editable for F={flag} ({flag_name}): {entries:?}"
         );
 
         let payloads = [

@@ -2055,14 +2055,12 @@ fn validates_each_distinct_new_markup_identity_after_save() {
 }
 
 #[test]
-fn accepts_editor_sized_multilingual_markup_contents() {
+fn accepts_multilingual_markup_contents_of_any_length() {
     let mut hint = test_markup_hint(0);
-    hint.contents = Some("я".repeat(1_025));
-    validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
-    hint.contents = Some("界".repeat(65_536));
-    validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
-    hint.contents = Some(format!("{}a", "界".repeat(65_536)));
-    assert!(validate_markup_mutation(&MarkupMutation { hints: vec![hint] }).is_err());
+    for contents in ["я".repeat(1_025), "界".repeat(65_537)] {
+        hint.contents = Some(contents);
+        validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
+    }
 }
 
 #[test]
