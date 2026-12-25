@@ -1429,6 +1429,74 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
+/// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
+#[test]
+fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
+    use crate::store::directory::{Change, Mutation, SaveOptions, SaveResult, Source};
+    let root = tempfile::tempdir().unwrap();
+    for (foreign, restart) in [(false, false), (true, false), (true, true)] {
+        let case = format!("foreign {foreign}, restart {restart}");
+        let dir = root.path().join(&case);
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        let id = edits.directory_id().unwrap();
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        drop(edits.document.base(directory).unwrap());
+        directory
+            .mutate(
+                None,
+                Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(b"%PDF-1.7\nwith the note\n"),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                }),
+            )
+            .unwrap();
+        let mut changed = std::fs::read(&source).unwrap();
+        if foreign {
+            changed[10] ^= 1;
+            let fact = store::witness::path_fact(&source).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            std::io::Write::write_all(&mut file, &changed).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            assert_eq!(store::witness::path_fact(&source).unwrap(), fact);
+        }
+        if restart {
+            *slot = None;
+            *slot = Some(DocumentDirectory::open(&store, &id).unwrap());
+        }
+        let directory = slot.as_mut().unwrap();
+        let expected = directory.state().current.map(|current| current.id);
+        let saved = directory.save(SaveOptions {
+            expected,
+            ..SaveOptions::default()
+        });
+        crate::store::fsio::NO_CLONE.set(false);
+        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
+            panic!("{case}: not saved");
+        };
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            b"%PDF-1.7\nwith the note\n",
+            "{case}"
+        );
+        assert_eq!(
+            kept_original.map(|path| std::fs::read(path).unwrap()),
+            foreign.then_some(changed),
+            "{case}"
+        );
+    }
+}
+
 /// A file replaced before the first edit: the edits and the copy are of the opened bytes, which only
 /// the open handle still has, and the file stays the destination that Save must not overwrite.
 #[test]

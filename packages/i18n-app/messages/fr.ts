@@ -2487,6 +2487,8 @@ export default {
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            savedLostRights:
+                'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
                 'Enregistré. Un autre programme a modifié le fichier entre-temps ; sa version a été conservée sous le nom {fileName}.',
             savedUnacknowledged: 'Enregistré. Le suivi de l’enregistrement a échoué ; il sera vérifié à nouveau au prochain démarrage.',

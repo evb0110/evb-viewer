@@ -15,7 +15,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::path_fact,
+    store::witness::{approval, file_witness, is_approved},
     workspace::document::FailedSave,
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1617,7 +1617,7 @@ impl Viewer {
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
-                    && path_fact(path).is_ok_and(|current| current == *fact)
+                    && is_approved(path, fact.as_deref()).unwrap_or(false)
                 {
                     self.publish(intent, cx);
                 } else {
@@ -1688,6 +1688,17 @@ impl Viewer {
 
     pub(super) fn save_as_with_receipt(
         &mut self,
+        receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_save_as(None, receipt, cx);
+    }
+
+    /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
+    /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
+    fn pick_save_as(
+        &mut self,
+        changed: Option<std::path::PathBuf>,
         mut receipt: Option<SaveAsReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -1717,6 +1728,14 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let content = match (&choice, changed) {
+                (Ok(Some(path)), Some(changed)) if *path == changed => Some(
+                    cx.background_executor()
+                        .spawn(async move { file_witness(&changed, true) })
+                        .await,
+                ),
+                _ => None,
+            };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
@@ -1726,7 +1745,7 @@ impl Viewer {
                     return;
                 }
                 match choice {
-                    Ok(Some(path)) => match path_fact(&path) {
+                    Ok(Some(path)) => match content.unwrap_or_else(|| approval(&path)) {
                         Ok(fact) => viewer.publish_with_receipt(
                             FailedSave::SaveAs { path, fact },
                             receipt.take(),
@@ -1867,6 +1886,11 @@ impl Viewer {
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
+                            Saved::LostRights => viewer.editor.feedback_notice(
+                                NoticeText::Key("errors.save.savedLostRights"),
+                                None,
+                                true,
+                            ),
                             Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
                                 NoticeText::FileName(
                                     "errors.save.savedOtherKept",
@@ -1890,10 +1914,11 @@ impl Viewer {
                     Err(error)
                         if error.code == "conflict"
                             && let FailedSave::SaveAs { path, fact } = &intent
-                            && path_fact(path).is_ok_and(|current| current != *fact) =>
+                            && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
+                        let changed = path.clone();
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
-                        viewer.save_as_with_receipt(receipt.take(), cx);
+                        viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
                         shared.update(cx, |shared, cx| {
