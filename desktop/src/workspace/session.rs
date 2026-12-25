@@ -24,6 +24,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    application::getting_ready::{self, Work},
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::Stop,
@@ -2228,8 +2229,12 @@ fn claim_reading(
     checkpoints.remove_leftovers_but(waiting);
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
+    let tabs = |stored: &Stored| stored.workspace.tabs.len();
+    let (mut at, total) = (0, claim.windows.iter().map(tabs).sum());
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
+            at += 1;
+            getting_ready::document(Work::Checking, at, total);
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
@@ -2344,7 +2349,9 @@ pub async fn start(
             let Brought { kept, waiting } = profile
                 .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
                 .unwrap_or_default();
-            claim_with(&checkpoints, &waiting).map(|mut restore| {
+            let claimed = claim_with(&checkpoints, &waiting);
+            getting_ready::prepared();
+            claimed.map(|mut restore| {
                 restore.kept_originals.splice(..0, kept);
                 (restore, checkpoints)
             })

@@ -2485,6 +2485,13 @@ export default {
             tiffImages: 'Imágenes TIFF',
         },
     },
+    startup: {
+        title: 'Preparando sus documentos',
+        copying: 'Copiando el documento {current} de {total}',
+        checking: 'Comprobando el documento {current} de {total}',
+        once: 'Se están copiando sus documentos de EVB Viewer Next. Esto ocurre una sola vez.',
+        closeHint: 'Puede cerrar esta ventana. La aplicación se abrirá sola cuando todo esté listo.',
+    },
     errors: {
         capture: {
             smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',

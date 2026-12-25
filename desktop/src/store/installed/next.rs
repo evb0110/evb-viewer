@@ -7,6 +7,7 @@
 //! store that took the work in.
 use super::{Chosen, inspection, left_out, space};
 use crate::{
+    application::getting_ready::{self, Work},
     assistant::secrets,
     jobs::scratch,
     ocr::registry,
@@ -535,7 +536,7 @@ pub(super) fn beside(spelled: &Path) -> io::Result<PathBuf> {
     Ok(fsio::resolve_linked_directory(folder)?.join(crate::version::NEXT_NAME))
 }
 
-fn next_profile() -> io::Result<PathBuf> {
+pub(crate) fn next_profile() -> io::Result<PathBuf> {
     beside(&crate::application::profile_spelling()?)
 }
 
@@ -1896,7 +1897,8 @@ fn copy_store(
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
     }
-    for (id, target) in &documents {
+    for (at, (id, target)) in documents.iter().enumerate() {
+        getting_ready::document(Work::Copying, at + 1, documents.len());
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
         if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {

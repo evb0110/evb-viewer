@@ -79,6 +79,7 @@ impl Failure {
 }
 
 pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
+    super::getting_ready::end();
     let title = strings.text("errors.runtime.startupTitle");
     let description = describe(strings, error);
     #[cfg(windows)]

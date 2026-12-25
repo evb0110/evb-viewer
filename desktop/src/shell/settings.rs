@@ -978,6 +978,17 @@ impl Settings {
             && data["version"].as_u64().is_none_or(|v| v <= VERSION)
     }
 
+    /// The preferences in `file`, for a process that does not own the profile. Never writes.
+    pub(crate) fn only_read(file: &Path) -> Self {
+        let data = read(file)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(Self::is_supported_schema)
+            .unwrap_or_else(|| json!({}));
+        Self::from_state(None, None, data, None, None, None, None, false)
+    }
+
     pub fn load(profile: Option<&Path>) -> Self {
         let profile = profile.map(Path::to_path_buf);
         let path = profile.as_deref().map(|dir| dir.join("settings.json"));

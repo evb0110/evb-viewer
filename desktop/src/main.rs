@@ -166,6 +166,9 @@ fn main() {
     if first.as_deref() == Some("--draw-svg".as_ref()) {
         std::process::exit(svg::main());
     }
+    if first.as_deref() == Some(application::getting_ready::ARGUMENT.as_ref()) {
+        return application::getting_ready::run();
+    }
     if first.as_deref() == Some("--inspect-profile".as_ref()) {
         std::process::exit(profile_inspect::main(args));
     }

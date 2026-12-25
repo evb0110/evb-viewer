@@ -4,6 +4,7 @@
 pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
+pub(crate) mod getting_ready;
 pub mod grant;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -691,6 +692,7 @@ pub fn run(
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
         crate::app_log::init_default();
+        getting_ready::begin();
         profile = Some(dir);
         owner = Some(instance);
     }
@@ -729,6 +731,7 @@ pub fn run(
     let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
+            getting_ready::end();
             #[cfg(windows)]
             startup::installing_notice(store, &settings.active.strings);
             return Ok(());

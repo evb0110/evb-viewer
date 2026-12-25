@@ -606,7 +606,9 @@ pub fn open(
         workspace
     });
     cx.spawn(async move |cx| {
-        if let Err(error) = task.await {
+        let opened = task.await;
+        crate::application::getting_ready::end();
+        if let Err(error) = opened {
             stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
@@ -680,6 +682,7 @@ pub fn open_restored(
     let (ready, mapped) = oneshot::channel();
     cx.spawn(async move |_| match task.await {
         Ok(_) => {
+            crate::application::getting_ready::end();
             let _ = ready.send(());
         }
         Err(error) => stderr_line!("evb-viewer-next: cannot open a restored window: {error}"),

@@ -2495,6 +2495,13 @@ export default {
             tiffImages: 'TIFF-afbeeldingen',
         },
     },
+    startup: {
+        title: 'Uw documenten worden voorbereid',
+        copying: 'Document {current} van {total} wordt gekopieerd',
+        checking: 'Document {current} van {total} wordt gecontroleerd',
+        once: 'Uw documenten uit EVB Viewer Next worden gekopieerd. Dit gebeurt maar één keer.',
+        closeHint: 'U kunt dit venster sluiten. De app opent vanzelf zodra alles klaar is.',
+    },
     errors: {
         capture: {
             smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',

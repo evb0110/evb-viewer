@@ -149,6 +149,7 @@ pub(crate) fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
             .is_some_and(|text| text.starts_with("failed to initialize graphics"))
     {
         forget();
+        super::getting_ready::end();
         super::startup::dialog(title, description);
     }
 }
