@@ -392,6 +392,16 @@ jobs:
             if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
               pass=$((pass+1)); echo "PASS $test"
               grep -E '^H2|CUT ' "$log" || true
+              if [[ "$test" == *changed_bookmarks_labels* ]]; then
+                mkdir -p "$RUNNER_TEMP/w/all/docs" "$RUNNER_TEMP/w/all/store"
+                all="$RUNNER_TEMP/w/all"; [ "$RUNNER_OS" = Windows ] && all="$(cygpath -w "$all")"
+                if EVB_ALL_CUT_SAVES=1 EVB_PAGES_CHECK_DIR="$all/docs" EVB_NEXT_STORE_DIR="$all/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log.all" 2>&1; then
+                  echo "PASS all $test"
+                else
+                  failed+=("all $test"); echo "FAIL all $test"; tail -25 "$log.all"
+                fi
+                grep 'CUT ' "$log.all" || true
+              fi
             else
               failed+=("$test"); echo "FAIL $test"; tail -25 "$log"
             fi
