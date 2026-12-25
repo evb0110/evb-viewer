@@ -130,13 +130,6 @@ struct Ownership {
     activation: Option<installed::Activation>,
 }
 
-fn diagnostic_root(named: Option<PathBuf>) -> io::Result<PathBuf> {
-    match named {
-        Some(root) => Ok(root),
-        None => Ok(crate::application::state_root(None)?.join("document-store")),
-    }
-}
-
 impl Store {
     /// Opens `root` for reading and writing, refusing a live profile of an installed EVB Viewer.
     pub fn open(root: &Path) -> Result<Self, StoreError> {
@@ -146,6 +139,19 @@ impl Store {
         let root = std::path::absolute(root)?;
         Ok(Self {
             root,
+            refused: Default::default(),
+            owner: None,
+        })
+    }
+
+    fn diagnostic(named: Option<PathBuf>) -> io::Result<Self> {
+        if let Some(root) = named {
+            return Self::open(&root).map_err(io::Error::other);
+        }
+        // This process made the folder. `open` refuses it, because earlier releases kept live state
+        // in temporary folders with such names.
+        Ok(Self {
+            root: crate::application::state_root(None)?.join("document-store"),
             refused: Default::default(),
             owner: None,
         })
@@ -165,8 +171,7 @@ impl Store {
                 .filter(|dir| dir.is_absolute())
         };
         let Some(owner) = owner else {
-            let root = diagnostic_root(named())?;
-            return Self::open(&root).map(Some).map_err(io::Error::other);
+            return Self::diagnostic(named()).map(Some);
         };
         let (mut store, activation) = if let Some(profile) = owner.installed_profile() {
             if let Some(reason) = settings_error {
