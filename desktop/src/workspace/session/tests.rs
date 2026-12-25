@@ -12216,7 +12216,9 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
         cx.read(|cx| {
             let shared = shared.read(cx);
             assert!(!shared.dirty() && !shared.save_failed());
-            assert_eq!(shared.saved_path(), Some(path.as_path()));
+            // The app keeps the path without Windows' verbatim prefix.
+            let saved = crate::store::fsio::resolve_destination(&path).unwrap();
+            assert_eq!(shared.saved_path(), Some(saved.as_path()));
         });
     }
     let _ = handle.update(cx, |_, window, _| window.remove_window());
