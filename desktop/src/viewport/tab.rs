@@ -1154,7 +1154,7 @@ impl Viewer {
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
             self.tab.history = history;
-            self.editor = Default::default();
+            self.reset_editor(cx);
             self.rail.selection = Default::default();
         }
         let Some(document) = &self.document else {
@@ -1332,6 +1332,7 @@ impl Viewer {
             };
             (edits, shared.generation, shared.view_path(), moved)
         };
+        self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
@@ -1600,7 +1601,7 @@ impl Viewer {
     /// Drops an open note composition whose discard the user already confirmed.
     pub(crate) fn discard_open_note(&mut self, cx: &mut Context<Self>) {
         if self.editor.composing() {
-            self.editor = super::editor::Editor::default();
+            self.reset_editor(cx);
             self.sync_note(cx);
         }
     }

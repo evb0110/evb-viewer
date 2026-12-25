@@ -1849,7 +1849,7 @@ impl Viewer {
         self.bookmarks_load.forget();
         self.export = Default::default();
         self.close_optimize();
-        self.editor = editor::Editor::default();
+        self.reset_editor(cx);
         self.detach(discarded, cx);
         self.close_session(cx);
     }

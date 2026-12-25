@@ -313,7 +313,6 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
-            self.busy = None;
             self.feedback_key("");
         }
     }
@@ -1124,14 +1123,26 @@ impl Viewer {
         }
     }
 
+    /// Ends the commit of a draft that is gone, with the close or Optimize that waited on it. Its
+    /// worker still runs, but ends nothing itself: by then another command may be under way.
+    pub(super) fn end_dropped_commit(&mut self, cx: &mut Context<Self>) {
+        if self.editor.draft.is_none() && self.editor.busy == Some(BusyKind::Other) {
+            self.editor.busy = None;
+            self.sync_loading_delays(cx);
+            self.settle_close(false, cx);
+        }
+    }
+
+    /// A new editor, for another document or after a confirmed discard.
+    pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
+        self.editor.draft = None;
+        self.end_dropped_commit(cx);
+        self.editor = Editor::default();
+    }
+
     fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
-            // The commit of this draft finds it gone and ends nothing itself: by then another
-            // one may be under way.
-            if self.editor.busy == Some(BusyKind::Other) {
-                self.editor.busy = None;
-                self.sync_loading_delays(cx);
-            }
+            self.end_dropped_commit(cx);
             let closed_id = draft.note.id().to_owned();
             if self.editor.selected() == Some(closed_id.as_str()) {
                 self.editor.select(None);
@@ -1588,9 +1599,8 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
-                // Another view can take this draft while the engine shapes it.
+                // This draft went while the engine shaped it: `end_dropped_commit` ended its command.
                 if viewer.editor.draft.as_ref().map(|d| d.field.entity_id()) != Some(field_id) {
-                    viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = None;
