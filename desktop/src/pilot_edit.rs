@@ -3384,7 +3384,7 @@ fn largest_icon(bytes: &[u8]) -> Option<IconPicture<'_>> {
     let count = usize::from(u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]));
     let entries = bytes.get(HEADER..HEADER + count * ENTRY)?;
     let side = |byte: u8| if byte == 0 { 256 } else { u32::from(byte) };
-    let entry = entries.chunks_exact(ENTRY).max_by_key(|entry| {
+    let entry = entries.as_chunks::<ENTRY>().0.iter().max_by_key(|entry| {
         (
             side(entry[0]) * side(entry[1]),
             u16::from_le_bytes([entry[6], entry[7]]),
