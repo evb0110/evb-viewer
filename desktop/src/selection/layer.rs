@@ -727,7 +727,7 @@ impl Layer {
         Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
-    fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
+    pub fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
         let (number, [x, y]) = self.pdf_point(position)?;
         self.pages[&number]
             .links
@@ -776,7 +776,7 @@ impl Layer {
             .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
 
-    fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
+    pub fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
         let page = self.pages.get(&key.page)?;
         let [l, b, r, t] = page.links.get(key.index)?.rect;
         let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
@@ -792,6 +792,10 @@ impl Layer {
             Target::Ready(target) => Some(target.clone()),
             _ => None,
         }
+    }
+
+    pub fn focused_link(&self) -> Option<LinkKey> {
+        self.focused_link
     }
 
     pub fn focus_link(&mut self, key: LinkKey) {

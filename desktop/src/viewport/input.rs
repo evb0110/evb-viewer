@@ -451,6 +451,7 @@ impl Viewer {
             }))
             .on_mouse_exit(cx.listener(|viewer, _: &gpui::MouseExitEvent, _, cx| {
                 viewer.note_tooltip_leave(cx);
+                viewer.link_tip_leave(cx);
                 if matches!(
                     evb_pointer::current().source,
                     Pointer::Pen | Pointer::Eraser
@@ -468,6 +469,7 @@ impl Viewer {
     }
 
     fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.link_tip.close();
         if self.log.is_some()
             && let Some(hit) = self.point_hit(event.position)
         {
@@ -591,11 +593,13 @@ impl Viewer {
                 let inside = bounds.contains(&event.position);
                 if !inside {
                     viewer.note_tooltip_leave(cx);
+                    viewer.link_tip_leave(cx);
                     if viewer.editor.pen_hover.take().is_some() {
                         cx.notify();
                     }
                 } else {
                     viewer.note_tooltip_hover(event.position, cx);
+                    viewer.link_tip_hover(event.position, event.dragging(), cx);
                 }
                 let dragging_text = viewer
                     .document
