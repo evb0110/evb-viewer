@@ -1418,6 +1418,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
+        removeUnavailableRecentFiles: 'Remover Ficheiros Indisponíveis',
         file: 'Ficheiro',
         openFile: 'Abrir Ficheiro...',
         openRecent: 'Abrir Recente',
@@ -1813,7 +1814,7 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Largue ficheiros para combinar',
         dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
+            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
         chooseFiles: 'Escolher ficheiros',
         addMore: 'Adicionar mais',
         listTitle: 'Ordem de saída',
@@ -1944,6 +1945,10 @@ export default {
         recentFiles: 'Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os ficheiros que já não existem. Os que não podem ser verificados agora, como os de uma unidade desligada, permanecem.',
+        unavailableRemoved: 'Os ficheiros indisponíveis foram removidos dos ficheiros recentes',
         searchRecentFiles: 'Pesquisar ficheiros recentes',
         noRecentFiles: 'Ainda não há ficheiros recentes',
         noSearchResults: 'Nenhum ficheiro recente correspondente',
@@ -2295,7 +2300,7 @@ export default {
         performanceDescription: 'Controle a forma como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas depois de reiniciar a aplicação de ambiente de trabalho ou recarregar a aplicação Web.',
+            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas no próximo arranque do EVB Viewer.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2411,6 +2416,7 @@ export default {
             clear: 'Falha ao limpar ficheiros recentes',
             notFoundTitle: 'O ficheiro recente já não está disponível',
             notFoundDescription: '«{name}» não foi encontrado e foi removido dos ficheiros recentes',
+            restore: 'Falha ao restaurar os ficheiros recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível apresentar a página. Tente novamente.',
@@ -2461,6 +2467,8 @@ export default {
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
+            failedSaveKeptOriginal:
+                'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2619,6 +2627,9 @@ export default {
             finishPageOperation: 'Termine a operação de páginas antes de colocar uma imagem.',
             pictureKept: 'O documento foi alterado. A sua imagem foi conservada.',
             documentNotEditable: 'Não é possível editar o documento neste momento.',
+            historyBusy: 'O documento está ocupado. Tente novamente dentro de momentos.',
+            historyAfterSave: 'Esta alteração não pode ser anulada nem refeita depois de guardar.',
+            historyFileChanged: 'O ficheiro foi alterado ou movido fora da aplicação. Utilize «Guardar como» e tente novamente.',
             bookmarkDepth: 'Esta alteração faria com que o índice tivesse mais de {limit} níveis.',
             update: 'Não foi possível alterar esta anotação.',
             history: 'Não foi possível anular ou refazer esta alteração.',
@@ -2656,6 +2667,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
+            graphicsDriverFailed:
+                'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
@@ -2684,6 +2697,8 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            cannotDraw:
+                'A aplicação não conseguiu desenhar a sua janela, com ou sem o controlador gráfico. Reinicie o computador. Se não resultar, instale o controlador gráfico mais recente e as atualizações do Windows e volte a abrir a aplicação.',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',
@@ -2828,7 +2843,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto guarda ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

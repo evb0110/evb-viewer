@@ -347,7 +347,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
@@ -742,7 +741,7 @@ jobs:
               tests/unit/electron/utils/nativeChildProcess.test.ts \
               tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
-            pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+            pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
           fi
 
   android_build:
