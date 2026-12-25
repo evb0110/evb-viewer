@@ -3341,6 +3341,16 @@ pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
 }
 
+/// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
+/// a picture size, so without this other data would be called too large.
+fn gif_has_block(bytes: &[u8]) -> bool {
+    let table: usize = match bytes.get(10) {
+        Some(flags) if flags & 0x80 != 0 => 3 << ((flags & 7) + 1),
+        _ => 0,
+    };
+    matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3356,7 +3366,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
-    if !places_image(format) {
+    if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
     }
     let direct_mime = match format {
