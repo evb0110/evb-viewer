@@ -59,11 +59,24 @@ fn an_invoke_from_another_process_runs_the_button() {
             .spawn()
             .unwrap(),
     );
-    let pressed = Command::new("powershell.exe")
+    let mut press = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", PRESS])
         .env("EVB_PROBE_PID", probe.0.id().to_string())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    // The script gives up after 90 seconds, but a UI Automation call can hang inside it.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while press.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            press.kill().unwrap();
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let pressed = press.wait_with_output().unwrap();
     let read = || fs::read_to_string(&log).unwrap_or_default();
     assert!(
         pressed.status.success(),
