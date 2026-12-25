@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -198,7 +198,7 @@ impl Destination {
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
-        let _locks = targets_in_order(&targets);
+        let _locks = targets_in_order(&targets)?;
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
         let result = (|| -> io::Result<()> {
@@ -223,13 +223,13 @@ impl Destination {
 }
 
 // Lock in lookup-key order across windows, including case-insensitive volumes.
-fn targets_in_order(targets: &[Destination]) -> Vec<lease::DestinationLock> {
+fn targets_in_order(targets: &[Destination]) -> io::Result<Vec<lease::DestinationLock>> {
     targets
         .iter()
-        .map(|target| lease::lookup_key(&target.path))
-        .collect::<BTreeSet<_>>()
-        .iter()
-        .map(|key| lease::lock_destination(Path::new(key)))
+        .map(|target| (lease::lookup_key(&target.path), &target.path))
+        .collect::<BTreeMap<_, _>>()
+        .values()
+        .map(|path| lease::lock_destination(path))
         .collect()
 }
 

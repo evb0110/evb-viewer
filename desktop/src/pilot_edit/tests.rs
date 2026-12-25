@@ -3960,3 +3960,67 @@ fn a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// A step of the start still waits in the drive with the lock of the file. What it asked for can happen at
+/// any moment, so nothing may be written to that name until it has ended.
+#[test]
+fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
+    use crate::store::{
+        lease,
+        reach::{self, drills},
+    };
+    let root = store::testing::scratch("left-lock");
+    let store = Store::open(&root.join("store")).unwrap();
+    let folder = root.join("drive");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("far.pdf");
+    std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+    let near = root.join("near.pdf");
+    std::fs::write(&near, b"%PDF-1.4\n").unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("near.pdf"),
+        None,
+        Init::Destination(&near),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+        .unwrap();
+    let (edits, _) = PilotEdit::recover(near.clone(), &store, directory, "tab", |_| None).unwrap();
+
+    let drive = drills::Dead::in_copies(&source);
+    let asked = source.clone();
+    let found = reach::work(std::slice::from_ref(&source), move || {
+        let _lock = lease::lock_destination(&asked).unwrap();
+        drills::copy(&asked);
+    });
+    assert!(found.is_none());
+    let mut spellings = vec![source.clone()];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&folder, root.join("other-name")).unwrap();
+        spellings.push(root.join("other-name").join("far.pdf"));
+    }
+    for name in &spellings {
+        let refused = save_as_it_is(&edits, Some(name));
+        assert_eq!(refused.unwrap_err(), "drive-silent", "{name:?}");
+        // Whoever comes without asking first is refused by the lock, and does not wait for it.
+        assert!(lease::lock_destination(name).is_err());
+    }
+    assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+    // Any other file can be saved.
+    assert_eq!(save_as_it_is(&edits, None), Ok(()));
+
+    drive.answer();
+    let since = std::time::Instant::now();
+    while lease::is_left_locked(&source) || !reach::ask_again(std::slice::from_ref(&source)) {
+        assert!(since.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(save_as_it_is(&edits, Some(&source)), Ok(()));
+    assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\nan edit\n");
+    drills::next_start(&source);
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
+}

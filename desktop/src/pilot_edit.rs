@@ -21,6 +21,7 @@ use crate::{
             SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
+        lease,
         publication::{Destination, Expected},
         reach,
     },
@@ -3348,11 +3349,15 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
-    // The drive can answer by now.
-    if save_as.is_none()
-        && document.is_away()
-        && let Some(destination) = document.state().destination.map(PathBuf::from)
-        && (!reach::ask_again(std::slice::from_ref(&destination)) || reach::is_silent(&destination))
+    let target = save_as
+        .map(Path::to_owned)
+        .or_else(|| document.state().destination.map(PathBuf::from));
+    // The drive can answer by now. What the start left waiting there must have ended too: it could still
+    // rename or remove the file this Save writes.
+    if let Some(target) = target
+        && (lease::is_left_locked(&target)
+            || reach::is_known_silent(&target)
+                && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target)))
     {
         let error = Error::new("drive-silent", "The drive of this file does not answer.");
         return (Outcome::Unwritten, Err(error), Vec::new());
@@ -3890,6 +3895,7 @@ fn write_error_code(error: &std::io::Error) -> &'static str {
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
         PermissionDenied | ReadOnlyFilesystem => "permission-denied",
         StorageFull | QuotaExceeded => "disk-full",
+        TimedOut => "drive-silent",
         _ => "publication",
     }
 }

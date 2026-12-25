@@ -47,6 +47,21 @@ thread_local! {
     static WANTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+/// Who waits for the work of a thread.
+pub(crate) struct Waiter(Option<Arc<AtomicBool>>);
+
+pub(crate) fn waiter() -> Waiter {
+    Waiter(WANTED.with_borrow(Clone::clone))
+}
+
+impl Waiter {
+    /// The start has gone on without the thread.
+    pub(crate) fn is_left(&self) -> bool {
+        let wanted = self.0.as_ref();
+        wanted.is_some_and(|wanted| !wanted.load(Ordering::SeqCst))
+    }
+}
+
 /// Whether the start can go on without this thread.
 pub(crate) fn may_stay_behind() -> bool {
     WANTED.with_borrow(Option::is_some)
@@ -54,12 +69,7 @@ pub(crate) fn may_stay_behind() -> bool {
 
 /// Fails on a thread that stayed behind, which must not change anything.
 pub(crate) fn still_wanted() -> io::Result<()> {
-    let left = WANTED.with_borrow(|wanted| {
-        wanted
-            .as_ref()
-            .is_some_and(|wanted| !wanted.load(Ordering::SeqCst))
-    });
-    if left {
+    if waiter().is_left() {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "the start has gone on without this drive",
@@ -466,7 +476,7 @@ pub(crate) mod drills {
         wait_for(Step::Read, file);
     }
 
-    pub(in crate::store) fn copy(source: &Path) {
+    pub(crate) fn copy(source: &Path) {
         wait_for(Step::Copy, source);
     }
 

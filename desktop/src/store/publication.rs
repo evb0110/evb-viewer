@@ -442,7 +442,7 @@ pub fn settle(
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
-    let _lock = lease::lock_destination(destination);
+    let _lock = lease::lock_destination(destination)?;
     replace::recover(destination)?;
     let published = record.witness.as_deref();
     let folder = || match destination.parent() {
@@ -570,7 +570,7 @@ pub fn publish(
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
-    let _lock = lease::lock_destination(destination);
+    let _lock = lease::lock_destination(destination)?;
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.

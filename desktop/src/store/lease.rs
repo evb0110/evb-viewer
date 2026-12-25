@@ -1,23 +1,32 @@
 //! Leases (section 10.2, S0 and S6).
 //!
 //! A destination lock serializes check-and-replace sequences on one file across documents and windows, as
-//! `withOriginalPathMutationLock` does. A read lease pins a revision file for a reader outside the store (a
+//! `withOriginalPathMutationLock` does. When its holder waits for a drive that stopped to answer, and the app
+//! has gone on without it, the lock is refused: what that holder asked of the drive can still happen. A read lease pins a revision file for a reader outside the store (a
 //! view session, a print job, a transfer) until it is released: a change that stops naming the file retires
 //! it only once no lease holds it.
 
+use super::reach;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+struct Held {
+    names: BTreeSet<String>,
+    holder: Arc<reach::Waiter>,
+}
 
 struct Locks {
-    held: Mutex<HashSet<String>>,
+    held: Mutex<Vec<Held>>,
     released: Condvar,
 }
 
 fn locks() -> &'static Locks {
     static LOCKS: OnceLock<Locks> = OnceLock::new();
     LOCKS.get_or_init(|| Locks {
-        held: Mutex::new(HashSet::new()),
+        held: Mutex::new(Vec::new()),
         released: Condvar::new(),
     })
 }
@@ -26,14 +35,18 @@ fn locks() -> &'static Locks {
 /// usually ignores case.
 pub fn lookup_key(path: &Path) -> String {
     let resolved = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !super::reach::is_known_silent(path) => {
+        (Some(parent), Some(name)) if !reach::is_known_silent(path) => {
             std::fs::canonicalize(parent)
                 .map(|parent| parent.join(name))
                 .unwrap_or_else(|_| path.to_path_buf())
         }
         _ => path.to_path_buf(),
     };
-    let text = resolved.to_string_lossy().into_owned();
+    folded(&resolved)
+}
+
+fn folded(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
     if cfg!(any(windows, target_vendor = "apple")) {
         text.to_lowercase()
     } else {
@@ -41,38 +54,60 @@ pub fn lookup_key(path: &Path) -> String {
     }
 }
 
+/// A drive that does not answer cannot resolve a folder any more, so the spelling counts too.
+fn names(destination: &Path) -> BTreeSet<String> {
+    [folded(destination), lookup_key(destination)].into()
+}
+
 pub struct DestinationLock {
-    key: String,
+    holder: Arc<reach::Waiter>,
 }
 
 impl Drop for DestinationLock {
     fn drop(&mut self) {
-        let locks = locks();
-        locks
-            .held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
-        locks.released.notify_all();
+        held().retain(|held| !Arc::ptr_eq(&held.holder, &self.holder));
+        locks().released.notify_all();
     }
 }
 
-/// Waits until no other publish holds `destination`, then holds it until the guard drops.
-pub fn lock_destination(destination: &Path) -> DestinationLock {
-    let key = lookup_key(destination);
-    let locks = locks();
-    let mut held = locks
-        .held
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    while held.contains(&key) {
-        held = locks
+fn held() -> MutexGuard<'static, Vec<Held>> {
+    locks().held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until no other publish holds `destination`, then holds it until the guard drops. Fails while one
+/// that stayed behind holds it.
+pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
+    reach::still_wanted()?;
+    let names = names(destination);
+    let mut held = held();
+    while let Some(other) = held.iter().find(|held| !held.names.is_disjoint(&names)) {
+        if other.holder.is_left() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "an earlier step on this file still waits for its drive",
+            ));
+        }
+        // Nothing tells when a holder is left behind.
+        held = locks()
             .released
-            .wait(held)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .wait_timeout(held, Duration::from_secs(1))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
     }
-    held.insert(key.clone());
-    DestinationLock { key }
+    let holder = Arc::new(reach::waiter());
+    held.push(Held {
+        names,
+        holder: holder.clone(),
+    });
+    Ok(DestinationLock { holder })
+}
+
+/// Whether a step that stayed behind can still change the file at `destination`.
+pub fn is_left_locked(destination: &Path) -> bool {
+    let names = names(destination);
+    held()
+        .iter()
+        .any(|held| held.holder.is_left() && !held.names.is_disjoint(&names))
 }
 
 #[derive(Default)]
