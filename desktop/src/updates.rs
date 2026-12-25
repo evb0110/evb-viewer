@@ -423,7 +423,7 @@ impl Updates {
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            platform_installer,
+            || platform_installer(profile.clone()),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -1226,11 +1226,13 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer() -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     #[cfg(windows)]
     {
-        windows::for_this_process()
+        windows::for_this_process(profile)
     }
+    #[cfg(not(windows))]
+    let _ = profile;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
