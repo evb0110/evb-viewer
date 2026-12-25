@@ -1,0 +1,11 @@
+desktop/src/workspace/document_protected.rs
+  ai_agent 139
+desktop/src/viewport/controls/settings_assistant.rs
+  ai_agent 4003-4004,4006
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "045529132525887f137c5a813d6c0188454f2a07",
+  "prompts": {}
+}
