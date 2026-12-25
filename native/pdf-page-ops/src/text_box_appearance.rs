@@ -986,10 +986,14 @@ pub(crate) struct TextBoxMutation {
 /// /Rect, when `rect` lies within a thousandth of a point of it, so a box or
 /// note that did not move keeps its numbers and never drifts.
 pub(crate) fn settled(annotation: &Dictionary, rect: PdfRect) -> PdfRect {
+    settled_rect(written_rect(annotation), rect)
+}
+
+pub(crate) fn written_rect(annotation: &Dictionary) -> Option<PdfRect> {
     let stored = text_box_font::editor_geometry(annotation)
         .and_then(|g| g.as_dict().ok()?.get(b"Rect").ok());
-    let written = stored.or(annotation.get(b"Rect").ok());
-    settled_rect(written.and_then(|written| parse_rect(written).ok()), rect)
+    let written = stored.or(annotation.get(b"Rect").ok())?;
+    parse_rect(written).ok()
 }
 
 pub(crate) fn settled_rect(written: Option<PdfRect>, rect: PdfRect) -> PdfRect {

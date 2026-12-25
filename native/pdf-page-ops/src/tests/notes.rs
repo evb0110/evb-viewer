@@ -170,6 +170,68 @@ fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
 }
 
 #[test]
+fn a_comment_window_keeps_its_size_and_moves_with_its_note() {
+    for inline in [false, true] {
+        let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
+        let window = Object::Array(vec![50.into(), (-40).into(), 250.into(), 80.into()]);
+        document
+            .get_dictionary_mut(popup_id)
+            .unwrap()
+            .set("Rect", window.clone());
+        if inline {
+            let popup = document.get_dictionary(popup_id).unwrap().clone();
+            document
+                .get_dictionary_mut(target_id)
+                .unwrap()
+                .set("Popup", popup);
+        }
+        // The icon stands at 10, 60 to 40, 90 on a page of 200 x 100 points.
+        for (left, top, expected) in [
+            (0.05, 0.1, [50.0, -40.0, 250.0, 80.0]),
+            (0.2, 0.0, [80.0, -30.0, 280.0, 90.0]),
+        ] {
+            apply_native_mutations(
+                &mut document,
+                &NativeMutationsFile {
+                    updates: vec![NoteTextUpdate {
+                        object_number: target_id.0,
+                        generation_number: target_id.1,
+                        text: "edited".to_string(),
+                    }],
+                    geometry_updates: vec![NoteGeometryUpdate {
+                        object_number: target_id.0,
+                        generation_number: target_id.1,
+                        page_index: 0,
+                        marker_rect: MarkerRect {
+                            left,
+                            top,
+                            width: 0.15,
+                            height: 0.3,
+                        },
+                        color: None,
+                        open: None,
+                    }],
+                    ..NativeMutationsFile::default()
+                },
+                "D:20260831124500Z",
+            )
+            .unwrap();
+            let popup = if inline {
+                let note = document.get_dictionary(target_id).unwrap();
+                note.get(b"Popup").unwrap().as_dict().unwrap()
+            } else {
+                document.get_dictionary(popup_id).unwrap()
+            };
+            let rect = parse_rect(popup.get(b"Rect").unwrap()).unwrap();
+            for (actual, expected) in [rect.x1, rect.y1, rect.x2, rect.y2].into_iter().zip(expected)
+            {
+                assert_approximately(actual, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();

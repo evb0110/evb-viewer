@@ -543,8 +543,8 @@ fn validate_note_geometry_document_postconditions_with_index(
                 modified_at,
                 "Note geometry embedded Popup",
             )?;
-            validate_rect_approximately(
-                parse_rect(popup_dict.get(b"Rect")?)?,
+            validate_popup_rect(
+                popup_dict,
                 expected_rect,
                 "Note geometry embedded Popup Rect",
             )?;
@@ -558,11 +558,7 @@ fn validate_note_geometry_document_postconditions_with_index(
                 return Err("Note geometry Popup has the wrong subtype".into());
             }
             validate_annotation_modified_at(popup_dict, modified_at, "Note geometry Popup")?;
-            validate_rect_approximately(
-                parse_rect(popup_dict.get(b"Rect")?)?,
-                expected_rect,
-                "Note geometry Popup Rect",
-            )?;
+            validate_popup_rect(popup_dict, expected_rect, "Note geometry Popup Rect")?;
             if annotation_related_ref(popup_dict, b"Parent") != Some(target.annotation_id) {
                 return Err("Note geometry Popup Parent did not reference its target".into());
             }
@@ -577,6 +573,15 @@ fn validate_note_geometry_document_postconditions_with_index(
         }
     }
     Ok(())
+}
+
+/// A comment window keeps its own size beside the note; any other popup lies on the note.
+fn validate_popup_rect(popup: &Dictionary, note: PdfRect, label: &str) -> Result<()> {
+    let rect = parse_rect(popup.get(b"Rect")?)?;
+    if popup_has_window_size(rect) {
+        return Ok(());
+    }
+    validate_rect_approximately(rect, note, label)
 }
 
 fn note_geometry_target_modified_at(
