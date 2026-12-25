@@ -840,7 +840,9 @@ pub(super) mod tests {
 
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-far", cx);
         cx.simulate_accessibility_activation();
-        let answer = |viewer: &mut Viewer, hits: [(u32, usize, usize); 2], cx: &mut _| {
+        let answer = |viewer: &mut Viewer,
+                      hits: [(u32, usize, usize); 2],
+                      cx: &mut gpui::Context<Viewer>| {
             let found = viewer.found().unwrap();
             let results = hits.map(|(page, on_page, ordinal)| super::Hit {
                 page_match_index: on_page,
