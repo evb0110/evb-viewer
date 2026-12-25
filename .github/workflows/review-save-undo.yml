@@ -166,17 +166,28 @@ jobs:
           chmod +x "$RUNNER_TEMP"/program/*
           suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
           echo "BIN=$RUNNER_TEMP/program/review-tests$suffix" >> "$GITHUB_ENV"
-      - name: Review tests
-        env:
-          EVB_REVIEW_RUNS: '20000'
+      - name: Volumes without a change time
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |
-          set -o pipefail
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=4m,mode=1777 tmpfs /mnt/small
-            export EVB_REVIEW_SMALL_DISK=/mnt/small
-            mkdir -p /dev/shm/review && export TMPDIR=/dev/shm/review
-          fi
-          "$BIN" store::tests::review --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review.txt"
+          volumes="own-disk=$RUNNER_TEMP/own"; mkdir -p "$RUNNER_TEMP/own"
+          for kind in fat32 exfat; do
+            image="$RUNNER_TEMP/$kind"
+            if [ "$RUNNER_OS" = Linux ]; then
+              truncate -s 200M "$image.img"; sudo mkdir -p "/mnt/$kind"
+              if [ "$kind" = fat32 ]; then sudo apt-get install -y -q dosfstools; mkfs.vfat -F 32 "$image.img"; type=vfat
+              else sudo apt-get install -y -q exfatprogs; mkfs.exfat "$image.img"; type=exfat; fi
+              sudo mount -t "$type" -o "loop,uid=$(id -u),gid=$(id -g)" "$image.img" "/mnt/$kind" || { echo "NO VOLUME $kind"; continue; }
+              at="/mnt/$kind"
+            else
+              fs="MS-DOS FAT32"; [ "$kind" = exfat ] && fs=ExFAT
+              hdiutil create -quiet -size 200m -fs "$fs" -volname "RV$kind" "$image.dmg"
+              mkdir -p "$image"
+              hdiutil attach -quiet -nobrowse -mountpoint "$image" "$image.dmg"; at="$image"
+            fi
+            mkdir -p "$at/review"; volumes="$volumes;$kind=$at/review"
+          done
+          mount | grep -iE 'fat' || true
+          echo "EVB_REVIEW_VOLUMES=$volumes" >> "$GITHUB_ENV"
       - name: Volumes of other kinds
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
@@ -205,13 +216,30 @@ jobs:
         run: |
           set -o pipefail
           "$BIN" review_change_time_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/change-time.txt"
+      - name: Saves on each volume
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          "$BIN" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/volumes.txt"
+      - name: Review tests
+        if: ${{ !cancelled() }}
+        env:
+          EVB_REVIEW_RUNS: '20000'
+        run: |
+          set -o pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=4m,mode=1777 tmpfs /mnt/small
+            export EVB_REVIEW_SMALL_DISK=/mnt/small
+            mkdir -p /dev/shm/review && export TMPDIR=/dev/shm/review
+          fi
+          "$BIN" store::tests::review --skip review_saves_on_volumes --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review.txt"
       - name: Review tests on the real disk
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:
           EVB_REVIEW_RUNS: '3000'
         run: |
           set -o pipefail
-          "$BIN" store::tests::review --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review-real-disk.txt"
+          "$BIN" store::tests::review --skip review_saves_on_volumes --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review-real-disk.txt"
       - name: All store tests
         if: ${{ !cancelled() }}
         run: |
@@ -267,6 +295,8 @@ jobs:
           pass=0; failed=()
           n=0
           for test in $list; do
+            # It builds its document with c44, which the Windows package of DjVuLibre does not put on the path.
+            if [ "$RUNNER_OS" = Windows ] && [ "${test##*::}" = cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch ]; then echo "SKIP $test"; continue; fi
             n=$((n+1))
             work="$RUNNER_TEMP/w/$n"; mkdir -p "$work/docs" "$work/store"
             [ "$RUNNER_OS" = Windows ] && work="$(cygpath -w "$work")"

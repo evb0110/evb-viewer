@@ -15,7 +15,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::{approval, file_witness, is_approved},
+    store::witness::{self, file_witness, is_approved},
     workspace::document::FailedSave,
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1771,13 +1771,21 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
-            let content = match (&choice, changed) {
-                (Ok(Some(path)), Some(changed)) if *path == changed => Some(
+            let choice = match choice {
+                Ok(Some(path)) => Ok(Some(
                     cx.background_executor()
-                        .spawn(async move { file_witness(&changed, true) })
+                        .spawn(async move {
+                            let version = if changed.as_ref() == Some(&path) {
+                                file_witness(&path, true)
+                            } else {
+                                witness::choice(&path)
+                            };
+                            (path, version)
+                        })
                         .await,
-                ),
-                _ => None,
+                )),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
             };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1788,7 +1796,7 @@ impl Viewer {
                     return;
                 }
                 match choice {
-                    Ok(Some(path)) => match content.unwrap_or_else(|| approval(&path)) {
+                    Ok(Some((path, version))) => match version {
                         Ok(fact) => viewer.publish_with_receipt(
                             FailedSave::SaveAs { path, fact },
                             receipt.take(),

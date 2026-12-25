@@ -236,9 +236,16 @@ struct Entry {
     device: u64,
     inode: u64,
     staged: Option<String>,
-    /// The `witness::approval` behind `before`.
+    /// The `witness::approval` behind `before`, or on a volume where that proves nothing, its content.
     #[serde(skip)]
     approved: Option<String>,
+}
+
+/// Reads the whole file. One that cannot be read holds something else.
+fn holds(path: &Path, content: &str) -> bool {
+    fs::metadata(path)
+        .and_then(|found| witness::content_of_path(path, found.len()))
+        .is_ok_and(|found| found == content)
 }
 
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
@@ -255,19 +262,19 @@ impl Entry {
         let backup = replace::sibling_temp(&target.path);
         let file = File::create_new(&temp)?;
         let stat = witness::stat(&file)?;
+        let before = target.before.as_deref().and_then(witness::approved_fact);
         Ok(Self {
+            before: before.map(str::to_owned),
+            // Here, before the export is made, as this can read the whole file.
+            approved: target
+                .before
+                .map(|approved| witness::complete_approval(&target.path, approved)),
             target: target.path,
             temp,
             backup,
-            before: target
-                .before
-                .as_deref()
-                .and_then(witness::approved_fact)
-                .map(str::to_owned),
             device: stat.dev,
             inode: stat.ino,
             staged: None,
-            approved: target.before,
         })
     }
 
@@ -320,8 +327,13 @@ impl Entry {
 
     /// Answers whether the file it replaced was still the approved one. Another program can change it and put its
     /// size and time back, which only its last change of any kind tells.
-    fn install(&self) -> io::Result<bool> {
+    fn install(&mut self) -> io::Result<bool> {
         let mut is_approved = true;
+        // Where no change time is told, a move can also give a file another id. Its bytes then say which it is.
+        let exported = match witness::choice(&self.temp)? {
+            Some(version) => witness::content_fact(&version).map(str::to_owned),
+            None => None,
+        };
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -350,10 +362,25 @@ impl Entry {
             fsio::move_to_missing(&self.temp, &self.target, false)?;
             fsio::sync_parent(&self.target);
         }
-        if witness::path_fact(&self.target)? != self.staged
-            || witness::path_fact(&self.backup)? != self.before
-        {
-            return Err(replace::changed());
+        let target = witness::path_fact(&self.target)?;
+        if target != self.staged {
+            if !witness::renumbered(target.as_deref(), self.staged.as_deref())
+                || exported.is_none_or(|content| !holds(&self.target, &content))
+            {
+                return Err(replace::changed());
+            }
+            self.staged = target;
+        }
+        let before = witness::path_fact(&self.backup)?;
+        if before != self.before {
+            if !witness::renumbered(before.as_deref(), self.before.as_deref()) {
+                return Err(replace::changed());
+            }
+            self.before = before;
+            is_approved = false;
+        }
+        if let Some(content) = self.approved.as_deref().and_then(witness::content_fact) {
+            is_approved = holds(&self.backup, content);
         }
         Ok(is_approved)
     }
@@ -426,18 +453,19 @@ fn promote(
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut has_doubt = false;
+    let mut is_recorded = true;
     for entry in &mut *files {
         drill::point("export-promote")?;
         check()?;
+        let facts = (entry.staged.clone(), entry.before.clone());
         if !entry.install()? {
             // No file has this fact, so the replaced one stays beside the export, also after a crash.
             entry.before = entry.before.take().map(|fact| fact + " changed");
-            has_doubt = true;
         }
+        is_recorded &= facts == (entry.staged.clone(), entry.before.clone());
         drill::point("export-installed")?;
     }
-    if has_doubt {
+    if !is_recorded {
         record(folder, files)?;
     }
     // A streamed document is committed to its single replacement once it starts.

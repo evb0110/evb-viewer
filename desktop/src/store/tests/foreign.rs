@@ -5,7 +5,7 @@ use super::super::publication::Expected;
 use super::*;
 
 /// Changes `path` in place and puts its time back. No metadata the store compares tells.
-fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Write;
     let fact = witness::path_fact(path)?;
     let mut bytes = fs::read(path)?;
@@ -19,7 +19,7 @@ fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn changed(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn changed(bytes: &[u8]) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     bytes[10] ^= 1;
     bytes
@@ -258,25 +258,180 @@ fn save_as_refuses_a_file_changed_right_after_the_dialog() {
     }
 }
 
-/// A change to the new file before the Save checks it cannot be told from a later one. It stays where it is,
-/// and the next Save keeps it beside the file.
+/// Changes `path` without a trace in size, time or id. The change time moves in steps of some milliseconds.
+fn change_later(point: &str, path: &Path) {
+    let path = path.to_owned();
+    hooks::on(point, move || {
+        std::thread::sleep(Duration::from_millis(50));
+        change_in_place(&path).map(drop)
+    });
+}
+
+/// Another program writes the new file before the Save is written down as done. These bytes are not the
+/// document's: it stays unsaved, and the version before the Save stays while it is still there.
 #[test]
-fn a_change_right_after_the_replacement_survives_the_next_save() {
-    let fixture = Fixture::new("unseen-after");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
-    change_at("s4-replaced", &book);
-    assert_saved(&save(&mut doc));
-    hooks::clear();
-    let theirs = changed(&concat(&[ORIGINAL, EDIT_A]));
-    assert_eq!(fs::read(&book).unwrap(), theirs);
-    append(&mut doc, EDIT_B);
-    assert_kept(&save(&mut doc), "Book (original).pdf", &theirs);
-    assert_eq!(
-        fs::read(&book).unwrap(),
-        concat(&[ORIGINAL, EDIT_A, EDIT_B])
-    );
+fn a_change_between_the_replacement_and_the_acknowledgement_is_no_save() {
+    for (point, exchange, has_change_time) in [
+        ("s4-replaced", true, true),
+        ("s4-replaced", false, true),
+        ("s4-replaced", true, false),
+        ("s5-before-acknowledge", true, true),
+    ] {
+        let case = format!("{point}, {exchange}, {has_change_time}");
+        let fixture = Fixture::new("unseen-after");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        change_later(point, &book);
+        if !exchange {
+            no_exchange();
+        }
+        if !has_change_time {
+            hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        let result = save(&mut doc);
+        hooks::clear();
+        let SaveResult::Conflict { kept_original, .. } = result else {
+            panic!("{case}: {result:?}");
+        };
+        assert!(doc.state().dirty, "{case}");
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            changed(&concat(&[ORIGINAL, EDIT_A])),
+            "{case}"
+        );
+        // Right before the acknowledgement the version the document knows byte for byte is gone.
+        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        let expected = (point == "s4-replaced").then(|| ORIGINAL.to_vec());
+        assert_eq!(kept, expected, "{case}");
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]), "{case}");
+    }
+}
+
+/// A sync program marks the new file, or the volume tells no change time: the bytes are still the document's.
+#[test]
+fn a_new_file_with_the_documents_bytes_is_saved() {
+    for has_change_time in [true, false] {
+        for point in ["s4-replaced", "s5-before-acknowledge"] {
+            let fixture = Fixture::new("marked-after");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            if has_change_time {
+                let book = book.clone();
+                hooks::on(point, move || touch(&book));
+            } else {
+                hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+            }
+            let result = save(&mut doc);
+            hooks::clear();
+            assert_saved(&result);
+            assert!(!doc.state().dirty);
+            assert_eq!(fixture.beside(), ["Book.pdf"]);
+        }
+    }
+}
+
+fn touch(path: &Path) -> io::Result<()> {
+    std::thread::sleep(Duration::from_millis(50));
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(file.metadata()?.modified()?)
+}
+
+/// The change time moved, so the new file is read once more. What happens to it meanwhile counts too.
+#[test]
+fn a_change_while_the_new_file_is_compared_is_no_save() {
+    // A write; a mark on the first reading only; a mark on every reading.
+    for (writes, marks) in [(true, 0), (false, 1), (false, 9)] {
+        let fixture = Fixture::new("changed-in-comparison");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let marked = book.clone();
+        hooks::on("s4-replaced", move || touch(&marked));
+        let read = book.clone();
+        let mut readings = 0;
+        hooks::on("installed-compared", move || {
+            readings += 1;
+            if writes && readings == 1 {
+                std::thread::sleep(Duration::from_millis(50));
+                change_in_place(&read)?;
+            } else if readings <= marks {
+                touch(&read)?;
+            }
+            Ok(())
+        });
+        let result = save(&mut doc);
+        hooks::clear();
+        if marks == 1 {
+            assert_saved(&result);
+            assert_eq!(fixture.beside(), ["Book.pdf"]);
+            continue;
+        }
+        let SaveResult::Conflict {
+            kept_original: Some(kept),
+            ..
+        } = result
+        else {
+            panic!("{writes}, {marks}: {result:?}");
+        };
+        assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+        assert!(doc.state().dirty);
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        let expected = if writes { changed(&edited) } else { edited };
+        assert_eq!(fs::read(&book).unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_save_nothing_disturbs_does_not_read_the_new_file() {
+    for exchange in [true, false] {
+        let fixture = Fixture::new("no-extra-read");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        if !exchange {
+            no_exchange();
+        }
+        hooks::on("installed-compare", || panic!("the new file is read"));
+        let result = save(&mut doc);
+        hooks::clear();
+        assert_saved(&result);
+    }
+}
+
+/// Where no change time is told, the reader's choice is known by its bytes.
+#[test]
+fn save_as_keeps_a_change_where_no_change_time_is_told() {
+    for foreign in [true, false] {
+        let fixture = Fixture::new("untold-approval");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        let unknown = witness::approval(&target).unwrap();
+        assert!(!witness::is_approved(&target, unknown.as_deref()).unwrap());
+        let chosen = witness::choice(&target).unwrap().unwrap();
+        if foreign {
+            change_in_place(&target).unwrap();
+        }
+        let result = doc.save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(chosen),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        let result = result.unwrap();
+        if foreign {
+            assert_kept(&result, "Copy (original).pdf", &changed(EXTERNAL));
+        } else {
+            assert_saved(&result);
+            assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        }
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
 }
 
 /// A document's own file as the Save As target: the opened bytes decide, not the ones found there.

@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
 pub enum Outcome {
-    /// `witness`: the destination's witness after the write, the new baseline.
     Published {
-        witness: String,
+        /// Asked once more right before the acknowledgement.
+        installed: Installed,
         kept_original: Option<PathBuf>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
@@ -29,6 +29,62 @@ pub enum Outcome {
     Conflict {
         kept_original: Option<PathBuf>,
     },
+}
+
+/// The new file of a Save, and how to tell that it is still there as the Save left it.
+pub struct Installed {
+    destination: PathBuf,
+    revision: PathBuf,
+    length: u64,
+    /// The metadata fact of the staged copy.
+    staged: String,
+    stamp: replace::Stamp,
+    /// The approval of the file when its content was last compared and equal.
+    compared: Option<String>,
+}
+
+impl Installed {
+    /// The witness of the file while it holds what the Save approved. Reads it only where its size, time and id
+    /// are the staged ones and the time of its last change moved or is not told, or where the move into place
+    /// gave it another id.
+    pub fn witness(&mut self) -> Option<String> {
+        let found = witness::approval(&self.destination).ok().flatten()?;
+        let fact = witness::approved_fact(&found)?;
+        let is_known = if fact == self.staged {
+            self.stamp.proves(&found) || self.compared.as_ref() == Some(&found)
+        } else if witness::renumbered(Some(fact), Some(&self.staged)) {
+            self.compared.as_ref() == Some(&found)
+        } else {
+            return None;
+        };
+        if !is_known && !self.compare(fact).is_ok_and(|same| same) {
+            return None;
+        }
+        Some(fact.into())
+    }
+
+    /// Compares the file with the revision through one handle. The answer counts only for a file nothing
+    /// changed meanwhile, so it is read a second time if something did.
+    fn compare(&mut self, fact: &str) -> io::Result<bool> {
+        for _ in 0..2 {
+            drill::point("installed-compare")?;
+            let mut file = fs::File::open(&self.destination)?;
+            let before = witness::approval_of_file(&file)?;
+            if witness::approved_fact(&before) != Some(fact)
+                || !witness::same_as_file(&self.revision, &mut file, self.length)?
+            {
+                return Ok(false);
+            }
+            drill::point("installed-compared")?;
+            if witness::approval_of_file(&file)? == before
+                && witness::approval(&self.destination)?.as_ref() == Some(&before)
+            {
+                self.compared = Some(before);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The destination state the caller approved.
@@ -206,14 +262,14 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 }
 
 /// `settleDisplacedOriginal`: puts the displaced file back when the save never installed its bytes, removes
-/// it when the destination holds what the save installed and its bytes are the `original`, and otherwise
+/// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
 /// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
 /// one, which the reader may have changed until the replacement.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
-    installed: bool,
+    installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
 ) -> io::Result<Option<PathBuf>> {
@@ -246,9 +302,15 @@ fn settle_displaced(
         Some(original) => original.is_at(&displaced),
         None => witness::same(Some(&found), baseline),
     };
-    if installed && known() {
+    // The new file is looked at last: reading the replaced one can take long.
+    if let Some(installed) = installed
+        && known()
+        && installed.witness().is_some()
+    {
         if let Some(kept) = kept {
-            attributes::follow(kept, &displaced, destination);
+            installed.stamp.renew(destination, || {
+                io::Result::Ok(attributes::follow(kept, &displaced, destination))
+            })?;
         }
         fsio::remove(&displaced)?;
         return Ok(None);
@@ -258,7 +320,7 @@ fn settle_displaced(
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
 fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, false, None, None)
+    settle_displaced(destination, None, None, None, None)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, no witness staged yet, or the staged copy.
@@ -459,39 +521,39 @@ pub fn publish(
             }
             Ok(())
         });
-        let lost_rights = match replaced {
+        let replace::Replaced { lost_rights, stamp } = match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
                     kept_original: None,
                 });
             }
             Err(error) => return Err(error.into()),
-            Ok(lost_rights) => lost_rights,
+            Ok(replaced) => replaced,
         };
         drill::point("s4-replaced")?;
-        let after = witness::path_fact(destination)?;
-        let installed = after.as_deref() == Some(fact.as_str())
-            || (witness::renumbered(after.as_deref(), Some(&fact)) && {
-                let found = witness::content_of_path(destination, source.length).ok();
-                let published = witness::content_of_path(source.path, source.length).ok();
-                found.is_some()
-                    && found == published
-                    && witness::path_fact(destination).ok().flatten() == after
-            });
+        let mut installed = Installed {
+            destination: destination.into(),
+            revision: source.path.into(),
+            length: source.length,
+            staged: fact,
+            stamp,
+            compared: None,
+        };
         let kept_original = settle_displaced(
             destination,
             expected.version(),
-            installed,
+            Some(&mut installed),
             original,
             kept.as_ref(),
         )?;
-        Ok(match after {
-            Some(witness) if installed => Outcome::Published {
-                witness,
+        Ok(if installed.witness().is_some() {
+            Outcome::Published {
+                installed,
                 kept_original,
                 lost_rights,
-            },
-            _ => Outcome::Conflict { kept_original },
+            }
+        } else {
+            Outcome::Conflict { kept_original }
         })
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
