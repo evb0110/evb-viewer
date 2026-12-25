@@ -1,0 +1,9 @@
+desktop/src/workspace/document_scan.rs
+  ai_agent 2387-2388,2390
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "821668820ae5413dde21e119f5e7c88793a3ca04",
+  "prompts": {}
+}
