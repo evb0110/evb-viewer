@@ -174,7 +174,7 @@ export default {
         resetProviderTitle: 'Reset provider',
         resetProviderConfirm: 'Reset {name} to its default settings?',
         deleteProviderTitle: 'Delete provider',
-        deleteProviderConfirm: 'Remove the {name} provider instance?',
+        deleteProviderConfirm: 'Remove the {name} provider instance? Its conversations in this app are removed too.',
         accentColor: 'Accent color',
         clearAccentColor: 'Clear color',
         runtime: 'Runtime',
@@ -2409,6 +2409,8 @@ export default {
             'Another version has been released or installed in the meantime, but your current version keeps working: check for updates again.',
         installDidNotStart:
             'The new version did not start, but your current version keeps working: restart your computer, then check for updates again.',
+        copyKept:
+            'An earlier move to EVB Viewer left a copy of the app at {path}. Your current version keeps working: move that copy to another folder or delete it, then check for updates again.',
         installInterrupted:
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',

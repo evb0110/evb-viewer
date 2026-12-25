@@ -42,6 +42,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
             args: vec!["--version".into()],
             env: launch.env.clone(),
             cwd,
+            within: None,
         },
         lines,
     )

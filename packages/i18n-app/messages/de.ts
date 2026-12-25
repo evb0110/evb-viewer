@@ -758,7 +758,7 @@ export default {
         resetProviderTitle: 'Anbieter zurücksetzen',
         resetProviderConfirm: '{name} auf die Standardeinstellungen zurücksetzen?',
         deleteProviderTitle: 'Anbieter löschen',
-        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen?',
+        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen? Ihre Unterhaltungen in dieser App werden ebenfalls entfernt.',
         accentColor: 'Akzentfarbe',
         clearAccentColor: 'Farbe entfernen',
         runtime: 'Laufzeitumgebung',
@@ -2464,6 +2464,8 @@ export default {
             'Inzwischen wurde eine andere Version veröffentlicht oder installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installDidNotStart:
             'Die neue Version ist nicht gestartet, Ihre aktuelle Version funktioniert aber weiter: Starten Sie den Computer neu und suchen Sie dann erneut nach Updates.',
+        copyKept:
+            'Ein früherer Wechsel zu EVB Viewer hat eine Kopie der App hinterlassen: {path}. Ihre aktuelle Version funktioniert weiter: Verschieben Sie diese Kopie in einen anderen Ordner oder löschen Sie sie, und suchen Sie dann erneut nach Updates.',
         installInterrupted:
             'Ein früheres Update wurde nicht abgeschlossen, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, öffnen Sie sie erneut und suchen Sie nach Updates.',
         installRestartComputer:
