@@ -502,6 +502,24 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether none of these files is there because their volume is not. A folder that was deleted on the same
+/// volume holds nothing to settle, but behind an absent one the reader's file can wait under a hidden name.
+fn is_volume_absent(files: &[Entry]) -> io::Result<bool> {
+    for file in files {
+        for path in [&file.temp, &file.target, &file.backup] {
+            if witness::path_stat(path)?.is_some() {
+                return Ok(false);
+            }
+        }
+    }
+    for folder in files[0].target.ancestors().skip(1) {
+        if let Some(stat) = witness::path_stat(folder)? {
+            return Ok(stat.dev != files[0].device);
+        }
+    }
+    Ok(true)
+}
+
 fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
@@ -564,6 +582,10 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
         Err(error) if fsio::is_missing(&error) => false,
         Err(error) => return Err(error),
     };
+    if is_volume_absent(&files)? {
+        let error = format!("the volume of {} is absent", files[0].target.display());
+        return Err(io::Error::new(io::ErrorKind::NotFound, error));
+    }
     for file in files.iter().rev() {
         file.settle(committed, kept)?;
     }

@@ -311,6 +311,8 @@ pub struct Session {
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     next_import: Option<crate::store::installed::next::Notice>,
+    /// What the start did with the exports that Next did not finish.
+    next_exports: crate::output::Recovered,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -371,6 +373,7 @@ pub fn install(
         held: Vec::new(),
         stable_import: None,
         next_import: None,
+        next_exports: Default::default(),
         options,
         size,
     });
@@ -411,6 +414,10 @@ pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut Ap
 
 pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
     cx.global_mut::<Session>().next_import = Some(notice);
+}
+
+pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
+    cx.global_mut::<Session>().next_exports = exports;
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -2171,7 +2178,7 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let recovery = match profile_dir.clone() {
+    let mut recovery = match profile_dir.clone() {
         Some(profile) => {
             cx.background_executor()
                 .spawn(async move {
@@ -2183,6 +2190,9 @@ pub async fn start(
         }
         None => Default::default(),
     };
+    let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
+    recovery.kept.extend(from_next.kept);
+    recovery.problems.extend(from_next.problems);
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer

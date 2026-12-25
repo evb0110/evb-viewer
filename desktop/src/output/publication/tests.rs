@@ -577,6 +577,37 @@ impl Cut {
         cut
     }
 
+    /// Disconnects the drive of `folder`: the files are gone and the record under `store` names another
+    /// volume than the one their place is on now. Answers the record as it was, for `plug`.
+    pub fn unplug(&self, store: &Path) -> Vec<u8> {
+        fs::rename(&self.folder, self.folder.with_extension("away")).unwrap();
+        let path = Self::record(store).unwrap();
+        let record = fs::read(&path).unwrap();
+        let mut files: Vec<Entry> = serde_json::from_slice(&record).unwrap();
+        for file in &mut files {
+            let own = format!(":{}:{}", file.device, file.inode);
+            file.device += 1;
+            let other = format!(":{}:{}", file.device, file.inode);
+            file.staged = file.staged.as_ref().map(|fact| fact.replace(&own, &other));
+        }
+        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+        record
+    }
+
+    /// The drive is back.
+    pub fn plug(&self, store: &Path, record: &[u8]) {
+        fs::rename(self.folder.with_extension("away"), &self.folder).unwrap();
+        fs::write(Self::record(store).unwrap(), record).unwrap();
+    }
+
+    /// The record of the only unsettled export under `store`.
+    pub fn record(store: &Path) -> Option<PathBuf> {
+        let mut folders = fs::read_dir(store.join("export-recovery")).unwrap();
+        let folder = folders.next()?.unwrap().path();
+        assert!(folders.next().is_none());
+        Some(folder.join(PLAN))
+    }
+
     pub fn files(&self) -> BTreeMap<String, String> {
         fs::read_dir(&self.folder)
             .unwrap()
@@ -648,12 +679,7 @@ fn interrupted_batch() {
         for _ in 0..2 {
             assert!(settled(&b.store).is_empty());
             assert_eq!(cut.files(), cut.settled(), "{at}");
-            assert_eq!(
-                fs::read_dir(b.path("store/export-recovery"))
-                    .unwrap()
-                    .count(),
-                0
-            );
+            assert_eq!(Cut::record(&b.store), None);
         }
     }
 }
@@ -663,41 +689,23 @@ fn interrupted_batch() {
 fn a_record_waits_for_the_drive_of_its_files() {
     for at in Cut::POINTS {
         let b = Batch::new();
-        let drive = b.path("drive");
-        let cut = Cut::new(drive.join("out"), &b.store, at);
-        let journal = fs::read_dir(b.store.join("export-recovery"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let plan = fs::read(journal.join(PLAN)).unwrap();
-        // The numbers of another volume than the one its place is on now.
-        let mut files: Vec<Entry> = serde_json::from_slice(&plan).unwrap();
-        for file in &mut files {
-            let own = format!(":{}:{}", file.device, file.inode);
-            file.device += 1;
-            let other = format!(":{}:{}", file.device, file.inode);
-            file.staged = file.staged.as_ref().map(|fact| fact.replace(&own, &other));
-        }
-        fs::write(journal.join(PLAN), serde_json::to_vec(&files).unwrap()).unwrap();
-        let away = b.path("away");
-        fs::rename(&drive, &away).unwrap();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        let record = cut.unplug(&b.store);
+        // Some systems leave the empty folder in which the drive is connected.
         for is_mount_point_there in [false, true] {
             if is_mount_point_there {
-                fs::create_dir_all(drive.join("out")).unwrap();
+                fs::create_dir(b.path("out")).unwrap();
             }
             let recovered = recover([b.store.as_path()]);
             assert_eq!(recovered.problems.len(), 1, "{at}");
-            assert!(journal.join(PLAN).is_file(), "{at}");
+            assert!(recovered.kept.is_empty());
+            assert!(Cut::record(&b.store).unwrap().is_file(), "{at}");
         }
-        // The drive is back.
-        fs::remove_dir_all(&drive).unwrap();
-        fs::rename(&away, &drive).unwrap();
-        fs::write(journal.join(PLAN), plan).unwrap();
+        fs::remove_dir(b.path("out")).unwrap();
+        cut.plug(&b.store, &record);
         assert!(settled(&b.store).is_empty());
         assert_eq!(cut.files(), cut.settled(), "{at}");
-        assert!(!journal.exists());
+        assert_eq!(Cut::record(&b.store), None);
     }
 }
 
@@ -709,8 +717,7 @@ fn a_record_whose_folder_was_deleted_is_done() {
     Cut::new(folder.clone(), &b.store, "export-installed");
     fs::remove_dir_all(folder).unwrap();
     assert!(settled(&b.store).is_empty());
-    let records = fs::read_dir(b.store.join("export-recovery")).unwrap();
-    assert_eq!(records.count(), 0);
+    assert_eq!(Cut::record(&b.store), None);
 }
 
 #[cfg(unix)]
