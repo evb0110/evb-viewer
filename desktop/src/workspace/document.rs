@@ -69,6 +69,8 @@ pub struct SharedDocument {
     pub generation: u64,
     /// The working revision a view reads while it holds edits the destination lacks.
     working: Option<std::sync::Arc<ReadLease>>,
+    /// The version of the destination's file the edits were made on.
+    version: Option<String>,
     pub saving: bool,
     saving_intent: Option<FailedSave>,
     /// Set while the most recent save attempt on this document failed (C5).
@@ -144,6 +146,7 @@ impl SharedDocument {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: None,
             },
             PilotEdit::projection,
         );
@@ -155,6 +158,7 @@ impl SharedDocument {
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
+            version: projection.version,
             requires_save_as: projection.requires_save_as,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
@@ -436,6 +440,7 @@ impl SharedDocument {
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
         self.working = projection.working.map(std::sync::Arc::new);
+        self.version = projection.version;
     }
 
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {

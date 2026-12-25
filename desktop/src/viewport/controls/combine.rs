@@ -188,6 +188,19 @@ impl CombinePage {
         }
     }
 
+    /// The page as it opens in another window. Only an idle page moves.
+    pub(super) fn moved(&self) -> Self {
+        let mut page = Self::new();
+        page.files = self.files.clone();
+        page.next_id = self.next_id;
+        page.match_widths = self.match_widths;
+        page.selected = self.selected;
+        // The toast keeps its id, so the next one cannot take over its countdown.
+        page.notice = self.notice.clone();
+        page.next_notice_seq = self.next_notice_seq;
+        page
+    }
+
     pub(super) fn has_files(&self) -> bool {
         !self.files.is_empty()
     }
@@ -349,12 +362,23 @@ impl CombinePage {
 
 impl Viewer {
     #[cfg(test)]
+    pub(crate) fn queue_combine_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.combine_add_paths(paths, cx);
+    }
+
+    /// The files the Combine page lists; empty without one.
+    #[cfg(test)]
     pub(crate) fn combine_names_for_test(&self) -> Vec<String> {
         self.controls
             .combine_page
             .as_ref()
             .map(CombinePage::file_names)
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_combine_for_test(&mut self, stop: Stop) {
+        self.controls.combine_page.as_mut().unwrap().running = Some((stop, 0, 2));
     }
 
     pub(crate) fn is_combine_page(&self) -> bool {
@@ -1619,6 +1643,19 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_page_keeps_its_notice_and_the_next_one_is_new() {
+        let mut page = CombinePage::new();
+        page.set_notice("first".into(), true);
+        let mut moved = page.moved();
+        assert_eq!(moved.notice, page.notice);
+        moved.set_notice("second".into(), false);
+        assert_ne!(
+            moved.notice.as_ref().map(|notice| notice.seq),
+            page.notice.as_ref().map(|notice| notice.seq)
+        );
+    }
 
     #[test]
     fn active_run_remains_the_only_queue_mutation_guard() {

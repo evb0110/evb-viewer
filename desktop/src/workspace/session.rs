@@ -1178,12 +1178,15 @@ pub(crate) fn show_error_with_reason(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
-        });
-    }
+    // macOS runs on without windows, and a file can fail to open then.
+    with_front_window(cx, move |cx| {
+        let (handle, target_pane) = target_window(target.as_ref(), cx);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            });
+        }
+    });
 }
 
 /// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
