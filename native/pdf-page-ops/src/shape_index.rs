@@ -519,8 +519,8 @@ fn parse_line_shape(
     }
     let start = marker_point_from_pdf_point(values[0], values[1], page_view, page_rotation);
     let end = marker_point_from_pdf_point(values[2], values[3], page_view, page_rotation);
-    if !point_is_finite(start) || !point_is_finite(end) {
-        return Err("/L contains non-finite coordinates".to_string());
+    if !point_is_in_reach(start) || !point_is_in_reach(end) {
+        return Err("/L reaches too far from the page".to_string());
     }
 
     let common = read_common_shape_fields(document, dict, false, true);
@@ -815,8 +815,8 @@ fn marker_points_from_pdf_numbers(
         .map_err(|_| "Point array is too large")?;
     for pair in values.chunks_exact(2) {
         let point = marker_point_from_pdf_point(pair[0], pair[1], page_view, page_rotation);
-        if !point_is_finite(point) {
-            return Err("Point array contains non-finite coordinates".to_string());
+        if !point_is_in_reach(point) {
+            return Err("Point array reaches too far from the page".to_string());
         }
         points.push(EmbeddedShapeIndexPoint {
             x: point.0,
@@ -826,8 +826,8 @@ fn marker_points_from_pdf_numbers(
     Ok(points)
 }
 
-fn point_is_finite(point: (f64, f64)) -> bool {
-    point.0.is_finite() && point.1.is_finite()
+fn point_is_in_reach(point: (f64, f64)) -> bool {
+    point.0.abs() <= READ_SHAPE_REACH && point.1.abs() <= READ_SHAPE_REACH
 }
 
 fn points_bounds(
@@ -838,8 +838,8 @@ fn points_bounds(
         .ok_or_else(|| "Shape contains no points".to_string())?;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x, first.y);
     for point in &points[1..] {
-        if !point_is_finite((point.x, point.y)) {
-            return Err("Shape contains non-finite points".to_string());
+        if !point_is_in_reach((point.x, point.y)) {
+            return Err("Shape reaches too far from the page".to_string());
         }
         min_x = min_x.min(point.x);
         min_y = min_y.min(point.y);
@@ -916,7 +916,7 @@ pub(crate) fn read_shape_opacity(document: &impl PdfObjectSource, dict: &Diction
 
 fn read_shape_stroke_width(document: &impl PdfObjectSource, dict: &Dictionary) -> f64 {
     shape_stroke_width(document, dict)
-        .filter(|value| value.is_finite() && *value >= 0.0)
+        .filter(|value| (0.0..=MAX_SHAPE_STROKE_WIDTH).contains(value))
         .unwrap_or(1.0)
 }
 

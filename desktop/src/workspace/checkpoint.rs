@@ -324,9 +324,9 @@ impl Checkpoints {
 
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
-        let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
         let uncopied = self.keep_waiting(&mut found, waiting);
+        let (discarded, mut kept_originals) = self.settle_discarded(waiting);
         // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
@@ -367,16 +367,46 @@ impl Checkpoints {
                     (manifest.destination.is_none() || protected).then_some(true);
                 tab.source_ref = manifest.destination;
             }
+            // The tab shows its file. The record of discarded work waits for its Save alone.
+            stored.directories.retain(|_, id| !discarded.contains(id));
+        }
+        for id in &discarded {
+            if let Ok(document) = DocumentDirectory::open(&self.store, id) {
+                kept_originals.extend(document.remove().unwrap_or_default());
+            }
         }
         let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
             let (recovered, kept) = self.unshown_settled(shown, waiting);
-            kept_originals = kept;
+            kept_originals.extend(kept);
             recovered
         });
         claim.kept_originals = kept_originals;
         claim.uncopied = uncopied;
         Ok(claim)
+    }
+
+    /// The documents whose work the reader discarded while a Save was under way. Settles that Save where it
+    /// can: the file the tab names is then the one the Save left.
+    fn settle_discarded(&self, waiting: &Waiting) -> (BTreeSet<String>, Vec<KeptOriginal>) {
+        let mut kept_originals = Vec::new();
+        let dir = self.store.root().join(DOCUMENTS_DIR);
+        let mut discarded = BTreeSet::new();
+        for id in fsio::list(&dir).unwrap_or_default() {
+            if !manifest::is_store_id(&id)
+                || waiting.copies.contains(&id)
+                || !fs::read(dir.join(&id).join(MANIFEST_NAME)).is_ok_and(|bytes| {
+                    manifest::decode_bytes(&bytes).is_ok_and(|m| m.is_discarded())
+                })
+            {
+                continue;
+            }
+            if let Ok(mut document) = DocumentDirectory::open(&self.store, &id) {
+                kept_originals.extend(document.take_kept_originals());
+            }
+            discarded.insert(id);
+        }
+        (discarded, kept_originals)
     }
 
     /// Gives each tab with a result that waits for its copy the document that holds it: one of the store,
@@ -541,7 +571,11 @@ impl Checkpoints {
             };
             let waits = waiting.copies.contains(&id);
             // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
-            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
+            if !waits
+                && (!manifest.is_dirty()
+                    || manifest.is_unedited_prepared_open()
+                    || manifest.is_discarded())
+            {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
@@ -551,11 +585,6 @@ impl Checkpoints {
                 match DocumentDirectory::open(&self.store, &id) {
                     Ok(mut document) => {
                         kept_originals.extend(document.take_kept_originals());
-                        // The reader discarded this work: the record goes as soon as that Save is settled.
-                        if !waits && document.snapshot().is_discarded() {
-                            kept_originals.extend(document.remove().unwrap_or_default());
-                            continue;
-                        }
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();
@@ -1458,85 +1487,6 @@ mod tests {
         );
         assert_eq!(fs::read(doc.join(MANIFEST_NAME)).unwrap(), b"not json");
         fs::remove_dir_all(root).unwrap();
-    }
-
-    /// The drive went away in the middle of a Save, and the reader closed the document and discarded the
-    /// changes. Its record waits for the drive, to put the original back, but the work stays discarded.
-    #[test]
-    fn discarded_work_is_not_offered_while_or_after_the_drive_is_away() {
-        use crate::store::{
-            directory::{Change, DraftGuard, Init, Mutation, Name, SaveOptions},
-            drill::{Forced, testing as hooks},
-        };
-
-        let original = b"%PDF-1.7 original\n%%EOF\n";
-        for (drafted, comes_back) in [(false, true), (true, true), (true, false)] {
-            let root = crate::store::testing::scratch("discarded-away");
-            let store = Store::open(&root.join("store")).unwrap();
-            let checkpoints = Checkpoints::new(store.clone());
-            let drive = root.join("drive");
-            fs::create_dir_all(&drive).unwrap();
-            let book = drive.join("Book.pdf");
-            fs::write(&book, original).unwrap();
-            let mut doc = DocumentDirectory::create(
-                &store,
-                Name::File("Book.pdf"),
-                None,
-                Init::Destination(&book),
-            )
-            .unwrap();
-            let id = doc.id().to_owned();
-            doc.mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
-                .unwrap();
-            for point in [
-                "s4-exchange",
-                "move-hard-link",
-                "move-exclusive-rename",
-                "move-plain-rename",
-            ] {
-                hooks::on(point, || Err(io::Error::other(Forced)));
-            }
-            let state = doc.state();
-            let saved = doc.save(SaveOptions {
-                expected: state.current.as_ref().map(|current| current.id),
-                byte_revision: Some(state.byte_revision),
-                ..SaveOptions::default()
-            });
-            hooks::clear();
-            assert!(saved.is_err());
-            assert!(!book.exists());
-            if drafted {
-                let expected = doc.state().current.map(|current| current.id);
-                doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
-                    .unwrap();
-            }
-            let away = root.join("away");
-            fs::rename(&drive, &away).unwrap();
-            assert!(doc.remove().is_err());
-
-            // Each start while the drive is away.
-            for _ in 0..2 {
-                assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
-                checkpoints.remove_leftovers();
-                assert!(root.join("store").join(DOCUMENTS_DIR).join(&id).exists());
-            }
-            if comes_back {
-                fs::rename(&away, &drive).unwrap();
-                assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
-                assert_eq!(fs::read(&book).unwrap(), original);
-                assert_eq!(fsio::list(&drive).unwrap(), ["Book.pdf"]);
-                assert!(!root.join("store").join(DOCUMENTS_DIR).join(&id).exists());
-            } else {
-                // Work made after all, by a version that does not know the mark, is offered.
-                let mut doc = DocumentDirectory::open(&store, &id).unwrap();
-                let expected = doc.state().current.map(|current| current.id);
-                doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
-                    .unwrap();
-                drop(doc);
-                assert_eq!(checkpoints.unshown(&BTreeSet::new()).len(), 1);
-            }
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]

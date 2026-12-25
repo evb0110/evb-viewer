@@ -773,8 +773,18 @@ fn rect(value: Option<&Value>) -> Option<Rect> {
         .filter(Rect::valid)
 }
 
-fn inside(n: f64) -> bool {
-    (-1e-9..=1.0 + 1e-9).contains(&n)
+/// The limits of the shape writer (`validate_shape_geometry`): the rounding it takes at the page edge,
+/// how many page sizes a line or drawing may reach, and the widest stroke in points.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+const SHAPE_REACH: f64 = 10_000.;
+const MAX_SHAPE_STROKE_WIDTH: f64 = 1_000_000.;
+
+fn on_page(n: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1. + PAGE_EDGE_SLACK).contains(&n)
+}
+
+fn in_reach(n: f64) -> bool {
+    n.abs() <= SHAPE_REACH
 }
 
 fn points_fit(value: Option<&Value>, fits: fn(f64) -> bool) -> bool {
@@ -870,11 +880,10 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
             let bounds: Option<Rect> = fields
                 .get("rect")
                 .and_then(|r| serde_json::from_value(r.clone()).ok());
-            // A shape of the file can reach past the page. The app draws its own on it.
-            let fits = if entity.identity.pdf_ref.is_some() {
-                f64::is_finite
-            } else {
-                inside
+            // A line or drawing of another program can reach past the page.
+            let fits = match text("tool") {
+                Some("rectangle" | "circle") => on_page,
+                _ => in_reach,
             };
             matches!(
                 text("tool"),
@@ -887,7 +896,8 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                         .all(fits)
             }) && (text("strokeColor") == Some("transparent")
                 || rgb(fields.get("strokeColor")).is_some())
-                && finite(fields.get("strokeWidth")).is_some_and(|n| n >= 0.)
+                && finite(fields.get("strokeWidth"))
+                    .is_some_and(|n| (0. ..=MAX_SHAPE_STROKE_WIDTH).contains(&n))
                 && fields
                     .get("fill")
                     .is_some_and(|v| v.is_null() || v == "transparent" || rgb(Some(v)).is_some())
