@@ -170,6 +170,61 @@ fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
 }
 
 #[test]
+fn saves_a_changed_note_whose_popup_is_not_in_the_file() {
+    let (mut document, page_id, target_id, popup_id) = create_note_geometry_document();
+    document.objects.remove(&popup_id);
+    document
+        .get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(target_id)]);
+
+    let input_path = temp_pdf_path("note-missing-popup-input");
+    let output_path = temp_pdf_path("note-missing-popup-output");
+    let _cleanup = RemovePdfFilesOnDrop([input_path.clone(), output_path.clone()]);
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    write(&input_path, &bytes).unwrap();
+    write(&output_path, &bytes).unwrap();
+
+    append_native_mutations(
+        &input_path,
+        &output_path,
+        &NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                text: "changed".to_string(),
+            }],
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.6,
+                    top: 0.25,
+                    width: 0.15,
+                    height: 0.12,
+                },
+                color: None,
+                open: None,
+            }],
+            ..NativeMutationsFile::default()
+        },
+        "D:20260831124500Z",
+    )
+    .unwrap();
+
+    let saved = Document::load(&output_path).unwrap();
+    let note = saved.get_dictionary(target_id).unwrap();
+    assert_eq!(
+        pdf_string_to_text(note.get(b"Contents").unwrap()),
+        Some("changed".to_string())
+    );
+    let before = document.get_dictionary(target_id).unwrap();
+    assert_ne!(note.get(b"Rect").unwrap(), before.get(b"Rect").unwrap());
+}
+
+#[test]
 fn appends_imported_text_note_geometry_and_linked_popup_to_new_page() {
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
