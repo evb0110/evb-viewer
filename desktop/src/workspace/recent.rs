@@ -209,8 +209,13 @@ fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
 /// Whether `entries`, read from the shared list, go on from the ones `older` was written with. Every open
 /// has its own time, so an entry of that time is still there unless the list was cleared since, in Electron.
 /// Ten later opens look the same, and then the older entries go too: a cleared history never comes back.
+/// The first builds with this file wrote paths in place of times. The next save writes the times.
 fn continues(entries: &[Entry], older: &Value) -> bool {
-    let kept = |time: &Value| entries.iter().any(|entry| *time == entry.timestamp);
+    let kept = |mark: &Value| {
+        entries
+            .iter()
+            .any(|entry| *mark == entry.timestamp || *mark == entry.original_path)
+    };
     let listed = |field: &str| older[field].as_array().into_iter().flatten();
     listed("after").any(kept) || listed("files").any(|file| kept(&file["timestamp"]))
 }
@@ -1025,6 +1030,43 @@ pub(super) mod tests {
             assert_eq!(names(&back), ["old 2.pdf"]);
         }
         assert!(!dir.path().join(OLDER_FILE).exists());
+    }
+
+    /// The body of `Recent::save` at 0d64dd46a6, whose builds wrote paths in `after`.
+    fn save_with_paths(path: &Path, data: &mut Value, entries: &[Entry]) {
+        data["version"] = data["version"].as_u64().unwrap_or(1).into();
+        let (shared, older) = entries.split_at(entries.len().min(SHARED_LIMIT));
+        data["files"] = serde_json::to_value(shared).unwrap();
+        let older_path = path.with_file_name(OLDER_FILE);
+        let after: Vec<_> = shared.iter().map(|entry| &entry.original_path).collect();
+        let list = serde_json::json!({"version": 1, "after": after, "files": older});
+        fsio::write_atomic(&older_path, &serde_json::to_vec_pretty(&list).unwrap()).unwrap();
+        fsio::write_atomic(path, &serde_json::to_vec_pretty(data).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_older_entries_a_build_wrote_after_paths_are_carried_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join(FILE);
+        let older = dir.path().join(OLDER_FILE);
+        let mut recent = stored(dir.path(), 60);
+        let expected: Vec<_> = (0..60).map(|i| format!("old {i}.pdf")).collect();
+        save_with_paths(&list, &mut recent.data, &recent.entries);
+        let written: Value = serde_json::from_slice(&fs::read(&older).unwrap()).unwrap();
+        assert!(written["after"][0].is_string());
+        let mut back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(names(&back), expected);
+        back.save().unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&older).unwrap()).unwrap();
+        assert!(written["after"][0].is_i64());
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(names(&back), expected);
+        // A history cleared since stays cleared.
+        save_with_paths(&list, &mut recent.data, &recent.entries);
+        fs::write(&list, br#"{"version":1,"files":[]}"#).unwrap();
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(back.entries().is_empty());
+        assert!(!older.exists());
     }
 
     #[test]
