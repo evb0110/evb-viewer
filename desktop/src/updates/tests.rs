@@ -975,6 +975,54 @@ fn a_failed_confirmation_is_tried_again_without_a_restart() {
 }
 
 #[test]
+fn an_unreadable_handoff_at_startup_recovers_without_a_restart() {
+    let (probe, server) = (Probe::new(), feed());
+    let unsettled = || Some(PreviousHandoff::Unsettled("cannot be read".into()));
+    *probe.previous.lock().unwrap() = unsettled();
+    let mut app = probe.start(&server, VERSION);
+    assert_eq!(app.state(), &State::Idle);
+    assert_eq!(app.startup_report().unwrap().previous_handoff, unsettled());
+
+    *probe.previous.lock().unwrap() = unsettled();
+    let job = app.check().unwrap();
+    assert_eq!(
+        app.finish(job.run()),
+        Event::Refused(Refusal::Storage("cannot be read".into()))
+    );
+    assert!(server.requests().is_empty());
+
+    let confirm = app.confirm_start().unwrap();
+    assert_eq!(confirm(), Ok(None));
+    let job = app.check().unwrap();
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
+    use evb_updater::macos::{JOURNAL_FILE, MacVerifier};
+    let probe = Probe::new();
+    fs::create_dir(&probe.dir).unwrap();
+    let mac = macos::Mac {
+        dir: probe.dir.clone(),
+        verifier: MacVerifier::new(probe.root.path().join("unused")),
+        settled: Mutex::default(),
+    };
+    let running = ReleaseTag::parse_version(VERSION).unwrap();
+    let journal = probe.dir.join(JOURNAL_FILE);
+    fs::write(&journal, b"{").unwrap();
+    assert!(matches!(
+        mac.recover(&running),
+        Ok(Some(PreviousHandoff::Unsettled(_)))
+    ));
+    assert!(mac.confirm(&running).is_err());
+    assert!(!*mac.settled.lock().unwrap());
+    fs::remove_file(journal).unwrap();
+    assert_eq!(mac.confirm(&running), Ok(None));
+    assert!(*mac.settled.lock().unwrap());
+}
+
+#[test]
 fn unsupported_selector_keeps_candidate_health_without_offer() {
     let probe = Probe::new();
     let _commit = probe

@@ -9,6 +9,7 @@ use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -428,6 +429,36 @@ fn a_finished_transaction_checks_the_installed_bundle_before_it_drops_the_copy()
         Recovery::Resolved(Outcome::RolledBack { .. })
     ));
     assert!(!case.stage.join("swap.app").exists());
+    case.version(&case.target, OLD);
+}
+
+/// The next update does not start while the other copy is still there.
+#[test]
+fn a_finished_transaction_stays_open_until_the_other_copy_is_removed() {
+    let case = Case::new();
+    let mut child = case.start("settled");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    let copy = case.stage.join("swap.app");
+    let contents = copy.join("Contents");
+    let allow = |mode| fs::set_permissions(&contents, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    let failed = [(); 2].map(|()| fixture::recover(&case.stage));
+    let left = contents.exists();
+    // Also lets the temporary directory go if this test fails.
+    allow(0o755);
+    assert!(left);
+    for result in failed {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(copy.to_str().unwrap()), "{error}");
+        assert!(!error.contains("damaged"), "{error}");
+    }
+
+    assert!(matches!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Resolved(Outcome::RolledBack { .. })
+    ));
+    assert!(!copy.exists());
     case.version(&case.target, OLD);
 }
 

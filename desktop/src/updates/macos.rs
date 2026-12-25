@@ -72,10 +72,12 @@ impl Installer for Mac {
 
     fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         let mut settled = self.settled();
-        let previous = macos::recover(&self.dir)
-            .map(previous)
-            .map_err(|e| e.to_string())?;
-        *settled = previous != Some(PreviousHandoff::Finalizing);
+        // A bundle or a file that cannot be read now may be readable later.
+        let previous = macos::recover(&self.dir).map_or_else(
+            |e| Some(PreviousHandoff::Unsettled(e.to_string())),
+            previous,
+        );
+        *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
         Ok(previous)
     }
 
@@ -91,7 +93,7 @@ impl Installer for Mac {
         if matches!(previous, Some(PreviousHandoff::Mac(_))) {
             let _ = Updater::discard(&self.dir);
         }
-        *settled = previous != Some(PreviousHandoff::Finalizing);
+        *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
         Ok(previous)
     }
 

@@ -488,6 +488,19 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
+        let reason = format!("the previous update is not finished: {error}");
+        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.installPreparationFailed",
+            version: None,
+            reason,
+            step: UpdateStep::Install,
+            occurred_at: local_time_now(),
+            // A check looks at it again first.
+            retry: Some(Command::Check),
+        });
+    }
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
@@ -784,10 +797,10 @@ fn confirm_start(cx: &mut App) {
                     Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
                         "the update is not confirmed yet, so the previous version is kept",
                     ),
-                    Ok(_) => return,
-                    Err(error) => {
+                    Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
                         crate::app_log::error(&format!("cannot confirm the update: {error}"));
                     }
+                    Ok(_) => return,
                 }
                 timer.timer(pause).await;
                 pause = (pause * 2).min(Duration::from_secs(60 * 60));
@@ -2508,6 +2521,17 @@ mod tests {
         }
         let report = startup_marker_report("0.1.626", 4.0);
         assert!(startup_report_toast(&report).is_none());
+    }
+
+    #[test]
+    fn an_unsettled_handoff_is_told_and_can_be_checked_again() {
+        let mut report = startup_marker_report("0.1.626", 4.0);
+        report.previous_handoff = Some(PreviousHandoff::Unsettled("cannot be read".into()));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error { key: "updates.installPreparationFailed", reason, retry: Some(Command::Check), .. })
+                if reason.contains("cannot be read")
+        ));
     }
 
     #[cfg(target_os = "macos")]

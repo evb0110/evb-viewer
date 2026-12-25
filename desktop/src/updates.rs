@@ -71,6 +71,8 @@ pub struct StartupReport {
 #[derive(Debug, PartialEq)]
 pub enum PreviousHandoff {
     Finalizing,
+    /// Looking at it failed, which can pass. Until then it counts as open.
+    Unsettled(String),
     Windows {
         outcome: String,
         relaunched: Option<bool>,
@@ -79,6 +81,13 @@ pub enum PreviousHandoff {
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),
     Linux(Reply),
+}
+
+impl PreviousHandoff {
+    /// Asked again in this session, and nothing may be staged or discarded.
+    fn is_open(&self) -> bool {
+        matches!(self, Self::Finalizing | Self::Unsettled(_))
+    }
 }
 
 pub enum Launch {
@@ -338,7 +347,7 @@ impl Updates {
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
         let unconfirmed = match &recovery {
-            Ok((installer, Some(PreviousHandoff::Finalizing))) => {
+            Ok((installer, Some(previous))) if previous.is_open() => {
                 Some((installer.clone(), running.clone()))
             }
             _ => None,
@@ -376,7 +385,7 @@ impl Updates {
             let applied = startup.legacy.as_ref().is_some_and(|l| l.installation_applied)
                 || previous == Some(PreviousHandoff::Linux(Reply::Installed))
                 || matches!(&previous, Some(PreviousHandoff::Windows { outcome, .. }) if outcome == "installed");
-            if applied && previous != Some(PreviousHandoff::Finalizing) {
+            if applied && !previous.as_ref().is_some_and(PreviousHandoff::is_open) {
                 let _ = Updater::discard(installer.dir());
             }
             previous_handoff = previous;
@@ -492,8 +501,8 @@ impl Updates {
         {
             return None;
         }
-        let finalizing =
-            self.startup_report()?.previous_handoff == Some(PreviousHandoff::Finalizing);
+        let open = (self.startup_report()?.previous_handoff.as_ref())
+            .is_some_and(PreviousHandoff::is_open);
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
@@ -502,14 +511,18 @@ impl Updates {
             attempt,
             staging: None,
             work: Box::new(move || {
-                if finalizing {
+                if open {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
                         engine.installer.recover(&engine.running)
                     };
-                    if previous.map_err(Refusal::Storage)? == Some(PreviousHandoff::Finalizing) {
-                        return Err(Refusal::Busy);
+                    match previous.map_err(Refusal::Storage)? {
+                        Some(PreviousHandoff::Finalizing) => return Err(Refusal::Busy),
+                        Some(PreviousHandoff::Unsettled(error)) => {
+                            return Err(Refusal::Storage(error));
+                        }
+                        _ => {}
                     }
                 }
                 let selection = engine.updater.check(&engine.request())?;

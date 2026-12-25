@@ -235,7 +235,8 @@ fn settled_versions(journal: &Journal) -> (&str, &str) {
 /// The fixed swap path is owned by this transaction and outside selector scratch.
 /// A terminal journal must be durable before its backup or ack can disappear,
 /// and `check` must have passed the whole installed bundle just now: a journal
-/// says nothing about what happened to the bundle since.
+/// says nothing about what happened to the bundle since. What cannot be removed
+/// is an error, because the next update does not start over it.
 fn cleanup(
     dir: &Path,
     journal: &Journal,
@@ -243,10 +244,29 @@ fn cleanup(
 ) -> Result<(), Error> {
     if journal.phase.is_terminal() {
         check()?;
-        let _ = fs::remove_dir_all(dir.join(SWAP_APP));
-        let _ = fs::remove_file(dir.join(ACK_FILE));
+        let swap = dir.join(SWAP_APP);
+        let removed = match swap.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&swap),
+            Ok(_) => fs::remove_file(&swap),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(Error::io(&format!("removing {}", swap.display()), error));
+            }
+            _ => remove_ack(dir)?,
+        }
     }
     Ok(())
+}
+
+/// Whether anything is at `path`. Only a missing entry means no.
+fn is_left(path: &Path) -> Result<bool, Error> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Error::io(&format!("checking {}", path.display()), error)),
+    }
 }
 
 fn remove_ack(dir: &Path) -> Result<(), Error> {
@@ -395,10 +415,7 @@ impl Session {
             ));
         }
         let swap = dir.join(SWAP_APP);
-        if swap
-            .try_exists()
-            .map_err(|error| Error::io("checking the rollback location", error))?
-        {
+        if is_left(&swap)? {
             return Err(Error::new(
                 Reason::Interrupted,
                 "the rollback location is occupied",
@@ -793,7 +810,7 @@ fn recover_with(
     make_verifier: fn(PathBuf) -> MacVerifier,
     policy: impl Fn() -> Result<PublisherPolicy, Error>,
 ) -> Result<Recovery, Error> {
-    if !dir.is_dir() {
+    if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
     let lock = OpenOptions::new()
@@ -816,7 +833,7 @@ fn recover_with(
     // Also reached long after the transaction ended, if it was interrupted
     // before its last step. The target can be anything by then.
     let settle = |journal: &Journal| -> Result<Recovery, Error> {
-        if dir.join(SWAP_APP).is_dir() {
+        if is_left(&dir.join(SWAP_APP))? {
             let (settled, other) = settled_versions(journal);
             let version = match installed_version(&journal.target) {
                 Some(found) if !same_version(&found, settled) => {
@@ -830,9 +847,12 @@ fn recover_with(
                 _ => settled.to_owned(),
             };
             cleanup(dir, journal, || {
-                verify_installed(journal, &version, make_verifier, &policy()?)
-            })
-            .map_err(|error| Error::new(Reason::Invalid, damaged(journal, other, &error)))?;
+                policy()
+                    .and_then(|policy| verify_installed(journal, &version, make_verifier, &policy))
+                    .map_err(|error| Error::new(Reason::Invalid, damaged(journal, other, &error)))
+            })?;
+        } else {
+            remove_ack(dir)?;
         }
         Ok(Recovery::Resolved(outcome_of(journal)))
     };
@@ -972,10 +992,10 @@ fn recover_with(
 
 /// For the user, who has to repair this by hand.
 fn damaged(journal: &Journal, version: &str, error: &Error) -> String {
-    let kept = if journal.staged.is_dir() {
-        format!("version {version} is kept at {}", journal.staged.display())
-    } else {
+    let kept = if matches!(is_left(&journal.staged), Ok(false)) {
         "no other version is kept".to_owned()
+    } else {
+        format!("version {version} is kept at {}", journal.staged.display())
     };
     format!(
         "the app at {} is missing or damaged and was not replaced ({}); {kept}",
@@ -1007,7 +1027,7 @@ fn acknowledge_with(
     own_version: &str,
     recover: fn(&Path) -> Result<Recovery, Error>,
 ) -> Result<Recovery, Error> {
-    if !dir.is_dir() {
+    if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
     if let Some(journal) = Journal::load(dir)?
@@ -1017,7 +1037,9 @@ fn acknowledge_with(
                 !same_version(own_version, &journal.old_version)
             }
             // Finished, but another version at the target has to release the copy.
-            Phase::Installed | Phase::RolledBack | Phase::NotApplied => dir.join(SWAP_APP).is_dir(),
+            Phase::Installed | Phase::RolledBack | Phase::NotApplied => {
+                is_left(&dir.join(SWAP_APP))?
+            }
         }
         && own_bundle
             .canonicalize()
@@ -1165,5 +1187,20 @@ pub mod fixture {
             poll: Duration::from_millis(50),
             watch_poll: Duration::from_millis(50),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_entry_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        assert_eq!(is_left(&file), Ok(false));
+        fs::write(&file, b"").unwrap();
+        assert_eq!(is_left(&file), Ok(true));
+        assert!(is_left(&file.join("below")).is_err());
     }
 }
