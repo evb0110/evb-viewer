@@ -1852,7 +1852,7 @@ export default {
         previewScan: 'Anteprima e pulizia',
         title: 'Unisci file in PDF',
         pageEyebrow: 'Strumenti PDF',
-        dropTitle: 'Trascina qui i file da unire',
+        dropTitle: 'Trascina i file da unire',
         dropDescription: 'Usa PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Ogni file diventa parte del PDF finale nell’ordine mostrato.',
         chooseFiles: 'Scegli file',
         addMore: 'Aggiungi altri',
@@ -2078,11 +2078,11 @@ export default {
         prefixOnly: 'Solo prefisso',
         rangeError: 'Inserisci una pagina (7) o un intervallo (7-14).',
         targetUnavailableRange: 'Destinazione non disponibile: inserisci una pagina (7) o un intervallo (7-14).',
-        targetPages: 'Pagine da numerare: {range}.',
-        targetSelectedPages: 'Pagine selezionate da numerare: {range}.',
-        targetAllPages: 'Verranno numerate tutte le pagine ({count}).',
+        targetPages: 'Destinazione: pagine {range}.',
+        targetSelectedPages: 'Destinazione: pagine selezionate {range}.',
+        targetAllPages: 'Destinazione: tutte le pagine ({count}).',
         targetUnavailableNonContiguous: 'Destinazione non disponibile: la selezione non è contigua.',
-        targetNone: 'Nessuna pagina scelta. Inserisci un intervallo o seleziona miniature contigue.',
+        targetNone: 'Destinazione: nessuna. Inserisci un intervallo o seleziona miniature contigue.',
         pageWord: plural({
             one: 'pagina',
             other: 'pagine',
@@ -2270,9 +2270,9 @@ export default {
         uiScaleLarge: 'Grande',
         viewerDefaults: 'Valori predefiniti del visualizzatore',
         rememberDocumentView: 'Riapri i documenti da dove li avevo lasciati',
-        defaultZoom: 'Zoom predefinito',
+        defaultZoom: 'Zoom Predefinito',
         defaultViewMode: 'Modalità Vista Predefinita',
-        defaultScrollMode: 'Modalità di scorrimento predefinita',
+        defaultScrollMode: 'Modalità di Scorrimento Predefinita',
         scrollContinuous: 'Scorrimento continuo',
         scrollPageByPage: 'Pagina per pagina',
         tabMemoryPolicy: 'Risparmio memoria schede',
@@ -2282,7 +2282,7 @@ export default {
         optimizePdfOnSaveAs: 'Ottimizza i PDF salvati',
         optimizePdfOnSaveAsDescription:
             'Esegue una riscrittura senza perdita con Salva con nome e la mantiene solo se il PDF resta valido e diventa più piccolo.',
-        defaultAnnotationColor: 'Colore predefinito delle annotazioni',
+        defaultAnnotationColor: 'Colore Predefinito delle Annotazioni',
         annotationColorLabel: 'Imposta il colore predefinito delle annotazioni su {color}',
         shortcuts: 'Scorciatoie da tastiera',
         shortcutsDescription: 'Un rapido riferimento alle scorciatoie più utili del visualizzatore.',
@@ -2296,8 +2296,7 @@ export default {
         assistantPanelStatusEnabled: 'Il pannello dell’assistente è disponibile',
         assistantPanelStatusDisabled: 'Il pannello dell’assistente è nascosto',
         agentMcp: 'Server MCP esterno',
-        agentMcpDescription:
-            'Consente ad agenti esterni su questo computer, come Codex, Claude Code o Cursor, di usare gli strumenti di EVB Viewer.',
+        agentMcpDescription: 'Esponi gli strumenti di EVB Viewer ad agenti esterni come Codex, Claude Code o Cursor su questo computer.',
         agentMcpEnable: 'Attiva',
         agentMcpDisable: 'Disattiva',
         agentMcpRepair: 'Ripara',
@@ -2370,7 +2369,7 @@ export default {
         downloadingDescription: 'Download di {version}: {percent}%',
         readyTitle: 'Aggiornamento pronto da installare',
         readyDescription: 'La versione {version} è stata scaricata. Riavvia ora per installarla.',
-        upToDateTitle: 'Hai l’ultima versione',
+        upToDateTitle: 'Sei aggiornato',
         upToDateDescription: 'Hai già la versione più recente ({version}).',
         noNewerVersionTitle: 'Nessuna versione più recente',
         noNewerVersionDescription: 'Nessuna versione più recente disponibile.',
@@ -2574,7 +2573,7 @@ export default {
                 'L’identificatore di un’annotazione importata supera il limite di {limit} byte UTF-8. Elimina o ricrea l’annotazione in un altro editor PDF, poi riapri il PDF. Le tue modifiche restano aperte qui.',
             nativeFailure: 'Non è stato possibile scrivere le modifiche nel PDF. Restano aperte qui.',
             tooLargeForEdit:
-                'Questo PDF è troppo grande per salvarvi questa modifica. «Salva con nome» e «Ripara PDF e salva» hanno lo stesso limite. Le tue modifiche restano aperte qui.',
+                'Questo PDF è troppo grande perché EVB Viewer possa aggiungervi questa modifica. Le tue modifiche restano aperte qui, ma «Salva con nome» e «Ripara PDF e salva» hanno lo stesso limite, quindi nessun salvataggio può scriverle in questo file.',
             unencryptedTitle: 'Salvare senza protezione con password?',
             unencryptedDescription:
                 'Questo PDF è stato aperto con una password o restrizioni del documento. Salvarlo creerà una copia non crittografata senza protezione con password, e le restrizioni di stampa, copia e modifica del documento non saranno mantenute.',
@@ -2728,7 +2727,7 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
-            folderLeftOut: 'Non è stato possibile leggere alcuni dati di ripristino di sessioni precedenti. Sono conservati in {path}.',
+            folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
             secretsNotCarried:

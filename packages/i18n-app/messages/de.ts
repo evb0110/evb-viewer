@@ -1550,7 +1550,7 @@ export default {
         taskManager: 'Task-Manager',
         showLog: 'Protokoll anzeigen',
         saveLog: 'Protokoll speichern…',
-        logFileName: 'EVB Viewer Next-Protokoll',
+        logFileName: 'EVB Viewer Next Protokoll',
         export: 'Export',
     },
     dialogs: {
@@ -2094,11 +2094,11 @@ export default {
         prefixOnly: 'Nur Präfix',
         rangeError: 'Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
         targetUnavailableRange: 'Ziel nicht verfügbar: Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
-        targetPages: 'Zu nummerierende Seiten: {range}.',
-        targetSelectedPages: 'Zu nummerierende ausgewählte Seiten: {range}.',
-        targetAllPages: 'Alle Seiten werden nummeriert ({count}).',
+        targetPages: 'Ziel: Seiten {range}.',
+        targetSelectedPages: 'Ziel: ausgewählte Seiten {range}.',
+        targetAllPages: 'Ziel: alle Seiten ({count}).',
         targetUnavailableNonContiguous: 'Ziel nicht verfügbar: Auswahl ist nicht zusammenhängend.',
-        targetNone: 'Keine Seiten gewählt. Geben Sie einen Bereich ein oder wählen Sie zusammenhängende Miniaturen.',
+        targetNone: 'Ziel: keines. Geben Sie einen Bereich ein oder wählen Sie zusammenhängende Miniaturansichten.',
         pageWord: plural({
             one: 'Seite',
             other: 'Seiten',
@@ -2390,7 +2390,7 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent} %',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
-        upToDateTitle: 'Neueste Version installiert',
+        upToDateTitle: 'Sie sind auf dem neuesten Stand',
         upToDateDescription: 'Sie verwenden bereits die neueste Version ({version}).',
         noNewerVersionTitle: 'Keine neuere Version verfügbar',
         noNewerVersionDescription: 'Es ist keine neuere Version verfügbar.',
@@ -2566,7 +2566,7 @@ export default {
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
             savedWithoutRecovered:
-                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Dieses PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2601,7 +2601,7 @@ export default {
                 'Die Kennung einer importierten Anmerkung überschreitet das UTF-8-Limit von {limit} Byte. Entfernen Sie die Anmerkung oder erstellen Sie sie in einem anderen PDF-Editor neu. Öffnen Sie das PDF danach erneut. Ihre Änderungen bleiben hier geöffnet.',
             nativeFailure: 'Ihre Änderungen konnten nicht in das PDF geschrieben werden. Sie bleiben hier geöffnet.',
             tooLargeForEdit:
-                'Dieses PDF ist zu groß, um diese Änderung darin zu speichern. Für „Speichern unter“ und „PDF reparieren und speichern“ gilt dieselbe Grenze. Ihre Änderungen sind hier weiterhin geöffnet.',
+                'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
             unencryptedTitle: 'Ohne Passwortschutz speichern?',
             unencryptedDescription:
                 'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',

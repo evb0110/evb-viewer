@@ -466,7 +466,7 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
-        openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
+        openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
         saveAs: 'Enregistrer sous…',
@@ -561,7 +561,7 @@ export default {
             one: 'Le texte source a été omis dans le résultat de {count} page source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
             other: 'Le texte source a été omis dans le résultat de {count} pages sources : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
         }),
-        sourceTextOmittedMorePages: '{pages} et {remaining} de plus',
+        sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',
         sourceLayersReconstructed:
@@ -1075,10 +1075,10 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
-        moveImage: 'Déplacer l’image',
-        resizeImageHandle: 'Redimensionner l’image depuis {direction}',
-        rotateImage: 'Faire pivoter l’image',
-        readOnlyBorderStyle: 'Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d’origine.',
+        moveImage: "Déplacer l'image",
+        resizeImageHandle: "Redimensionner l'image depuis {direction}",
+        rotateImage: "Faire pivoter l'image",
+        readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
         textResizeHint:
             'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
@@ -2085,11 +2085,11 @@ export default {
         prefixOnly: 'Préfixe uniquement',
         rangeError: 'Saisissez une page (7) ou une plage (7-14).',
         targetUnavailableRange: 'Cible non disponible : saisissez une page (7) ou une plage (7-14).',
-        targetPages: 'Pages à numéroter : {range}.',
-        targetSelectedPages: 'Pages sélectionnées à numéroter : {range}.',
-        targetAllPages: 'Toutes les pages seront numérotées ({count}).',
+        targetPages: 'Cible : pages {range}.',
+        targetSelectedPages: 'Cible : pages sélectionnées {range}.',
+        targetAllPages: 'Cible : toutes les pages ({count}).',
         targetUnavailableNonContiguous: 'Cible non disponible : la sélection n’est pas contiguë.',
-        targetNone: 'Aucune page choisie. Saisissez une plage ou sélectionnez des vignettes qui se suivent.',
+        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
         pageWord: plural({
             one: 'page',
             other: 'pages',
@@ -2587,7 +2587,7 @@ export default {
                 'L’identifiant d’une annotation importée dépasse la limite de {limit} octets UTF-8. Supprimez ou recréez cette annotation dans un autre éditeur PDF, puis rouvrez le PDF. Vos modifications restent ouvertes ici.',
             nativeFailure: 'Vos modifications n’ont pas pu être écrites dans le PDF. Elles restent ouvertes ici.',
             tooLargeForEdit:
-                'Ce PDF est trop volumineux pour y enregistrer cette modification. « Enregistrer sous » et « Réparer le PDF et enregistrer » ont la même limite. Vos modifications restent ouvertes ici.',
+                'Ce PDF est trop volumineux pour qu’EVB Viewer y ajoute cette modification. Vos modifications restent ouvertes ici, mais « Enregistrer sous » et « Réparer le PDF et enregistrer » atteignent la même limite : aucun enregistrement ne peut les écrire dans ce fichier.',
             unencryptedTitle: 'Enregistrer sans protection par mot de passe ?',
             unencryptedDescription:
                 'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
@@ -2748,7 +2748,7 @@ export default {
                 'Le pilote graphique a cessé de fonctionner et l’application s’en passe désormais. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
             documentNotReopenedDescription:
-                '{fileName} a arrêté le lecteur pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+                '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou illisible ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées au cas où la copie de travail serait retrouvée à un prochain démarrage.',
