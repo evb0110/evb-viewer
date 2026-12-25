@@ -322,8 +322,6 @@ pub enum TabEvent {
     },
     /// A committed Insert converted a DjVu whose text was not kept in full.
     DjvuTextLost(Vec<LostText>),
-    /// What became of files dropped on the page list, when not all of them went in.
-    DropNotice(String),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -332,6 +330,8 @@ pub enum TabEvent {
     },
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// What became of files dropped on the page list, when not all of them went in.
+    DropNotice(String),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
