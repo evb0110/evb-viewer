@@ -2444,6 +2444,8 @@ export default {
             'Er is intussen een andere versie uitgebracht of geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installDidNotStart:
             'De nieuwe versie is niet gestart, maar uw huidige versie blijft werken: start uw computer opnieuw op en zoek daarna opnieuw naar updates.',
+        copyKept:
+            'Een eerdere overstap naar EVB Viewer heeft een kopie van de app achtergelaten in {path}. Uw huidige versie blijft werken: verplaats die kopie naar een andere map of verwijder deze en zoek daarna opnieuw naar updates.',
         installInterrupted:
             'Een eerdere update is niet voltooid, maar uw huidige versie blijft werken: sluit de app, open deze opnieuw en zoek naar updates.',
         installRestartComputer: 'De update is pas voltooid na opnieuw opstarten: start uw computer opnieuw op en open daarna de app weer.',

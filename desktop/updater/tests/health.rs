@@ -178,10 +178,13 @@ fn preserves_failure_history_when_the_same_downloaded_version_is_retried() {
     let _ = store.commit_install("2.0.0").unwrap();
     attempts(&store, "1.0.0");
     attempts(&store, "1.0.0");
-    let original = profile.marker_json();
-    profile.set_now(1_700_000_005_000);
+    let later = 1_700_000_000_000 + INSTALL_HANDOFF_GRACE_MS + 5_000;
+    profile.set_now(later);
     let _ = store.commit_install("2.0.0").unwrap();
-    assert_eq!(profile.marker_json(), original);
+    assert_eq!(profile.marker_json()["startupAttempts"], 2);
+    // Someone opens the app while this second installation runs.
+    let handoff = store.pending_install_handoff("1.0.0", INSTALL_HANDOFF_GRACE_MS, || true);
+    assert_eq!(handoff.unwrap().elapsed_ms, 0.0);
     assert_eq!(attempts(&store, "1.0.0"), Some(3.0));
     assert_eq!(
         store.suppressed_version("1.0.0").unwrap().as_deref(),
@@ -192,10 +195,7 @@ fn preserves_failure_history_when_the_same_downloaded_version_is_retried() {
     // versions as equivalent after dropping the tag and build suffix.
     let _ = store.commit_install("v2.0.0+build").unwrap();
     assert_eq!(profile.marker_json()["startupAttempts"], 0);
-    assert_eq!(
-        profile.marker_json()["installRequestedAt"],
-        1_700_000_005_000_u64
-    );
+    assert_eq!(profile.marker_json()["installRequestedAt"], later);
     let _ = store.commit_install("3.0.0").unwrap();
     let restarted = store.record_startup("1.0.0").unwrap().legacy.unwrap();
     assert_eq!(restarted.marker.pending_version, "3.0.0");

@@ -47,6 +47,10 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn recover(&self) -> Result<bool, String> {
         Ok(true)
     }
+    /// An app that was at this place and could not go back.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. `proceed` is asked once, just before the first
     /// step that cannot be taken back, and `false` ends the installation there.

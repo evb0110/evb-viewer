@@ -129,7 +129,9 @@ inputs. The Store edition stays on Electron.
   Next offers the move to EVB Viewer only from a release that has this file.
   Never add it to an Electron release or remove it from a native one.
   Next asks its own feed again right before the move. A newer Next replaces the
-  offer, and while that feed gives no answer Next does not move. A newest Next
+  offer, and while that feed gives no answer Next does not move, for 14 days at
+  most. Only a 503 with `x-evb-release-catalog: none-eligible` says that there is
+  no Next; any other 503 is an outage. A newest Next
   that the reader skipped, or that did not start, does not hold the move back.
   On macOS the helper of Next installs it like any update, so an EVB Viewer that
   was there comes back if the new one ends before its first page. On Windows the
@@ -203,19 +205,19 @@ and tags reserve their slots independently of Electron). Use an up-to-date
    that SHA (without waiting for it), warns about open `.github/` auto-merge
    PRs, and dispatches `release.yml` (`channel=nightly`, `publish_next=true`,
    `candidate_sha`, `version`).
-   - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
-     and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
-     app/code merges may then resume.
-   - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
-     and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
-     reinforced on PRs by `Publication Policy`
-     (`scripts/release/live-release-freeze.mjs`, also exposed as
-     `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
-     all five signed legs, uploads the nine assets to a draft prerelease, checks
-     all nine GitHub digests and the tag commit, and uploads the 30-day
-     `next-release-<version>` JSON manifest artifact. Because the tag and draft
-     already exist and publication uses a local `gh` login rather than a
-     workflow token, `.github/` freezes end as soon as the draft is ready.
+    - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
+and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
+      app/code merges may then resume.
+    - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
+and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
+      reinforced on PRs by `Publication Policy`
+      (`scripts/release/live-release-freeze.mjs`, also exposed as
+      `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
+      all five signed legs, uploads the nine assets to a draft prerelease, checks
+      all nine GitHub digests and the tag commit, and uploads the 30-day
+      `next-release-<version>` JSON manifest artifact. Because the tag and draft
+      already exist and publication uses a local `gh` login rather than a
+      workflow token, `.github/` freezes end as soon as the draft is ready.
 3. **Hands-on check on the draft's files.** Test the exact signed installers
    from the draft release while `platform-breakpoint.yml` finishes. If a build
    is rejected, leave the draft unpublished (it only uses up its number) and

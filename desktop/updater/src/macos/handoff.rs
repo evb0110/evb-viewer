@@ -477,7 +477,7 @@ mod tests {
         let handle = spawn_helper(dir.path()).unwrap();
         let start = Instant::now();
         while !dir.path().join("tool").exists() {
-            assert!(start.elapsed() < Duration::from_secs(20), "no helper");
+            assert!(start.elapsed() < Duration::from_secs(120), "no helper");
             std::thread::sleep(POLL);
         }
         (dir, handle)

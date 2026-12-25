@@ -97,6 +97,10 @@ impl Installer for Successor {
         false
     }
 
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        self.place.kept()
+    }
+
     fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
         Ok((!self.place.recover()?).then_some((PreviousHandoff::Finalizing, None)))
     }

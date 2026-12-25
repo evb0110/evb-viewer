@@ -198,17 +198,13 @@ impl Place for Successor {
     }
 
     fn recover(&self) -> Result<bool, String> {
-        let recovery = recover_move(&self.staging).map_err(|error| error.to_string())?;
-        if !matches!(recovery, Recovery::Idle | Recovery::Resolved(_)) {
-            return Ok(false);
-        }
-        match kept_app(&self.staging).map_err(|error| error.to_string())? {
-            Some(kept) => Err(format!(
-                "a copy of EVB Viewer is kept at {}; move it away or delete it",
-                kept.display()
-            )),
-            None => Ok(true),
-        }
+        recover_move(&self.staging)
+            .map(|recovery| matches!(recovery, Recovery::Idle | Recovery::Resolved(_)))
+            .map_err(|error| error.to_string())
+    }
+
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        kept_app(&self.staging).map_err(|error| error.to_string())
     }
 
     fn install(
@@ -322,14 +318,13 @@ fn put_in_place(
         if is_untouched(target, &new) && exchange(&aside, target).is_ok() {
             return Err(give_back(&aside, target, &new, staged, error));
         }
-        // The app at `target` is not ours to move, and the broken one is of no use.
-        delete(&aside, staged);
-        return Err(error);
+        return Err(kept_at(&aside, error));
     }
-    // The new app is in place now, and the broken one is only a leftover.
-    let synced = sync_exchange(&aside, target);
+    // Only a new app that is checked and safely on the disk makes the broken one
+    // a mere leftover.
+    sync_exchange(&aside, target).map_err(|error| kept_at(&aside, error))?;
     delete(&aside, staged);
-    synced
+    Ok(())
 }
 
 /// Whether the app at `target` is still the one that was put there, and nobody
@@ -409,6 +404,10 @@ fn confirm_exchange(
 /// Another app that came out instead goes back, or stays there and is named.
 fn give_back(aside: &Path, target: &Path, new: &Folder, staged: &Path, error: Error) -> Error {
     if Folder::at(aside).ok().flatten().as_ref() == Some(new) {
+        // Until the way back is on the disk, a cut could undo it.
+        if sync_exchange(aside, target).is_err() {
+            return kept_at(aside, error);
+        }
         let _ = rename_new(aside, staged);
         return error;
     }
@@ -754,16 +753,16 @@ mod tests {
             staging: case.staging.clone(),
             verifier: MacVerifier::new(target.clone()),
         };
-        assert_eq!(place.recover(), Ok(true));
+        assert_eq!(place.kept(), Ok(None));
         let (aside, _) = exchanged(&case, &target);
         for _ in 0..2 {
-            let told = place.recover().unwrap_err();
-            assert!(told.contains(&*aside.to_string_lossy()), "{told}");
+            assert_eq!(place.recover(), Ok(true));
+            assert_eq!(place.kept(), Ok(Some(aside.clone())));
             Updater::discard(&case.staging).unwrap();
             assert_eq!(mark(&aside), "copied");
         }
         fs::remove_dir_all(&aside).unwrap();
-        assert_eq!(place.recover(), Ok(true));
+        assert_eq!(place.kept(), Ok(None));
     }
 
     #[test]
@@ -805,7 +804,42 @@ mod tests {
             });
             assert!(refused.is_err());
             assert_eq!(mark(&target), "copied");
-            assert_eq!(kept_app(&case.staging).unwrap(), None);
+            let kept = kept_app(&case.staging).unwrap();
+            assert_eq!(
+                kept.map(|kept| mark(&kept)),
+                broken.then(|| "broken".into())
+            );
+        }
+    }
+
+    /// The check refuses the new app and the way back fails, or the new app is
+    /// fine but nobody knows whether the exchange is on the disk.
+    #[test]
+    fn the_old_app_stays_until_the_new_one_is_checked_and_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        for (mode, refused) in [(0o500, true), (0o300, false)] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            app(&target, "com.evb.viewer", "broken");
+            let allow = |mode| {
+                fs::set_permissions(&case.apps, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let result = case.put_and_check(&target, &|_| {
+                allow(mode);
+                if refused {
+                    return Err(Error::new(Reason::Untrusted, "Gatekeeper refused it"));
+                }
+                Ok(())
+            });
+            allow(0o700);
+            let kept = kept_app(&case.staging)
+                .unwrap()
+                .expect("the old app is kept");
+            assert_eq!((&*mark(&kept), &*mark(&target)), ("broken", "native"));
+            let detail = result.unwrap_err().detail;
+            assert!(detail.contains(&*kept.to_string_lossy()), "{detail}");
+            Updater::discard(&case.staging).unwrap();
+            assert_eq!(mark(&kept), "broken");
         }
     }
 

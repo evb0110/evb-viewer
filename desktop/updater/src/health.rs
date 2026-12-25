@@ -16,7 +16,10 @@
 //!   three. The verdict is decided when the process starts, before any UI,
 //!   so a recovery path can act even when the new UI never comes up.
 //!
-//! One [`HealthStore`] per process owns both files and serializes every
+//! A third, `update-feed-silence.json`, says since when the update feed of this
+//! app has given no answer while the website itself did. It exists only then.
+//!
+//! One [`HealthStore`] per process owns these files and serializes every
 //! read-modify-write. The application's single-instance lock keeps other
 //! processes out; this module takes no cross-process lock. Each write goes to
 //! a sibling temporary file that is synced and then renamed over the record,
@@ -47,6 +50,9 @@ pub const CANDIDATE_RECORD_FILE: &str = "update-candidate-health.json";
 /// pending version. Also the number of failed candidate starts that make the
 /// candidate fail.
 pub const STARTUP_FAILURE_THRESHOLD: u32 = 3;
+pub const FEED_SILENCE_FILE: &str = "update-feed-silence.json";
+/// How long the move to EVB Viewer waits for an answer about a newer Next.
+pub const FEED_SILENCE_LIMIT_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// `UPDATE_SUPPRESSION_TTL_MS`.
 pub const SUPPRESSION_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// `MAC_SHIPIT_INSTALL_GRACE_MS`: how long after the install request a start
@@ -335,6 +341,11 @@ impl Error for HealthError {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct FeedSilence {
+    since: i64,
+}
+
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
 enum Stored<T> {
@@ -384,19 +395,24 @@ impl HealthStore {
     /// Writes the legacy marker. Call only after the session and every
     /// unsettled write are preserved, immediately before handing off to the
     /// verified installer. A held or cancelled quit never gets here. On error
-    /// do not install. A marker for the same version keeps its history.
+    /// do not install. A marker for the same version keeps its failed starts, but
+    /// the installer that runs now is the one of this request.
     pub fn commit_install(&self, pending_version: &str) -> Result<InstallCommit, HealthError> {
         let _guard = self.guard();
-        if self
+        let created_at = (self.clock)() as f64;
+        if let Some(marker) = self
             .read_legacy()
-            .is_some_and(|marker| marker.pending_version == pending_version)
+            .filter(|marker| marker.pending_version == pending_version)
         {
+            self.write_legacy(&LegacyMarker {
+                install_requested_at: created_at,
+                ..marker
+            })?;
             return Ok(InstallCommit {
                 pending_version: pending_version.to_owned(),
                 created_at: None,
             });
         }
-        let created_at = (self.clock)() as f64;
         let marker = LegacyMarker {
             pending_version: pending_version.to_owned(),
             install_requested_at: created_at,
@@ -673,6 +689,37 @@ impl HealthStore {
             return Ok(None);
         }
         Ok(Some(marker.pending_version))
+    }
+
+    pub fn feed_answered(&self) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        self.remove(&self.directory.join(FEED_SILENCE_FILE))
+    }
+
+    /// The feed gave no answer. Call only if the website works otherwise, or a
+    /// computer without a network would count.
+    pub fn feed_did_not_answer(&self) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        let now = (self.clock)();
+        // One from the future was written while the clock was ahead.
+        if self.feed_silent_since().is_some_and(|since| since <= now) {
+            return Ok(());
+        }
+        let record = serde_json::to_vec(&FeedSilence { since: now }).expect("one integer");
+        self.write_durably(&self.directory.join(FEED_SILENCE_FILE), &record)
+    }
+
+    /// Whether the feed has been silent for [`FEED_SILENCE_LIMIT_MS`].
+    pub fn feed_is_silent(&self) -> bool {
+        let _guard = self.guard();
+        self.feed_silent_since()
+            .is_some_and(|since| (self.clock)().saturating_sub(since) >= FEED_SILENCE_LIMIT_MS)
+    }
+
+    fn feed_silent_since(&self) -> Option<i64> {
+        let bytes = fs::read(self.directory.join(FEED_SILENCE_FILE)).ok()?;
+        let record: FeedSilence = serde_json::from_slice(&bytes).ok()?;
+        Some(record.since)
     }
 
     /// Reads the candidate verdict without writing. For a recovery path that
