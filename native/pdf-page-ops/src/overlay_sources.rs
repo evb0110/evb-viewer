@@ -235,10 +235,15 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     page.set("Resources", Object::Dictionary(resources));
 
     if let Ok(annotations) = page.get(b"Annots") {
-        page.set(
-            "Annots",
-            base.dereference(annotations)?.1.as_array()?.clone(),
-        );
+        // Null, or a reference to nothing, is a page without annotations, as for every viewer.
+        let list = base
+            .dereference(annotations)
+            .ok()
+            .and_then(|(_, list)| list.as_array().ok().cloned());
+        match list {
+            Some(list) => page.set("Annots", list),
+            None => drop(page.remove(b"Annots")),
+        }
     }
 
     // Normalize nested /Contents arrays while the base structure is available.
