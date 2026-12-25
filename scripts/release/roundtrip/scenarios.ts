@@ -38,7 +38,7 @@ interface IScenario {
 
 /** Unsaved work on the file as opened. The digest of the draft is each writer's own; `work.ts` says what must be in it. */
 const UNSAVED = { current: ORIGINAL, destination: ORIGINAL, dirty: true } as const satisfies IScenario;
-/** Unsaved work on bytes a page change or a finished recognition has already rewritten. */
+/** Unsaved work on bytes a page change, a finished recognition or the open of a protected file has already rewritten. */
 const UNSAVED_ON_REWRITE = { ...UNSAVED, current: EDITED } as const satisfies IScenario;
 
 /** Independent expected bytes, including the last acknowledged Save and any later work. */
@@ -79,6 +79,7 @@ export const SCENARIOS = {
     'draft-saved-crash': UNSAVED,
     'draft-page-change-crash': UNSAVED_ON_REWRITE,
     'draft-recognized-crash': UNSAVED_ON_REWRITE,
+    'draft-decrypted-crash': UNSAVED_ON_REWRITE,
 } as const satisfies Readonly<Record<TScenario, IScenario>>;
 
 export function expectation(name: TScenario): IScenario {

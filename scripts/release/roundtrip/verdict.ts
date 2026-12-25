@@ -57,6 +57,7 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     assert.equal(doc.dirty, (inspecting && (published || earlier)) || !!expected.dirty);
     assert.equal(doc.pendingPublish, inspecting && published, 'Incorrect interrupted publish state');
     assert.equal(doc.unsettled, inspecting && earlier ? 1 : 0);
+    assert.equal(doc.protected, name === 'draft-decrypted-crash', 'Lost that the file has a password');
     if (expected.history) {
         assert.ok(
             doc.history.some((revision) => revision.digest === expected.history),

@@ -1,5 +1,6 @@
 // The part of the frozen app that the checks use. Written by hand; freeze.mjs leaves this file alone.
 import type { TDocumentRef } from '@contracts/documentRef';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { DocumentDirectory, IDocumentStore, TSaveResult } from '@document-store/documentDirectory';
 
 export { contentWitness } from '@document-store/contentWitness';
@@ -44,7 +45,7 @@ export declare const store: {
     readOpenDocument(entry: IOpenDocument, offset: number, length: number): Promise<Uint8Array>;
     statOpenDocument(entry: IOpenDocument): { size: number };
     appendToDocument(entry: IOpenDocument, append: (input: string, output: string) => Promise<void>, reason: 'write'): Promise<unknown>;
-    rewriteOpenDocument(entry: IOpenDocument, rewrite: (stagedPath: string) => Promise<void>, reason: 'write'): Promise<unknown>;
+    rewriteOpenDocument(entry: IOpenDocument, rewrite: (stagedPath: string) => Promise<void>, reason: 'write' | 'open'): Promise<unknown>;
     retainOpenDocumentRevisions(entry: IOpenDocument, tokens: readonly string[]): Promise<unknown>;
     restoreOpenDocumentRevision(entry: IOpenDocument, token: string, expected: string | null): Promise<unknown>;
     saveOpenDocument(entry: IOpenDocument, token: string | null, options: { saveAs?: string }): Promise<TSaveResult>;
@@ -116,5 +117,6 @@ export declare const checkpoints: {
         },
         ownerWebContentsId: number,
     ): Promise<boolean>;
+    saveWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoint, ownerWebContentsId: number): Promise<boolean>;
     clearWorkspaceCheckpoint(): Promise<unknown>;
 };

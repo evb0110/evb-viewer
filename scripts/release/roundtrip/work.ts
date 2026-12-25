@@ -15,6 +15,7 @@ export const workScenarioSchema = v.picklist([
     'draft-saved-crash',
     'draft-page-change-crash',
     'draft-recognized-crash',
+    'draft-decrypted-crash',
 ]);
 export type TWorkScenario = v.InferOutput<typeof workScenarioSchema>;
 
@@ -39,8 +40,11 @@ interface IWork {
         /** One-based. */
         readonly openingPage: number;
     };
-    /** The bytes were rewritten before the work, by a page change, or under it, by a finished text recognition. */
-    readonly rewrite?: 'before' | 'recognized';
+    /**
+     * The bytes were rewritten before the work, by a page change, or under it, by a finished text recognition, or the
+     * file has a password and the open itself made a decrypted copy.
+     */
+    readonly rewrite?: 'before' | 'recognized' | 'decrypted';
 }
 
 const author = 'Round Trip';
@@ -262,6 +266,7 @@ export const WORK = {
     'draft-saved-crash': { added: [], saved: ['Changed after the last save', null] },
     'draft-page-change-crash': { added: [INK, highlight('')], saved: ['Changed after the pages', null], rewrite: 'before' },
     'draft-recognized-crash': { added: [INK, highlight('')], rewrite: 'recognized' },
+    'draft-decrypted-crash': { added: [INK, highlight('')], rewrite: 'decrypted' },
 } as const satisfies Readonly<Record<TWorkScenario, IWork>>;
 
 export const workOf = (name: TWorkScenario): IWork => WORK[name];

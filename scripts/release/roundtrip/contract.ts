@@ -45,6 +45,8 @@ export const readerSchema = v.object({
             history: v.array(v.object({ id: v.number(), digest })),
             pendingPublish: v.boolean(),
             unsettled: v.number(),
+            /** The app knows the file has a password, so it asks before a Save writes it without one. */
+            protected: v.boolean(),
         }),
     ),
 });
