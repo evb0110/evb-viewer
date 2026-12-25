@@ -825,7 +825,9 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     let note = written("not on the disk");
     let (tab, document) = cx.update(|cx| {
         let seed = disk.seed("Book.pdf", Some(note.clone()), cx);
-        let held = (seed.tab.tab_id.clone().unwrap(), seed.tab.shared.clone());
+        let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
+        let held = (seed.tab.tab_id.clone().unwrap(), shared);
         window::open(disk.options.clone(), vec![seed], None, cx);
         held
     });
@@ -849,11 +851,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
 
     // The note reaches the disk, the record of the window does not.
     drill::clear();
-    let flushed = cx.update(|cx| {
-        document
-            .unwrap()
-            .update(cx, |document, cx| document.flush_drafts(cx))
-    });
+    let flushed = cx.update(|cx| document.update(cx, |document, cx| document.flush_drafts(cx)));
     cx.run_until_parked();
     assert_eq!(flushed.now_or_never(), Some(Ok(true)));
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
