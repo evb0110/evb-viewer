@@ -302,14 +302,8 @@ fn a_waiting_change_that_is_out_of_date_leaves_the_keyring_alone(cx: &mut gpui::
     let values = |value: &str| vec![("env:KEY".to_owned(), value.to_owned())];
 
     // Two windows add the same provider.
-    let mut added = providers::double::instance("mine", providers::Driver::Codex);
-    added.enabled = false;
-    added.environment = vec![providers::EnvEntry {
-        name: "KEY".into(),
-        secret: true,
-        value: None,
-        legacy_blob: false,
-    }];
+    let mut added = cx.read(|cx| cx.global::<Assistant>().instance("codex").cloned().unwrap());
+    added.id = "mine".into();
     let (first, second) = cx.update(|cx| {
         (
             add_instance(added.clone(), values("first"), cx),
