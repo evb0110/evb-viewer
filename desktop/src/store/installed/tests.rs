@@ -836,10 +836,11 @@ fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
     assert_eq!(copy.start().unwrap().0, kept);
-    assert_eq!(
-        left_out::untold(&copy.root).take_unproved(&copy.root),
-        [&*place]
-    );
+    let mut untold = left_out::untold(&copy.root);
+    assert_eq!(untold.take_unproved(&copy.root), [&*place]);
+    // The damaged list itself is named once.
+    assert!(!untold.is_empty());
+    untold.told(&copy.root).unwrap();
     // One that was moved away is not named, and one that came back is.
     let elsewhere = copy.base.join("elsewhere");
     fs::rename(&place, &elsewhere).unwrap();
