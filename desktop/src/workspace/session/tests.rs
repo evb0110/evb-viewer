@@ -4583,7 +4583,10 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         });
     };
     cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
-    assert!(!launched(None, Reason::Graceful, cx), "no painted window");
+    assert!(
+        !launched(Some(true), Reason::Graceful, cx),
+        "no painted window"
+    );
 
     for reason in [
         Reason::SystemShutdown,
