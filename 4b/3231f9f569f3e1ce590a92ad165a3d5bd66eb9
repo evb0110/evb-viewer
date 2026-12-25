@@ -1,0 +1,11 @@
+desktop/src/store/installed.rs
+  ai_agent 81-82,168-176,185-187,189,217-219,304
+desktop/src/store/installed/tests.rs
+  ai_agent 390,394-404,410-413,415-418
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4b3231f9f569f3e1ce590a92ad165a3d5bd66eb9",
+  "prompts": {}
+}
