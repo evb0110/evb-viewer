@@ -512,7 +512,7 @@ mod draft_receipts {
             texts.collect::<Vec<_>>()
         };
         let a = ("a".to_owned(), "before the Save".to_owned());
-        assert_eq!(texts(&during), [a.clone()]);
+        assert_eq!(texts(&during), std::slice::from_ref(&a));
         cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 doc.set_note("b", Some(note("while it runs")), cx)

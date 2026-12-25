@@ -4792,7 +4792,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
     for editor in ["new", "written"] {
         for (nth, point) in points.into_iter().enumerate() {
             // Typed before the Save alone, and once more at the point before the cut.
-            for typed in [None, Some(nth.saturating_sub(1)).filter(|_| nth > 1)] {
+            for typed in [None, (nth > 1).then(|| nth - 1)] {
                 for end in ["cut", "failed"] {
                     if typed.is_none() && nth == 0 && end == "failed" {
                         continue;

@@ -11352,6 +11352,85 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
     }
 }
 
+/// A Save As of a document without changes, whose drafts were never written. The reader writes a note while it
+/// runs, and the power goes: at each point of the Save the start brings the note back.
+#[test]
+fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let points = [
+        "s2a-committed",
+        "s3-reserved",
+        "s3-copied",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    for (nth, cut) in points.into_iter().enumerate() {
+        for typed in &points[..=nth] {
+            let case = format!("typed at {typed}, cut at {cut}");
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let checkpoints = Checkpoints::new(store.clone());
+            let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+            std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+            let revision = crate::engine::file_revision(&path).unwrap();
+            let mut edits = PilotEdit::new(path, Some(store));
+            edits.import(vec![], &revision).unwrap();
+            assert!(!edits.dirty() && edits.directory_id().is_none(), "{case}");
+            let ticket = edits
+                .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+                .unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+            note.text = "Typed while it saved".into();
+            let notes: crate::pilot_edit::NoteDrafts =
+                [("tab".to_owned(), note)].into_iter().collect();
+            let write = {
+                let (during, edits) = (ticket.during(), edits.clone());
+                move || {
+                    during.update(edits.clone(), notes.clone());
+                    assert!(during.write());
+                }
+            };
+            // Nothing after the point runs, as after a kill.
+            let kill = || -> std::io::Result<()> { std::panic::resume_unwind(Box::new(Forced)) };
+            if *typed == cut {
+                testing::on(cut, move || {
+                    write();
+                    kill()
+                });
+            } else {
+                testing::on(typed, move || {
+                    write();
+                    Ok(())
+                });
+                testing::on(cut, kill);
+            }
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+            testing::clear();
+            assert!(ended.is_err(), "{case}: the Save never came there");
+            drop(edits);
+
+            // There is no engine here to read the pages.
+            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+                Box::new(move |_| Some(page))
+            })
+            .unwrap();
+            assert_eq!(restored.recovered.len(), 1, "{case}");
+            let recovered = restored.recovered.into_values().next().unwrap();
+            let notes = recovered.expect(&case).notes;
+            let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+            assert_eq!(texts, ["Typed while it saved"], "{case}");
+        }
+    }
+}
+
 #[test]
 fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
     use crate::scan::completed::{self, testing};
