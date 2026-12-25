@@ -1604,7 +1604,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
+        let settle = |record: &PendingPublish, baseline: Option<&str>, is_pending: bool| {
             // The document knows the bytes of its own destination's present baseline only.
             let original = original.as_ref().filter(|_| {
                 self.is_destination(Path::new(&record.destination))
@@ -1615,11 +1615,14 @@ impl DocumentDirectory {
             });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
-                match (&expected_source, with_expected) {
+                match (&expected_source, is_pending) {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            publication::settle(record, baseline, original, discard, expected).ok()
+            // The document went on to another file after a Save to this one did not finish: what that Save
+            // replaced may be the only copy, so it always stays.
+            let keep_replaced = discard || !is_pending;
+            publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
@@ -1627,7 +1630,11 @@ impl DocumentDirectory {
             match settle(record, record.baseline.as_deref(), false) {
                 Some(settled) => {
                     for kept in settled.kept_originals {
-                        kept_originals.push(kept_original(record, kept));
+                        kept_originals.push(KeptOriginal::new(
+                            Path::new(&record.destination),
+                            kept,
+                            KeptCause::FailedSave,
+                        ));
                     }
                 }
                 None => left.push(record.clone()),

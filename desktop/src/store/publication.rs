@@ -277,13 +277,12 @@ pub struct Settled {
 /// `original` is what the document knows of the bytes there before, unless the record names them itself.
 /// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
 /// destination cannot be read, so the record stays for later.
-/// The version a Save reported as failed replaced is never removed, nor any when the reader gave the Save up
-/// with a `discard`.
+/// The version a Save reported as failed replaced is never removed, nor any with `keep_replaced`.
 pub fn settle(
     record: &PendingPublish,
     baseline: Option<&str>,
     original: Option<&Original>,
-    discard: bool,
+    keep_replaced: bool,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
     let recorded = Original::of_version(record.baseline.as_deref());
@@ -339,7 +338,7 @@ pub fn settle(
         }
     }
     let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    let may_remove = installed && !discard && !record.is_reported_failed();
+    let may_remove = installed && !keep_replaced && !record.is_reported_failed();
     if let Some(kept) = settle_displaced(destination, baseline, may_remove, original, None)? {
         kept_originals.push(kept);
     }

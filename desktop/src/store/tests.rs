@@ -1008,12 +1008,24 @@ fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
 /// must not take the other file's old version with it.
 #[test]
 fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
+    for (hidden, marked) in [(false, true), (true, true), (true, false)] {
+        save_after_a_failed_save_as(hidden, marked);
+    }
+}
+
+/// `hidden`: the old version could not get a name of its own. `marked`: the record could say that the Save failed.
+fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
+    let case = format!("hidden: {hidden}, marked: {marked}");
     let fixture = Fixture::new("failed-save-as");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let other = fixture.file("Other.pdf", EXTERNAL);
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
-    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    if hidden {
+        fail_and_leave_hidden(marked);
+    } else {
+        hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    }
     let state = doc.state();
     let failed = doc.save(SaveOptions {
         expected: state.current.map(|current| current.id),
@@ -1025,11 +1037,18 @@ fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
     hooks::clear();
     assert!(
         matches!(failed, Err(StoreError::Publication(_))),
-        "{failed:?}"
+        "{case}: {failed:?}"
     );
-    let told = doc.take_kept_originals();
+    let mut told = doc.take_kept_originals();
+    assert_eq!(told.is_empty(), hidden, "{case}");
     assert_saved(&save(&mut doc));
-    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL);
+    told.extend(doc.take_kept_originals());
+    drop(doc);
+    told.extend(fixture.reopen().take_kept_originals());
+    assert_eq!(told.len(), 1, "{case}");
+    assert_eq!(told[0].original, PathBuf::from(resolved(&other)), "{case}");
+    assert_eq!(told[0].cause, KeptCause::FailedSave, "{case}");
+    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL, "{case}");
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
@@ -1043,7 +1062,7 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
-        fail_and_leave_hidden();
+        fail_and_leave_hidden(true);
         assert!(save_fails(&mut doc), "{case}");
         hooks::clear();
         assert!(doc.take_kept_originals().is_empty(), "{case}");
@@ -1073,9 +1092,13 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
     }
 }
 
-/// The next Save fails after it replaced the file, and nothing can be moved from then on.
-fn fail_and_leave_hidden() {
-    hooks::on("s4-replaced", || {
+/// The next Save fails after it replaced the file, and nothing can be moved from then on. Without `marked` the
+/// record of that Save cannot be written either.
+fn fail_and_leave_hidden(marked: bool) {
+    hooks::on("s4-replaced", move || {
+        if !marked {
+            hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+        }
         for step in [
             "move-hard-link",
             "move-exclusive-rename",
@@ -1103,7 +1126,7 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     .unwrap();
     append(&mut first, EDIT_A);
     append(&mut second, EDIT_B);
-    fail_and_leave_hidden();
+    fail_and_leave_hidden(true);
     assert!(save_fails(&mut first));
     hooks::clear();
     assert!(first.take_kept_originals().is_empty());
