@@ -14,6 +14,7 @@ use std::{
     path::Path,
 };
 
+use crate::page_geometry::resolve_inherited_object;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
     resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
@@ -843,60 +844,120 @@ impl std::io::Write for HashWriter {
     }
 }
 
-/// Names what a page paints by the stored bytes of its content streams and its pictures, whatever
-/// their names and object numbers: this tells the pages of a scanned book apart, also where the scans
-/// begin alike, and knows a page again at another place. `None` where the page has no stream, or one
-/// that cannot be read. `digests` keeps those of streams that several pages paint.
+const MAX_PAINTED_DEPTH: usize = 64;
+
+/// The digest of `object` and of all it refers to, with the stored bytes of streams but without object
+/// numbers. `None` where a part is missing, cannot be read or refers back to itself. `digests` keeps
+/// those of indirect objects; one that is still being read has `None`.
+fn painted_digest<S: ByteSource>(
+    source: &SourcePdf<S>,
+    object: &Object,
+    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
+    depth: usize,
+) -> Option<[u8; 32]> {
+    let depth = depth.checked_sub(1)?;
+    let mut hash = HashWriter(Sha256::new());
+    let dictionary = |hash: &mut HashWriter,
+                      entries: &Dictionary,
+                      digests: &mut HashMap<ObjectId, Option<[u8; 32]>>| {
+        let mut entries: Vec<_> = entries.iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        for (key, value) in entries {
+            hash.0.update((key.len() as u64).to_le_bytes());
+            hash.0.update(key);
+            hash.0
+                .update(painted_digest(source, value, digests, depth)?);
+        }
+        Some(())
+    };
+    match object {
+        Object::Reference(id) => {
+            if let Some(digest) = digests.get(id) {
+                return *digest;
+            }
+            digests.insert(*id, None);
+            let digest = match source.document.get_object(*id).ok()? {
+                Object::Stream(stream) => {
+                    hash.0.update(b"stream");
+                    dictionary(&mut hash, &stream.dict, digests)?;
+                    hash.0.update(b"data");
+                    source.copy_stream_range(*id, &mut hash).ok()?;
+                    hash.0.finalize().into()
+                }
+                object => painted_digest(source, object, digests, depth)?,
+            };
+            digests.insert(*id, Some(digest));
+            return Some(digest);
+        }
+        // A stream is always an object of its own.
+        Object::Stream(_) => return None,
+        Object::Null => hash.0.update(b"null"),
+        Object::Boolean(value) => hash.0.update([b'b', u8::from(*value)]),
+        Object::Integer(value) => {
+            hash.0.update(b"i");
+            hash.0.update(value.to_le_bytes());
+        }
+        Object::Real(value) => {
+            hash.0.update(b"r");
+            hash.0.update(value.to_le_bytes());
+        }
+        Object::Name(value) => {
+            hash.0.update(b"/");
+            hash.0.update(value);
+        }
+        Object::String(value, _) => {
+            hash.0.update(b"(");
+            hash.0.update(value);
+        }
+        Object::Array(values) => {
+            hash.0.update(b"[");
+            for value in values {
+                hash.0
+                    .update(painted_digest(source, value, digests, depth)?);
+            }
+        }
+        Object::Dictionary(entries) => {
+            hash.0.update(b"<");
+            dictionary(&mut hash, entries, digests)?;
+        }
+    }
+    Some(hash.0.finalize().into())
+}
+
+/// Names what a page paints: its content streams in their order and all its resources, its own or
+/// inherited, whatever their object numbers. This tells the pages of a scanned book apart, also where
+/// the scans begin alike, and knows a page again at another place. Pages that share one resource
+/// dictionary all get other marks when anything in it changes. `None` where the page has no stream, or
+/// not all it paints from is known. Annotations have no part in it.
 fn page_mark<S: ByteSource>(
     source: &SourcePdf<S>,
     page_id: ObjectId,
-    digests: &mut HashMap<ObjectId, [u8; 32]>,
+    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
 ) -> Option<String> {
     let page = source.document.get_dictionary(page_id).ok()?;
-    let mut streams = Vec::new();
-    if let Ok(contents) = page.get(b"Contents") {
-        match source.document.resolved(contents) {
-            Ok(Object::Array(parts)) => {
-                streams.extend(parts.iter().filter_map(|part| part.as_reference().ok()));
-            }
-            _ => streams.extend(contents.as_reference().ok()),
-        }
-    }
-    // The nearest resources are the page's own: a dictionary shared by all pages tells none apart.
-    if let Some(pictures) = page
-        .get(b"Resources")
-        .ok()
-        .and_then(|resources| resolved_dictionary(&source.document, resources))
-        .and_then(|resources| resources.get(b"XObject").ok())
-        .and_then(|pictures| resolved_dictionary(&source.document, pictures))
-    {
-        streams.extend(
-            pictures
-                .iter()
-                .filter_map(|(_, picture)| picture.as_reference().ok()),
-        );
-    }
-    if streams.is_empty() {
+    let contents = page.get(b"Contents").ok()?;
+    let parts = match source.document.resolved(contents).ok()? {
+        Object::Array(parts) => parts.as_slice(),
+        _ => std::slice::from_ref(contents),
+    };
+    if parts.is_empty() {
         return None;
     }
-    let mut parts = Vec::with_capacity(streams.len());
-    for id in streams {
-        let digest = match digests.get(&id) {
-            Some(digest) => *digest,
-            None => {
-                let mut hash = HashWriter(Sha256::new());
-                source.copy_stream_range(id, &mut hash).ok()?;
-                let digest = hash.0.finalize().into();
-                digests.insert(id, digest);
-                digest
-            }
-        };
-        parts.push(digest);
-    }
-    parts.sort_unstable();
     let mut hash = Sha256::new();
-    for digest in parts {
-        hash.update(digest);
+    for part in parts {
+        let id = part.as_reference().ok()?;
+        source.document.get_object(id).ok()?.as_stream().ok()?;
+        hash.update(painted_digest(source, part, digests, MAX_PAINTED_DEPTH)?);
+    }
+    let resources = resolve_inherited_object(source, page_id, b"Resources").ok()?;
+    for (name, object) in [
+        (b"resources", resources),
+        (b"the group", page.get(b"Group").ok()),
+    ] {
+        if let Some(object) = object {
+            hash.update(name);
+            hash.update(painted_digest(source, object, digests, MAX_PAINTED_DEPTH)?);
+        }
     }
     let digest = hash.finalize();
     Some(
@@ -923,7 +984,7 @@ fn damage_to_repair(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Er
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
 /// only the cross-reference index and page-tree objects. With `marks` it also
-/// reads all the streams each page paints, for its `mark`.
+/// reads all the streams each page can paint from, for its `mark`.
 pub(crate) fn read_page_geometry_table<S: ByteSource>(
     bytes: S,
     len: u64,
