@@ -762,7 +762,7 @@ mod tests {
         std::os::unix::fs::symlink(&file, &file).unwrap();
         let (comes, wait) = mpsc::channel::<()>();
         let (left, work, arrives) = watched(std::slice::from_ref(&file), SHORT, move || {
-            drop(wait.recv())
+            let _ = wait.recv();
         })
         .unwrap_err();
         assert_eq!((left.clone(), arrives), (file.clone(), true));
