@@ -1828,7 +1828,7 @@ export default {
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
         dropDescription:
-            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF oder APNG. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
+            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF oder BMP. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
         chooseFiles: 'Dateien auswählen',
         addMore: 'Weitere hinzufügen',
         listTitle: 'Ausgabereihenfolge',
@@ -2310,7 +2310,7 @@ export default {
         performanceDescription: 'Steuern Sie, wie EVB Viewer Reaktionsfähigkeit und Hintergrundarbeit ausbalanciert.',
         performanceMode: 'Leistungsmodus',
         performanceModeDescription:
-            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten nach einem Neustart der Desktop-App oder einem Neuladen der Web-App.',
+            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten ab dem nächsten Start von EVB Viewer.',
         performanceModeAuto: 'Automatisch (empfohlen)',
         performanceModeLow: 'Niedrig — Hintergrundarbeit minimieren',
         performanceModeMedium: 'Mittel — ausgewogen',
@@ -2482,6 +2482,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben dieser PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
+            failedSaveKeptOriginal:
+                'Das Speichern dieser PDF ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2503,6 +2505,8 @@ export default {
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedWithoutRecovered:
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2654,6 +2658,10 @@ export default {
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
+            historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
+            historyFileChanged:
+                'Die Datei wurde außerhalb der App geändert oder verschoben. Verwenden Sie „Speichern unter“ und versuchen Sie es erneut.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',
@@ -2696,6 +2704,14 @@ export default {
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            folderLeftOut:
+                'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            protectionLeftOut:
+                'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
+            secretsNotCarried:
+                'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
@@ -2725,6 +2741,13 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
+            cannotDraw:
+                'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',
@@ -2868,7 +2891,10 @@ export default {
         restartTooltip: 'Diesen Seitenleser auf derselben Seite und Zoomstufe neu starten',
         restartBusyTooltip: 'Neustart während des Speicherns oder Änderns nicht möglich',
         total: 'Gesamt',
-        processCount: '{count} Prozesse',
+        processCount: plural({
+            one: '{count} Prozess',
+            other: '{count} Prozesse',
+        }),
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Speichercaches & Grafik',
         sectionComputer: 'Computer & Modus',

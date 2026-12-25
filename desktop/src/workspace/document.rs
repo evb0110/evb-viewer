@@ -68,6 +68,12 @@ pub struct SharedDocument {
     working: Option<std::sync::Arc<ReadLease>>,
     pub saving: bool,
     saving_intent: Option<FailedSave>,
+    /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
+    /// was told so.
+    saved_without_waiting: bool,
+    /// How many Saves ended so. A caller that started one knows by it that the Save was written, though
+    /// the document still counts as unsaved.
+    partial_saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -158,6 +164,8 @@ impl SharedDocument {
             generation: 0,
             saving: false,
             saving_intent: None,
+            saved_without_waiting: false,
+            partial_saves: 0,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -453,6 +461,7 @@ impl SharedDocument {
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
             return;
         }
+        let discarded = discarded && !self.leaves_waiting();
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
             return;
         }
@@ -470,9 +479,31 @@ impl SharedDocument {
         session::forget(cx.entity_id(), cx);
     }
 
+    /// Whether the last Save left out recovered metadata, whatever else was edited since.
+    pub fn saved_without_waiting(&self) -> bool {
+        self.saved_without_waiting
+    }
+
+    pub fn partial_saves(&self) -> u64 {
+        self.partial_saves
+    }
+
+    /// Whether all that is unsaved is recovered metadata the last Save could not write. A close asks
+    /// nothing more about it and leaves it for the next start.
+    pub fn leaves_waiting(&self) -> bool {
+        self.saved_without_waiting
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(PilotEdit::only_metadata_waits)
+    }
+
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
+        if self.leaves_waiting() {
+            return;
+        }
         self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
@@ -938,6 +969,8 @@ impl SharedDocument {
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
+        self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
+        self.partial_saves += u64::from(self.saved_without_waiting);
         self.failed_save = if result.is_err() {
             intent.or(Some(FailedSave::Save))
         } else {
@@ -970,16 +1003,16 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         // ED-24: persist kept-original notices and surface them until dismissed.
-        for (original, kept) in kept_originals {
+        for notice in kept_originals {
             if let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::remember(&profile, &original, &kept)
+                && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
             {
                 stderr_line!(
                     "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                    original.display()
+                    notice.original.display()
                 );
             }
-            session::add_kept_notice(original, kept, cx);
+            session::add_kept_notice(notice, cx);
         }
         cx.notify();
         result

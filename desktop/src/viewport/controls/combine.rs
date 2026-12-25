@@ -8,6 +8,7 @@
 //! progress with Cancel, and pending-result Save As / Discard / Retry handling.
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
 use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -939,7 +940,7 @@ impl Viewer {
                                 .font_family(ui::display_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                                 .text_color(theme.strong)
-                                .child(list_title),
+                                .child(list_title.clone()),
                         )
                         .child(
                             div()
@@ -967,6 +968,7 @@ impl Viewer {
                 .id("combine-file-list")
                 .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
+                .aria_label(list_title)
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1249,11 +1251,10 @@ impl Viewer {
                     .replace("{total}", &total.to_string());
                 div()
                     .id("combine-progress")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(format!(
-                        "{} {detail}",
-                        t("combinePdf.progressTitle")
-                    )))
+                    .message(
+                        Voice::Quiet,
+                        format!("{} {detail}", t("combinePdf.progressTitle")),
+                    )
                     .flex()
                     .flex_none()
                     .flex_col()
@@ -1464,8 +1465,7 @@ impl Viewer {
                 .children(page.announcement.as_ref().map(|msg| {
                     div()
                         .id("combine-reorder-status")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(msg.clone()))
+                        .message(Voice::Status, msg.clone())
                         .h(px(0.0))
                         .overflow_hidden()
                 }))

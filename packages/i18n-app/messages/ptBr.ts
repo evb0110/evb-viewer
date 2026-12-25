@@ -1811,8 +1811,7 @@ export default {
         title: 'Combinar Arquivos em PDF',
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
-        dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
+        dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
         listTitle: 'Ordem de Saída',
@@ -2297,7 +2296,7 @@ export default {
         performanceDescription: 'Controle como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas depois de reiniciar o aplicativo para desktop ou recarregar o aplicativo Web.',
+            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas na próxima vez que o EVB Viewer for iniciado.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2463,6 +2462,8 @@ export default {
             recoveryKeptOriginalTitle: 'Uma versão foi mantida ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
+            failedSaveKeptOriginal:
+                'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2482,6 +2483,8 @@ export default {
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            savedWithoutRecovered:
+                'O arquivo foi salvo, exceto as alterações recuperadas nos marcadores, rótulos de página ou página inicial. Não foi possível ler este PDF por completo. Essas alterações foram mantidas e haverá uma nova tentativa na próxima inicialização.',
             savedLostRights:
                 'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:
@@ -2620,6 +2623,9 @@ export default {
             finishPageOperation: 'Conclua a operação com as páginas antes de inserir uma imagem.',
             pictureKept: 'O documento mudou. Sua imagem foi mantida.',
             documentNotEditable: 'Não é possível editar o documento no momento.',
+            historyBusy: 'O documento está ocupado. Tente novamente em instantes.',
+            historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de salvar.',
+            historyFileChanged: 'O arquivo foi alterado ou movido fora do aplicativo. Use “Salvar como” e tente novamente.',
             bookmarkDepth: 'Esta edição ultrapassaria o limite de profundidade da estrutura de marcadores ({limit}).',
             update: 'Não foi possível atualizar esta anotação.',
             history: 'Não foi possível desfazer ou refazer esta alteração.',
@@ -2659,6 +2665,13 @@ export default {
             changesLeftOut:
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
+            protectionLeftOut:
+                'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
+            secretsNotCarried:
+                'Não é possível ler os segredos do assistente salvos pela versão anterior. Digite-os novamente nas configurações para: {accounts}.',
+            graphicsDriverFailed:
+                'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
@@ -2687,6 +2700,13 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente em outro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupOpenAnyway: 'Abrir mesmo assim',
+            cannotDraw:
+                'O aplicativo não conseguiu desenhar a janela, com ou sem o driver de vídeo. Reinicie o computador. Se isso não ajudar, instale o driver de vídeo mais recente e as atualizações do Windows e abra o aplicativo novamente.',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',
             copied: 'Copiado',
@@ -2831,7 +2851,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto salva ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

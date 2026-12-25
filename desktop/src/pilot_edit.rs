@@ -16,9 +16,10 @@ use crate::{
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
+        kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
     },
 };
@@ -54,8 +55,10 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
+mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
+pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -178,6 +181,9 @@ struct Slot {
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
+    /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
+    /// from `directory`, which a worker can hold for long: the UI thread reads this.
+    revision_bytes: Mutex<BTreeMap<u64, u64>>,
     /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
     /// which is not the version a plain Save may replace.
     changed_since_crash: bool,
@@ -273,6 +279,24 @@ impl Slot {
         &self,
         directory: &mut DocumentDirectory,
     ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, false)
+    }
+
+    /// As `destination`, but the same size, date and file id do not settle it: the bytes are compared
+    /// with the store's copy of that version, or with what is known of the opened ones. Without either
+    /// the metadata decides. Reads whole files: only for a worker.
+    fn destination_by_content(
+        &self,
+        directory: &mut DocumentDirectory,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, true)
+    }
+
+    fn find_destination(
+        &self,
+        directory: &mut DocumentDirectory,
+        by_content: bool,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
         let manifest = directory.snapshot();
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
@@ -284,22 +308,64 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
-        let found = if holds(&path, &baseline) {
+        let held = holds(&path, &baseline);
+        let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
             store::witness::path_fact(&path)?
         } else {
             let same = match directory.baseline_copy() {
                 Some(copy) => holds_copy(&path, &copy),
-                None => as_opened.then(|| self.unchanged(&path)).flatten(),
+                None => match self.opened_content(directory).filter(|_| as_opened) {
+                    Some(opened) if by_content => holds_content(&path, &opened),
+                    _ if held => Some(baseline.clone()),
+                    _ => as_opened.then(|| self.unchanged(&path)).flatten(),
+                },
             };
-            if let Some(fact) = &same {
+            if let Some(fact) = same.as_ref().filter(|fact| **fact != baseline) {
                 directory.rebaseline(fact.clone()).map_err(store_error)?;
             }
             same
         };
         self.replaced.store(found.is_none(), Ordering::Relaxed);
         Ok(found.map(|fact| (path, fact)))
+    }
+
+    /// What is known of the bytes that were opened.
+    fn opened_content(&self, directory: &DocumentDirectory) -> Option<String> {
+        directory
+            .snapshot()
+            .opened_content()
+            .map(str::to_owned)
+            .or_else(|| self.content.get().cloned())
+    }
+
+    /// Makes the store know the opened bytes while the destination alone holds them: a Save replaces
+    /// them, and Undo must tell them from another program's.
+    fn describe_opened(&self, directory: &mut DocumentDirectory) -> Result<(), Error> {
+        let manifest = directory.snapshot();
+        let Some(path) = manifest.destination.as_ref().filter(|_| {
+            manifest.current.is_none()
+                && manifest.opened_content().is_none()
+                && !self.changed_since_crash
+        }) else {
+            return Ok(());
+        };
+        let opened = match self.content.get() {
+            Some(content) => content.clone(),
+            None => content(&mut File::open(path)?)?,
+        };
+        directory
+            .describe_opened(&opened, None)
+            .map_err(store_error)
+    }
+
+    /// Keeps the revisions the history names. A failure leaves more than that.
+    fn keep_revisions(&self, directory: &mut DocumentDirectory, kept: BTreeSet<u64>) {
+        if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
+            log::warn!("Could not prune the document's history: {error}");
+        }
+        *self.revision_bytes.lock().unwrap() = directory.revision_bytes();
     }
 
     /// The bytes the edits belong to: the working revision, or without one the destination while it is
@@ -314,16 +380,7 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
-            // No copy: the store must still know the opened bytes once a Save replaces them.
-            if directory.snapshot().opened_content().is_none() && !self.changed_since_crash {
-                let opened = match self.content.get() {
-                    Some(content) => content.clone(),
-                    None => content(&mut File::open(&path)?)?,
-                };
-                directory
-                    .describe_opened(&opened, None)
-                    .map_err(store_error)?;
-            }
+            self.describe_opened(directory)?;
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -464,13 +521,19 @@ impl<T: Into<String>> From<T> for Unrecovered {
 
 /// The fact of the file at `path` when its bytes are those of `copy`.
 fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let fact = store::witness::metadata_fact(&file).ok()?;
     (file.metadata().ok()?.len() == copy.length
-        && content(&mut file).ok()?
-            == store::witness::content_of_path(&copy.path, copy.length).ok()?
+        && store::witness::same_bytes(path, &copy.path, copy.length).ok()?
         && holds(path, &fact))
     .then_some(fact)
+}
+
+/// The fact of the file at `path` when its bytes are those `opened` names.
+fn holds_content(path: &Path, opened: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let fact = store::witness::metadata_fact(&file).ok()?;
+    (content(&mut file).ok()? == opened && holds(path, &fact)).then_some(fact)
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -582,8 +645,6 @@ pub struct PilotEdit {
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
-    /// The store revision this history belongs to (1 for the originally opened bytes).
-    history_revision: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// How the change that made `bytes` current affected page order.
@@ -638,6 +699,8 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -666,9 +729,9 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
-    /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
-    /// publish, so the UI can persist and display kept-original notices (ED-24).
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
+    /// can persist and display kept-original notices (ED-24).
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1074,6 +1137,7 @@ impl PilotEdit {
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
                 content: Default::default(),
+                revision_bytes: Default::default(),
                 changed_since_crash: false,
                 replaced: Default::default(),
                 copied: Default::default(),
@@ -1090,7 +1154,6 @@ impl PilotEdit {
             kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
-            history_revision: 1,
             paging: false,
             moved: None,
             late: Vec::new(),
@@ -1198,7 +1261,7 @@ impl PilotEdit {
     /// A generated document already holds its complete working bytes. It can
     /// still be published if the reader failed, until we have edits to apply.
     pub fn needs_import_for_save(&self) -> bool {
-        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.pending())
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1278,6 +1341,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1319,19 +1386,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -1350,7 +1411,7 @@ impl PilotEdit {
                 .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
             }
         }
-        edits.history_revision = history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
     }
@@ -2380,14 +2441,14 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.dirty() || !notes.is_empty();
+        let pending = self.history.pending() || !notes.is_empty();
         if slot.is_none() && !pending {
             return Ok(None);
         }
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
-        if history_revision(document) != self.history_revision {
+        if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
         if document.snapshot().drafts.is_none() && !pending {
@@ -2504,6 +2565,11 @@ impl PilotEdit {
             deletes,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2524,11 +2590,12 @@ impl PilotEdit {
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
-        Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        history
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
-            self.history_revision = revision;
+            history.set_revision(revision);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
@@ -2689,6 +2756,7 @@ impl SaveTicket {
             deletes,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2728,6 +2796,7 @@ impl SaveTicket {
                     &deletes,
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2864,10 +2933,11 @@ fn publish(
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
-) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
+) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
@@ -2964,11 +3034,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -2998,7 +3078,11 @@ fn publish(
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 Outcome::Published(bindings),
@@ -3014,7 +3098,11 @@ fn publish(
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 unsaved(bindings),

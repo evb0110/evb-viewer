@@ -1,5 +1,9 @@
 use super::*;
-use crate::{field, shell::settings::Settings};
+use crate::{
+    field,
+    shell::settings::Settings,
+    store::kept_notices::{KeptCause, KeptOriginal},
+};
 use gpui::AppContext;
 
 mod ahead;
@@ -1383,7 +1387,12 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     let kept = root.join("book (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4 earlier\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
+    let copy = root.join("book (original 2).pdf");
+    std::fs::write(&copy, b"%PDF-1.4 between\n").unwrap();
+    let failed = KeptOriginal::new(&pdf, copy, KeptCause::FailedSave);
+    crate::store::kept_notices::remember(&root, &failed).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -1419,15 +1428,16 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     cx.run_until_parked();
 
-    let expected = cx.read(|cx| {
-        crate::store::kept_notices::format_notice(&kept, &cx.global::<Settings>().active.strings)
+    let [expected, of_failed] = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        [&kept, &failed].map(|notice| crate::store::kept_notices::format_notice(notice, strings))
     });
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert!(
-        notices.contains(&expected),
-        "expected kept-original notice in {notices:?}"
+        notices.contains(&expected) && notices.contains(&of_failed),
+        "expected both kept-original notices in {notices:?}"
     );
-    // Dismissing the notice forgets it from kept-original-notices.json.
+    // Dismissing a notice forgets it from kept-original-notices.json, and only it.
     let index = notices.iter().position(|n| n == &expected).unwrap();
     cx.update(|cx| {
         let handle = workspaces(cx)[0];
@@ -1435,7 +1445,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3063,7 +3073,8 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     let kept = root.join("sample (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -3129,7 +3140,7 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     });
     cx.run_until_parked();
 
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert!(crate::store::kept_notices::find(&root, &pdf).is_empty());
     assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
     assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     std::fs::remove_dir_all(root).unwrap();
@@ -3361,7 +3372,7 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
     });
 
-    // Open the left application menu (PopupMenu steals focus) and choose Edit > Paste.
+    // Open the left application menu (the menu takes the focus) and choose Edit > Paste.
     let paste_shortcut = handle
         .update(cx, |workspace, window, cx| {
             let viewer = workspace.active_viewer().unwrap().clone();
@@ -7680,6 +7691,60 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
     });
 }
 
+#[gpui::test]
+fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppContext) {
+    use crate::crash_report::{self, Consent};
+    let dir = tempfile::tempdir().unwrap();
+    let reports = dir.path().join("crash-reports");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+
+    // Nothing crashed: no question.
+    let (wake, woken) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crash_report::watch((reports.clone(), woken), cx));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| toasts.read(cx).contains(crash_report::QUESTION)));
+
+    crash_report::tests::crash_in(&reports);
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    let refuse = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crash_report::QUESTION)
+            .expect("the question");
+        assert_eq!(item.actions.len(), 2);
+        assert!(item.actions[0].is_primary());
+        assert!(!item.dismissible);
+        item.actions[1].on_click.clone()
+    });
+    assert!(reports.exists(), "a report waits for the answer");
+
+    handle
+        .window()
+        .update(cx, |_, window, cx| refuse(window, cx))
+        .unwrap();
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().active.error_reports,
+            Consent::Denied
+        );
+        assert!(!toasts.read(cx).contains(crash_report::QUESTION));
+    });
+    assert!(!reports.exists(), "a refusal deletes the report");
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side
@@ -8530,6 +8595,54 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         "keyboard Tab must traverse multiple controls across shared chrome without getting trapped (visited {})",
         visited.len()
     );
+
+    // F8 goes to the toasts, as in Stable. Closing one keeps the keyboard there
+    // until the last is gone, and then the focus returns to the document.
+    view.update(|window, _| window.activate_window());
+    let toasts = view.read(|cx| handle.read(cx).unwrap().toasts());
+    view.update(|_, cx| {
+        toasts.update(cx, |host, cx| {
+            for id in ["one", "two"] {
+                host.push(
+                    crate::ui::ToastItem::new(id, crate::ui::ToastTone::Info, id),
+                    cx,
+                );
+            }
+        });
+    });
+    let draw = |view: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    draw(&mut view);
+    // A focused button is pressed when the key goes up.
+    let enter = |view: &mut gpui::VisualTestContext| {
+        view.simulate_keystrokes("enter");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    };
+    let before = view.update(|window, cx| window.focused(cx));
+    view.simulate_keystrokes("f8");
+    draw(&mut view);
+    let stack = view.update(|window, cx| window.focused(cx));
+    assert!(stack.is_some() && stack != before);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    assert_ne!(view.update(|window, cx| window.focused(cx)), stack);
+    enter(&mut view);
+    draw(&mut view);
+    assert_eq!(view.read(|cx| toasts.read(cx).visible_ids().len()), 1);
+    assert_eq!(view.update(|window, cx| window.focused(cx)), stack);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    enter(&mut view);
+    draw(&mut view);
+    assert!(view.read(|cx| toasts.read(cx).is_empty()));
+    let after = view.update(|window, cx| window.focused(cx));
+    assert!(after.is_some() && after != stack);
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -10354,6 +10467,32 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
         bytes
     );
     assert!(!name.exists(), "recovery must not publish the document");
+}
+
+#[test]
+fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
+    use crate::scan::completed::{self, testing};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let uuid = "0b7c2d1e-1111-4222-8333-444455556666";
+    let entry = testing::finished(root.path(), uuid, "Book-clean.pdf", &bytes);
+    std::fs::write(testing::journal(root.path()), json!([entry]).to_string()).unwrap();
+    completed::bring_in(root.path(), &store);
+
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Book-clean.pdf"));
+    let (_, recovered) = restored.recovered.into_iter().next().unwrap();
+    let recovered = recovered.expect("the result must reopen");
+    assert!(recovered.edits.needs_save_as());
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
 }
 
 /// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.

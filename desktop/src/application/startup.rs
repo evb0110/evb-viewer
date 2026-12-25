@@ -21,7 +21,15 @@ impl Failure {
 
 pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
-    let description = strings.text("errors.runtime.startupDescription");
+    #[cfg(windows)]
+    let description = if super::graphics::software_failed() {
+        super::graphics::CANNOT_DRAW_KEY
+    } else {
+        "errors.runtime.startupDescription"
+    };
+    #[cfg(not(windows))]
+    let description = "errors.runtime.startupDescription";
+    let description = strings.text(description);
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
@@ -29,6 +37,103 @@ pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
         }));
     }
     dialog(title, description);
+}
+
+/// Asks whether to open a profile that another computer may still use. None
+/// stands for one with the name of this computer.
+#[cfg(unix)]
+pub(super) fn open_anyway(computer: Option<&str>) -> bool {
+    let strings = Strings::default();
+    let question = match computer {
+        Some(name) => strings
+            .text("errors.runtime.startupOtherComputer")
+            .replace("{name}", name),
+        None => strings
+            .text("errors.runtime.startupSameNameComputer")
+            .to_owned(),
+    };
+    stderr_line!("{question}");
+    confirm(
+        crate::version::product_name(),
+        &question,
+        strings.text("errors.runtime.startupOpenAnyway"),
+        strings.text("menu.quit"),
+    )
+}
+
+/// The lock on Windows is an open file handle, so it never outlives its owner.
+#[cfg(windows)]
+pub(super) fn open_anyway(_: Option<&str>) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use std::process::{Command, Stdio};
+    // None if the helper is missing or crashed, so the user saw no question.
+    let ask = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok()?.code();
+    // Return presses kdialog's "yes" button, so that one has to be Quit.
+    let answer = ask(
+        "kdialog",
+        &[
+            "--title",
+            title,
+            "--yes-label",
+            quit,
+            "--no-label",
+            open,
+            "--warningyesno",
+            question,
+        ],
+    );
+    if let Some(code) = answer {
+        // kdialog also ends with 1 when it loses the display, at a logout for
+        // example. Without a display it cannot even tell its version.
+        return code == 1
+            && Command::new("kdialog")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+    }
+    ask(
+        "zenity",
+        &[
+            "--question",
+            "--no-markup",
+            "--default-cancel",
+            "--title",
+            title,
+            "--ok-label",
+            open,
+            "--cancel-label",
+            quit,
+            "--text",
+            question,
+        ],
+    ) == Some(0)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        // The application singleton does not yet exist this early.
+        let _app = NSApplication::sharedApplication(main);
+        let alert = NSAlert::new(main);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(question));
+        // Return presses the first button.
+        alert.addButtonWithTitle(&NSString::from_str(quit));
+        alert.addButtonWithTitle(&NSString::from_str(open));
+        alert.runModal() == NSAlertSecondButtonReturn
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -55,20 +160,27 @@ fn dialog(title: &str, description: &str) {
     }
 }
 
+/// On a thread of its own, as the modal call would otherwise run the messages of
+/// a window that failed half way.
 #[cfg(windows)]
-fn dialog(title: &str, description: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+pub(super) fn dialog(title: &str, description: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let (title, description) = (wide(title), wide(description));
-    // SAFETY: both buffers are NUL terminated and live through the modal call.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            description.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    let shown = std::thread::spawn(move || {
+        // SAFETY: both buffers are NUL terminated and live through the modal call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                description.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            )
+        };
+    });
+    let _ = shown.join();
 }
 
 #[cfg(target_os = "macos")]

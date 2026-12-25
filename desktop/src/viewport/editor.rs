@@ -8,7 +8,7 @@ mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer};
 use crate::{
     field::Field,
-    pilot_edit::{AnnotationEdit, NoteDraft},
+    pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
     shell::{
         catalog::{Command, NoticeText},
         commands::Action,
@@ -268,6 +268,9 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
+    /// which tells how that Save went otherwise.
+    pub(super) recovered_left: bool,
     /// Technical reason for the current error notice, shown in toast Details.
     detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
@@ -722,37 +725,80 @@ impl Viewer {
             let shared = shared.read(cx);
             (shared.has_open_note(), shared.has_open_picture())
         });
-        let changed = match edits.step(direction, note_open || picture_open) {
-            Ok(changed) => changed,
-            Err(error) => {
-                if picture_open && !note_open && error.code == "note" {
-                    self.editor.feedback_key("errors.annotation.finishPicture");
-                } else {
-                    self.editor
-                        .feedback_error("errors.annotation.history", &error);
-                }
-                cx.notify();
-                return;
+        use crate::pilot_edit::Step;
+        match edits.begin_step(direction, note_open || picture_open) {
+            Ok(Step::Done(true)) => {
+                self.drop_missing(&edits);
+                self.commit_edits(edits, cx);
+                self.stepped(redo, cx);
             }
-        };
-        if changed {
-            if self
-                .editor
-                .carry
-                .as_ref()
-                .is_some_and(|carry| edits.get(&carry.id).is_none())
-            {
-                self.take_carry();
+            Ok(Step::Done(false)) => self.editor.feedback_key(""),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, cx),
+            Err(error) if picture_open && !note_open && error.code == "note" => {
+                self.editor.feedback_key("errors.annotation.finishPicture");
             }
-            self.editor.selected.retain(|id| edits.get(id).is_some());
-            self.commit_edits(edits, cx);
-            self.follow_note_draft(None, cx);
-            self.editor.feedback_key("");
-            self.record(json!({"event": if redo { "redo" } else { "undo" }}));
-        } else {
-            self.editor.feedback_key("");
+            Err(error) => self.step_failed(&error),
         }
         cx.notify();
+    }
+
+    /// A step that changes the bytes reads whole files: the shared document runs it on a worker, and
+    /// every view follows when it is done.
+    fn run_step(&mut self, ticket: StepTicket, redo: bool, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return self.step_failed(&StepTicket::busy());
+        };
+        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+            Ok(task) => task,
+            Err(error) => return self.step_failed(&error),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.shared() != Some(&shared) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some(edits) = shared.read(cx).edits.clone() {
+                            viewer.drop_missing(&edits);
+                            viewer.rested = false;
+                            if let Some(document) = &mut viewer.document {
+                                document.set_edits(edits);
+                            }
+                        }
+                        viewer.stepped(redo, cx);
+                    }
+                    Err(error) => viewer.step_failed(&error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Lets go of the annotations a step took away.
+    fn drop_missing(&mut self, edits: &PilotEdit) {
+        if self
+            .editor
+            .carry
+            .as_ref()
+            .is_some_and(|carry| edits.get(&carry.id).is_none())
+        {
+            self.take_carry();
+        }
+        self.editor.selected.retain(|id| edits.get(id).is_some());
+    }
+
+    fn stepped(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.follow_note_draft(None, cx);
+        self.editor.feedback_key("");
+        self.record(json!({"event": if redo { "redo" } else { "undo" }}));
+    }
+
+    fn step_failed(&mut self, error: &Error) {
+        self.editor
+            .feedback_error("errors.annotation.history", error);
     }
 
     #[cfg(test)]
@@ -1859,11 +1905,18 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            let (result, partial) = shared.update(cx, |shared, cx| {
+                let result = shared.finish_save(done, cx);
+                (result, shared.saved_without_waiting())
+            });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(json!({})));
+                receipt.finish(Ok(if partial {
+                    super::agent::saved_in_part(json!({}))
+                } else {
+                    json!({})
+                }));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1882,6 +1935,7 @@ impl Viewer {
                             "page": page,
                             "kept": matches!(&saved, Saved::KeptOriginal(_)),
                             "repair": repair,
+                            "partial": partial,
                         }));
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
@@ -1909,6 +1963,7 @@ impl Viewer {
                                 viewer.editor.feedback_key("errors.save.savedUnadopted")
                             }
                         }
+                        viewer.editor.recovered_left = partial;
                         viewer.settle_close(true, cx);
                     }
                     Err(error)

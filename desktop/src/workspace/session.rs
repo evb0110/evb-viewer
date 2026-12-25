@@ -24,6 +24,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory, installed::left_out},
@@ -1158,6 +1159,16 @@ pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
 }
 
+/// Adds a notice that stays in the front workspace window until it is dismissed.
+#[cfg(windows)]
+pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_persistent_notices(vec![notice], cx)
+        });
+    }
+}
+
 /// Adds a user-visible error notice with optional technical details to the front workspace window.
 pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     if !cx.has_global::<Session>() {
@@ -1171,14 +1182,12 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_kept_notice(original, &kept, cx)
-        });
+        let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
     }
 }
 
@@ -1673,7 +1682,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -1706,9 +1715,10 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     let lease = document.lease_current();
                     let source = match state.destination {
                         Some(destination) => PathBuf::from(destination),
-                        None if lease.is_some() => {
-                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
-                        }
+                        None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+                            document.snapshot(),
+                            tab.file_name.as_deref(),
+                        )),
                         None => return Err("the generated document has no working copy".into()),
                     };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
@@ -1781,10 +1791,15 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
+    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
-        let task = cx
-            .background_executor()
-            .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
+        let profile = profile_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            if let Some(profile) = profile {
+                crate::scan::completed::bring_in(&profile, &checkpoints.store);
+            }
+            claim(&checkpoints).map(|restore| (restore, checkpoints))
+        });
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -1938,14 +1953,8 @@ pub async fn start(
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    match left_out::untold(&root) {
-                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
-                        Ok(_) => None,
-                        Err(error) => {
-                            stderr_line!("evb-viewer-next: what was left out: {error}");
-                            None
-                        }
-                    }
+                    let untold = left_out::untold(&root);
+                    (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
         }
@@ -1958,6 +1967,23 @@ pub async fn start(
                 .active
                 .strings;
             startup_notices.extend(untold.notices(root, strings));
+        });
+    }
+    let unread_secrets = match profile_dir {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move { UnreadSecrets::find(&profile) })
+                .await
+        }
+        None => None,
+    };
+    if let Some(unread) = &unread_secrets {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.push(unread.notice(strings));
         });
     }
     if session_restore_issue {
@@ -1991,14 +2017,13 @@ pub async fn start(
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
-            for (original, kept) in &kept_originals {
+            for notice in &kept_originals {
                 if let Some(profile) = &profile
-                    && let Err(error) =
-                        crate::store::kept_notices::remember(profile, original, kept)
+                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
                 {
                     stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        original.display()
+                        notice.original.display()
                     );
                 }
             }
@@ -2008,13 +2033,17 @@ pub async fn start(
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
                         }
-                        for (original, kept) in kept_originals {
-                            workspace.add_kept_notice(original, &kept, cx);
+                        for notice in kept_originals {
+                            workspace.add_kept_notice(notice, cx);
                         }
                     })
                     .is_ok()
             })
         });
+        if shown && let Some(unread) = unread_secrets {
+            // On this thread, as every other change of that file.
+            cx.update(|_| unread.told());
+        }
         if shown && let Some((root, untold)) = untold {
             let written = cx
                 .background_executor()

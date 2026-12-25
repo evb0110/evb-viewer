@@ -1815,7 +1815,7 @@ export default {
         pageEyebrow: 'PDF-gereedschap',
         dropTitle: 'Sleep bestanden om samen te voegen',
         dropDescription:
-            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF of APNG. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
+            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
         chooseFiles: 'Bestanden kiezen',
         addMore: 'Meer toevoegen',
         listTitle: 'Uitvoervolgorde',
@@ -2293,7 +2293,7 @@ export default {
         performanceDescription: 'Bepaal hoe EVB Viewer reactiesnelheid en achtergrondwerk in balans houdt.',
         performanceMode: 'Prestatiemodus',
         performanceModeDescription:
-            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen worden toegepast nadat de desktop-app opnieuw is gestart of de webapp opnieuw is geladen.',
+            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen gelden vanaf de volgende start van EVB Viewer.',
         performanceModeAuto: 'Automatisch (aanbevolen)',
         performanceModeLow: 'Laag — zo min mogelijk achtergrondwerk',
         performanceModeMedium: 'Gemiddeld — gebalanceerd',
@@ -2461,6 +2461,8 @@ export default {
             recoveryKeptOriginalTitle: 'Er is een versie naast deze pdf bewaard',
             recoveryKeptOriginal:
                 'Een ander programma heeft deze pdf gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
+            failedSaveKeptOriginal:
+                'Het opslaan van deze pdf is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2480,6 +2482,8 @@ export default {
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            savedWithoutRecovered:
+                'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
@@ -2620,6 +2624,9 @@ export default {
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
+            historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
+            historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
+            historyFileChanged: 'Het bestand is buiten de app gewijzigd of verplaatst. Gebruik Opslaan als en probeer het opnieuw.',
             bookmarkDepth: 'Door deze wijziging zou de bladwijzerstructuur dieper worden dan {limit} niveaus.',
             update: 'Deze annotatie kon niet worden bijgewerkt.',
             history: 'Deze wijziging kon niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
@@ -2661,6 +2668,13 @@ export default {
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            protectionLeftOut:
+                'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
+            secretsNotCarried:
+                'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
+            graphicsDriverFailed:
+                'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
@@ -2689,6 +2703,13 @@ export default {
             description: 'De app kreeg een onverwachte fout en werkt mogelijk pas weer goed nadat deze opnieuw is geladen.',
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
+            startupOtherComputer:
+                'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupSameNameComputer:
+                'Dit profiel staat gemarkeerd als geopend, mogelijk op een andere computer met dezelfde naam als deze. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupOpenAnyway: 'Toch openen',
+            cannotDraw:
+                'De app kon het venster niet tekenen, met of zonder het grafische stuurprogramma. Start de computer opnieuw op. Helpt dat niet, installeer dan het nieuwste grafische stuurprogramma en de Windows-updates en start de app opnieuw.',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',
@@ -2832,7 +2853,10 @@ export default {
         restartTooltip: 'Deze paginalezer herstarten op dezelfde pagina en zoom',
         restartBusyTooltip: 'Kan niet herstarten tijdens opslaan of bewerken van het document',
         total: 'Totaal',
-        processCount: '{count} processen',
+        processCount: plural({
+            one: '{count} proces',
+            other: '{count} processen',
+        }),
         sectionTasks: 'Actieve taken',
         sectionCaches: 'Geheugencaches & grafisch',
         sectionComputer: 'Computer & modus',

@@ -25,6 +25,7 @@ use super::{
     session,
     tab_menu::{self, TabCommand},
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
@@ -36,6 +37,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    store::kept_notices::{self, KeptOriginal},
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -323,8 +325,8 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
-    /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
-    pub kept_original_for: Option<PathBuf>,
+    /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
+    pub kept_original: Option<KeptOriginal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -760,7 +762,12 @@ impl WorkspaceWindow {
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
-                workspace.focus_active(window, cx);
+                let kept = workspace
+                    .toasts
+                    .update(cx, |toasts, cx| toasts.keep_focus(window, cx));
+                if !kept {
+                    workspace.focus_active(window, cx);
+                }
             }),
         };
         Settings::remember_placement(&workspace.placement, cx);
@@ -1642,7 +1649,7 @@ impl WorkspaceWindow {
                 text,
                 detail,
                 persistent: false,
-                kept_original_for: None,
+                kept_original: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1664,7 +1671,7 @@ impl WorkspaceWindow {
                     text,
                     detail: None,
                     persistent,
-                    kept_original_for: None,
+                    kept_original: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1689,20 +1696,18 @@ impl WorkspaceWindow {
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
-    pub(super) fn add_kept_notice(
-        &mut self,
-        original: PathBuf,
-        kept: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn add_kept_notice(&mut self, kept: KeptOriginal, cx: &mut Context<Self>) {
         let strings = &cx.global::<Settings>().active.strings;
-        let text = crate::store::kept_notices::format_notice(kept, strings);
+        let text = kept_notices::format_notice(&kept, strings);
         if let Some(existing) = self.notices.iter_mut().find(|notice| {
-            notice.text == text || notice.kept_original_for.as_ref() == Some(&original)
+            notice
+                .kept_original
+                .as_ref()
+                .is_some_and(|shown| shown.original == kept.original && shown.kept == kept.kept)
         }) {
             existing.text = text;
             existing.persistent = true;
-            existing.kept_original_for = Some(original);
+            existing.kept_original = Some(kept);
             let updated = existing.clone();
             self.push_window_notice_toast(&updated, cx);
         } else {
@@ -1713,7 +1718,7 @@ impl WorkspaceWindow {
                 text,
                 detail: None,
                 persistent: true,
-                kept_original_for: Some(original),
+                kept_original: Some(kept),
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1727,7 +1732,7 @@ impl WorkspaceWindow {
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
-        let is_warning = notice.kept_original_for.is_some() || notice.persistent;
+        let is_warning = notice.kept_original.is_some() || notice.persistent;
         let item = if is_warning {
             ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
                 .lifetime(ui::ToastLifetime::Persistent)
@@ -1975,7 +1980,7 @@ impl WorkspaceWindow {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 
-    pub(super) fn toasts(&self) -> Entity<ui::ToastHost> {
+    pub(crate) fn toasts(&self) -> Entity<ui::ToastHost> {
         self.toasts.clone()
     }
 
@@ -1992,10 +1997,10 @@ impl WorkspaceWindow {
             Some(destination) => {
                 self.checked_kept_notices
                     .insert(tab.to_owned(), destination.clone());
-                if let Some(profile) = session::profile(cx)
-                    && let Some(kept) = crate::store::kept_notices::find(&profile, &destination)
-                {
-                    self.add_kept_notice(destination, &kept, cx);
+                if let Some(profile) = session::profile(cx) {
+                    for kept in kept_notices::find(&profile, &destination) {
+                        self.add_kept_notice(kept, cx);
+                    }
                 }
             }
             None => {
@@ -2017,13 +2022,13 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
-            if let Some(original) = removed.kept_original_for
+            if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::forget(&profile, &original)
+                && let Err(error) = kept_notices::forget(&profile, &kept)
             {
                 stderr_line!(
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                    original.display()
+                    kept.original.display()
                 );
             }
         }
@@ -4711,8 +4716,7 @@ impl WorkspaceWindow {
             Some(
                 div()
                     .id("moving-tab")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
+                    .message(Voice::Status, message.clone())
                     .size_full()
                     .flex()
                     .items_center()
@@ -5254,7 +5258,7 @@ impl Render for WorkspaceWindow {
             .id("workspace")
             .relative()
             .key_context("Workspace")
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -5263,6 +5267,13 @@ impl Render for WorkspaceWindow {
                     } else {
                         window.focus_next(cx);
                     }
+                    cx.stop_propagation();
+                } else if stroke.key == "f8"
+                    && !m.modified()
+                    && workspace
+                        .toasts
+                        .update(cx, |toasts, cx| toasts.focus(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
