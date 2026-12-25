@@ -1,0 +1,59 @@
+desktop/src/updates/windows.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 96-107,114
+desktop/updater/src/windows/sys.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 256,259,262,381-384,388,400,404
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 22,30,59,64-75,80,82-89,138,153-157,163-168
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2426-2427
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2445-2446
+desktop/updater/src/macos.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 91-92,121
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2440-2441
+packages/i18n-app/messages/it.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2433-2434
+desktop/updater/src/macos/install.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 301-302,307-308,314,319-360,391-393,399
+desktop/updater/src/windows/rights.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 13,15,18-19,26-34,39-44
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2401-2402
+desktop/src/updates.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 977-980
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2447-2448
+desktop/updater/src/macos/successor.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 177-180
+desktop/updater/src/macos/swap.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 23,54,56,137-153,156
+desktop/updater/src/problem.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 23-24,55
+packages/i18n-app/messages/nl.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2437-2438
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2496-2497
+desktop/updater/src/windows.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 205-206,210,340-382,384-389,392,814-823,827
+packages/i18n-app/messages/de.ts
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 2456-2457
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_0b0e9c51aa6f5e 472,2617,2975
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0ae1eb18481dc68bd319e250048c200353aab7f6",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
