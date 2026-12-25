@@ -1,0 +1,19 @@
+desktop/scripts/old-reader-check.mjs
+  s_b2b50d4f26ba04::t_4c9769343d0fd6 46-52,68-69,80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "53fba5720f3d8b2b31c17d82393c3011e08de4fc",
+  "prompts": {},
+  "sessions": {
+    "s_b2b50d4f26ba04": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4c911bb5-c888-4466-9077-357cc9ae6b38",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
