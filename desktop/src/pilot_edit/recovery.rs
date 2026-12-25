@@ -581,10 +581,14 @@ pub(super) fn encode(
             recorded["identity"][DRAFT_DETACHED] = json!(true);
             recorded["identity"][DRAFT_STYLE] = json!(style);
         } else if held.is_none() {
-            // A new editor has nothing earlier to go back to.
-            entity.fields.extend(style);
+            // A new editor has nothing earlier to go back to, but its style still counts as chosen by hand.
+            entity.fields.extend(style.clone());
             changes.insert(id, json!(entity.changed_since(None)));
-            entities.push(json!(entity));
+            let mut recorded = json!(entity);
+            if !style.is_empty() {
+                recorded["identity"][DRAFT_STYLE] = json!(style);
+            }
+            entities.push(recorded);
         } else {
             let written = !changes.contains_key(&id);
             if written {
@@ -1130,7 +1134,7 @@ impl Reader<'_> {
             ] {
                 let valid = usable(entity.fields.get(key));
                 if let Some(patch) = explicit {
-                    if let Some(value) = patch.get(key).filter(|&v| !fresh && usable(Some(v))) {
+                    if let Some(value) = patch.get(key).filter(|&v| usable(Some(v))) {
                         style.insert(key.into(), value.clone());
                     }
                 } else if !fresh && self.native && valid {

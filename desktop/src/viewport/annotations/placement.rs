@@ -176,6 +176,7 @@ impl Viewer {
                     && let Some(patch) = Frame::of(draft, *page).and_then(|f| f.turned(90.))
                 {
                     draft.fields.extend(patch);
+                    viewer.sync_picture(cx);
                     cx.notify();
                 }
             }))

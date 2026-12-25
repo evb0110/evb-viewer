@@ -8,6 +8,7 @@ use gpui::AppContext;
 
 mod ahead;
 mod pictures;
+mod recovery;
 mod scan_results;
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
@@ -323,9 +324,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         window::open(options, vec![Seed::blank()], None, cx);
     });
@@ -340,9 +339,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints,
+            ledger: Ledger::new(checkpoints),
         });
         options
     });
@@ -496,9 +493,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let page = crate::layout::PageBox {
             view_box: [0., 0., 612., 792.],
@@ -599,9 +594,7 @@ fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext)
     cx.update(|cx| {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
     });
     let id = cx.read(|cx| source.read(cx).unwrap().agent_tabs().0.unwrap().clone());
@@ -649,9 +642,7 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let (seed, shared) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
         window::open(options, vec![Seed::blank(), seed], None, cx);
@@ -696,9 +687,7 @@ fn a_tab_with_a_running_export_stays_in_its_window(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let (seed, _) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
         window::open(options, vec![Seed::blank(), seed], None, cx);
@@ -1209,9 +1198,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         cx.set_global(Settings::load(Some(&root)));
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -1780,9 +1767,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
     cx.update(|cx| {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
     });
     // New Tab, Close Tab, Close Others, Close Tabs to the Right.
@@ -2141,9 +2126,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
@@ -2369,9 +2352,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
@@ -4699,13 +4680,12 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
-/// close prompt and finishes quitting (closing all workspace windows) once the
-/// save completes, rather than staying open.
-#[gpui::test]
-fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
-    let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+/// A window with an unsaved board that a whiteboard root of `root` created.
+fn open_unsaved_board(
+    root: &Path,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<SharedDocument>, Entity<crate::viewport::Viewer>) {
+    let path = crate::whiteboard::create_whiteboard_file(root).unwrap();
     let page = crate::layout::PageBox {
         view_box: [
             0.,
@@ -4743,9 +4723,36 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     let viewer = handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
+    (shared, viewer)
+}
+
+/// A36.01: a file with a board's folder and name that the app did not make closes like any other.
+#[gpui::test]
+fn a_file_that_only_looks_like_a_whiteboard_asks_before_it_is_saved(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("whiteboard-lookalike");
+    let (shared, viewer) = open_unsaved_board(&root.join("elsewhere"), cx);
+    cx.update(|cx| cx.global_mut::<Session>().profile = Some(root.join("profile")));
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        assert!(shared.read(cx).dirty());
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
+/// close prompt and finishes quitting (closing all workspace windows) once the
+/// save completes, rather than staying open.
+#[gpui::test]
+fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    cx.update(|cx| cx.global_mut::<Session>().profile = Some(root.clone()));
 
     // A running OCR ends with the document, so the whiteboard asks like any other one.
     use crate::ocr::{run::Phase, session::Status};
+    let handle = cx.read(|cx| workspaces(cx)[0]);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     let read_text = |status, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| {
@@ -6958,9 +6965,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
@@ -7037,9 +7042,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
@@ -7241,6 +7244,29 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
         "reopen failure must hold update restart instead of restarting"
     );
     assert!(cx.read(|cx| cx.global::<Session>().restarting.is_none()));
+
+    // The view still shows the bytes before the Save. Its notice offers to read the new ones.
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let toast = viewer
+        .update(cx, |viewer, cx| viewer.notice(cx))
+        .expect("the failed reopen is reported");
+    let retry = toast
+        .actions
+        .iter()
+        .find(|action| action.id.as_ref() == "reopen-retry")
+        .expect("the notice offers Retry");
+    handle
+        .update(cx, |_, window, cx| (retry.on_click)(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let (behind, notice) = viewer.update(cx, |viewer, cx| {
+        let shared = viewer.shared().unwrap().read(cx).generation;
+        (shared != viewer.shown_generation(), viewer.notice(cx))
+    });
+    assert!(!behind, "Retry reads the saved bytes");
+    assert!(notice.is_none());
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -9645,9 +9671,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
@@ -10134,9 +10158,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -10252,9 +10274,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let shared =
             document::recovered(refused_path.clone(), refused_edits, Default::default(), cx);
@@ -10352,9 +10372,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -11662,9 +11680,7 @@ fn files_that_come_while_their_combine_tab_moves_are_kept(cx: &mut gpui::TestApp
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         window::open(options, vec![Seed::blank(), Seed::blank()], None, cx);
     });
@@ -11928,6 +11944,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     recovered.edits.import(vec![], &revision).unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, page);

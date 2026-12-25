@@ -17,6 +17,11 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// The witness of the file as it was opened.
+    pub fn version(&self) -> String {
+        self.source.fact()
+    }
+
     pub fn acquire(path: PathBuf) -> Result<Self, Error> {
         if path.to_str().is_none() {
             return Err(Error::new(
