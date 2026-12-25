@@ -2543,7 +2543,7 @@ impl PilotEdit {
             .filter_map(|entity| {
                 Some(SavedPicture {
                     id: entity.identity.id.clone(),
-                    object: kinds::saved_object(entity)?,
+                    object: entity.saved_object()?,
                 })
             })
             .collect();
@@ -3271,7 +3271,7 @@ fn write(
 fn is_restored_picture(entity: &Entity) -> bool {
     entity.kind == Kind::PlacedImage
         && entity.identity.pdf_ref.is_none()
-        && kinds::saved_object(entity).is_some()
+        && entity.saved_object().is_some()
 }
 
 /// The first restored picture that is neither in the file nor kept. The engine's refusal does not say
