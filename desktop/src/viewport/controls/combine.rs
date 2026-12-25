@@ -1051,7 +1051,7 @@ impl Viewer {
                                 .font_family(ui::display_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                                 .text_color(theme.strong)
-                                .child(list_title),
+                                .child(list_title.clone()),
                         )
                         .child(
                             div()
@@ -1079,6 +1079,7 @@ impl Viewer {
                 .id("combine-file-list")
                 .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
+                .aria_label(list_title)
                 .flex()
                 .flex_col()
                 .flex_1()

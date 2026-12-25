@@ -312,6 +312,8 @@ pub struct State {
     pub enabled: bool,
     pub visible: bool,
     pub selected: bool,
+    /// The command has an on and an off state; the others only run.
+    pub toggles: bool,
 }
 
 impl Action {
@@ -722,32 +724,32 @@ impl Action {
         };
         let editing = focus.editable && !composing && !focus.saving;
         let annotating = (focus.editable || focus.can_annotate) && !composing && !focus.saving;
-        let selected = match self {
-            Reader(Fullscreen) => focus.fullscreen,
-            Reader(ContinuousScroll) => focus.continuous,
-            Reader(ActualSize) => focus.actual_size,
-            Reader(FitWidth) => focus.fit_width,
-            Reader(FitHeight) => focus.fit_height,
-            Reader(DragMode) => focus.hand && focus.tool.is_none() && !focus.zoom_area,
-            Reader(TextSelect) => !focus.hand && focus.tool.is_none() && !focus.zoom_area,
-            Reader(ViewMode) => focus.facing,
-            ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
-            ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
+        let pressed = match self {
+            Reader(Fullscreen) => Some(focus.fullscreen),
+            Reader(ContinuousScroll) => Some(focus.continuous),
+            Reader(ActualSize) => Some(focus.actual_size),
+            Reader(FitWidth) => Some(focus.fit_width),
+            Reader(FitHeight) => Some(focus.fit_height),
+            Reader(DragMode) => Some(focus.hand && focus.tool.is_none() && !focus.zoom_area),
+            Reader(TextSelect) => Some(!focus.hand && focus.tool.is_none() && !focus.zoom_area),
+            Reader(ViewMode) => Some(focus.facing),
+            ViewModeSingle => Some(focus.view_mode == crate::layout::ViewMode::Single),
+            ViewModeFacing => Some(focus.view_mode == crate::layout::ViewMode::Facing),
             ViewModeFacingFirstSingle => {
-                focus.view_mode == crate::layout::ViewMode::FacingFirstSingle
+                Some(focus.view_mode == crate::layout::ViewMode::FacingFirstSingle)
             }
-            EqualizePageWidths => focus.equalize_widths,
-            ZoomToArea => focus.zoom_area,
-            Reader(ToggleSidebar) => focus.sidebar,
-            Reader(ToggleTextReview) => focus.review,
-            Reader(ScanCleanup) => focus.scan,
-            MaximizePane => focus.pane_maximized,
-            ToggleAssistant => focus.assistant_open,
-            PenTabletMode => focus.pen_tablet_mode,
-            Edit => focus.annotations_open,
+            EqualizePageWidths => Some(focus.equalize_widths),
+            ZoomToArea => Some(focus.zoom_area),
+            Reader(ToggleSidebar) => Some(focus.sidebar),
+            Reader(ToggleTextReview) => Some(focus.review),
+            Reader(ScanCleanup) => Some(focus.scan),
+            MaximizePane => Some(focus.pane_maximized),
+            ToggleAssistant => Some(focus.assistant_open),
+            PenTabletMode => Some(focus.pen_tablet_mode),
+            Edit => Some(focus.annotations_open),
             Reader(QuickNote) | Highlight | Underline | StrikeOut | Squiggly | TextBox | Draw
-            | Rectangle | Circle | Line | Arrow => focus.tool == Some(self),
-            _ => false,
+            | Rectangle | Circle | Line | Arrow => Some(focus.tool == Some(self)),
+            _ => None,
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings) | Menu => (true, true),
@@ -848,7 +850,8 @@ impl Action {
         State {
             target: focus.document,
             visible,
-            selected,
+            selected: pressed == Some(true),
+            toggles: pressed.is_some(),
             enabled: visible
                 && available
                 && !focus.modal

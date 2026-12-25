@@ -277,6 +277,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&source.document);
     let mut source_doc = std::mem::take(&mut source.document);
     let source_pages = source_doc.get_pages();
+    let packed = packs_objects([&source_doc]);
     for instruction in &instructions.pages {
         if instruction
             .outputs
@@ -334,8 +335,9 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             .trailer
             .set("ID", file_identifiers(None, &pages.to_le_bytes())?);
     }
-    let written = write_document(
+    let written = write_like_sources(
         &target,
+        packed,
         |id| source.stream_range(id),
         |id, path, value| {
             lookup_real_spelling(&target_reals, id, path, value).or_else(|| {

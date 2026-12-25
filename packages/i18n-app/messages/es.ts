@@ -2721,6 +2721,11 @@ export default {
             description: 'La aplicación encontró un error inesperado y puede que no funcione correctamente hasta que se recargue.',
             startupTitle: 'Error al iniciar la aplicación',
             startupDescription: 'La aplicación no pudo terminar de iniciarse. Recárgala e inténtalo de nuevo.',
+            startupOtherComputer:
+                'Este perfil figura como abierto en otro equipo, «{name}». Si EVB Viewer sigue abierto allí, ciérralo primero. Usar el perfil en dos equipos a la vez puede dañar el trabajo guardado.',
+            startupSameNameComputer:
+                'Este perfil figura como abierto, posiblemente en otro equipo con el mismo nombre que este. Si EVB Viewer sigue abierto allí, ciérralo primero. Usar el perfil en dos equipos a la vez puede dañar el trabajo guardado.',
+            startupOpenAnyway: 'Abrir de todos modos',
             cannotDraw:
                 'La aplicación no pudo dibujar su ventana, ni con el controlador de gráficos ni sin él. Reinicia el ordenador. Si eso no ayuda, instala el controlador de gráficos más reciente y las actualizaciones de Windows, y vuelve a abrir la aplicación.',
             reload: 'Recargar aplicación',

@@ -118,6 +118,103 @@ fn count_missed(
     Ok(())
 }
 
+/// Asks whether to open a profile that another computer may still use. None
+/// stands for one with the name of this computer.
+#[cfg(unix)]
+pub(super) fn open_anyway(computer: Option<&str>) -> bool {
+    let strings = Strings::default();
+    let question = match computer {
+        Some(name) => strings
+            .text("errors.runtime.startupOtherComputer")
+            .replace("{name}", name),
+        None => strings
+            .text("errors.runtime.startupSameNameComputer")
+            .to_owned(),
+    };
+    stderr_line!("{question}");
+    confirm(
+        crate::version::product_name(),
+        &question,
+        strings.text("errors.runtime.startupOpenAnyway"),
+        strings.text("menu.quit"),
+    )
+}
+
+/// The lock on Windows is an open file handle, so it never outlives its owner.
+#[cfg(windows)]
+pub(super) fn open_anyway(_: Option<&str>) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use std::process::{Command, Stdio};
+    // None if the helper is missing or crashed, so the user saw no question.
+    let ask = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok()?.code();
+    // Return presses kdialog's "yes" button, so that one has to be Quit.
+    let answer = ask(
+        "kdialog",
+        &[
+            "--title",
+            title,
+            "--yes-label",
+            quit,
+            "--no-label",
+            open,
+            "--warningyesno",
+            question,
+        ],
+    );
+    if let Some(code) = answer {
+        // kdialog also ends with 1 when it loses the display, at a logout for
+        // example. Without a display it cannot even tell its version.
+        return code == 1
+            && Command::new("kdialog")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+    }
+    ask(
+        "zenity",
+        &[
+            "--question",
+            "--no-markup",
+            "--default-cancel",
+            "--title",
+            title,
+            "--ok-label",
+            open,
+            "--cancel-label",
+            quit,
+            "--text",
+            question,
+        ],
+    ) == Some(0)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        // The application singleton does not yet exist this early.
+        let _app = NSApplication::sharedApplication(main);
+        let alert = NSAlert::new(main);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(question));
+        // Return presses the first button.
+        alert.addButtonWithTitle(&NSString::from_str(quit));
+        alert.addButtonWithTitle(&NSString::from_str(open));
+        alert.runModal() == NSAlertSecondButtonReturn
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn dialog(title: &str, description: &str) {
     use std::process::Command;
