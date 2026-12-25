@@ -454,6 +454,18 @@ pub fn log(line: Value, cx: &App) {
     }
 }
 
+/// Says where a diagnostic run keeps its document store and page previews.
+pub(crate) fn log_folders(cx: &App) {
+    let session = cx.global::<Session>();
+    let store = (session.store.as_ref()).map(|store| store.root().to_string_lossy());
+    let previews = crate::preview_cache::cache_root(None);
+    let previews = previews.as_ref().map(|root| root.to_string_lossy()).ok();
+    stderr_line!("evb-viewer-next: diagnostic run, store {store:?}, previews {previews:?}");
+    if let Some(log) = &session.viewer_log {
+        log.record(json!({"event": "diagnostic-folders", "store": store, "previews": previews}));
+    }
+}
+
 /// The profile this session claimed; none for a diagnostic run.
 pub fn profile(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Session>()?.profile.clone()

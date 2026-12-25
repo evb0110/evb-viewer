@@ -130,6 +130,13 @@ struct Ownership {
     activation: Option<installed::Activation>,
 }
 
+fn diagnostic_root(named: Option<PathBuf>) -> io::Result<PathBuf> {
+    match named {
+        Some(root) => Ok(root),
+        None => Ok(crate::application::state_root(None)?.join("document-store")),
+    }
+}
+
 impl Store {
     /// Opens `root` for reading and writing, refusing a live profile of an installed EVB Viewer.
     pub fn open(root: &Path) -> Result<Self, StoreError> {
@@ -144,45 +151,47 @@ impl Store {
         })
     }
 
-    /// Only the application instance owns a live profile. Diagnostics have
-    /// no instance and can write only through Next's ordinary isolated store.
+    /// Only the application instance owns a live profile. Diagnostics have no instance. They get
+    /// the folder that `EVB_NEXT_STORE_DIR` names in a development build, or one of their own.
     pub fn for_session(
         owner: Option<crate::application::Instance>,
         settings_error: Option<&'static str>,
     ) -> io::Result<Option<Self>> {
-        let (mut store, activation) =
-            if let Some(profile) = owner.as_ref().and_then(|owner| owner.installed_profile()) {
-                if let Some(reason) = settings_error {
-                    return Err(fsio::invalid(reason));
-                }
-                let (root, refused, activation) = installed::prepare(profile)?;
-                let store = Self {
-                    root,
-                    refused: refused.into(),
-                    owner: None,
-                };
-                (store, activation)
-            } else if crate::version::product_name() == crate::version::NEXT_NAME {
-                let packaged = crate::version::is_packaged();
-                if packaged && owner.is_none() {
-                    return Ok(None);
-                }
-                let root = (!packaged)
-                    .then(|| std::env::var_os("EVB_NEXT_STORE_DIR"))
-                    .flatten()
-                    .map(PathBuf::from)
-                    .filter(|dir| dir.is_absolute())
-                    .unwrap_or(crate::application::profile_root()?.join("document-store"));
-                (Self::open(&root).map_err(io::Error::other)?, None)
-            } else {
-                return Ok(None);
+        let named = || {
+            (!crate::version::is_packaged())
+                .then(|| std::env::var_os("EVB_NEXT_STORE_DIR"))
+                .flatten()
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+        };
+        let Some(owner) = owner else {
+            let root = diagnostic_root(named())?;
+            return Self::open(&root).map(Some).map_err(io::Error::other);
+        };
+        let (mut store, activation) = if let Some(profile) = owner.installed_profile() {
+            if let Some(reason) = settings_error {
+                return Err(fsio::invalid(reason));
+            }
+            let (root, refused, activation) = installed::prepare(profile)?;
+            let store = Self {
+                root,
+                refused: refused.into(),
+                owner: None,
             };
-        store.owner = owner.map(|instance| {
-            std::sync::Arc::new(Ownership {
-                _instance: instance,
-                activation,
-            })
-        });
+            (store, activation)
+        } else if crate::version::product_name() == crate::version::NEXT_NAME {
+            let root = match named() {
+                Some(root) => root,
+                None => crate::application::profile_root()?.join("document-store"),
+            };
+            (Self::open(&root).map_err(io::Error::other)?, None)
+        } else {
+            return Ok(None);
+        };
+        store.owner = Some(std::sync::Arc::new(Ownership {
+            _instance: owner,
+            activation,
+        }));
         Ok(Some(store))
     }
 
