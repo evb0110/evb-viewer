@@ -1,0 +1,63 @@
+desktop/updater/src/macos/successor.rs
+  s_fb7e263c258a8e::t_efe380ca6b837f 3-5,11,16-23,27-29,32-34,45,47,67-68,70,76-145,182-203,207-209,215-218,222,226-233,254,459-460,463-464
+desktop/updater/tests/macos_handoff.rs
+  s_fb7e263c258a8e::t_b2e64850a0776c 6,155-156,202,206-236,249,910-981
+desktop/src/updates/linux.rs
+  s_fb7e263c258a8e::t_7a824d522c5d7d 257,293,314
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_bdd095babd9e8d 65,92
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 24,127-138,158-164,169,173,177-180
+desktop/updater/src/bin/evb-update-helper.rs
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 15-17,91,121-122,170,203-207,216-226,233-235,238,242-246
+  s_fb7e263c258a8e::t_6829ca72677641 134-136
+desktop/src/default_app/macos.rs
+  s_fb7e263c258a8e::t_b2e64850a0776c 113-114,222-237,253-257,272,274-276,350-388
+desktop/updater/src/lib.rs
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 177
+desktop/updater/src/macos.rs
+  s_fb7e263c258a8e::t_efe380ca6b837f 26-29,47-48
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_7a824d522c5d7d 237
+  s_fb7e263c258a8e::t_c65162b46c78ff 7
+  s_fb7e263c258a8e::t_6829ca72677641 1551-1555,1594-1603,1605-1610,1618-1621,1653-1654,1864-1871,1873,1879-1883,1885-1886,1889-1925,1927-1957
+  s_fb7e263c258a8e::t_b2e64850a0776c 15
+desktop/src/updates/windows.rs
+  s_fb7e263c258a8e::t_7a824d522c5d7d 101
+desktop/src/updates/successor.rs
+  s_fb7e263c258a8e::t_7a824d522c5d7d 3-5,7,53-74,91,97,99,107-110,122-124,126-127
+desktop/updater/src/macos/handoff.rs
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 23,25-26,30-31,99,131-144,150,197-199,216-229,267-271,273,356-358
+desktop/src/updates/macos.rs
+  s_fb7e263c258a8e::t_7a824d522c5d7d 105
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_6829ca72677641 354-360,2092,2255-2264
+desktop/updater/src/macos/install.rs
+  s_fb7e263c258a8e::t_b2e64850a0776c 1109,1200-1209
+  s_fb7e263c258a8e::t_efe380ca6b837f 1212-1214
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 43-56,366,389,400,736-753,841,956-959,1199
+  s_fb7e263c258a8e::t_6829ca72677641 401
+desktop/src/updates.rs
+  s_fb7e263c258a8e::t_6829ca72677641 8,202-203,205-208
+  s_fb7e263c258a8e::t_7a824d522c5d7d 149-201,204,209-218,256,264,317,344-351,392-393,446,489,587,676,678-692,763,969-978,985-990,1017-1022,1025,1027,1036,1040-1043,1066,1099,1105
+docs/release-channels.md
+  ai_agent 131-134
+desktop/updater/src/successor.rs
+  s_fb7e263c258a8e::t_9c4e7e06d1799b 32-35,43-47,49-59,64-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c11983a7563cfe6fc88c49ee627381d6a3d9634a",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
