@@ -113,10 +113,12 @@ describe('DjVu text capability cache', () => {
         const secondAdmission = observeConsumerAdmission(secondController.signal);
         const secondFingerprintStarted = createDeferred<void>();
         const secondFingerprint = createDeferred<void>();
-        mocks.beforeStat.mockImplementationOnce(() => undefined).mockImplementationOnce(() => {
-            secondFingerprintStarted.resolve();
-            return secondFingerprint.promise;
-        });
+        mocks.beforeStat
+            .mockImplementationOnce(() => undefined)
+            .mockImplementationOnce(() => {
+                secondFingerprintStarted.resolve();
+                return secondFingerprint.promise;
+            });
         const first = getCachedDjvuHasText(filePath, firstController.signal);
         const second = getCachedDjvuHasText(filePath, secondController.signal);
         const settled = Promise.allSettled([first, second]);
@@ -131,10 +133,7 @@ describe('DjVu text capability cache', () => {
         try {
             // Deliberately hold the second fingerprint until the first
             // consumer has joined, reproducing the original admission race.
-            await Promise.race([
-                Promise.all([firstAdmission.promise, secondFingerprintStarted.promise]),
-                prematureSettlement,
-            ]);
+            await Promise.race([Promise.all([firstAdmission.promise, secondFingerprintStarted.promise]), prematureSettlement]);
             expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1);
             secondFingerprint.resolve();
             await Promise.race([secondAdmission.promise, prematureSettlement]);
