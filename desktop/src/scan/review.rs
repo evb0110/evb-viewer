@@ -131,7 +131,7 @@ pub type Gone = BTreeMap<u64, PageOverride>;
 
 /// The pages that one change of the document brought back and took away, by their ids in `Gone`. The rest
 /// of what choices loaded later need to follow it as the live ones did.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Carried {
     returning: BTreeMap<u32, u64>,
     leaving: BTreeMap<u32, u64>,
@@ -838,6 +838,15 @@ impl Review {
         self.records.as_ref().filter(|records| {
             records.basis.generation == generation && records.detection == signature
         })
+    }
+
+    /// Drops records that no job on `basis`, the working revision of their generation, may read.
+    pub fn drop_unfit_records(&mut self, basis: &Basis) {
+        self.records.take_if(|records| {
+            basis.file_revision.is_none()
+                && records.basis.generation == basis.generation
+                && !records.measured(basis)
+        });
     }
 
     /// The records measured on the document's bytes of `generation` for the current choices, if any.

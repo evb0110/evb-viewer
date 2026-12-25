@@ -302,6 +302,15 @@ pub struct Basis {
     pub generation: u64,
 }
 
+impl Basis {
+    /// Whether the opened file still is the version named here. A working revision never changes.
+    pub fn unchanged(&self) -> bool {
+        self.file_revision.as_ref().is_none_or(|revision| {
+            engine::file_revision(&self.input).as_ref().ok() == Some(revision)
+        })
+    }
+}
+
 fn matched_size_override_signature(page: &PageOverride) -> Value {
     json!({
         "excluded": page.excluded,
@@ -338,6 +347,8 @@ pub fn matched_size_signature(options: &Options) -> String {
 pub struct Records {
     output: jobs::Output,
     pub basis: Basis,
+    /// The document's private copy of the bytes they were measured on, once it has one.
+    copy: std::sync::OnceLock<Basis>,
     /// The detection signature of the options it measured under.
     pub detection: String,
     /// The calibration signature of `summary`.
@@ -359,7 +370,17 @@ impl Records {
     /// Whether these records were measured on `basis` under `options`: only then may a preview or a
     /// run read them. A later change of either makes them stale, never partly current.
     pub fn fits(&self, basis: &Basis, options: &Options) -> bool {
-        self.basis == *basis && self.detection == options.detection_signature()
+        self.measured(basis) && self.detection == options.detection_signature()
+    }
+
+    /// Whether these records were measured on the bytes of `basis`.
+    pub fn measured(&self, basis: &Basis) -> bool {
+        self.basis == *basis || self.copy.get() == Some(basis)
+    }
+
+    /// `copy` holds the bytes these records were measured on.
+    pub fn copied_to(&self, copy: &Basis) {
+        let _ = self.copy.set(copy.clone());
     }
 
     pub fn page(&self, page: u32) -> Option<&PageRecord> {
@@ -381,6 +402,7 @@ impl Records {
         Self {
             output: jobs::Output::for_test(root),
             basis,
+            copy: std::sync::OnceLock::new(),
             detection,
             calibration: String::new(),
             matched_size_signature: String::new(),
@@ -472,9 +494,17 @@ pub fn detect(
     if stop.stopped() {
         return Err(None);
     }
+    // The engine reads the file by its name: records of another version belong to no document.
+    if !basis.unchanged() {
+        return Err(Some(engine::Error::new(
+            "stale",
+            "the file changed during detection",
+        )));
+    }
     Ok(Records {
         output,
         basis,
+        copy: std::sync::OnceLock::new(),
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
         matched_size_signature: matched_size_signature(options),
@@ -945,11 +975,7 @@ pub fn convert(
             format!("scan cleanup: {what}"),
         ))
     };
-    if !records.fits(basis, options)
-        || basis.file_revision.as_ref().is_some_and(|revision| {
-            engine::file_revision(&basis.input).as_ref().ok() != Some(revision)
-        })
-    {
+    if !records.fits(basis, options) || !basis.unchanged() {
         return Err(Some(engine::Error::new(
             "stale",
             "the detection no longer fits",
@@ -1002,6 +1028,26 @@ mod tests {
                 "detection": false, "review": {"layoutDetectionComplete": false},
             }})
         );
+    }
+
+    #[test]
+    fn a_file_is_unchanged_until_another_version_takes_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scan.pdf");
+        std::fs::write(&input, b"one").unwrap();
+        let opened = Basis {
+            file_revision: Some(engine::file_revision(&input).unwrap()),
+            input: input.clone(),
+            generation: 0,
+        };
+        assert!(opened.unchanged());
+        std::fs::write(&input, b"another").unwrap();
+        assert!(!opened.unchanged());
+        let working = Basis {
+            file_revision: None,
+            ..opened
+        };
+        assert!(working.unchanged());
     }
 
     #[test]

@@ -2366,8 +2366,7 @@ impl Viewer {
                 {
                     document.stop_scan_detection(cx);
                 } else {
-                    document.scan.retry();
-                    document.ensure_scan_detection(pages, cx);
+                    document.retry_scan_detection(pages, cx);
                 }
             });
             cx.notify();

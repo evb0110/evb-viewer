@@ -94,6 +94,7 @@ impl SharedDocument {
             ));
             "scanCleanup.errors.toolsUnavailable"
         })?;
+        self.scan.drop_unfit_records(&basis);
         let options = self.scan.options.clone();
         let serial = self.scan.admit_run();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
@@ -362,14 +363,25 @@ impl SharedDocument {
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
     pub fn scan_basis(&self) -> Option<(Basis, OcrBasis)> {
         let read = self.edits.as_ref()?.ocr_basis().ok()?;
-        Some((
-            Basis {
-                input: read.input.clone(),
-                file_revision: read.file_revision.clone(),
-                generation: self.generation,
-            },
-            read,
-        ))
+        let basis = Basis {
+            input: read.input.clone(),
+            file_revision: read.file_revision.clone(),
+            generation: self.generation,
+        };
+        self.keep_records_for_copy(&basis, &read);
+        Some((basis, read))
+    }
+
+    /// The first stored edit gives the document a private copy of the opened file, its revision 1. What
+    /// was measured on that file holds for the copy.
+    fn keep_records_for_copy(&self, basis: &Basis, read: &OcrBasis) {
+        if let Some(records) = &self.scan.records
+            && read.expected == Some(1)
+            && records.basis.generation == basis.generation
+            && records.basis.file_revision.as_ref() == Some(&self.revision)
+        {
+            records.copied_to(basis);
+        }
     }
 
     /// Starts detection when the review has no records for the bytes the views show and its choices.
@@ -432,6 +444,15 @@ impl SharedDocument {
         cx.notify();
     }
 
+    /// Detection as the reader asks for it again, also when it ended or left records nothing can use.
+    pub fn retry_scan_detection(&mut self, pages: u32, cx: &mut Context<Self>) {
+        self.scan.retry();
+        if let Some((basis, _)) = self.scan_basis() {
+            self.scan.drop_unfit_records(&basis);
+        }
+        self.ensure_scan_detection(pages, cx);
+    }
+
     fn finish_scan_detection(
         &mut self,
         serial: u64,
@@ -462,12 +483,7 @@ impl SharedDocument {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
                         let launched = (|| -> Result<(), &'static str> {
-                            if let Some(expected) = queued.basis.file_revision.as_deref()
-                                && crate::engine::file_revision(&queued.basis.input)
-                                    .as_deref()
-                                    .ok()
-                                    != Some(expected)
-                            {
+                            if !queued.basis.unchanged() {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
                             let supervisor = jobs::app().map_err(|error| {
@@ -481,6 +497,7 @@ impl SharedDocument {
                                 .records_for(queued.basis.generation, &queued.options)
                                 .cloned()
                                 .ok_or("scanCleanup.detectAll.evidenceMissing")?;
+                            self.keep_records_for_copy(&queued.basis, &queued.lease);
                             if !records.fits(&queued.basis, &queued.options) {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
@@ -588,6 +605,16 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |document, cx| {
+                // A Save replaced the file meanwhile and takes its choices along: read them there.
+                let is_saved = read.as_ref().is_ok_and(|(_, _, hashed)| {
+                    let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
+                    hashed.as_ref().is_some_and(|(read, _)| Some(read) != now)
+                });
+                if is_saved && document.scan.load_state == LoadState::Loading {
+                    document.scan.load_state = LoadState::Unloaded;
+                    document.open_scan(pages, cx);
+                    return;
+                }
                 let due = std::mem::take(&mut document.scan.choices_due);
                 let read = read.map(|(general, own, hashed)| {
                     if let Some((revision, found)) = hashed {
@@ -712,11 +739,29 @@ impl SharedDocument {
         let Some(own) = self.take_document_write() else {
             return;
         };
-        let (revision, base) = (own.file.revision.clone(), own.base.clone());
+        let (path, file, base) = (own.path.clone(), own.file.clone(), own.base.clone());
+        let write =
+            move || preferences::write_document(&profile, &own, preferences::now_ms()).map(Some);
+        self.write_document_choices(path, file, base, write, cx);
+    }
+
+    /// Runs `write`, which stores choices for `file` at `path`, on a worker; `None` when there were none.
+    /// `base` is what they were before.
+    fn write_document_choices(
+        &mut self,
+        path: std::path::PathBuf,
+        file: FileId,
+        base: Option<Options>,
+        write: impl Fn() -> std::io::Result<Option<Result<(FileId, String), NotStored>>>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = file.revision;
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
-        let earlier = session::scan_writes(Some(&own.path), cx);
-        let serial = session::scan_write_started(own.path.clone(), ended, cx);
+        let earlier = session::scan_writes(Some(&path), cx);
+        let serial = session::scan_write_started(path, ended, cx);
         let executor = cx.background_executor().clone();
         let work = cx.background_executor().spawn(async move {
             if let Some(earlier) = earlier {
@@ -724,7 +769,7 @@ impl SharedDocument {
             }
             let mut attempt = 0;
             let written = loop {
-                match preferences::write_document(&profile, &own, preferences::now_ms()) {
+                match write() {
                     Err(_) if attempt < PREFS_RETRY_MAX => {
                         let delay = PREFS_RETRY_BASE_MS << attempt;
                         attempt += 1;
@@ -736,12 +781,15 @@ impl SharedDocument {
                 }
             };
             let _ = done.send(());
-            written.unwrap_or(Err(NotStored::Failed))
+            written.unwrap_or(Some(Err(NotStored::Failed)))
         });
         cx.spawn(async move |this, cx| {
             let written = work.await;
+            cx.update(|cx| session::scan_write_ended(serial, cx));
+            let Some(written) = written else {
+                return;
+            };
             cx.update(|cx| {
-                session::scan_write_ended(serial, cx);
                 session::log(
                     json!({"event": "scan-choices-written", "ok": written.is_ok(),
                         "reason": written.as_ref().err().map(|reason| format!("{reason:?}"))}),
@@ -783,6 +831,7 @@ impl SharedDocument {
     /// A Save gave the file new bytes, those of `receipt`: the document's own choices belong to them
     /// now, and to no file that has taken the name since.
     pub(super) fn scan_file_saved(&mut self, receipt: Receipt, cx: &mut Context<Self>) {
+        let replaced = self.scan.on_disk.take();
         self.scan.on_disk =
             crate::engine::file_revision(&self.destination())
                 .ok()
@@ -794,6 +843,13 @@ impl SharedDocument {
                     }
                 });
         self.scan.not_stored = None;
+        if matches!(
+            self.scan.load_state,
+            LoadState::Unloaded | LoadState::Loading
+        ) && let Some(replaced) = replaced
+        {
+            self.carry_stored_choices(replaced, cx);
+        }
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())
         {
@@ -801,6 +857,51 @@ impl SharedDocument {
             self.scan.prefs_dirty += 1;
             self.save_scan(cx);
         }
+    }
+
+    /// The review has not read the choices stored for the file that a Save `replaced`: a worker takes them
+    /// along to the new one, also when the document closes now.
+    fn carry_stored_choices(&mut self, replaced: OnDisk, cx: &mut Context<Self>) {
+        let (Some(profile), Some(file)) = (
+            session::profile(cx),
+            self.scan.on_disk.as_ref().map(|saved| saved.file.clone()),
+        ) else {
+            return;
+        };
+        let Ok(changes) = self.changes_since(replaced.generation) else {
+            return;
+        };
+        let changes: Vec<_> = changes
+            .map(|(map, carried)| (map.clone(), carried.clone()))
+            .collect();
+        let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
+        let to = preferences::DocumentWrite {
+            path: self.destination(),
+            file: file.clone(),
+            sha256: self
+                .scan
+                .on_disk
+                .as_ref()
+                .and_then(|saved| saved.sha256.clone()),
+            options: Options::default(),
+            base: None,
+        };
+        let path = to.path.clone();
+        let write = move || {
+            preferences::carry_document(
+                &profile,
+                || {
+                    let known = replaced.sha256.clone();
+                    known.or_else(|| opened.as_ref()?(&replaced.file.revision))
+                },
+                |options| {
+                    review::replay(options, changes.iter().map(|(map, carried)| (map, carried)));
+                },
+                to.clone(),
+                preferences::now_ms(),
+            )
+        };
+        self.write_document_choices(path, file, None, write, cx);
     }
 
     /// A flush cannot wait for the background read: an edit made before it
@@ -2466,6 +2567,10 @@ mod tests {
             document.update(cx, |doc, cx| {
                 let (basis, _) = doc.scan_basis().unwrap();
                 assert_eq!(basis.file_revision, None, "{case}: a private copy");
+                if case == "touched since it opened" {
+                    doc.retry_scan_detection(1, cx);
+                    assert!(doc.scan.detecting.is_some(), "the button detects again");
+                }
                 assert_eq!(doc.generation, generation);
                 let source = gpui::WeakEntity::new_invalid();
                 doc.start_scan_run(None, [page].into(), source, None, cx)
