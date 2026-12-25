@@ -1,0 +1,11 @@
+desktop/src/store/installed/tests.rs
+  ai_agent 894-901,924-927
+desktop/src/store/installed/left_out.rs
+  ai_agent 178-185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "42add2d9590cf9895a652f5880a607355d0446d3",
+  "prompts": {}
+}
