@@ -174,7 +174,7 @@ export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, 
 
 export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
-export type StructureReport = { pageCount: number, warnings: Array<string>, };
+export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 
 export type StructureRotation = { degrees: number, range: string, };
 

@@ -20,7 +20,7 @@
 use super::{
     attachments::{Attachment, MAX_IMAGES, Refused},
     models::Settings,
-    providers::{self, Blocked, Driver, Event, Instance, Session},
+    providers::{self, Blocked, Driver, Event, Instance, Retry, Session},
     scope::{Binding, Scopes},
     secrets::Store,
     shell_environment::ShellEnvironment,
@@ -419,6 +419,8 @@ pub struct Conversation {
     pub work_items: Vec<WorkItem>,
     /// When the active turn started, for the live `Working for {seconds}s` timer.
     pub turn_started_at: Option<std::time::Instant>,
+    /// The repeated request the provider waits for, until it reports anything else.
+    pub retry: Option<Retry>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
@@ -538,6 +540,7 @@ impl Chats {
                 tool_history: Vec::new(),
                 work_items: Vec::new(),
                 turn_started_at: None,
+                retry: None,
                 resumable: None,
                 started_with: None,
                 queued: None,
@@ -957,6 +960,7 @@ impl Chats {
             }
         };
         let provider = conversation.driver.label();
+        conversation.retry = None;
         match tagged.event {
             Err(notice) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
@@ -1062,6 +1066,7 @@ impl Chats {
                     })
                     .and_then(|item| item.tool_name.clone());
             }
+            Ok(Event::Retrying(retry)) => conversation.retry = retry,
             Ok(Event::Done) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;

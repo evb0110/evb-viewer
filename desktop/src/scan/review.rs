@@ -67,7 +67,6 @@ pub struct Running {
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub options: Options,
 }
 
@@ -243,6 +242,54 @@ pub enum LoadState {
     Failed,
 }
 
+/// Offers OCR on a cleanup's output until every page is known to have text. What is known belongs to a
+/// file revision, so an Undo or Redo of the bytes brings back what was known of that side.
+pub struct OcrOffer {
+    revision: u64,
+    /// The pages OCR has read or seen to have text, by revision. Always names `revision`.
+    covered: BTreeMap<u64, BTreeSet<u32>>,
+}
+
+impl OcrOffer {
+    pub fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            covered: BTreeMap::from([(revision, BTreeSet::new())]),
+        }
+    }
+
+    /// `revision` is current now. A new one starts with the pages of the last, moved as `map` says.
+    pub fn revised(&mut self, revision: u64, map: Option<&PageMap>) {
+        let last = std::mem::replace(&mut self.revision, revision);
+        if self.covered.contains_key(&revision) {
+            return;
+        }
+        let last = &self.covered[&last];
+        let pages = match map {
+            Some(map) => (1u32..)
+                .zip(map.slots())
+                .filter(|(_, slot)| matches!(slot, Slot::From(old) if last.contains(&(old + 1))))
+                .map(|(page, _)| page)
+                .collect(),
+            None => last.clone(),
+        };
+        self.covered.insert(revision, pages);
+    }
+
+    /// `pages` of `revision` have text, or OCR has read them.
+    pub fn cover(&mut self, revision: u64, pages: impl IntoIterator<Item = u32>) {
+        if let Some(covered) = self.covered.get_mut(&revision) {
+            covered.extend(pages);
+        }
+    }
+
+    /// Whether one of the `total` pages of the current revision is still not covered.
+    pub fn stands(&self, total: u32) -> bool {
+        let covered = &self.covered[&self.revision];
+        total == 0 || (1..=total).any(|page| !covered.contains(&page))
+    }
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -279,6 +326,8 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether `made` came from a selected-pages partial cleanup run.
     pub made_partial: bool,
+    /// Set when some page of the output may have no text.
+    pub ocr_offer: Option<OcrOffer>,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
@@ -844,6 +893,21 @@ mod tests {
             generation,
             file_revision: None,
         }
+    }
+
+    #[test]
+    fn the_ocr_offer_follows_moved_pages_and_returns_with_their_undo() {
+        let mut offer = OcrOffer::new(1);
+        offer.cover(1, [2, 3]);
+        assert!(offer.stands(3), "page 1 is left");
+        offer.revised(2, Some(&PageMap::delete(3, &[0]).unwrap()));
+        assert!(!offer.stands(2), "the page without text is gone");
+        offer.revised(1, None);
+        assert!(offer.stands(3));
+        // A Save writes a new revision of the same pages.
+        offer.revised(3, None);
+        offer.cover(3, [1]);
+        assert!(!offer.stands(3));
     }
 
     #[test]

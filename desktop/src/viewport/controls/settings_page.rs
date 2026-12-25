@@ -1252,6 +1252,15 @@ impl Viewer {
                                         )
                                         .on_click(|_, _, cx| open_third_party_notices(cx)),
                                     ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-privacy",
+                                            t("about.privacyPolicyLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+                                    ),
                                 ),
                         )
                         .child(
@@ -2218,6 +2227,7 @@ impl Viewer {
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
+        let policy_label = t("about.privacyPolicyLinkLabel");
         let mut about_haystacks = vec![
             about_title.as_str(),
             &about_desc,
@@ -2226,6 +2236,7 @@ impl Viewer {
             &legal_title,
             &license_label,
             &notices_label,
+            &policy_label,
         ];
         if is_nightly {
             about_haystacks.push(&nightly_label);
@@ -3017,6 +3028,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-about-page").is_some());
         assert!(cx.debug_bounds("settings-about-license").is_some());
         assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-privacy").is_some());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
         let back = cx
             .debug_bounds("settings-about-back")
