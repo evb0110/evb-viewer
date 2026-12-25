@@ -2549,6 +2549,8 @@ export default {
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
             savedWithoutRecovered:
                 'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
+            savedWithoutLeftOut:
+                'Opgeslagen, behalve herstelde wijzigingen die niet konden worden gelezen. Een volledige kopie is bewaard in {path}.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
@@ -2681,8 +2683,9 @@ export default {
             inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
             markupFragments:
                 'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
-            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF- of BMP-afbeelding.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP- of SVG-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
+            imageHtml: 'Deze SVG bevat HTML-tekst die niet kan worden geplaatst. Exporteer het bestand als PNG-afbeelding.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',

@@ -1,12 +1,19 @@
 //! Recovered work no open editor can show: the further notes the predecessor had open, and a draft
-//! captured before the pages moved. Each waits for the read of the bytes and then joins the history as
-//! ordinary commands, so Undo takes it back. One whose annotation is gone goes in as a new one.
-use super::{Entity, Error, Kind, NoteDraft, NoteDrafts, PilotEdit, entity};
-use crate::history::semantic::Snapshot;
+//! captured over an earlier read than the bytes. Each waits for the read of the bytes and then joins the
+//! history as ordinary commands, so Undo takes it back.
+//!
+//! Since the earlier read a page may have moved, turned or gone, and a page operation gives objects new
+//! numbers. A change then goes only onto an annotation that is proven to be the one it was made on, and a
+//! place counts only on a page an unchanged annotation proves. The rest stays in the kept copy of the
+//! draft, which the reader is told of.
+use super::{Entity, Error, Kind, NoteDraft, NoteDrafts, PilotEdit, entity, recovery::held};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-/// Where an annotation stands on its page. It is the read's own once the pages have moved.
+/// Where an annotation stands on its page, in the frame of the page as it was read.
 const PLACE: [&str; 6] = [
     "rect",
     "position",
@@ -22,9 +29,19 @@ pub(super) struct LateEdit {
     base: Entity,
     patches: Vec<Map<String, Value>>,
     removes: bool,
-    /// The pages may have moved: the fields in which the annotation may differ from the read.
-    moved: Option<BTreeSet<String>>,
+    earlier: Option<Earlier>,
 }
+
+/// What a draft of an earlier read tells of one annotation.
+#[derive(Clone, Default)]
+pub(super) struct Earlier {
+    pub changed: BTreeSet<String>,
+    /// Digests of what the bytes held of the changed fields.
+    pub held: BTreeMap<String, String>,
+}
+
+/// The pages of the earlier read in this one, as far as annotations prove them.
+type Pages = BTreeMap<u32, Option<u32>>;
 
 impl LateEdit {
     /// The text and style of an open editor; `None` when it holds nothing.
@@ -47,71 +64,80 @@ impl LateEdit {
             base,
             patches: vec![patch],
             removes: false,
-            moved: None,
+            earlier: None,
         })
     }
 
-    /// The `changed` fields of an entity captured before the pages moved, then its open editor.
-    pub(super) fn of_moved(
-        entity: Entity,
-        changed: BTreeSet<String>,
-        note: Option<NoteDraft>,
-    ) -> Self {
-        // The raster of an image stays with its annotation, outside the fields.
+    /// The changed fields of an entity captured over an earlier read, then its open editor.
+    pub(super) fn of_earlier(entity: Entity, earlier: Earlier, note: Option<NoteDraft>) -> Self {
+        // The raster of an image stays with its annotation, outside the fields. A new annotation holds
+        // every field already.
         let fields = entity
             .fields
             .iter()
-            .filter(|(key, _)| changed.contains(*key) && *key != "image")
+            .filter(|(key, _)| entity.identity.pdf_ref.is_some() && earlier.changed.contains(*key))
+            .filter(|(key, _)| *key != "image")
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let editor = note.and_then(Self::of_note);
-        let mut edit = Self {
+        Self {
             removes: entity.deleted,
             base: entity,
             patches: std::iter::once(fields)
                 .chain(editor.into_iter().flat_map(|editor| editor.patches))
                 .collect(),
-            moved: None,
+            earlier: Some(earlier),
         }
-        .moved();
-        edit.moved = Some(changed);
-        edit
     }
 
-    /// Leaves the place of the annotation to the read.
-    pub(super) fn moved(mut self) -> Self {
-        for patch in &mut self.patches {
-            patch.retain(|key, _| !PLACE.contains(&key.as_str()));
-        }
-        self.moved = Some(BTreeSet::new());
+    pub(super) fn made_on(mut self, earlier: Earlier) -> Self {
+        self.earlier = Some(earlier);
         self
     }
 
-    /// Whether `held` is the annotation the edit was made on.
-    fn is_of(&self, held: &Entity) -> bool {
-        let Some(changed) = &self.moved else {
-            return held.kind == self.base.kind;
+    /// Whether `held` is the annotation an earlier read gave the edit, and if so whether it stands in the
+    /// same place of an unchanged page. Its name alone is no proof: a read can give it to another one.
+    fn proven(&self, earlier: &Earlier, held: &Entity) -> Option<bool> {
+        let (mine, own) = (&self.base.identity, &held.identity);
+        if held.kind != self.base.kind
+            || (mine.id != own.id && (mine.pdf_ref.is_none() || mine.pdf_ref != own.pdf_ref))
+        {
+            return None;
+        }
+        let mut same_place = true;
+        for name in held::fields(held) {
+            let now = held::canonical(held, name);
+            let same = if earlier.changed.contains(name) {
+                earlier.held.get(name) == Some(&held::digest(&now))
+            } else {
+                held::canonical(&self.base, name) == now
+            };
+            if same {
+                continue;
+            }
+            if !PLACE.contains(&name) {
+                return None;
+            }
+            same_place = false;
+        }
+        // On a turned page only the moment of its creation still tells it from another one.
+        let created = |entity: &Entity| {
+            let at = entity.fields.get("createdAt").and_then(Value::as_u64);
+            at.filter(|at| *at > 0)
         };
-        held.kind == self.base.kind
-            && Snapshot::from_entity(held)
-                .changed_fields(&self.base)
-                .iter()
-                .all(|name| {
-                    changed.contains(name) || name == "pageIndex" || PLACE.contains(&name.as_str())
-                })
+        (same_place || (created(held).is_some() && created(held) == created(&self.base)))
+            .then_some(same_place)
     }
 }
 
 impl PilotEdit {
     /// Of the editors whose tab is none of `owners`, one opens in `tab` and the others become edits.
     pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
-        let strays: Vec<String> = notes
-            .keys()
-            .filter(|id| !owners.contains(id))
-            .cloned()
-            .collect();
-        for id in strays {
-            let note = notes.remove(&id).expect("listed above");
+        let (owned, strays): (NoteDrafts, NoteDrafts) = std::mem::take(notes)
+            .into_iter()
+            .partition(|(id, _)| owners.contains(&id));
+        *notes = owned;
+        for (_, note) in strays {
             if notes.is_empty() {
                 notes.insert(tab.to_owned(), note);
             } else {
@@ -122,30 +148,89 @@ impl PilotEdit {
 
     /// Applies what waited for the read of the bytes, in order.
     pub(super) fn apply_late_edits(&mut self) {
-        for edit in std::mem::take(&mut self.late) {
-            if let Err(error) = self.apply_late(edit) {
+        let late = std::mem::take(&mut self.late);
+        let pages = self.proven_pages(&late);
+        let mut failed = false;
+        for edit in late {
+            if let Err(error) = self.apply_late(edit, &pages) {
                 stderr_line!("evb-viewer-next: an unsaved change could not be replayed: {error}");
+                failed = true;
             }
+        }
+        // The next edit replaces the stored draft.
+        if failed && let Err(error) = self.document.keep_draft_copy() {
+            stderr_line!("evb-viewer-next: the unsaved changes cannot be kept: {error}");
         }
     }
 
-    fn apply_late(&mut self, edit: LateEdit) -> Result<(), Error> {
+    /// The one live annotation proven to be the one `edit` was made on, and whether its place holds.
+    fn proven(&self, edit: &LateEdit, earlier: &Earlier) -> Option<(&Entity, bool)> {
+        let mut found = self
+            .live()
+            .filter_map(|held| Some((held, edit.proven(earlier, held)?)));
+        found.next().filter(|_| found.next().is_none())
+    }
+
+    fn proven_pages(&self, late: &[LateEdit]) -> Pages {
+        let mut pages = Pages::new();
+        for edit in late {
+            let Some(earlier) = &edit.earlier else {
+                continue;
+            };
+            if let Some((held, true)) = self.proven(edit, earlier) {
+                let page = pages
+                    .entry(edit.base.page_index)
+                    .or_insert(Some(held.page_index));
+                if *page != Some(held.page_index) {
+                    *page = None;
+                }
+            }
+        }
+        pages
+    }
+
+    fn apply_late(&mut self, mut edit: LateEdit, pages: &Pages) -> Result<(), Error> {
         let identity = &edit.base.identity;
-        let target = self
-            .get(&identity.id)
-            .or_else(|| {
-                let bound = identity.pdf_ref.as_ref()?;
-                self.live()
-                    .find(|held| held.identity.pdf_ref.as_ref() == Some(bound))
-            })
-            .filter(|held| edit.is_of(held))
-            .map(|held| held.identity.id.clone());
+        let target = if let Some(earlier) = &edit.earlier {
+            let target = self
+                .proven(&edit, earlier)
+                .map(|(held, same_place)| (held.identity.id.clone(), same_place));
+            let page = pages.get(&edit.base.page_index).copied().flatten();
+            match (target, page) {
+                (Some((id, same_place)), _) => {
+                    if !same_place {
+                        for patch in &mut edit.patches {
+                            patch.retain(|key, _| !PLACE.contains(&key.as_str()));
+                        }
+                    }
+                    Some(id)
+                }
+                // An annotation of this name may be a later state of it.
+                (None, Some(page))
+                    if identity.pdf_ref.is_none() && self.get(&identity.id).is_none() =>
+                {
+                    edit.base.page_index = page;
+                    None
+                }
+                // Nothing proves where it belongs: the kept copy has it.
+                _ => return Ok(()),
+            }
+        } else {
+            self.get(&identity.id)
+                .or_else(|| {
+                    let bound = identity.pdf_ref.as_ref()?;
+                    self.live()
+                        .find(|held| held.identity.pdf_ref.as_ref() == Some(bound))
+                })
+                .filter(|held| held.kind == edit.base.kind)
+                .map(|held| held.identity.id.clone())
+        };
         if edit.removes {
             return target.map_or(Ok(()), |id| self.remove(&id));
         }
-        let id = match target.filter(|id| self.editable_entity(id).is_ok()) {
-            Some(id) => id,
-            None => self.push_copy(edit.base)?,
+        let id = match target {
+            Some(id) if edit.earlier.is_some() || self.editable_entity(&id).is_ok() => id,
+            _ => self.push_copy(edit.base)?,
         };
         for patch in edit.patches {
             self.update(&id, patch)?;

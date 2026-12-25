@@ -2567,6 +2567,8 @@ export default {
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
             savedWithoutRecovered:
                 'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
+            savedWithoutLeftOut:
+                'Enregistré, sauf les modifications récupérées qui n’ont pas pu être lues. Une copie complète est conservée dans {path}.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
@@ -2698,8 +2700,9 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
+            imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',

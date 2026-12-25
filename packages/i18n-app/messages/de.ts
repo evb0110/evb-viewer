@@ -2572,6 +2572,8 @@ export default {
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
             savedWithoutRecovered:
                 'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
+            savedWithoutLeftOut:
+                'Gespeichert, außer wiederhergestellten Änderungen, die nicht gelesen werden konnten. Eine vollständige Kopie liegt in {path}.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2715,8 +2717,9 @@ export default {
             inkTooComplex: 'Diese Zeichnung ist zu komplex. Teilen Sie sie in einzelne Striche auf.',
             markupFragments:
                 'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
-            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF oder BMP.',
+            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP oder SVG.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
+            imageHtml: 'Diese SVG-Datei enthält HTML-Text, der nicht eingefügt werden kann. Exportieren Sie sie als PNG-Bild.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',

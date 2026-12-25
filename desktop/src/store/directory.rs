@@ -413,10 +413,18 @@ impl DocumentDirectory {
             return;
         }
         let baseline = self.manifest.baseline.as_deref();
+        let known = publication::Original::of_version(baseline).or_else(|| self.original());
         let resolved = fsio::resolve_destination(destination).ok().filter(|path| {
+            let fact = || witness::file_witness(path, false).ok().flatten();
             path != destination
-                && witness::file_witness(path, baseline.and_then(witness::content_fact).is_some())
-                    .is_ok_and(|fact| witness::same(fact.as_deref(), baseline))
+                && match (&known, fact()) {
+                    // An equal time and size do not speak for bytes that are known.
+                    (Some(known), Some(read)) => {
+                        known.is_at(path) && fact().as_deref() == Some(&*read)
+                    }
+                    (None, read) => witness::same(read.as_deref(), baseline),
+                    (Some(_), None) => false,
+                }
         });
         // The next commit writes it.
         if let Some(path) = resolved.as_deref().and_then(Path::to_str) {
