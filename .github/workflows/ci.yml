@@ -121,9 +121,9 @@ jobs:
       - run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       - name: Build the test program
         run: |
-          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
           mkdir -p "$RUNNER_TEMP/program"
-          exe="$(ls -t target/"$TARGET"/debug/deps/evb_viewer_next-* | grep -Ev '\.(d|pdb|o|rmeta|rlib|lib|exp|dSYM)$' | head -1)"
+          exe="$(sed -nE 's/^ *Executable .*\((.*)\)[[:space:]]*$/\1/p' "$RUNNER_TEMP/build.txt" | tr '\\' '/' | head -1)"
           ls -l "$exe"
           suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
           cp "$exe" "$RUNNER_TEMP/program/review-tests$suffix"
