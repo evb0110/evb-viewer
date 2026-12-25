@@ -1175,7 +1175,13 @@ fn schedule_usage(cx: &mut App) {
                 continue;
             }
             last = Some(started.elapsed());
-            let state = cx.update(|cx| usage::State::from_settings(cx.global::<Settings>().raw()));
+            let (state, consent) = cx.update(|cx| {
+                let settings = cx.global::<Settings>();
+                (
+                    usage::State::from_settings(settings.raw()),
+                    settings.usage_consent(),
+                )
+            });
             let automation = cx.update(|cx| cx.global::<Assistant>().automation);
             let endpoint = std::env::var("EVB_USAGE_PING_ENDPOINT")
                 .ok()
@@ -1195,7 +1201,7 @@ fn schedule_usage(cx: &mut App) {
                         &endpoint,
                         &website,
                         &usage::Count::this_build(),
-                        &usage::Https,
+                        &usage::WhileAllowed(consent, usage::Https),
                     )
                 })
                 .await;
