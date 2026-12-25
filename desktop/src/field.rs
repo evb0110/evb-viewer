@@ -2151,6 +2151,11 @@ impl Render for Field {
                     if read_only {
                         tree.parent_node().set_read_only();
                     }
+                    #[cfg(test)]
+                    tests::REFUSED.set([
+                        tree.parent_node().is_disabled(),
+                        tree.parent_node().is_read_only(),
+                    ]);
                     if let Some(access) = access {
                         access.publish(tree);
                     }
@@ -2776,6 +2781,11 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
+    thread_local! {
+        /// Whether the last published field was disabled and read-only.
+        pub(super) static REFUSED: std::cell::Cell<[bool; 2]> = const { std::cell::Cell::new([false; 2]) };
+    }
+
     fn compose(field: &Entity<Field>, cx: &mut VisualTestContext, steps: &[(&str, usize)]) {
         for (text, caret) in steps {
             cx.update(|window, cx| {
@@ -2911,7 +2921,8 @@ mod tests {
         });
         let (field, cx) = cx.add_window_view(|_, cx| Field::note("a note", "Text".into(), cx));
         cx.simulate_accessibility_activation();
-        // Whether it takes a value and a selection. GPUI's test tree does not show read-only.
+        // Whether it takes a value and a selection, and is disabled and read-only. GPUI's test tree
+        // does not show the last two, so they are read from the node as it is published.
         let told = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, _| {
@@ -2925,24 +2936,30 @@ mod tests {
                         .as_array()
                         .is_some_and(|actions| actions.iter().any(|action| action == name))
                 };
-                [offers("SetValue"), offers("SetTextSelection")]
+                let [disabled, read_only] = REFUSED.get();
+                [
+                    offers("SetValue"),
+                    offers("SetTextSelection"),
+                    disabled,
+                    read_only,
+                ]
             })
         };
-        assert_eq!(told(cx), [true, true]);
+        assert_eq!(told(cx), [true, true, false, false]);
 
         field.update(cx, |field, cx| {
             assert!(!field.is_locked());
             assert!(field.begin_commit(cx).is_some());
             assert!(field.is_locked());
         });
-        assert_eq!(told(cx), [false, true]);
+        assert_eq!(told(cx), [false, true, false, true]);
 
         field.update(cx, |field, cx| {
             field.finish_commit(false, cx);
             assert!(!field.is_locked());
             field.set_disabled(true, None, cx);
         });
-        assert_eq!(told(cx), [false, false]);
+        assert_eq!(told(cx), [false, false, true, false]);
     }
 
     #[gpui::test]
