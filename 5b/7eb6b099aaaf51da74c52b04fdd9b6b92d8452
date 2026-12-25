@@ -1,0 +1,9 @@
+desktop/src/store/directory.rs
+  ai_agent 29,676-677,682,738,743,909-931,946-962,1462-1463,1483-1489,1626-1628,1671,1734-1743,1971-1979
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5b7eb6b099aaaf51da74c52b04fdd9b6b92d8452",
+  "prompts": {}
+}
