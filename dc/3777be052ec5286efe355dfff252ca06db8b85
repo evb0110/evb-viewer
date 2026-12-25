@@ -1,0 +1,31 @@
+desktop/src/bounded_json.rs
+  s_bea5fd14593519::t_30f26dc37539fa 180-200
+desktop/src/store/kept_notices.rs
+  s_bea5fd14593519::t_30f26dc37539fa 365-390
+desktop/src/workspace/session/tests/unknown_place.rs
+  s_bea5fd14593519::t_30f26dc37539fa 14,26-40,57-59,108,119-123,139,181,185,233,237
+  s_bea5fd14593519::t_39924102959127 1-13,15-25,41-56,60-107,109-118,124-138,140-176,178-180,182-184,186-232,234-236,238-260
+  ai_agent 177
+desktop/src/workspace/recent.rs
+  s_bea5fd14593519::t_30f26dc37539fa 1654-1686
+desktop/src/workspace/session/tests.rs
+  s_bea5fd14593519::t_30f26dc37539fa 12,1696-1746
+desktop/src/store/installed/tests.rs
+  s_bea5fd14593519::t_30f26dc37539fa 694-745
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "dc3777be052ec5286efe355dfff252ca06db8b85",
+  "prompts": {},
+  "sessions": {
+    "s_bea5fd14593519": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0f2713eb-bae2-4a27-b6e5-e3b93cd37ae5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
