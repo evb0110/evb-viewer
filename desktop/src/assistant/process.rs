@@ -221,6 +221,26 @@ fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<std
     Ok((command, Some(control)))
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn provider_job_launcher_retains_its_path_and_arguments() {
+    let program = Path::new(r"C:\synthetic\provider.exe");
+    let args = [OsString::from("serve"), OsString::from("two words")];
+    let (command, control) = command(program, &args).unwrap();
+    assert!(control.is_some());
+    assert_eq!(
+        command.get_program(),
+        std::env::current_exe().unwrap().with_file_name("evb-windows-job-launcher.exe").as_os_str(),
+    );
+    let argv = command.get_args().collect::<Vec<_>>();
+    assert!(argv[0].to_string_lossy().starts_with(r"\\.\pipe\evb-viewer-next-provider-"));
+    assert_eq!(argv[1], "1");
+    assert_eq!(argv[2], "--");
+    assert_eq!(argv[3], program.as_os_str());
+    assert_eq!(argv[4], args[0].as_os_str());
+    assert_eq!(argv[5], args[1].as_os_str());
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
