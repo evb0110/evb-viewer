@@ -55,44 +55,49 @@ pub(super) fn open_anyway(_: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
-    use std::process::Command;
-    let ask = |program: &str, args: &[&str]| {
-        let code = Command::new(program).args(args).status().ok()?.code()?;
-        // Escape ends kdialog with 2. Any other code is a helper that failed.
-        (code <= 2).then_some(code == 0)
-    };
-    ask(
+    use std::process::{Command, Stdio};
+    // None if the helper is missing or crashed, so the user saw no question.
+    let ask = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok()?.code();
+    // Return presses kdialog's "yes" button, so that one has to be Quit.
+    let answer = ask(
         "kdialog",
         &[
             "--title",
             title,
             "--yes-label",
-            open,
-            "--no-label",
             quit,
+            "--no-label",
+            open,
             "--warningyesno",
             question,
         ],
-    )
-    .or_else(|| {
-        ask(
-            "zenity",
-            &[
-                "--question",
-                "--no-markup",
-                "--default-cancel",
-                "--title",
-                title,
-                "--ok-label",
-                open,
-                "--cancel-label",
-                quit,
-                "--text",
-                question,
-            ],
-        )
-    })
-    .unwrap_or(false)
+    );
+    if let Some(code) = answer {
+        // kdialog also ends with 1 when it loses the display, at a logout for
+        // example. Without a display it cannot even tell its version.
+        return code == 1
+            && Command::new("kdialog")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+    }
+    ask(
+        "zenity",
+        &[
+            "--question",
+            "--no-markup",
+            "--default-cancel",
+            "--title",
+            title,
+            "--ok-label",
+            open,
+            "--cancel-label",
+            quit,
+            "--text",
+            question,
+        ],
+    ) == Some(0)
 }
 
 #[cfg(target_os = "macos")]
