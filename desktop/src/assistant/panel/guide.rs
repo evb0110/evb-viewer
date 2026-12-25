@@ -562,6 +562,40 @@ mod tests {
         }
     }
 
+    /// Closing a window ends its guide. The confirmation waits as long as another
+    /// window still shows it, and is cancelled with the last one.
+    #[gpui::test]
+    fn a_closed_window_takes_its_guide_and_the_last_one_cancels(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            Settings::set_agent_mcp(true, cx);
+            cx.global_mut::<Assistant>().pending = Some(runtime::Pending::Enable);
+        });
+        let [plain, first, second] = [(); 3].map(|()| {
+            cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
+                window_id: window.window_handle().window_id().as_u64(),
+            })
+        });
+        for host in [first, second] {
+            host.update(cx, |_, window, cx| super::super::show_guide(window, cx))
+                .unwrap();
+        }
+        for (closed, guides, asks) in [(plain, 2, true), (first, 1, true), (second, 0, false)] {
+            closed
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let assistant = cx.global::<Assistant>();
+                assert_eq!(assistant.guides.len(), guides);
+                assert_eq!(assistant.pending.is_some(), asks);
+                assert_eq!(cx.global::<Settings>().active.agent_mcp, asks);
+            });
+        }
+    }
+
     #[gpui::test]
     fn guide_copy_button_copies_snippet_without_reflow(cx: &mut TestAppContext) {
         cx.update(|cx| {
