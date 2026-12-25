@@ -331,6 +331,114 @@ fn a_restore_that_did_not_commit_fails_and_changes_nothing() {
     assert_eq!(current_bytes(&doc), EXTERNAL);
 }
 
+/// The store cannot write down that a Save is done, after the original is gone. The Save counts as done, so
+/// no Discard can want the original back, and the next start settles the record.
+#[test]
+fn a_save_the_store_cannot_acknowledge_is_done() {
+    for (at, discard) in [
+        ("s4-replaced", true),
+        ("s4-replaced", false),
+        ("s5-before-acknowledge", true),
+    ] {
+        let fixture = Fixture::new("unacknowledged");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let refuse = || Err(io::Error::from_raw_os_error(28));
+        if at == "s4-replaced" {
+            hooks::on(at, move || {
+                hooks::on("commit", refuse);
+                Ok(())
+            });
+        } else {
+            hooks::on(at, refuse);
+        }
+        let state = doc.state();
+        let result = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(
+            matches!(
+                result,
+                Ok(SaveResult::Saved {
+                    kept_original: None,
+                    acknowledgment_error: Some(_),
+                    pending_publish: Some(_),
+                    ..
+                })
+            ),
+            "{at}: {result:?}"
+        );
+        if discard {
+            doc.remove().unwrap();
+        } else {
+            drop(doc);
+            let doc = fixture.reopen();
+            assert!(!doc.state().dirty);
+            assert!(doc.snapshot().pending_publish.is_none());
+        }
+        assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+    }
+}
+
+/// A program that holds the staged copy keeps it from being removed after a Save that changed nothing. The
+/// record of its hidden name stays until it is gone.
+#[test]
+fn a_staged_copy_that_cannot_be_removed_stays_recorded() {
+    for conflict in [false, true] {
+        let fixture = Fixture::new("held-staged-copy");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("staged-removal", || Err(io::Error::other(drill::Forced)));
+        if conflict {
+            let racing = book.clone();
+            hooks::on("s3-staged", move || fs::write(&racing, EXTERNAL));
+        } else {
+            hooks::on("s3-copied", || {
+                let mut refused = false;
+                hooks::on("commit", move || {
+                    if std::mem::replace(&mut refused, true) {
+                        return Ok(());
+                    }
+                    Err(io::Error::from_raw_os_error(28))
+                });
+                Ok(())
+            });
+        }
+        let state = doc.state();
+        let result = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        match result {
+            Ok(SaveResult::Conflict { .. }) => assert!(conflict),
+            Err(StoreError::Publication(failure)) => {
+                assert!(!conflict);
+                assert_eq!(failure.external_write_committed, Some(false));
+            }
+            other => panic!("{other:?}"),
+        }
+        let at_book = if conflict { EXTERNAL } else { ORIGINAL };
+        assert_eq!(fixture.beside().len(), 2, "conflict: {conflict}");
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+        drop(doc);
+        let doc = fixture.reopen();
+        assert_eq!(fixture.beside(), ["Book.pdf"], "conflict: {conflict}");
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert!(doc.state().dirty);
+        assert_eq!(fs::read(&book).unwrap(), at_book);
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod attributes {
     use super::super::super::attributes::sys;
@@ -456,6 +564,39 @@ mod attributes {
             append(&mut doc, EDIT_B);
             assert_saved(&save(&mut doc));
             assert_eq!(fixture.beside(), ["Book.pdf"]);
+        }
+    }
+
+    /// A tag that cannot be read for a moment is not one the reader removed, whichever reading fails.
+    #[test]
+    fn a_tag_that_cannot_be_read_for_a_moment_is_kept() {
+        for first in [true, false] {
+            for call in ["attribute-list", "attribute-read"] {
+                let fixture = Fixture::new("unreadable-tag");
+                let Some(book) = tagged(&fixture) else {
+                    return;
+                };
+                let mut doc = fixture.open_from(&book);
+                rewrite(&mut doc, EDIT_A);
+                let fail = move || hooks::on(call, || Err(io::Error::from_raw_os_error(libc::EIO)));
+                if first {
+                    fail();
+                    hooks::on("s3-copied", move || {
+                        hooks::on(call, || Ok(()));
+                        Ok(())
+                    });
+                } else {
+                    hooks::on("s4-checked", move || {
+                        fail();
+                        Ok(())
+                    });
+                }
+                assert_saved(&save(&mut doc));
+                hooks::clear();
+                assert_eq!(fs::read(&book).unwrap(), EDIT_A);
+                let tag = get(&book, OWNED[0]);
+                assert_eq!(tag.as_deref(), Some(&b"red"[..]), "first: {first}, {call}");
+            }
         }
     }
 

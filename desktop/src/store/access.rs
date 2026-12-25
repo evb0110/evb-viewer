@@ -37,11 +37,59 @@ pub fn assert_removable(destination: &Path) -> io::Result<()> {
     }
 }
 
-/// Gives the staged file at `temp` the group, access list and mode of the file at `destination`, if there is
-/// one. Refuses when `temp` would stay open to more people, so it never answers that rights were lost.
+/// The rights a staged file got from the file it replaces.
+pub struct Kept {
+    /// What the replaced file had then; `None` where it could not be read.
+    found: Option<Rights>,
+    /// The volume refused rights the replaced file had of its own.
+    pub lost: bool,
+}
+
+/// Gives the staged file at `temp` the rights of the file at `destination`, if there is one.
+pub fn keep(destination: &Path, temp: &Path) -> io::Result<Kept> {
+    // Read first, so a change while they are copied is one `follow` sees.
+    let found = rights(destination);
+    let lost = copy(destination, temp)?;
+    Ok(Kept { found, lost })
+}
+
+impl Kept {
+    /// Repeats `keep` if another program has changed the rights of the replaced file, now at `replaced`.
+    pub fn follow(&mut self, replaced: &Path, staged: &Path) -> io::Result<()> {
+        let now = rights(replaced);
+        // A list Windows cannot read for a moment tells of no change.
+        if now != self.found && !(cfg!(windows) && now.is_none()) {
+            *self = keep(replaced, staged)?;
+        }
+        Ok(())
+    }
+}
+
+/// Mode, group and access list, the last one `None` where it cannot be read.
 #[cfg(unix)]
-pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
-    keep_with(destination, temp, |file, mode| {
+type Rights = (u32, u32, Option<Option<Vec<u8>>>);
+
+#[cfg(unix)]
+fn rights(path: &Path) -> Option<Rights> {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::metadata(path).ok()?;
+    let list = std::fs::File::open(path).and_then(|file| list::bytes(&file));
+    Some((found.mode() & 0o7777, found.gid(), list.ok()))
+}
+
+#[cfg(windows)]
+type Rights = Vec<u64>;
+
+#[cfg(windows)]
+fn rights(path: &Path) -> Option<Rights> {
+    list::read(path).ok()
+}
+
+/// Copies the group, access list and mode. Refuses when `temp` would stay open to more people, so it never
+/// answers that rights were lost.
+#[cfg(unix)]
+fn copy(destination: &Path, temp: &Path) -> io::Result<bool> {
+    copy_with(destination, temp, |file, mode| {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(mode))
     })?;
@@ -49,14 +97,15 @@ pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn keep_with(
+fn copy_with(
     destination: &Path,
     temp: &Path,
     set_mode: impl FnOnce(&std::fs::File, u32) -> io::Result<()>,
 ) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let Ok(replaced) = std::fs::metadata(destination) else {
-        return Ok(());
+    let replaced = match std::fs::metadata(destination) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => found?,
     };
     let staged = std::fs::File::open(temp)?;
     let mut mode = replaced.mode() & 0o7777;
@@ -94,8 +143,8 @@ mod list {
 
     const NAME: &std::ffi::CStr = c"system.posix_acl_access";
 
-    pub fn copy(from: &File, to: &File) -> io::Result<()> {
-        let read = |file: &File| match sys::get(file, NAME) {
+    pub fn bytes(file: &File) -> io::Result<Option<Vec<u8>>> {
+        match sys::get(file, NAME) {
             Ok(list) => Ok(Some(list)),
             Err(error)
                 if matches!(
@@ -106,9 +155,12 @@ mod list {
                 Ok(None)
             }
             Err(error) => Err(error),
-        };
-        let wanted = read(from)?;
-        if read(to)? == wanted {
+        }
+    }
+
+    pub fn copy(from: &File, to: &File) -> io::Result<()> {
+        let wanted = bytes(from)?;
+        if bytes(to)? == wanted {
             return Ok(());
         }
         match wanted {
@@ -134,6 +186,8 @@ mod list {
         fn acl_set_fd_np(fd: c_int, list: *mut c_void, kind: c_uint) -> c_int;
         fn acl_init(count: c_int) -> *mut c_void;
         fn acl_free(list: *mut c_void) -> c_int;
+        fn acl_size(list: *mut c_void) -> isize;
+        fn acl_copy_ext(buffer: *mut c_void, list: *mut c_void, size: isize) -> isize;
     }
 
     struct List(*mut c_void);
@@ -156,6 +210,23 @@ mod list {
             Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
             _ => Err(error),
         }
+    }
+
+    pub fn bytes(file: &File) -> io::Result<Option<Vec<u8>>> {
+        let Some(list) = read(file)? else {
+            return Ok(None);
+        };
+        // SAFETY: the list is valid, and the buffer holds the size the library asks for.
+        let bytes = unsafe {
+            let size = acl_size(list.0);
+            let mut bytes = vec![0; usize::try_from(size).unwrap_or(0)];
+            let copied = acl_copy_ext(bytes.as_mut_ptr().cast(), list.0, size);
+            usize::try_from(copied).map(|copied| {
+                bytes.truncate(copied);
+                bytes
+            })
+        };
+        bytes.map(Some).map_err(|_| io::Error::last_os_error())
     }
 
     pub fn assert_removable(path: &Path) -> io::Result<()> {
@@ -198,27 +269,34 @@ mod list {
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 mod list {
+    pub fn bytes(_file: &std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     pub fn copy(_from: &std::fs::File, _to: &std::fs::File) -> std::io::Result<()> {
         Ok(())
     }
 }
 
-/// Gives the staged file at `temp` the access list of the file at `destination`, if there is one, exactly as
-/// it is: also entries it inherited from a folder it was moved out of. A volume that refuses the list does not
-/// fail the Save. Answers whether the file lost rights of its own that way and has those of its folder.
+/// Copies the access list exactly as it is: also entries the file inherited from a folder it was moved out of.
+/// A volume that refuses the list does not fail the Save. Answers whether the file lost rights of its own that
+/// way, or may have, and has those of its folder.
 #[cfg(windows)]
-pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
+fn copy(destination: &Path, temp: &Path) -> io::Result<bool> {
     if !destination.exists() {
         return Ok(false);
     }
-    let mut own = false;
+    // Until the list is read, it may hold rights of the file's own.
+    let mut own = true;
     let kept = (|| {
-        let wanted = list::read(destination)?;
+        let read =
+            crate::store::drill::point("access-list-read").and_then(|()| list::read(destination));
+        let wanted = read.inspect_err(|error| own = !has_no_lists(error))?;
+        own = has_own_rights(&wanted);
         let given = list::read(temp)?;
         if given == wanted {
             return Ok(());
         }
-        own = has_own_rights(&wanted);
         crate::store::drill::point("access-list")?;
         list::set(temp, wanted)?;
         // Some servers accept a list and ignore it.
@@ -231,6 +309,13 @@ pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
         log::warn!("Cannot keep the access list of a saved file: {error}");
     }
     Ok(kept.is_err() && own)
+}
+
+/// Whether a volume answers a question for an access list with this because it has none: no rights are lost
+/// there. The codes are `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED` and `ERROR_CALL_NOT_IMPLEMENTED`.
+#[cfg(windows)]
+fn has_no_lists(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(1 | 50 | 120))
 }
 
 /// Whether a self-relative security descriptor holds rights that do not come from a folder: entries set on the

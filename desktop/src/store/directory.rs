@@ -1303,12 +1303,19 @@ impl DocumentDirectory {
             attempted,
             staged,
         } = progress.into_inner();
+        // The staging name is hidden, and only this record can find what is left there.
+        let left_staged = own.clone().filter(|own| {
+            own.temp.as_deref().is_some_and(|temp| {
+                !fs::symlink_metadata(temp).is_err_and(|error| fsio::is_missing(&error))
+            })
+        });
         let published = match published {
             Ok(published) => published,
             Err(error) => {
                 if !staged {
                     // A publish that failed before staging its bytes left the destination as it was.
-                    if own.as_ref().is_some_and(|own| own.witness.is_none())
+                    if left_staged.is_none()
+                        && own.as_ref().is_some_and(|own| own.witness.is_none())
                         && self.manifest.pending_publish == own
                     {
                         let next = Manifest {
@@ -1333,7 +1340,7 @@ impl DocumentDirectory {
                 if staged {
                     let next = Manifest {
                         current: Some(current),
-                        pending_publish: None,
+                        pending_publish: left_staged.clone(),
                         ..self.manifest.clone()
                     };
                     if let Err(error) = self.commit(next) {
@@ -1347,7 +1354,7 @@ impl DocumentDirectory {
                 Ok(SaveResult::Conflict {
                     kept_original,
                     acknowledgment_error: None,
-                    pending_publish: None,
+                    pending_publish: left_staged,
                 })
             }
             publication::Outcome::Published {
@@ -1355,7 +1362,6 @@ impl DocumentDirectory {
                 kept_original,
                 lost_rights,
             } => {
-                drill::point("s5-before-acknowledge")?;
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -1367,7 +1373,12 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
-                if let Err(error) = self.commit(next) {
+                // The file is saved and the version before it may be gone, so a failure from here on only
+                // leaves the record for the next start: the Save still counts as done.
+                let acknowledged = drill::point("s5-before-acknowledge")
+                    .map_err(StoreError::from)
+                    .and_then(|()| self.commit(next));
+                if let Err(error) = acknowledged {
                     let pending_publish = self.manifest.pending_publish.clone();
                     if save_as && self.manifest.destination.as_deref() != Some(&destination_text) {
                         return Err(StoreError::publication(error, Some(true), pending_publish));

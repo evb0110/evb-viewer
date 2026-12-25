@@ -373,17 +373,23 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
 
 // ---- Replacement.
 
-/// Gives the staged copy the replaced file's permissions and makes its bytes durable. Answers as
-/// `access::keep`.
-fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<bool> {
-    let lost_rights = !matches!(target, Target::Cache) && access::keep(destination, temp)?;
+/// Gives the staged copy the replaced file's permissions and makes its bytes durable.
+fn prepare(
+    temp: &Path,
+    destination: &Path,
+    target: &Target<'_>,
+) -> io::Result<Option<access::Kept>> {
+    let kept = match target {
+        Target::Cache => None,
+        _ => Some(access::keep(destination, temp)?),
+    };
     let file = if cfg!(windows) {
         fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(temp))?
     } else {
         File::open(temp)?
     };
     file.sync_all()?;
-    Ok(lost_rights)
+    Ok(kept)
 }
 
 /// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
@@ -463,9 +469,16 @@ pub fn atomic_replace(
     if cfg!(windows) {
         recover(destination)?;
     }
-    let lost_rights = prepare(temp, destination, &target)?;
+    let mut kept = prepare(temp, destination, &target)?;
+    // Another program may restrict the file until it is replaced: while the check reads the staged bytes,
+    // and again until the swap.
+    let mut follow = |replaced: &Path, staged: &Path| match &mut kept {
+        Some(kept) => kept.follow(replaced, staged).map(|()| kept.lost),
+        None => Ok(false),
+    };
     assert_current()?;
     drill::point("s4-checked")?;
+    let mut lost_rights = follow(destination, temp)?;
     if matches!(target, Target::Missing) {
         match fsio::move_to_missing(temp, destination, false) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
@@ -478,9 +491,13 @@ pub fn atomic_replace(
         fsio::assert_no_symlink(backup)?;
         let staged = witness::path_fact(temp)?;
         if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
-            if let Err(error) = drill::point("s4-exchanged")
-                .and_then(|()| fsio::move_to_missing(temp, backup, false))
-            {
+            let set_aside = drill::point("s4-exchanged")
+                .and_then(|()| follow(temp, destination))
+                .and_then(|lost| {
+                    lost_rights = lost;
+                    fsio::move_to_missing(temp, backup, false)
+                });
+            if let Err(error) = set_aside {
                 // Swap back, unless another program has replaced the new file: then both stay as they are.
                 if inspect(temp) == PathState::File
                     && staged.is_some()
@@ -497,6 +514,7 @@ pub fn atomic_replace(
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
+        lost_rights = follow(backup, temp)?;
         fsio::move_to_missing(temp, destination, false)?;
         fsio::sync_parent(destination);
         return Ok(lost_rights);

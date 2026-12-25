@@ -1610,13 +1610,19 @@ fn writes_copies_for_the_old_reader() {
             Err(io::Error::other(drill::Forced))
         });
         let state = doc.state();
-        let failed = doc.save(SaveOptions {
+        let saved = doc.save(SaveOptions {
             expected: state.current.map(|current| current.id),
             byte_revision: Some(state.byte_revision),
             ..SaveOptions::default()
         });
         hooks::clear();
-        assert!(failed.is_err());
+        assert!(matches!(
+            saved,
+            Ok(SaveResult::Saved {
+                acknowledgment_error: Some(_),
+                ..
+            })
+        ));
         assert!(doc.snapshot().pending_publish.is_some());
         doc
     });

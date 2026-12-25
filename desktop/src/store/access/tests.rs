@@ -8,18 +8,22 @@ const NEW: &[u8] = b"new bytes";
 
 /// Replaces `destination` as a Save does. Answers whether it lost rights of its own.
 fn save(destination: &Path) -> bool {
-    let source = destination.with_extension("source");
-    fs::write(&source, NEW).unwrap();
     let fact = crate::store::witness::path_fact(destination)
         .unwrap()
         .unwrap();
+    replace(destination, &Expected::Version(fact))
+}
+
+fn replace(destination: &Path, expected: &Expected) -> bool {
+    let source = destination.with_extension("source");
+    fs::write(&source, NEW).unwrap();
     let outcome = publication::publish(
         destination,
         Source {
             path: &source,
             length: NEW.len() as u64,
         },
-        &Expected::Version(fact),
+        expected,
         None,
         Journal {
             reserve: &mut |_| Ok(()),
@@ -133,7 +137,7 @@ mod unix {
             set_mode(&book, old);
             set_mode(&temp, staged);
             let mut called = false;
-            let kept = keep_with(&book, &temp, |_, _| {
+            let kept = copy_with(&book, &temp, |_, _| {
                 called = true;
                 Err(io::ErrorKind::PermissionDenied.into())
             });
@@ -141,6 +145,64 @@ mod unix {
             assert_eq!(kept.is_ok(), saved, "{old:o} over {staged:o}");
             assert_eq!(fs::read(&temp).unwrap(), NEW);
         }
+    }
+
+    /// Another program changes who may open the file while a Save runs: the saved file follows, on every way
+    /// of replacing it.
+    #[test]
+    fn a_save_follows_rights_changed_while_it_runs() {
+        use crate::store::drill::{Forced, testing as hooks};
+        let refuse = || Err(io::Error::other(Forced));
+        for (point, exchange, any) in [
+            ("s3-staged", true, false),
+            ("s4-checked", true, false),
+            ("s4-checked", false, false),
+            ("s4-checked", true, true),
+            ("s4-exchange", true, false),
+            ("s4-exchange", false, false),
+        ] {
+            for (before, after) in [(0o644, 0o600), (0o600, 0o640)] {
+                let dir = tempfile::tempdir().unwrap();
+                let book = book(&dir);
+                set_mode(&book, before);
+                if !exchange {
+                    hooks::on("s4-exchange", refuse);
+                }
+                let racing = book.clone();
+                hooks::on(point, move || {
+                    set_mode(&racing, after);
+                    if exchange || point != "s4-exchange" {
+                        Ok(())
+                    } else {
+                        refuse()
+                    }
+                });
+                if any {
+                    replace(&book, &Expected::Any);
+                } else {
+                    save(&book);
+                }
+                hooks::clear();
+                let case = format!("{point}, exchange: {exchange}, any: {any}");
+                assert_eq!(mode(&book), after, "{case}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_follows_an_access_list_changed_while_it_runs() {
+        use crate::store::drill::testing as hooks;
+        let dir = tempfile::tempdir().unwrap();
+        let book = book(&dir);
+        let racing = book.clone();
+        hooks::on("s4-exchange", move || {
+            chmod(&["+a", "group:daemon deny read"], &racing);
+            Ok(())
+        });
+        save(&book);
+        hooks::clear();
+        assert!(list(&book).contains("deny read"));
     }
 
     #[cfg(target_os = "macos")]
@@ -289,6 +351,40 @@ mod windows {
             hooks::clear();
             assert_eq!(lost, own);
         }
+    }
+
+    /// Without the old list nobody knows whether the file had rights of its own, so the reader is told. A
+    /// volume that has no lists at all took none away.
+    #[test]
+    fn an_unreadable_access_list_is_told() {
+        use crate::store::drill::testing as hooks;
+        for (code, told) in [(5, true), (1, false), (50, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let book = book(&dir);
+            icacls(&book, &["/deny", "*S-1-5-32-546:(R)"]);
+            hooks::on("access-list-read", move || {
+                Err(io::Error::from_raw_os_error(code))
+            });
+            let lost = save(&book);
+            hooks::clear();
+            assert_eq!(lost, told, "error {code}");
+        }
+    }
+
+    /// Another program restricts the file while a Save runs.
+    #[test]
+    fn a_save_follows_an_access_list_changed_while_it_runs() {
+        use crate::store::drill::testing as hooks;
+        let dir = tempfile::tempdir().unwrap();
+        let book = book(&dir);
+        let racing = book.clone();
+        hooks::on("s4-checked", move || {
+            icacls(&racing, &["/deny", "*S-1-5-32-546:(R)"]);
+            Ok(())
+        });
+        save(&book);
+        hooks::clear();
+        assert!(has_own_rights(&list::read(&book).unwrap()));
     }
 
     /// One with entries of its own, one cut off from its folder, and one moved in from another folder.

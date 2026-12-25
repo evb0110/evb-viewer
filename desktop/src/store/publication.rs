@@ -429,8 +429,7 @@ pub fn publish(
         copy_revision(&source, &temp)?;
         let kept = existing
             .is_some()
-            .then(|| attributes::keep(destination, &temp))
-            .flatten();
+            .then(|| attributes::keep(destination, &temp));
         drill::point("s3-copied")?;
         let fact = witness::path_fact(&temp)?.ok_or_else(|| fsio::invalid("staging vanished"))?;
         staged = Some(fact.clone());
@@ -502,9 +501,10 @@ pub fn publish(
     {
         stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
     }
-    // A displaced version left at the staging name stays for `settle`.
+    // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
+    // `settle`: the caller keeps its record while there is something.
     if holds_only_staged(&temp, staged.as_deref()) {
-        let _ = fsio::remove(&temp);
+        let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
     }
     result
 }

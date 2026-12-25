@@ -30,34 +30,49 @@ fn is_owned_by_reader(name: &[u8]) -> bool {
     }
 }
 
-/// The reader's attributes of a file, by name.
+/// The reader's attributes of a file, by name; without a value where one is there but cannot be read.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
-pub struct Attributes(std::collections::BTreeMap<std::ffi::CString, Vec<u8>>);
+pub struct Attributes(std::collections::BTreeMap<std::ffi::CString, Option<Vec<u8>>>);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Attributes {
     fn read(file: &std::fs::File) -> std::io::Result<Self> {
-        Ok(Self(
-            sys::list(file)?
-                .into_iter()
-                .filter(|name| is_owned_by_reader(name.to_bytes()))
-                // One that is gone by now is not there.
-                .filter_map(|name| sys::get(file, &name).ok().map(|value| (name, value)))
-                .collect(),
-        ))
+        #[cfg(target_os = "macos")]
+        const GONE: i32 = libc::ENOATTR;
+        #[cfg(target_os = "linux")]
+        const GONE: i32 = libc::ENODATA;
+        super::drill::point("attribute-list")?;
+        let mut found = Self::default();
+        for name in sys::list(file)? {
+            if !is_owned_by_reader(name.to_bytes()) {
+                continue;
+            }
+            let value = super::drill::point("attribute-read").and_then(|()| sys::get(file, &name));
+            match value {
+                Ok(value) => drop(found.0.insert(name, Some(value))),
+                Err(error) if error.raw_os_error() == Some(GONE) => {}
+                Err(error) => {
+                    report(Err(error));
+                    found.0.insert(name, None);
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Makes on `file` the changes that lead from these attributes to `wanted`. One the volume refuses does
-    /// not cost the others.
+    /// not cost the others, and one of unknown value stays as `file` has it.
     fn change(&self, wanted: &Self, file: &std::fs::File) -> std::io::Result<()> {
         let mut result = Ok(());
         for name in self.0.keys().filter(|name| !wanted.0.contains_key(*name)) {
             result = sys::remove(file, name).and(result);
         }
         for (name, value) in &wanted.0 {
-            if self.0.get(name) != Some(value) {
-                result = sys::set(file, name, value).and(result);
+            if let Some(known) = value
+                && self.0.get(name) != Some(value)
+            {
+                result = sys::set(file, name, known).and(result);
             }
         }
         result
@@ -66,16 +81,19 @@ impl Attributes {
 
 /// Gives the staged file at `temp` the reader's attributes of the file at `destination`, and no other
 /// ones: a copy of an earlier revision can carry tags the reader has removed since. Best effort, as a
-/// volume without attributes must not fail the Save. Answers what it read.
+/// volume without attributes must not fail the Save. Answers what it read, for `follow` to complete.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn keep(destination: &Path, temp: &Path) -> Option<Attributes> {
+pub fn keep(destination: &Path, temp: &Path) -> Attributes {
     let read = (|| {
         let temp = std::fs::File::open(temp)?;
         let wanted = Attributes::read(&std::fs::File::open(destination)?)?;
         report(Attributes::read(&temp)?.change(&wanted, &temp));
         Ok(wanted)
     })();
-    read.map_err(|error| report(Err(error))).ok()
+    read.unwrap_or_else(|error| {
+        report(Err(error));
+        Attributes::default()
+    })
 }
 
 /// Repeats on the saved file at `destination` what the reader changed on the `displaced` one after `keep`
@@ -99,8 +117,8 @@ fn report(result: std::io::Result<()>) {
 pub struct Attributes;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn keep(_destination: &Path, _temp: &Path) -> Option<Attributes> {
-    None
+pub fn keep(_destination: &Path, _temp: &Path) -> Attributes {
+    Attributes
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
