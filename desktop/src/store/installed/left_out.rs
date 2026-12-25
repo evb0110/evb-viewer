@@ -9,9 +9,9 @@
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
 //! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
-//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed originals stay in place, because without them Save could replace a
-//! signed file. For a damaged record of one of those, the document gets a new record once the
-//! damaged one is safe in the folder.
+//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed
+//! originals stay in place, because without them Save could replace a signed file. For a damaged
+//! record of one of those, the document gets a new record once the damaged one is safe in the folder.
 //!
 //! Nothing here stops a start. What cannot be set aside stays in place, and this session leaves the
 //! documents it concerns alone.
