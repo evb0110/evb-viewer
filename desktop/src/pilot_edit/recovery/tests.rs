@@ -2099,6 +2099,96 @@ fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
     assert_eq!(live.fields["text"], "box");
 }
 
+/// The frozen Electron 0.1.637 takes `record` for bytes whose annotations are `seed` and writes it again:
+/// what it shows, and its record. `None` where Node is not installed.
+fn electron_rewrites(seed: &[Entity], record: &Value) -> Option<Value> {
+    use std::{io::Write, process::Stdio};
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/old-reader");
+    let register = scripts
+        .join("register.mjs")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let Ok(mut node) = std::process::Command::new("node")
+        .arg("--import")
+        .arg(format!("file:///{}", register.trim_start_matches('/')))
+        .arg(scripts.join("drafts.mjs"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        eprintln!("node is not installed: the way back is checked elsewhere");
+        return None;
+    };
+    let input = json!({"read": seed, "revision": "2", "record": record});
+    let mut stdin = node.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = node.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    Some(serde_json::from_str(text.trim_end().lines().last().unwrap()).unwrap())
+}
+
+/// The reader typed into an open editor whose annotation an Undo in another pane removed, before or after a Save.
+#[test]
+fn text_typed_over_a_removed_annotation_outlives_the_way_back_to_electron() {
+    let mut seed = read_of_the_same_bytes();
+    seed.iter_mut()
+        .find(|e| e.identity.id == "anno_u1")
+        .unwrap()
+        .fields
+        .insert("subtype".into(), json!("Highlight"));
+    for id in ["anno_n1", "anno_t1", "anno_u1"] {
+        for removal_saved in [false, true] {
+            let case = format!("{id}, removal saved: {removal_saved}");
+            let host = seed.iter().find(|e| e.identity.id == id).unwrap();
+            let mut note = NoteDraft::editing(host).unwrap();
+            note.text = "Typed and never saved".into();
+            let mut bytes = seed.clone();
+            if removal_saved {
+                bytes.retain(|e| e.identity.id != id);
+            }
+            let mut edits = PilotEdit::new("unused.pdf".into(), None);
+            edits.import(bytes.clone(), "2").unwrap();
+            if !removal_saved {
+                edits.remove(id).unwrap();
+            }
+            let notes = NoteDrafts::from([("left".into(), note.clone())]);
+            let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+            let Some(electron) = electron_rewrites(&bytes, &record) else {
+                return;
+            };
+            assert_eq!(electron["unsaved"], true, "{case}");
+            assert_eq!(electron["refused"], json!([]), "{case}");
+
+            // Back in this app the text is in the annotation or in its editor.
+            let read = decode(
+                &electron["record"],
+                &directory(),
+                &manifest(),
+                "left",
+                |_| Some(square_page()),
+            )
+            .unwrap();
+            assert!(!read.unread, "{case}");
+            let mut edits = PilotEdit::new("unused.pdf".into(), None);
+            edits.baseline = crate::pilot_edit::Baseline::Recovering;
+            Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
+            edits.import(bytes, "2").unwrap();
+            let in_editor = read.notes.values().any(|open| open.text == note.text);
+            let in_annotation = edits.live().any(|entity| {
+                ["text", "contents"]
+                    .iter()
+                    .any(|key| entity.fields.get(*key) == Some(&json!(note.text)))
+            });
+            assert!(in_editor || in_annotation, "{case}");
+            if in_annotation {
+                assert!(edits.dirty(), "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
     let mut seed = read_of_the_same_bytes();
@@ -2129,6 +2219,10 @@ fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
                 identity.remove("draftDetached");
                 let folded = identity.remove(DRAFT_EDITOR).unwrap();
                 payload["drafts"] = json!([folded["draft"]]);
+                payload["changedFields"][id] = folded["deletion"].clone();
+                let key = if id == "anno_t1" { "text" } else { "contents" };
+                payload["entities"][0][key] = folded["text"].clone();
+                payload["entities"][0]["deleted"] = json!(true);
                 payload["drafts"][0]["canonicalRevision"] = json!(baseline.revision);
             }
             let read = decode(&value, &directory(), &manifest(), "left", |_| {
