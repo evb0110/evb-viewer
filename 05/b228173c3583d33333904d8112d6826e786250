@@ -1,0 +1,65 @@
+desktop/src/selection/layer.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1146-1162
+desktop/src/shell/commands.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 110,166-167,376,565,775,920,1082-1083,1180,1366,1693,1790,2041,2113
+desktop/src/viewport/controls.rs
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 3161-3195
+  s_84b357b50b1ccc::t_2af5e3505fb547 191-199
+  s_84b357b50b1ccc::t_813bc3f7b02c06 588-609,614-626,641,651,697-703,2527-2530,3150
+packages/i18n-app/messages/it.ts
+  ai_agent 2016
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1983-1985,2014
+desktop/src/viewport/controls/numbering.rs
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 19-20,612-614,1030-1140
+  s_84b357b50b1ccc::t_813bc3f7b02c06 55-65,68-70,81-83,167-182,200-201,204-211,273-275,290-301,308,336-344,446,451-452,455-463,516,584-611,615-622,644,676-679,694,721,783-795,924
+  s_84b357b50b1ccc::t_2af5e3505fb547 66-67
+desktop/src/workspace/window.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 5353
+packages/i18n-app/messages/en.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1957-1959,1988
+  ai_agent 1990
+desktop/src/selection/tests.rs
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 306,325-326
+packages/i18n-app/messages/pt.ts
+  ai_agent 2019
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1986-1988,2017
+packages/i18n-app/messages/nl.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1985-1987,2016
+  ai_agent 2018
+packages/i18n-app/messages/ru.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 2025-2027,2056
+  ai_agent 2058
+packages/i18n-app/messages/es.ts
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1975-1977,2006
+  ai_agent 2008
+desktop/src/viewport/context_menu.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 72,105,398,406-413,595-596,670-674,953-955
+  s_84b357b50b1ccc::t_c2dba1f5976cb8 8-11
+packages/i18n-app/messages/fr.ts
+  ai_agent 2025
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1992-1994,2023
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2016
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1983-1985,2014
+packages/i18n-app/messages/de.ts
+  ai_agent 2032
+  s_84b357b50b1ccc::t_813bc3f7b02c06 1999-2001,2030
+desktop/src/shell/menus.rs
+  s_84b357b50b1ccc::t_813bc3f7b02c06 209-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "05b228173c3583d33333904d8112d6826e786250",
+  "prompts": {},
+  "sessions": {
+    "s_84b357b50b1ccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "65c15f40-9c2e-4559-89fd-7140f33a62a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
