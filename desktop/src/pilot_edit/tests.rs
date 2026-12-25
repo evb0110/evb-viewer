@@ -543,7 +543,15 @@ fn discard_after_a_failed_save_never_loses_the_original() {
     let edited = [ORIGINAL, DELTA].concat();
     for (points, installed) in [
         (&["s4-exchange", "s4-displaced"][..], false),
-        (&["s4-exchange", "move-hard-link"], false),
+        (
+            &[
+                "s4-exchange",
+                "move-hard-link",
+                "move-exclusive-rename",
+                "move-plain-rename",
+            ],
+            false,
+        ),
         (&["s4-exchanged"], false),
         (&["s4-exchange", "move-linked"], true),
         (&["s4-replaced"], true),
