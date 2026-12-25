@@ -2646,6 +2646,8 @@ export default {
             stillHidden:
                 'Un’esportazione interrotta ha lasciato versioni precedenti dei tuoi file con nomi nascosti in {folder}: {files}. EVB Viewer riprova a ogni avvio. Puoi anche ridare tu ai file il loro nome.',
             settledOnStart: 'Un’esportazione interrotta è stata sistemata. Non devi fare nulla.',
+            unsettled:
+                'Un’esportazione interrotta deve ancora ripristinare questo file. Scegli un altro nome o riavvia EVB Viewer quando l’unità è raggiungibile.',
         },
         browser: {
             documentTooLarge:

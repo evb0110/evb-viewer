@@ -5,14 +5,15 @@
 //! a file another id on FAT and some shares.
 use crate::{
     jobs::scratch::{self, OwnedScratch},
-    store::{drill, fsio, guard, lease, publication, replace, witness},
+    store::{drill, fsio, guard, lease, publication, reach, replace, witness},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
 
@@ -82,6 +83,48 @@ impl From<io::Error> for Failure {
     }
 }
 
+/// The targets of each record that recovery still has to settle, or leaves to another start because their
+/// drive does not answer. The app writes nothing new there: that could end up in the place of a file which
+/// the record brings back.
+static UNSETTLED: Mutex<BTreeMap<PathBuf, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+
+fn unsettled() -> MutexGuard<'static, BTreeMap<PathBuf, BTreeSet<String>>> {
+    UNSETTLED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A name to compare without asking the drive, unlike `lease::lookup_key`.
+fn spelling(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(any(windows, target_vendor = "apple")) {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
+#[derive(Debug)]
+struct Unsettled;
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an interrupted export to this file is not settled yet")
+    }
+}
+
+impl std::error::Error for Unsettled {}
+
+pub(super) fn is_unsettled(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Unsettled>())
+}
+
+fn assert_settled(target: &Path) -> io::Result<()> {
+    let name = spelling(target);
+    if unsettled().values().any(|targets| targets.contains(&name)) {
+        return Err(io::Error::other(Unsettled));
+    }
+    Ok(())
+}
+
 fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     if !path.is_absolute() || guard::reserved_for_output(path, store)? || !super::supported(path) {
         return Err(fsio::invalid("Invalid output destination"));
@@ -102,7 +145,10 @@ impl Destination {
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+        // First as it is spelled, because the drive may not answer.
+        assert_settled(path)?;
         let path = fsio::resolve_destination(path)?;
+        assert_settled(&path)?;
         check_target(&path, store)?;
         if inputs.iter().any(|input| {
             lease::lookup_key(input) == lease::lookup_key(&path) || fsio::same_file(input, &path)
@@ -198,6 +244,9 @@ impl Destination {
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
+        for target in &targets {
+            assert_settled(&target.path)?;
+        }
         let _locks = targets_in_order(&targets);
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
@@ -795,54 +844,125 @@ impl Recovered {
     }
 }
 
-/// Settles the records under every root. A problem under one does not hold up the others.
-pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
-    let mut recovered = Recovered::default();
+/// The records that a dead owner left under some roots.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Each with the root it is under.
+    records: Vec<(PathBuf, PathBuf)>,
+    /// Why some could not be found.
+    problems: Vec<Problem>,
+}
+
+/// Reads only the app's own folders, never the drive of an export. From now on nothing new is written to
+/// the targets of these records, until each is settled.
+pub(crate) fn left<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Left {
+    let mut left = Left::default();
     for root in roots {
-        if let Err(error) = recover_root(root, &mut recovered) {
-            recovered.problems.push(error.into());
+        if let Err(error) = left.find(root) {
+            left.problems.push(error.into());
         }
     }
-    recovered
+    left
+}
+
+/// Settles the records under every root. A problem under one does not hold up the others.
+pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
+    let mut all = Recovered::default();
+    left(roots).settle(|recovered| all.extend(recovered));
+    all
+}
+
+impl Left {
+    fn find(&mut self, store: &Path) -> io::Result<()> {
+        let root = store.join("export-recovery");
+        fsio::assert_no_symlink(&root)?;
+        let entries = match fs::read_dir(root) {
+            Err(error) if fsio::is_missing(&error) => return Ok(()),
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir()
+                || !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(scratch::PREFIX)
+            {
+                continue;
+            }
+            let folder = entry.path();
+            // One that cannot be read has no target to keep free. Settling it says why.
+            if let Ok(files) = plan(&folder) {
+                let targets = files.iter().map(|file| spelling(&file.target)).collect();
+                unsettled().insert(folder.clone(), targets);
+            }
+            self.records.push((store.to_owned(), folder));
+        }
+        Ok(())
+    }
+
+    /// Answers for each record by itself, because its drive can stop to answer at any time and the reader must
+    /// still be told of the others. A drive that does not answer now is left to another start: nothing asks it
+    /// again, so a late answer finds nobody who would act on it.
+    pub fn settle(self, mut each: impl FnMut(Recovered)) {
+        if !self.problems.is_empty() {
+            each(Recovered {
+                problems: self.problems,
+                ..Default::default()
+            });
+        }
+        // All at once, so that they share the time a silent drive costs.
+        let firsts = self.records.iter().filter_map(|(_, folder)| {
+            let files = plan(folder).ok()?;
+            Some(files.first()?.target.clone())
+        });
+        reach::silent(firsts);
+        for (store, folder) in self.records {
+            let recovered = recover_record(&store, &folder);
+            if !recovered
+                .problems
+                .iter()
+                .any(|problem| problem.error.kind() == io::ErrorKind::TimedOut)
+            {
+                unsettled().remove(&folder);
+            }
+            each(recovered);
+        }
+    }
 }
 
 /// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
 /// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
-fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
-    let root = store.join("export-recovery");
-    fsio::assert_no_symlink(&root)?;
-    let entries = match fs::read_dir(root) {
-        Err(error) if fsio::is_missing(&error) => return Ok(()),
-        result => result?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir()
-            || !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(scratch::PREFIX)
-        {
-            continue;
+fn recover_record(store: &Path, folder: &Path) -> Recovered {
+    let mut recovered = Recovered::default();
+    let told = fs::read(folder.join(TOLD)).ok();
+    match recover_one(store, folder, &mut recovered.kept) {
+        // A kept original has a notice of its own.
+        Ok(()) => {
+            recovered.is_wait_over = told.is_some()
+                && matches!(folder.try_exists(), Ok(false))
+                && recovered.kept.is_empty();
         }
-        let folder = entry.path();
-        let told = fs::read(folder.join(TOLD)).ok();
-        let kept = recovered.kept.len();
-        match recover_one(store, &folder, &mut recovered.kept) {
-            // A kept original has a notice of its own.
-            Ok(()) => {
-                recovered.is_wait_over |=
-                    told.is_some() && !folder.try_exists()? && recovered.kept.len() == kept;
-            }
-            Err(problem) => recovered.problems.push(Problem {
-                is_told: problem.is_told
-                    || told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
-                record: Some(folder),
-                ..problem
-            }),
-        }
+        Err(problem) => recovered.problems.push(Problem {
+            is_told: problem.is_told
+                || told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
+            record: Some(folder.to_owned()),
+            ..problem
+        }),
     }
-    Ok(())
+    recovered
+}
+
+fn plan(folder: &Path) -> io::Result<Vec<Entry>> {
+    let path = folder.join(PLAN);
+    fsio::assert_no_symlink(&path)?;
+    let input = File::open(path)?;
+    if input.metadata()?.len() > MAX_PLAN_BYTES {
+        return Err(fsio::invalid("Export recovery record is too large"));
+    }
+    Ok(serde_json::from_reader(io::BufReader::new(
+        input.take(MAX_PLAN_BYTES),
+    ))?)
 }
 
 fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
@@ -868,16 +988,27 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
 
 /// Settles the files of a record that this process has locked, and removes the record itself.
 fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
-    let input = File::open(folder.join(PLAN))?;
-    if input.metadata()?.len() > MAX_PLAN_BYTES {
-        return Err(fsio::invalid("Export recovery record is too large").into());
-    }
-    let files: Vec<Entry> = serde_json::from_reader(io::BufReader::new(input.take(MAX_PLAN_BYTES)))
-        .map_err(io::Error::from)?;
+    let files = plan(folder)?;
     let mut names = BTreeSet::new();
     if files.is_empty() || files.len() > 100_000 {
         return Err(fsio::invalid("Invalid export file count").into());
     }
+    let folder_of = |path: &Path| path.parent().map(Path::to_owned);
+    let own = folder_of(&files[0].target);
+    let is_beside = |path: &PathBuf| folder_of(path) == own;
+    let mut paths = files
+        .iter()
+        .flat_map(|file| [&file.target, &file.temp, &file.backup]);
+    if !paths.all(is_beside) {
+        return Err(fsio::invalid("Invalid export destination record").into());
+    }
+    // They share one folder. Nothing before this has touched it, and a drive that does not answer would
+    // hold whatever does.
+    let is_told = files.iter().all(|file| file.before.is_none());
+    reach::require(&files[0].target).map_err(|error| Problem {
+        is_told,
+        ..error.into()
+    })?;
     // Validate the whole record before acting on any path. An output can only have two
     // distinct, app-generated sibling names. A reservation cannot authorize removing a target.
     for file in &files {
@@ -890,16 +1021,14 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
                 .target
                 .components()
                 .any(|c| c == std::path::Component::ParentDir)
-            || file.target.parent() != files[0].target.parent()
         {
             return Err(fsio::invalid("Invalid export destination record").into());
         }
         for sibling in [&file.temp, &file.backup] {
-            if sibling.parent() != file.target.parent()
-                || !sibling
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(replace::is_sibling_temp_name)
+            if !sibling
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(replace::is_sibling_temp_name)
                 || !names.insert(lease::lookup_key(sibling))
             {
                 return Err(fsio::invalid("Invalid export staging record").into());
@@ -918,7 +1047,7 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
         Err(error) => return Err(error.into()),
     };
     let waits = |error: io::Error| Problem {
-        is_told: files.iter().all(|file| file.before.is_none()),
+        is_told,
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
         ..error.into()
     };

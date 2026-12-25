@@ -7966,6 +7966,50 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
+/// A drive that stops answering while an interrupted export is settled holds back only its own notice.
+#[gpui::test]
+fn the_window_does_not_wait_for_interrupted_exports(cx: &mut gpui::TestAppContext) {
+    let profile = crate::store::testing::scratch("late-exports");
+    let (sender, settled) = futures::channel::mpsc::unbounded();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        cx.global_mut::<Session>().settled_exports = Some(settled);
+        options
+    });
+    let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+    let end = ended.clone();
+    cx.spawn(async move |mut cx| {
+        start(options, None, &mut cx).await;
+        end.set(true);
+    })
+    .detach();
+    cx.run_until_parked();
+    cx.executor().advance_clock(EXPORTS_HEAD_START);
+    cx.run_until_parked();
+    assert!(ended.get(), "the start waits for the drive");
+    let notices = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts())
+    };
+    assert!(notices(cx).is_empty());
+
+    // Its record is gone, so nothing else could tell the reader where the file is.
+    let mut late = crate::output::Recovered::default();
+    late.kept.push(crate::output::Kept {
+        target: "/share/report.pdf".into(),
+        copy: "/share/report (original).pdf".into(),
+        exported: false,
+    });
+    sender.unbounded_send(late).unwrap();
+    cx.run_until_parked();
+    let shown = notices(cx);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("/share/report (original).pdf"));
+    drop(sender);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
 /// The same words as for an export of this app.
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {

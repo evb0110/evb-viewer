@@ -399,6 +399,77 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     (batch, files, folder)
 }
 
+/// What the reader is told when a new export to `path` is refused, or `None` when it is not.
+fn refusal(batch: &Batch, path: &Path) -> Option<String> {
+    let strings = crate::shell::catalog::Strings::default();
+    let refused = Destination::select(path, &[&batch.output], &batch.store).err()?;
+    assert!(is_unsettled(&refused), "{refused}");
+    Some(Failure::from(refused).report(&strings).line)
+}
+
+#[test]
+fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_start() {
+    let (silent, files, record) = abandoned();
+    let (good, _, settled_record) = abandoned();
+    let target = &files[0].target;
+    let drive = reach::drills::Dead::new(target);
+    let recovered = recover([silent.store.as_path(), good.store.as_path()]);
+    // The record on the other drive is settled all the same.
+    assert_eq!(fs::read(good.path("one.png")).unwrap(), b"old one.png");
+    assert!(!settled_record.exists());
+    let [problem] = &recovered.problems[..] else {
+        panic!("{:?}", recovered.problems)
+    };
+    assert_eq!(problem.error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(problem.record.as_deref(), Some(record.as_path()));
+    let strings = crate::shell::catalog::Strings::default();
+    let waits = strings.text("errors.export.restoredOnNextStart");
+    assert_eq!(recovered.notices(&strings), [waits]);
+    recovered.told();
+
+    drive.answer();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(fs::read(target).unwrap(), b"first");
+    assert!(files[0].backup.exists() && record.exists());
+    let sentence = strings.text("errors.export.unsettled");
+    assert_eq!(refusal(&silent, target).as_deref(), Some(sentence));
+    assert_eq!(refusal(&silent, &silent.path("three.png")), None);
+    assert_eq!(refusal(&good, &good.path("one.png")), None);
+
+    reach::drills::next_start(target);
+    let recovered = recover([silent.store.as_path()]);
+    assert!(recovered.problems.is_empty() && recovered.is_wait_over);
+    assert_eq!(fs::read(target).unwrap(), b"old one.png");
+    assert!(!record.exists());
+    assert_eq!(refusal(&silent, target), None);
+}
+
+#[test]
+fn nothing_new_goes_where_a_record_still_has_to_put_a_file_back() {
+    let (batch, files, _) = abandoned();
+    let chosen = batch.select("one.png");
+    let part = || Part {
+        suffix: String::new(),
+        offset: 0,
+        length: 11,
+    };
+    let left = left([batch.store.as_path()]);
+    assert!(refusal(&batch, &files[0].target).is_some());
+    // One that was chosen before is refused before it touches anything.
+    let result = chosen.publish(&batch.store, &batch.output, &[part()], &|| Ok(()));
+    assert!(matches!(result, Err(Failure::Failed(error)) if is_unsettled(&error)));
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    let mut problems = 0;
+    left.settle(|recovered| problems += recovered.problems.len());
+    assert_eq!(problems, 0);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    batch
+        .select("one.png")
+        .publish(&batch.store, &batch.output, &[part()], &|| Ok(()))
+        .unwrap();
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"firstsecond");
+}
+
 /// A child that another thread forks shares the open files until its exec, and with them the lock.
 #[cfg(target_os = "linux")]
 #[test]

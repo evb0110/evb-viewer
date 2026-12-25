@@ -27,6 +27,7 @@ use crate::{
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::Stop,
+    output::Recovered as Exports,
     pilot_edit::{
         PilotEdit, Unrecovered, combine,
         combine_progress::{self, Progress, Ran},
@@ -37,7 +38,14 @@ use crate::{
     ui,
     viewport::{Opened, Options},
 };
-use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
+use futures::{
+    FutureExt as _, Stream, StreamExt as _,
+    channel::{
+        mpsc::{UnboundedReceiver, unbounded},
+        oneshot,
+    },
+    future,
+};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
@@ -359,7 +367,10 @@ pub struct Session {
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     next_import: Option<crate::store::installed::next::Notice>,
     /// What the start did with the exports that Next did not finish.
-    next_exports: crate::output::Recovered,
+    next_exports: Exports,
+    /// Stands in for the recovery of interrupted exports.
+    #[cfg(test)]
+    settled_exports: Option<UnboundedReceiver<Exports>>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -428,6 +439,8 @@ pub fn install(
         scan_writes: Vec::new(),
         next_import: None,
         next_exports: Default::default(),
+        #[cfg(test)]
+        settled_exports: None,
         options,
         size,
     });
@@ -470,7 +483,7 @@ pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut A
     cx.global_mut::<Session>().next_import = Some(notice);
 }
 
-pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
+pub fn set_next_exports(exports: Exports, cx: &mut App) {
     cx.global_mut::<Session>().next_exports = exports;
 }
 
@@ -2304,6 +2317,106 @@ fn claim_reading(
     })
 }
 
+/// How long the first window waits for interrupted exports. A restored tab can show a file that one of them
+/// replaced, and it is back by then on every drive that answers as usual.
+const EXPORTS_HEAD_START: Duration = Duration::from_secs(3);
+
+/// Settles what a dead owner of this profile left, and answers for one record after the other. The records
+/// themselves are read when this returns, so no new export can write where one still has to put a file back.
+async fn settle_exports(
+    profile: PathBuf,
+    store: Option<Store>,
+    cx: &mut AsyncApp,
+) -> UnboundedReceiver<Exports> {
+    let (sender, receiver) = unbounded();
+    #[cfg(test)]
+    if let Some(settled) = cx.update(|cx| cx.global_mut::<Session>().settled_exports.take()) {
+        return settled;
+    }
+    let left = cx
+        .background_executor()
+        .spawn(async move {
+            // A log saved without the store leaves its record in the profile.
+            let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
+            crate::output::left(roots.into_iter().flatten())
+        })
+        .await;
+    cx.background_executor()
+        .spawn(async move {
+            left.settle(|recovered| {
+                let _ = sender.unbounded_send(recovered);
+            })
+        })
+        .detach();
+    receiver
+}
+
+/// Whether everything was settled within the head start.
+async fn settle_soon(
+    settled: &mut UnboundedReceiver<Exports>,
+    recovery: &mut Exports,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut late = cx.background_executor().timer(EXPORTS_HEAD_START).fuse();
+    loop {
+        futures::select_biased! {
+            recovered = settled.next() => match recovered {
+                Some(recovered) => recovery.extend(recovered),
+                None => return true,
+            },
+            _ = late => return false,
+        }
+    }
+}
+
+/// Tells of the exports that were settled, or not, while a window was open already. The record of a kept
+/// original is gone by then, so this waits for a window that can show where it is.
+async fn tell_late_exports(mut settled: UnboundedReceiver<Exports>, cx: &mut AsyncApp) {
+    while let Some(recovery) = settled.next().await {
+        log_waiting_exports(&recovery);
+        let notices = cx.update(|cx| {
+            let settings = cx.global::<crate::shell::settings::Settings>();
+            recovery.notices(&settings.active.strings)
+        });
+        if notices.is_empty() {
+            continue;
+        }
+        while !cx.update(|cx| {
+            front(cx).is_some_and(|handle| {
+                handle
+                    .update(cx, |workspace, _, cx| {
+                        workspace.add_persistent_notices(notices.clone(), cx)
+                    })
+                    .is_ok()
+            })
+        }) {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
+        cx.background_executor()
+            .spawn(async move { recovery.told() })
+            .await;
+    }
+}
+
+/// At every start, so that the reader finds the files also after the notice was shown.
+fn log_waiting_exports(recovery: &Exports) {
+    for problem in &recovery.problems {
+        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
+        stderr_line!(
+            "evb-viewer-next: export recovery waits, record {}: {}",
+            record.display(),
+            problem.error
+        );
+        for (file, hidden) in &problem.hidden {
+            stderr_line!(
+                "evb-viewer-next: the earlier version of {} is {}",
+                file.display(),
+                hidden.display()
+            );
+        }
+    }
+}
+
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(
@@ -2315,18 +2428,14 @@ pub async fn start(
     let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
     // Only the owner of the profile settles records. The store of a diagnostic run can be the one
     // in the real profile, whose owner must do it and tell the reader.
-    let mut recovery = match profile_dir.clone() {
-        Some(profile) => {
-            cx.background_executor()
-                .spawn(async move {
-                    // A log saved without the store leaves its record in the profile.
-                    let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
-                    crate::output::recover(roots.into_iter().flatten())
-                })
-                .await
+    let mut recovery = Default::default();
+    let mut late_exports = None;
+    if let Some(profile) = profile_dir.clone() {
+        let mut settled = settle_exports(profile, store, cx).await;
+        if !settle_soon(&mut settled, &mut recovery, cx).await {
+            late_exports = Some(settled);
         }
-        None => Default::default(),
-    };
+    }
     let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
     recovery.extend(from_next);
     let checkpoints = cx.update(|cx| {
@@ -2549,22 +2658,7 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    // At every start, so that the reader finds the files also after the notice was shown.
-    for problem in &recovery.problems {
-        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
-        stderr_line!(
-            "evb-viewer-next: export recovery waits, record {}: {}",
-            record.display(),
-            problem.error
-        );
-        for (file, hidden) in &problem.hidden {
-            stderr_line!(
-                "evb-viewer-next: the earlier version of {} is {}",
-                file.display(),
-                hidden.display()
-            );
-        }
-    }
+    log_waiting_exports(&recovery);
     startup_notices.extend(cx.update(|cx| {
         let settings = cx.global::<crate::shell::settings::Settings>();
         recovery.notices(&settings.active.strings)
@@ -2616,6 +2710,10 @@ pub async fn start(
                 stderr_line!("evb-viewer-next: what was left out is told again: {error}");
             }
         }
+    }
+    if let Some(settled) = late_exports {
+        cx.spawn(async move |cx| tell_late_exports(settled, cx).await)
+            .detach();
     }
     finish_stable_import(cx);
     cx.update(finish_next_import);

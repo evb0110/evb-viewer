@@ -49,7 +49,6 @@ pub(crate) fn is_silent(file: &Path) -> bool {
 }
 
 /// For a step that needs `file` and can wait for another start.
-#[allow(dead_code, reason = "the recovery of interrupted exports uses it next")]
 pub(crate) fn require(file: &Path) -> io::Result<()> {
     if is_silent(file) {
         let error = format!("the drive of {} does not answer", file.display());

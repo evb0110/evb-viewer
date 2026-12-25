@@ -12,8 +12,11 @@ mod publication;
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
 #[cfg(test)]
-pub(crate) use publication::tests::{Cut, Interrupted};
-pub(crate) use publication::{Recovered, recover};
+pub(crate) use publication::{
+    Kept,
+    tests::{Cut, Interrupted},
+};
+pub(crate) use publication::{Recovered, left, recover};
 
 use publication::{Destination, Part};
 use std::{io, path::Path};
@@ -383,7 +386,12 @@ impl Export {
                 destination,
                 format,
             })
-            .map_err(|error| self.failed(error.into(), strings))
+            .map_err(|error| {
+                if publication::is_unsettled(&error) {
+                    return publication::Failure::from(error).report(strings);
+                }
+                self.failed(error.into(), strings)
+            })
     }
 
     fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
@@ -543,6 +551,7 @@ impl publication::Failure {
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            _ if publication::is_unsettled(&reason) => "errors.export.unsettled",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(
