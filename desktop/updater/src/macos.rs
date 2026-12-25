@@ -33,6 +33,7 @@ mod install;
 mod journal;
 mod process;
 mod signature;
+pub(crate) mod successor;
 mod swap;
 
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,7 @@ pub use install::{
 pub use journal::{Journal, Phase};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
+pub use swap::can_swap;
 
 #[cfg(feature = "fixture")]
 pub use install::fixture;

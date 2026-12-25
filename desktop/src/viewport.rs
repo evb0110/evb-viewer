@@ -66,7 +66,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{Layer, PageData, Placement, paint_mark},
+    selection::layer::{Layer, PageData, Placement, Press, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
@@ -1214,10 +1214,7 @@ impl Viewer {
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
         if !cx.has_global::<MemoryPool>() {
-            let mode = cx
-                .try_global::<Settings>()
-                .map(|settings| settings.active.performance_mode)
-                .unwrap_or_default();
+            let mode = crate::ledger::resources::start_mode();
             let host = options
                 .memory
                 .is_none()
@@ -1869,7 +1866,7 @@ impl Viewer {
         self.bookmarks_load.forget();
         self.export = Default::default();
         self.close_optimize();
-        self.editor = editor::Editor::default();
+        self.reset_editor(cx);
         self.detach(discarded, cx);
         self.close_session(cx);
     }
@@ -2884,7 +2881,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.editor.note_tooltip.clear_keyboard();
+                    self.release_annotation_for_link();
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -4889,7 +4886,12 @@ impl Viewer {
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
+    #[cfg(test)]
     fn zoom_label(&self) -> String {
+        self.zoom_text(&crate::shell::catalog::Strings::new(0))
+    }
+
+    fn zoom_text(&self, strings: &crate::shell::catalog::Strings) -> String {
         if self.document.is_none() || matches!(self.status, Status::Opening) {
             return "–".into();
         }
@@ -4898,7 +4900,9 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{}%", self.zoom_percent())
+        strings
+            .text("scanCleanup.preview.zoomValue")
+            .replace("{zoom}", &self.zoom_percent().to_string())
     }
 
     /// The zoom in whole percent, a half rounded up, as every surface shows it.
@@ -5155,15 +5159,20 @@ impl Render for Viewer {
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
                                 {
+                                    let mut notes = document
+                                        .edits
+                                        .as_ref()
+                                        .map(|edits| edits.note_edits(&document.pages))
+                                        .unwrap_or_default();
+                                    notes.remarks = document.remarks(
+                                        &cx.global::<Settings>().active.strings,
+                                        viewer.editor.note_tooltip.keyboard_focused_id(),
+                                    );
                                     accessible.set(Some((
                                         document.id,
                                         scale_factor,
                                         document.text.clone(),
-                                        document
-                                            .edits
-                                            .as_ref()
-                                            .map(|edits| edits.note_edits(&document.pages))
-                                            .unwrap_or_default(),
+                                        notes,
                                     )));
                                 }
                                 let mut notices = if frame.held {
@@ -5300,11 +5309,28 @@ impl Render for Viewer {
                             viewer.paint_capture(_area, theme, dark, window);
                         }
                         // Focus and activation address the same link in this pane.
-                        for (node, key) in links.take() {
+                        for (node, press) in links.take() {
                             for action in [accesskit::Action::Focus, accesskit::Action::Click] {
                                 let entity = entity.clone();
+                                let press = press.clone();
                                 window.on_a11y_action(node, action, move |_, window, cx| {
                                     entity.update(cx, |viewer, cx| {
+                                        let key = match &press {
+                                            Press::Link(key) => *key,
+                                            Press::Annotation { id, focusable } => {
+                                                if action == accesskit::Action::Click {
+                                                    viewer.activate_note_row(
+                                                        id.clone(),
+                                                        true,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else if *focusable {
+                                                    viewer.focus_note_marker(id, window, cx);
+                                                }
+                                                return;
+                                            }
+                                        };
                                         let Some(doc) = &mut viewer.document else {
                                             return;
                                         };
@@ -5312,9 +5338,7 @@ impl Render for Viewer {
                                             return;
                                         };
                                         if action == accesskit::Action::Focus {
-                                            doc.text.focus_link(key);
-                                            window.focus(&viewer.focus, cx);
-                                            cx.notify();
+                                            viewer.focus_link(key, window, cx);
                                         } else {
                                             doc.text.leave_link();
                                             viewer.activate_link(target, "a11y", cx);
@@ -5767,6 +5791,7 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
+        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
