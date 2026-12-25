@@ -3102,7 +3102,9 @@ fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppCon
 
 #[cfg(test)]
 #[gpui::test]
-fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::viewport::tab::tests::editable_tab;
     use ui::MenuEntry::{Item, Separator, Submenu};
 
@@ -3110,24 +3112,47 @@ fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppCon
     cx.update(|window, cx| {
         let strings = &cx.global::<Settings>().active.strings;
         let entries = view.read(cx).app_menu_entries(window, cx);
-        let annotate = entries.iter().find_map(|entry| match entry {
-            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
-                Some(entries.as_slice())
-            }
-            _ => None,
-        });
-        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
-            panic!("expected Annotations, separator, Insert Image and Paste Image");
-        };
-        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
-        assert_eq!(
-            insert.label.as_ref(),
-            strings.text("menu.insertImageFromFile")
-        );
-        assert_eq!(
-            paste.label.as_ref(),
-            strings.text("menu.pasteImageFromClipboard")
-        );
+        let annotate = entries
+            .iter()
+            .find_map(|entry| match entry {
+                Submenu { label, entries, .. }
+                    if label.as_ref() == strings.text("mobile.annotate") =>
+                {
+                    Some(entries)
+                }
+                _ => None,
+            })
+            .expect("Annotate menu");
+        let rows: Vec<&str> = annotate
+            .iter()
+            .map(|entry| match entry {
+                Item(item) => item.label.as_ref(),
+                Separator => "",
+                _ => panic!("the Annotate menu has only commands and separators"),
+            })
+            .collect();
+        let expected = [
+            "toolbar.annotations",
+            "",
+            "annotations.draw",
+            "annotations.text",
+            "annotations.createNotes",
+            "",
+            "annotations.highlight",
+            "annotations.underline",
+            "annotations.strikethrough",
+            "annotations.squiggly",
+            "",
+            "annotations.rectangle",
+            "annotations.circle",
+            "annotations.line",
+            "annotations.arrow",
+            "",
+            "menu.insertImageFromFile",
+            "menu.pasteImageFromClipboard",
+        ]
+        .map(|key| strings.text(key));
+        assert_eq!(rows, expected);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
