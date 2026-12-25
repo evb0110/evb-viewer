@@ -681,24 +681,17 @@ mod platform {
                 size: (w, h),
                 turned,
             } = raster::place(size, &self.paper());
-            let raster::Bitmap {
-                width,
-                height,
-                grey,
-                rows,
-            } = raster::bitmap(png, turned)?;
+            let page = raster::bitmap(png, turned)?;
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // Negative: rows run top-down, as the engine writes them.
-                biHeight: -(height as i32),
+                biWidth: page.width as i32,
                 biPlanes: 1,
-                biBitCount: if grey { 8 } else { 24 },
+                biBitCount: if page.grey { 8 } else { 24 },
                 biCompression: BI_RGB,
                 ..Default::default()
             };
             // The colours that the bytes of a grey page stand for.
-            let bitmap = Greys {
+            let mut bitmap = Greys {
                 header,
                 colors: std::array::from_fn(|level| RGBQUAD {
                     rgbBlue: level as u8,
@@ -713,22 +706,37 @@ mod platform {
                 }
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
-                let drawn = StretchDIBits(
-                    self.0,
-                    x.round() as i32,
-                    y.round() as i32,
-                    w.round() as i32,
-                    h.round() as i32,
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    rows.as_ptr().cast(),
-                    ptr::from_ref(&bitmap).cast::<BITMAPINFO>(),
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                if drawn == 0 || drawn == -1 || EndPage(self.0) <= 0 {
+                // Strips meet on the same device row, so no gap shows between them.
+                let edge =
+                    |row: usize| (y + h * row as f64 / f64::from(page.height)).round() as i32;
+                for (rows, bytes) in page.strips() {
+                    let (top, bottom, count) =
+                        (edge(rows.start), edge(rows.end), rows.len() as i32);
+                    if bottom == top {
+                        continue;
+                    }
+                    // Negative: rows run top-down, as the engine writes them.
+                    bitmap.header.biHeight = -count;
+                    let drawn = StretchDIBits(
+                        self.0,
+                        x.round() as i32,
+                        top,
+                        w.round() as i32,
+                        bottom - top,
+                        0,
+                        0,
+                        page.width as i32,
+                        count,
+                        bytes.as_ptr().cast(),
+                        ptr::from_ref(&bitmap).cast::<BITMAPINFO>(),
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if drawn == 0 || drawn == -1 {
+                        return Err(Error::new("printer", std::io::Error::last_os_error()));
+                    }
+                }
+                if EndPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
             }

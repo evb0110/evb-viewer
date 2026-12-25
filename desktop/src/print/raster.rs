@@ -96,31 +96,37 @@ pub(super) struct Bitmap {
 /// Most pages have no colour. Sent as grey they take a quarter of what 32 bit rows take, which
 /// counts in the print queue: Windows keeps the rows of every page there as they are.
 pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
-    let mut page = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+    let page = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|error| Error::new("protocol", error))?
         .into_rgb8();
-    if turned {
-        page = turn(page);
-    }
-    let (width, height) = page.dimensions();
-    let pixels = page.into_raw();
+    let (across, down) = page.dimensions();
+    let pixels = page.as_raw().as_chunks::<3>().0;
     let grey = pixels
-        .as_chunks::<3>()
-        .0
         .iter()
         .all(|&[red, green, blue]| red == green && green == blue);
-    let line = width as usize * 3;
+    let (width, height) = if turned {
+        (down, across)
+    } else {
+        (across, down)
+    };
+    let across = across as usize;
     let bytes = width as usize * if grey { 1 } else { 3 };
     let stride = bytes.next_multiple_of(4);
     let mut rows = vec![0; stride * height as usize];
-    for (from, to) in pixels.chunks_exact(line).zip(rows.chunks_exact_mut(stride)) {
-        let from = from.as_chunks::<3>().0;
+    for (y, row) in rows.chunks_exact_mut(stride).enumerate() {
+        // A turned page is read column by column, the right one first, so it needs no copy.
+        let (start, step) = if turned {
+            (across - 1 - y, across)
+        } else {
+            (y * across, 1)
+        };
+        let from = pixels[start..].iter().step_by(step);
         if grey {
-            for (&[level, ..], to) in from.iter().zip(to) {
+            for (&[level, ..], to) in from.zip(&mut row[..bytes]) {
                 *to = level;
             }
         } else {
-            for (&[red, green, blue], to) in from.iter().zip(to.as_chunks_mut::<3>().0) {
+            for (&[red, green, blue], to) in from.zip(row.as_chunks_mut::<3>().0) {
                 *to = [blue, green, red];
             }
         }
@@ -133,9 +139,28 @@ pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
     })
 }
 
-/// Turns a page a quarter to the left.
-fn turn(page: image::RgbImage) -> image::RgbImage {
-    image::imageops::rotate270(&page)
+/// The rows of one strip. A driver takes a page in strips more easily than at once.
+const STRIP: usize = 256;
+
+impl Bitmap {
+    /// The strips with something on them. The paper is white already, so white ones stay out of
+    /// the print queue.
+    pub(super) fn strips(&self) -> impl Iterator<Item = (std::ops::Range<usize>, &[u8])> {
+        let line = self.width as usize * if self.grey { 1 } else { 3 };
+        let stride = line.next_multiple_of(4);
+        self.rows
+            .chunks(stride * STRIP)
+            .enumerate()
+            .filter(move |(_, strip)| {
+                strip
+                    .chunks_exact(stride)
+                    .any(|row| row[..line].iter().any(|&level| level != 255))
+            })
+            .map(move |(index, strip)| {
+                let first = index * STRIP;
+                (first..first + strip.len() / stride, strip)
+            })
+    }
 }
 
 pub(super) fn check(stop: &Stop) -> Result<(), Error> {
@@ -266,19 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn a_turned_page_has_its_top_at_the_left_edge() {
-        // One row: the left pixel, then the right one.
-        let row = image::RgbImage::from_raw(2, 1, vec![1, 1, 1, 2, 2, 2]).unwrap();
-        let column = turn(row);
-        assert_eq!(column.dimensions(), (1, 2));
-        assert_eq!(
-            column.get_pixel(0, 1).0[0],
-            1,
-            "the left side is at the foot"
-        );
-    }
-
-    #[test]
     fn a_page_is_drawn_at_the_resolution_of_the_printer_within_300_and_600() {
         for (dpi, wish) in [
             ((180., 180.), 300),
@@ -293,11 +305,12 @@ mod tests {
     }
 
     fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+        encoded(&image::RgbImage::from_raw(width, height, rgb.to_vec()).unwrap())
+    }
+
+    fn encoded(page: &image::RgbImage) -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbImage::from_raw(width, height, rgb.to_vec())
-            .unwrap()
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
+        page.write_to(&mut png, image::ImageFormat::Png).unwrap();
         png.into_inner()
     }
 
@@ -320,6 +333,28 @@ mod tests {
         let page = bitmap(&png(1, 2, &[7, 7, 7, 10, 20, 30]), false).unwrap();
         assert!(!page.grey);
         assert_eq!(page.rows, [7, 7, 7, 0, 30, 20, 10, 0]);
+    }
+
+    #[test]
+    fn white_strips_stay_out_of_the_print_queue() {
+        let strip = STRIP as u32;
+        let mut page = image::RgbImage::from_pixel(5, strip * 3 + 7, image::Rgb([255; 3]));
+        assert_eq!(bitmap(&encoded(&page), false).unwrap().strips().count(), 0);
+        page.put_pixel(4, strip, image::Rgb([0; 3]));
+        page.put_pixel(0, strip * 3 + 6, image::Rgb([9, 0, 0]));
+        let page = bitmap(&encoded(&page), false).unwrap();
+        let strips: Vec<_> = page
+            .strips()
+            .map(|(rows, bytes)| (rows, bytes.len()))
+            .collect();
+        // Five pixels of three bytes, filled up to sixteen.
+        assert_eq!(
+            strips,
+            [
+                (STRIP..STRIP * 2, STRIP * 16),
+                (STRIP * 3..STRIP * 3 + 7, 7 * 16)
+            ]
+        );
     }
 
     // Echo the requested sheet number as its content marker. A whole-book
