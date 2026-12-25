@@ -1525,6 +1525,65 @@ fn note_follow_linked_undo_and_save_does_not_rewrite_old_edit(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn minimizing_an_untouched_note_after_a_linked_undo_keeps_redo(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-minimize-linked-undo");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let note_id = "saved-note-minimize";
+    let contents = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let (_, edits) = b.read(cx).edit_snapshot().unwrap();
+            edits.get(note_id).unwrap().fields["contents"].clone()
+        })
+    };
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits
+                .import(vec![saved_sticky_entity(note_id, 0, "Old")], &revision)
+                .unwrap();
+            edits.set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            let draft = NoteDraft::editing(edits.get(note_id).unwrap()).unwrap();
+            viewer.edit_draft(draft, window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(contents(cx), "New");
+    cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    assert_eq!(contents(cx), "Old");
+
+    // What the card's minimize button runs.
+    cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.escape_note(window, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| assert!(!a.read(cx).editor.composing()));
+    assert_eq!(contents(cx), "Old", "the untouched card wrote its text");
+    cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(true, cx)));
+    cx.run_until_parked();
+    assert_eq!(contents(cx), "New", "minimizing cleared Redo");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn note_follow_one_pane_undo_from_menu_and_save_does_not_rewrite(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("note-follow-one-pane-undo", cx);
     let note_id = "saved-note-one-pane";
