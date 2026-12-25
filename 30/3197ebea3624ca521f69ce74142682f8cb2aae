@@ -1,0 +1,281 @@
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 10,13,48-71,75-76
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 35,271-286,294-295,322,362-363,394-401,430-431,451,455,459,609,660-686,704-707,709-714,772-778,1226,1676-1680,1764,1774-1775,2045-2077,2086,2297-2334
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 47-48,50-51
+desktop/scripts/package.test.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 244-248,284-313
+scripts/release/rehearsal/privateFeed.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 6,24,27-32,34,63
+packages/i18n-app/messages/nl.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 966-972,1090-1107,1329-1335,1881-1884,2028-2030,2059,2061-2063,2742-2743
+desktop/src/history/metadata.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 58-60,64-69
+desktop/updater/src/macos/signature.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 13-14,84-91,270,278-287,422-432,440-450
+packages/i18n-app/messages/ptBr.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 968-974,1092-1109,1331-1337,1877-1880,2025-2027,2056,2058-2060,2739-2740
+landing/server/api/releases/latest.get.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 22,218-228,246,411-412
+desktop/src/shell/menus.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 209-210,534-563
+desktop/src/updates.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 15-16,41,239-240,243,245-258,757-779
+desktop/src/viewport/scan/mod.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1090-1100,1256-1265
+desktop/src/shell/mod.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 128-129
+packages/i18n-app/messages/de.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 973-979,1098-1115,1336-1342,1894-1897,2042-2044,2073,2075-2077,2779-2780
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 19-20
+desktop/src/viewport/controls/view.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 13,3717,3719-3723,3725-3751,3791,3819-3862,3884-3893
+desktop/scripts/notices.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 21
+desktop/src/selection/copy.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 325,329,359-366,368-417,429,442-446,450,454-478
+desktop/src/output/annotations.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-97
+desktop/src/viewport/figures.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 792,797-800,821-844,1370-1404
+desktop/src/viewport/editor.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 8,1632-1635,1836,1864-1866
+desktop/src/viewport/controls/settings_page.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 16,72,264-265,388-389,1122-1138,1140,1859,1861-1865,1867-1868,1870-1871,1874-1889,1891,1895-1900,1903-1927,1932,2955-2983,3173-3179
+desktop/scripts/package.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 29,37
+desktop/vendor/gpui_platform_windows/src/window_tests.rs
+  ai_agent 1-208
+packages/i18n-app/messages/pt.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 970-976,1093-1110,1332-1338,1880-1883,2029-2031,2060,2062-2064,2745-2746
+desktop/updater/Cargo.toml
+  s_8a3809da10e7ee::t_b1c26d367b4734 31,38
+desktop/Cargo.toml
+  s_8a3809da10e7ee::t_b1c26d367b4734 14,105,108-109,120-123
+desktop/updater/tests/selector.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 10-11,91,96-99,102,127-136,139-140,146-151,162,165,168,172-174,185-215,231-240,547,828-1039
+desktop/src/viewport/pages.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 4-7,284-286,615-616
+desktop/src/workspace/session.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 43,274-275,333,848-890
+desktop/src/ocr/registry.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 36-55,124-142
+desktop/vendor/gpui_platform_windows/src/graphics.rs
+  ai_agent 17
+desktop/src/updates/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 109,677-682,1238-1285
+desktop/src/workspace/document.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 9-12,247-274
+tests/unit/scripts/privateUpdateFeed.test.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 110-122
+desktop/src/viewport/agent/jobs.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 425-428
+.github/workflows/offload.yml
+  s_8a3809da10e7ee::t_b1c26d367b4734 59-63,510-524,526,529
+packages/i18n-app/messages/it.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 965-971,1088-1105,1328-1334,1879-1882,2025-2027,2056,2058-2060,2740-2741
+desktop/build.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-5,18-19,32-61
+desktop/vendor/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+  ai_agent 115,121,130-136,138
+desktop/src/viewport/controls.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 7,44,47,96-97,145-146,198-206,251-252,302,355,458,600-621,626-638,653,663,709-715,1003-1010,1020-1024,1070,1511-1516,1648,2067,2560-2563,2752-2753,2762-2764,2771,2774,2822,2824,3188,3197-3230
+desktop/src/viewport/controls/numbering.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 20-21,56-71,82-84,168-183,201-202,205-212,274-277,292-312,319,347-364,383-391,474,479-480,483-491,544,612-650,672,704-707,722,749,811-823,951,1057-1263
+desktop/src/viewport/export/annotations.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-351
+packages/contracts/releaseChannels.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 43-55
+desktop/updater/src/transport.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 21-22,29-32,40,48-53,61,65-66,109-110,178-181,187,213
+desktop/src/crash_report.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-940
+desktop/src/viewport/controls/ocr.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 210-211,213,592,594,1262-1271,2153-2162,2306-2310,2360-2391
+desktop/src/selection/geometry.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 217-230
+desktop/vendor/gpui_platform_windows/src/platform.rs
+  ai_agent 97,267-268,515-522,524,1204-1208,1212-1213,1263,1269,1301,1303-1312,1437-1446,1448-1458,1712-1718,1725-1727,1732,2060-2171
+desktop/vendor/gpui_renderer_d3d11/src/software.rs
+  ai_agent 47-51,54-55,57-60,64-68,78-79,101-107,117,119,122-131
+desktop/updater/tests/selector/check-builds.sh
+  s_8a3809da10e7ee::t_b1c26d367b4734 26,30
+desktop/src/app_log.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 502
+packages/i18n-app/messages/fr.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 968-974,1093-1110,1332-1338,1885-1888,2035-2037,2066,2068-2070,2760-2761
+desktop/src/workspace/close.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 4,21-34,41-49,56,67,78,90,117,131-148
+packages/i18n-app/messages/ru.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 404-410,526-547,771-777,1917-1922,2074-2076,2105,2107-2109,2794-2795
+desktop/src/workspace/document_scan.rs
+  ai_agent 83,87,110,128,154-157,473,1155,1157,1457,1460
+desktop/src/store/fsio.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 360-362,380
+desktop/src/viewport/export.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 8,31-32,57,72-73,80-92,96,119-121,124,126-127,383,447,450,455,458-459,901-902
+desktop/scripts/build-payload.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 4,24,54-57
+packages/release-selection/index.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 30
+desktop/src/viewport/controls/combine.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 32-35,47-48,75-76,125-167,181,233,254,266-299,332,345,351-359,403-416,423,1649-1711
+desktop/src/selection/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 66-110,352,371-372
+native/pdf-page-ops/src/tests/placed_image_raster.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 156-201
+desktop/src/jobs/eta.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-195
+packages/contracts/release.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 39-45,49-53
+scripts/release/rehearsal/hostedRunner.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 2,37
+desktop/src/workspace/window.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 827-883,2040,2503-2507,2620,5419
+desktop/scripts/windows/stable.nsh
+  s_8a3809da10e7ee::t_b1c26d367b4734 25-28,31-34,45
+desktop/src/pilot_edit/recovery/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1105-1157
+desktop/Cargo.lock
+  ai_agent 1663,2730
+desktop/src/workspace/session/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 7694-7902,10009
+desktop/src/engine.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 25-26,250,282,296-297,303-313,338,506-510,699-712,1129-1148,1225-1246
+desktop/src/main.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 40,101-109,226,228,238-239,280-284,289-290,318,321-322,327-334,344-357
+desktop/src/viewport/controls/task_manager_page.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 323,330-331
+desktop/src/viewport/comments.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 6,9-14,18,32-37,76-78,83,97-98,105-109,145-157,336-351,380-390,392,413-414,429-437,456,533,537,540-547,579,588-652,811,815-824,861-886,1245-1261,1263,1306-1316,1650-1653,1662-1672,1748-1752,1807-1857,2175-2178,2181,2187-2195,2198-2200,2207-2208,2225-2228,2235,2249,2310
+desktop/updater/src/bin/evb-update-launcher.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 30,41
+desktop/src/selection/layer.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1026,1153-1167
+desktop/src/viewport.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 31
+desktop/src/shell/settings.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 4-7,538-539,556-558,644,661-667,813,893-899,947,966-967,994,1008,1016,1020,1026-1033,1035,1169-1184,1287-1294,1453,1470-1473,1657-1662,1669,1676-1681,1685-1737,1864-1872,1965-1986,2112-2113
+desktop/src/ocr/session.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 9,43-44,46-47,65-80,87-90
+desktop/src/application.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 65-68,357-369,612-638,643-644,647-648,659-666,673-676,681-682,705,707,709,712,739,758-762,816-818,829-831,833-834,836-843,901,903,909-910,933-935,937
+desktop/updater/tests/selector/build.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 35
+desktop/scripts/package-plan.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 9,42,47,55,68-70,84-86,157
+desktop/src/selection/marked.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-59
+desktop/src/application/instance/predecessor.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 60,235,244,246-247,301,303,306
+desktop/updater/src/bin/evb-update-helper.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 112,186-191
+desktop/vendor/gpui_platform_macos/src/pasteboard.rs
+  ai_agent 30-47,132-134
+desktop/src/workspace/document_ocr.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 49-50,55,80-81
+desktop/updater/src/selector.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 7-10,25,38-39,97-111,117,158-166,181,207,219,247,250-257,259-261,271-272,280-286,298-305,419-420,424,429-432,438-442,463-469,479-480,488-497,501,533,551-584,587,616-617,627,632,635-636,638,642,669-681,688-689,703,807-858,889-913,954-965,983,1018-1022,1037-1042,1090,1094-1100,1494-1519
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 11,14-32,73
+native/pdf-page-ops/src/placed_image_raster.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 105
+desktop/src/viewport/controls/equalize.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 18,1007,1025-1026
+desktop/src/jobs/mod.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 15,168-180,190-192,291-292,320,335,417,468,527-550,566,715,751-753,763-766,839,911
+desktop/src/viewport/tab.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 280,297-298,342-343,369
+packages/i18n-app/messages/en.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 396-402,517-534,754-760,1855-1858,2000-2002,2031,2033-2035,2688-2689
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1-2,30-31,45,177,179-183,186-200,204-206,209-210,333,356,475,487,940,1221,1235-1236,1565-1578,1720-1729,1740-1745,1747
+desktop/src/viewport/controls/optimize.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 12,1128,1140-1142
+desktop/ARCHITECTURE.md
+  s_8a3809da10e7ee::t_b1c26d367b4734 66,88-91
+desktop/src/store/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1464-1526
+desktop/src/viewport/controls/stop_ocr.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-595
+desktop/src/viewport/context_menu.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 8-11,72,105,398,406-413,595-596,670-674,953-955
+desktop/src/viewport/marked_words.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-313
+desktop/vendor/gpui_renderer_d3d11/src/directx_devices.rs
+  ai_agent 51
+desktop/updater/src/version.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 61-62,65-71
+tests/unit/server/latestReleaseEndpointPolicy.test.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 124,131,470-525
+desktop/src/application/graphics.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 3-4,15-20,75-79,82-85,89-92,95-98,121-155,184,189-332,337-357,392-523
+docs/release-channels.md
+  s_8a3809da10e7ee::t_b1c26d367b4734 133-163
+desktop/updater/tests/windows_handoff.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1134
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 54-55,4036-4037,4039,4041-4042
+desktop/vendor/gpui_renderer_d3d11/README.md
+  ai_agent 11-16
+desktop/src/application/startup.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 2-9,30-38,48-120,145-146,148-151,154-165,245-280
+desktop/src/shell/commands.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 110,166-167,376,565,775,920,1082-1083,1180,1366,1693,1790,2041,2113
+desktop/updater/src/macos/install.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 812,822
+desktop/src/application/update.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 16,402-403,408,2590
+desktop/updater/src/lib.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 98-100,103-106,108,110-111,114-115,343,351-352,419-428,430-431,433-447
+packages/contracts/releaseChannels.d.mts
+  s_8a3809da10e7ee::t_b1c26d367b4734 10
+desktop/src/session.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 340-341,383-392
+desktop/src/output.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 2,38
+desktop/src/assistant/bridge.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 332-336
+desktop/updater/src/identity.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 4-5,82-91,94,131-132
+desktop/vendor/gpui_platform_windows/src/window.rs
+  ai_agent 72,189,1526-1530
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 17,20,169-170,263-264,295,323,331-332,334-343,345-360,520-522,1008-1009
+desktop/src/application/instance.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 2,6,30-31,60-62,65-66,81-82,86-88,92,98-112,118,131,135,156-157,175-177,207-212,262-263,269-270,282-313,317-318,326,331,346-347,353-358,373-374
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 22,45,62,73-79,101-102,586,595,755-756,758-773,779,783,800-806
+desktop/scripts/notices.test.mjs
+  s_8a3809da10e7ee::t_b1c26d367b4734 87
+desktop/src/selection/copy_process_tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 33-35,38-42,47-74,122-124,134
+desktop/src/jobs/tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 20-25,634-725
+packages/i18n-app/messages/es.ts
+  s_8a3809da10e7ee::t_b1c26d367b4734 961-967,1085-1102,1325-1331,1872-1875,2018-2020,2049,2051-2053,2726-2727
+desktop/src/selection.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 16
+desktop/src/viewport/controls/protected.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 7,565,567,569-577,649-650
+desktop/src/viewport/export/annotations_tests.rs
+  s_8a3809da10e7ee::t_b1c26d367b4734 1-282
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "303197ebea3624ca521f69ce74142682f8cb2aae",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
