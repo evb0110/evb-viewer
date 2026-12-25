@@ -662,7 +662,8 @@ impl Recent {
 pub(super) fn is_missing(path: &Path) -> bool {
     // Asked first: the file can come back between the two answers.
     crate::output::unsettled_target(path).is_none()
-        && fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
+        && fs::metadata(path).is_err_and(|error| fsio::is_missing(&error))
+        && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {
