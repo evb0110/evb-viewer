@@ -7724,17 +7724,22 @@ fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
             "the user stays there"
         );
     });
+    // Several files at once are no part of that selection and do not end it.
+    let batch = ["a.png", "b.png"].map(picture).to_vec();
+    cx.update(|cx| combine(batch, cx));
+    cx.run_until_parked();
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
     cx.executor().advance_clock(COMBINE_PAUSE / 2);
     send("1.png", cx);
     assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
-    assert!(lists(second, cx).is_empty());
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
 
     // A later selection goes to the window in front.
     cx.executor().advance_clock(COMBINE_PAUSE);
     cx.run_until_parked();
     send("later.png", cx);
     assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
-    assert_eq!(lists(second, cx), [["later.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png", "later.png"]]);
 }
 
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);

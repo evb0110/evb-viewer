@@ -847,14 +847,15 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
 /// The pictures of one selection come one by one. A longer pause ends it.
 const COMBINE_PAUSE: Duration = Duration::from_secs(10);
 
-/// Adds files to the Combine list that took the last ones, else to that of the front window.
+/// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
+/// one by one, so it follows the last single one. Several at once are complete by themselves.
 pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
     with_front_window(cx, move |cx| {
         let now = cx.background_executor().now();
-        let list = cx
-            .global_mut::<Session>()
-            .combining
-            .take()
+        let part = paths.len() == 1;
+        let list = part
+            .then(|| cx.global_mut::<Session>().combining.take())
+            .flatten()
             .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
             .and_then(|(list, _)| list.upgrade());
         let receiving = list.and_then(|list| {
@@ -884,7 +885,9 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
                     .ok()?
             })
         };
-        cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+        if part {
+            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+        }
     });
 }
 
