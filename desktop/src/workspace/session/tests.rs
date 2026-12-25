@@ -11127,6 +11127,51 @@ fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestA
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A tab whose password question is open takes the password from the keyboard as soon as it is
+/// shown again, and when its window comes back to the front.
+#[gpui::test]
+fn a_shown_password_question_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("password-keyboard", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let (tabs, viewer) = gpui::TestAppContext::read(&view, |cx| {
+        let window = handle.read(cx).unwrap();
+        let tabs: Vec<_> = window
+            .agent_tabs()
+            .1
+            .iter()
+            .map(|tab| tab.0.clone())
+            .collect();
+        (tabs, window.active_viewer().unwrap().clone())
+    });
+    assert_eq!(tabs.len(), 2);
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx)
+        });
+    });
+    for (tab, shown) in [(&tabs[0], false), (&tabs[1], true)] {
+        let found = handle.update(&mut *view, |w, window, cx| {
+            assert!(w.activate_tab(tab, window, cx));
+            w.active_viewer() == Some(&viewer)
+        });
+        assert_eq!(found.unwrap(), shown);
+        view.run_until_parked();
+    }
+    view.simulate_input("abc");
+    let typed = |view: &gpui::VisualTestContext| {
+        gpui::TestAppContext::read(view, |cx| viewer.read(cx).password_rows(cx)[0].clone())
+    };
+    assert_eq!(typed(&view), "field:3");
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_input("de");
+    assert_eq!(typed(&view), "field:5");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A Combine page moves with the files the reader chose.
 #[gpui::test]
 fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {

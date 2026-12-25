@@ -359,6 +359,23 @@ impl Viewer {
         }
     }
 
+    /// The open password question's own control: its field while it takes a password, else its buttons.
+    pub(in crate::viewport) fn password_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        match &self.controls.dialog {
+            Some(Dialog {
+                panel: Panel::Password(dialog),
+                focus,
+                selected,
+                ..
+            }) => Some(if *selected == FIELD && !dialog.checking {
+                dialog.field.focus_handle(cx)
+            } else {
+                focus.clone()
+            }),
+            _ => None,
+        }
+    }
+
     fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.password_dialog().is_some()
             && let Some(dialog) = self.controls.dialog.take()
@@ -377,7 +394,7 @@ impl Viewer {
     }
 
     /// The rows for the diagnostic log: never the password, only how long it is.
-    pub(super) fn password_rows(&self, cx: &App) -> Vec<String> {
+    pub(crate) fn password_rows(&self, cx: &App) -> Vec<String> {
         let Some(Dialog {
             panel: Panel::Password(dialog),
             ..
