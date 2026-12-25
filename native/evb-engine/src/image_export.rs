@@ -253,23 +253,6 @@ impl RasterSize {
     }
 }
 
-/// Streams already-encoded bytes for one 1-based page at a time into the output container.
-pub(super) fn export_encoded(
-    host: &impl Host,
-    options: &ExportOptions,
-    pages: &[u32],
-    mut encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
-) -> Result<ExportReport> {
-    export_encoded_batched(
-        host,
-        options,
-        pages,
-        1,
-        |page| Ok((encode_page(page)?, 0)),
-        |_, bytes| Ok(bytes),
-    )
-}
-
 fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     NativeError::new(code, message)
