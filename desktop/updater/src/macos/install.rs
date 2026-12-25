@@ -693,6 +693,9 @@ impl Session {
             .flatten();
         let started = Instant::now();
         loop {
+            let elapsed = started.elapsed();
+            // First whether it has ended: it can leave its word right before that.
+            let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
             if reported_start(&self.dir, &target)
                 .is_some_and(|started| same_version(&started, &self.journal.new_version))
                 || electron
@@ -701,8 +704,7 @@ impl Session {
             {
                 return self.installed();
             }
-            let elapsed = started.elapsed();
-            if elapsed >= timeouts.launch_grace && bundle_idle(&target) {
+            if ended {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
                 return self.roll_back(Reason::LaunchFailed, detail, launcher, timeouts);
             }
@@ -1166,6 +1168,25 @@ fn acknowledge_with(
     if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
+    if report_launch(dir, own_bundle, own_version)? {
+        let deadline = Instant::now() + FINISH_WAIT;
+        loop {
+            let result = recover(dir)?;
+            if result != Recovery::HelperRunning || Instant::now() >= deadline {
+                return Ok(result);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    recover(dir)
+}
+
+/// Leaves the word that this version works, without waiting for the helper. Says
+/// whether anybody needs it.
+pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result<bool, Error> {
+    if !is_left(dir)? {
+        return Ok(false);
+    }
     if let Some(journal) = Journal::load(dir)?
         && match journal.phase {
             Phase::Verified | Phase::Committed => false,
@@ -1188,16 +1209,9 @@ fn acknowledge_with(
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
             .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
-        let deadline = Instant::now() + FINISH_WAIT;
-        loop {
-            let result = recover(dir)?;
-            if result != Recovery::HelperRunning || Instant::now() >= deadline {
-                return Ok(result);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        return Ok(true);
     }
-    recover(dir)
+    Ok(false)
 }
 
 #[cfg(feature = "fixture")]

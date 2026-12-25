@@ -102,6 +102,12 @@ impl Installer for Mac {
         Ok(previous.map(|previous| (previous, attempted)))
     }
 
+    fn report(&self, running: &ReleaseTag) -> Result<(), String> {
+        macos::report_launch(&self.dir, self.verifier.installed(), running.version())
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         let mut settled = self.settled();
         if *settled {

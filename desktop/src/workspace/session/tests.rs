@@ -4517,6 +4517,8 @@ fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext
     for (code, usable) in [
         ("not-found", true),
         ("permission-denied", true),
+        // A PDF that cannot be read.
+        ("validation", true),
         ("exited", false),
         ("timeout", false),
     ] {
@@ -4529,6 +4531,58 @@ fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext
         });
         cx.run_until_parked();
         assert_eq!(cx.read(test_support::launched), usable, "{code}");
+    }
+}
+
+#[gpui::test]
+fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, file_card_shown, test_support};
+    for engine_failed in [false, true] {
+        let (_root, _handle, view) = window_of("combine-start", &[], cx);
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            if engine_failed {
+                file_card_shown("errors.file.open", cx);
+            }
+            combine(Vec::new(), cx);
+        });
+        view.run_until_parked();
+        assert_eq!(cx.read(test_support::launched), !engine_failed);
+    }
+}
+
+/// A file can still be opening, and a restored window can be minimised. The user
+/// who quits then has seen an app that works. A crash never gets here.
+#[gpui::test]
+fn a_normal_quit_after_the_first_painted_window_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, file_card_shown, test_support};
+    // Before any window there is nothing to judge by.
+    cx.update(|cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        test_support::quit(cx);
+        assert!(!test_support::launched(cx));
+    });
+    let (_root, _handle, mut view) = window_of("quit-start", &[], cx);
+    // An engine that a PDF ended has answered before, so it can start.
+    for (engine_failed, answered, usable) in [
+        (false, false, true),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        crate::engine::ANSWERED_HERE.set(false);
+        view.update(|window, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            // This Start page only stands in for a file on its way.
+            assert!(!test_support::launched(cx));
+            if engine_failed {
+                file_card_shown("errors.file.open", cx);
+            }
+            crate::engine::ANSWERED_HERE.set(answered);
+            test_support::quit(cx);
+            assert_eq!(test_support::launched(cx), usable);
+        });
     }
 }
 

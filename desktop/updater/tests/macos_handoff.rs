@@ -4,6 +4,7 @@
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
     MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, prepare_helper, recover,
+    report_launch,
 };
 use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
@@ -411,6 +412,24 @@ fn a_version_that_ends_without_a_page_after_the_grace_period_is_replaced() {
     // The previous version ends itself if it finds the lock held.
     let launches = fs::read_to_string(case.stage.join("launches")).unwrap();
     assert_eq!(launches, "held\nfree\n");
+}
+
+/// It has no page yet, or none to show, and the user quits it normally.
+#[test]
+fn a_version_that_reports_its_start_right_before_it_ends_stays() {
+    let case = runnable();
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    let app = Running::from(&case.target);
+    assert!(report_launch(&case.stage, &case.target, NEW).unwrap());
+    drop(app);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(case.phase(), Phase::Installed);
+    case.version(&case.target, NEW);
+    assert!(!case.stage.join("swap.app").exists());
+    // Nobody waits for it any more.
+    assert!(!report_launch(&case.stage, &case.target, NEW).unwrap());
 }
 
 /// The helper can be stopped between its last journal entry and the removal of
