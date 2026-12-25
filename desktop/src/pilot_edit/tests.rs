@@ -90,6 +90,17 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
 }
 
 #[test]
+fn a_failed_save_names_a_temporary_folder_without_room() {
+    let folder = std::env::temp_dir();
+    let failed = || Error::new("io", "the engine could not write");
+    assert_eq!(name_full_disk(failed(), &folder, 0), failed());
+    assert_eq!(
+        name_full_disk(failed(), &folder, u64::MAX).user_reason,
+        Some(crate::engine::UserReason::AppDiskFull(folder))
+    );
+}
+
+#[test]
 fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains() {
     let root = store::testing::scratch("held-after-staging");
     let path = root.join("target.pdf");
