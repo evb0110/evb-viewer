@@ -357,6 +357,16 @@ pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
         && without_id(left) == without_id(right)
 }
 
+/// Some volumes renumber files, so the size and time decide where only the file id differs.
+pub fn is_version(fact: &str, baseline: &str) -> bool {
+    same(Some(fact), Some(baseline)) || renumbered(Some(fact), Some(baseline))
+}
+
+/// Whether the file at `path` is there and still the version `baseline` names.
+pub fn holds(path: &Path, baseline: &str) -> bool {
+    matches!(path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
+}
+
 /// Whether two witnesses name one version of a file by its size and time, whatever its device and file id:
 /// a backup, a sync program or a move to another disk or computer numbers the same file anew. Contents that
 /// both know must be the same.

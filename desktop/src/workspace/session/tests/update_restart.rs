@@ -540,6 +540,48 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
     std::fs::remove_dir_all(profile.root).unwrap();
 }
 
+/// The drafts lie on the person's own file. On other bytes they are not the work that was done.
+#[gpui::test]
+fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAppContext) {
+    for (index, kind) in ["untouched", "changed", "removed", "folder"]
+        .into_iter()
+        .enumerate()
+    {
+        let profile = Profile::new(&format!("w45-outside-{index}"));
+        let mut before = cx.new_app();
+        let writes = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let seed = profile.changed("one.pdf", cx).1;
+            window::open(options, vec![seed], None, cx);
+            writes
+        });
+        let first = before.update(preserve);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert!(futures::executor::block_on(first));
+
+        let path = profile.root.join("one.pdf");
+        if kind == "changed" {
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"\n% another program\n");
+            std::fs::write(&path, bytes).unwrap();
+        } else if kind != "untouched" {
+            std::fs::remove_file(&path).unwrap();
+        }
+        if kind == "folder" {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let ready = ask_restart(&mut before);
+        settle(&writes, &profile.checkpoints, &mut before);
+        let expected = if kind == "untouched" {
+            (Some(true), 0)
+        } else {
+            (None, 1)
+        };
+        assert_eq!((ready.get(), dialogs(&mut before)), expected, "{kind}");
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+}
+
 /// A document that came back from a crash and was not read yet can only be read back.
 #[gpui::test]
 fn the_restart_reads_back_a_recovered_draft_that_nobody_changed(cx: &mut gpui::TestAppContext) {

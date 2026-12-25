@@ -279,7 +279,7 @@ impl Slot {
         };
         (opened.starts_with(&format!("content-v2:{length}:"))
             && content(&mut file).ok()? == opened
-            && holds(path, &fact))
+            && store::witness::holds(path, &fact))
         .then_some(fact)
     }
 
@@ -320,7 +320,7 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
-        let held = holds(&path, &baseline);
+        let held = store::witness::holds(&path, &baseline);
         let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
@@ -472,7 +472,8 @@ fn copy_version(
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
     let same = |file: &File| {
-        store::witness::metadata_fact(file).is_ok_and(|fact| is_version(&fact, baseline))
+        store::witness::metadata_fact(file)
+            .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
     if !same(&source) || !room(folder, source.metadata()?.len()) {
@@ -537,7 +538,7 @@ fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
     let fact = store::witness::metadata_fact(&file).ok()?;
     (file.metadata().ok()?.len() == copy.length
         && store::witness::same_bytes(path, &copy.path, copy.length).ok()?
-        && holds(path, &fact))
+        && store::witness::holds(path, &fact))
     .then_some(fact)
 }
 
@@ -545,7 +546,7 @@ fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
 fn holds_content(path: &Path, opened: &str) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let fact = store::witness::metadata_fact(&file).ok()?;
-    (content(&mut file).ok()? == opened && holds(path, &fact)).then_some(fact)
+    (content(&mut file).ok()? == opened && store::witness::holds(path, &fact)).then_some(fact)
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -555,16 +556,6 @@ fn content(file: &mut File) -> std::io::Result<String> {
 
 fn changed() -> Error {
     Error::new("revision", "The source changed. Your edits are still open.")
-}
-
-/// Some volumes renumber files, so the size and time decide where only the file id differs.
-fn is_version(fact: &str, baseline: &str) -> bool {
-    store::witness::same(Some(fact), Some(baseline))
-        || store::witness::renumbered(Some(fact), Some(baseline))
-}
-
-fn holds(path: &Path, baseline: &str) -> bool {
-    matches!(store::witness::path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
 }
 
 /// `Slot::base`: a PDF to read, and what keeps its bytes there.
@@ -583,7 +574,9 @@ impl Base {
     /// Asked once the bytes are read: another program can replace the destination meanwhile.
     fn check(&self) -> Result<(), Error> {
         match &self.kept {
-            Kept::Destination(baseline) if !holds(&self.path, baseline) => Err(changed()),
+            Kept::Destination(baseline) if !store::witness::holds(&self.path, baseline) => {
+                Err(changed())
+            }
             Kept::Working(_) | Kept::Destination(_) | Kept::Opened(_) => Ok(()),
         }
     }
@@ -1255,7 +1248,7 @@ impl PilotEdit {
         let pages = page_fingerprint(page, u32::MAX).filter(|_| {
             slot.fact
                 .as_ref()
-                .is_some_and(|fact| holds(&self.source, fact))
+                .is_some_and(|fact| store::witness::holds(&self.source, fact))
         });
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && directory.snapshot().current.is_none()
@@ -1381,7 +1374,7 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
-                !is_version(
+                !store::witness::is_version(
                     fact,
                     directory.snapshot().baseline.as_deref().unwrap_or_default(),
                 )
@@ -1396,7 +1389,7 @@ impl PilotEdit {
                     File::open(&edits.source)
                         .and_then(|mut file| content(&mut file))
                         .is_ok_and(|content| content == opened)
-                        && holds(&edits.source, fact)
+                        && store::witness::holds(&edits.source, fact)
                 })
             });
             if let Some(fact) = same {

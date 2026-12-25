@@ -527,7 +527,11 @@ impl DocumentDirectory {
             && match (&manifest.current, &manifest.destination) {
                 (Some(current), _) => file_len(&self.dir.join(&current.file))
                     .is_ok_and(|length| length >= current.length),
-                (None, Some(destination)) => Path::new(destination).is_file(),
+                // The drafts belong to one version of the person's own file, as a Save does.
+                (None, Some(destination)) => manifest
+                    .baseline
+                    .as_deref()
+                    .is_some_and(|baseline| witness::holds(Path::new(destination), baseline)),
                 (None, None) => false,
             }
             && manifest.drafts.as_ref().is_none_or(|name| {
