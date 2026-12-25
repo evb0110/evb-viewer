@@ -399,7 +399,7 @@ fn scrollbar_strip_takes_cursor_precedence_over_a_resize_handle(cx: &mut gpui::T
     let (dir, view, cx) = editable_tab("resize-under-scrollbar", cx);
     let handle = saved_square(&view, cx);
     cx.simulate_click(handle, Modifiers::none());
-    view.update_in(cx, |viewer, _, _| {
+    view.update_in(cx, |viewer, _, cx| {
         assert_eq!(
             viewer.frame_cursor(handle),
             Some(gpui::CursorStyle::ResizeLeftRight)

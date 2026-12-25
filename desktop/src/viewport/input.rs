@@ -498,6 +498,9 @@ impl Viewer {
     }
 
     pub(super) fn release_text(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let marks = self
+            .tool_for(self.editor.pointer, cx)
+            .is_some_and(editor::Tool::markup);
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -505,10 +508,7 @@ impl Viewer {
             return;
         }
         let link = doc.text.release(position);
-        if self
-            .tool_for(self.editor.pointer, cx)
-            .is_some_and(editor::Tool::markup)
-        {
+        if marks {
             self.apply_armed_markup(cx);
         } else if let Some(key) = link
             && let Some(target) = doc.text.link_target(key)
