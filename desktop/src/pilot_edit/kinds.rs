@@ -1078,6 +1078,15 @@ pub(crate) fn bounds(entity: &Entity) -> Option<Rect> {
     }
 }
 
+/// Where the annotation starts: the first line of a text mark, the bounds of any other.
+pub(crate) fn start(entity: &Entity) -> Option<Rect> {
+    if entity.kind != Kind::TextMarkup {
+        return bounds(entity);
+    }
+    let lines: Vec<Rect> = serde_json::from_value(field(entity, "quadPoints")).ok()?;
+    lines.into_iter().min_by(|a, b| a.top.total_cmp(&b.top))
+}
+
 /// Whether a pointer can carry the annotation: text markup belongs to its text, and a label whose border
 /// the editor cannot draw is never changed (ADR 0002).
 pub(crate) fn movable(entity: &Entity) -> bool {

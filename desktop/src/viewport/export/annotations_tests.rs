@@ -1,0 +1,214 @@
+use super::*;
+use crate::{
+    history::annotations::{Entity, Identity, Kind},
+    viewport::tab::{Panel, tests::editable_tab},
+};
+use serde_json::json;
+
+fn at(id: &str, page: u32, left: f64, top: f64) -> TakenOut {
+    TakenOut {
+        id: id.into(),
+        page,
+        start: Some(Rect {
+            left,
+            top,
+            width: 0.1,
+            height: 0.02,
+        }),
+        marks_text: true,
+        ..Default::default()
+    }
+}
+
+fn found(words: &[(&str, &str)]) -> Marked {
+    let entry = |(id, words): &(&str, &str)| (id.to_string(), Some(words.to_string()));
+    words.iter().map(entry).collect()
+}
+
+#[test]
+fn each_annotation_gives_its_words_note_replies_and_printed_page() {
+    let mut list = vec![
+        TakenOut {
+            note: "First line\rsecond line".into(),
+            replies: vec![
+                ("Ann".into(), "Agreed".into()),
+                (String::new(), "Why?".into()),
+            ],
+            printed: Some("xii".into()),
+            ..at("quote", 12, 0.1, 0.1)
+        },
+        TakenOut {
+            printed: Some("13".into()),
+            ..at("scan", 13, 0.1, 0.1)
+        },
+        at("lost", 14, 0.1, 0.1),
+        TakenOut {
+            marks_text: false,
+            note: "A sticky note".into(),
+            ..at("note", 15, 0.1, 0.1)
+        },
+    ];
+    let mut words = found(&[("quote", "the marked words"), ("scan", "")]);
+    words.insert("lost".into(), None);
+    assert_eq!(
+        compose(&mut list, &words, &Strings::default()),
+        "\"the marked words\"\nFirst line\nsecond line\nAnn: Agreed\nWhy?\np. xii (PDF page 12)\n\n\
+         [no text under this mark]\np. 13\n\n\
+         [the text of this page could not be read]\np. 14\n\n\
+         A sticky note\np. 15"
+    );
+}
+
+#[test]
+fn annotations_stand_by_page_then_down_the_page_and_along_the_line() {
+    let order = |mut list: Vec<TakenOut>, words: &Marked| {
+        place_in_order(&mut list, words);
+        list.into_iter().map(|item| item.id).collect::<Vec<_>>()
+    };
+    // Two marks on one line seldom have the very same top.
+    let list = || {
+        vec![
+            at("next page", 2, 0.1, 0.1),
+            at("lower", 1, 0.1, 0.5),
+            at("right", 1, 0.6, 0.2),
+            at("left", 1, 0.1, 0.203),
+        ]
+    };
+    let latin = found(&[("left", "one"), ("right", "two")]);
+    assert_eq!(
+        order(list(), &latin),
+        ["left", "right", "lower", "next page"]
+    );
+    let hebrew = found(&[("left", "שתיים"), ("right", "אחת")]);
+    assert_eq!(
+        order(list(), &hebrew),
+        ["right", "left", "lower", "next page"]
+    );
+}
+
+fn mark(id: &str, contents: &str, left: f64) -> Entity {
+    let quad = json!({"left": left, "top": 0.08, "width": 0.1, "height": 0.05});
+    let fields = json!({"subtype": "Highlight", "contents": contents, "color": "#ffd400",
+        "opacity": 0.5, "quadPoints": [quad]});
+    Entity {
+        kind: Kind::TextMarkup,
+        identity: Identity {
+            id: id.into(),
+            pdf_ref: Some(format!("{} 0 R", id.len())),
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: fields.as_object().unwrap().clone(),
+    }
+}
+
+/// The annotations list over two highlights of a page that reads "A😀".
+fn show_two_highlights(viewer: &mut Viewer, window: &mut Window, cx: &mut Context<Viewer>) {
+    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+    let marks = vec![mark("noted", "Check", 0.15), mark("bare", "", 0.18)];
+    edits.import(marks, "rev-1").unwrap();
+    viewer.commit_edits(edits, cx);
+    viewer.document.as_mut().unwrap().text = crate::selection::tests::linked_page(json!([]));
+    viewer.toggle_sidebar(window, cx);
+    viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+    viewer.read_marked_words(cx);
+}
+
+fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_list_button_copies_all_annotations_or_only_those_found(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("copy-annotations", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| show_two_highlights(viewer, window, cx));
+    });
+    let copied =
+        |cx: &mut gpui::VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+    press("icon-button:notes-take-out", cx);
+    press("menu-row-Copy all", cx);
+    let all = "\"A😀\"\nCheck\np. 1\n\n\"😀\"\np. 1";
+    assert_eq!(copied(cx).as_deref(), Some(all));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.title.to_string(), "2 annotations copied");
+        })
+    });
+    cx.update(|window, cx| {
+        let filter = view.update(cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx)
+        });
+        filter.update(cx, |filter, cx| filter.set_text("check", window, cx));
+    });
+    press("icon-button:notes-take-out", cx);
+    press("menu-row-Copy 1 shown", cx);
+    assert_eq!(copied(cx).as_deref(), Some("\"A😀\"\nCheck\np. 1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_list_is_saved_as_text_and_as_a_word_file(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("save-annotations", cx);
+    cx.executor().allow_parking();
+    let dir = dir.canonicalize().unwrap();
+    cx.update(|window, cx| {
+        cx.global_mut::<crate::workspace::session::Session>().store =
+            Some(crate::store::Store::open(&dir.join("store")).unwrap());
+        view.update(cx, |viewer, cx| show_two_highlights(viewer, window, cx));
+    });
+    for (how, name) in [(TakeOut::Text, "notes.txt"), (TakeOut::Word, "notes.docx")] {
+        let path = dir.join(name);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.take_out_annotations(how, cx)));
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(!viewer.exporting());
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                assert_eq!(outcome.line, "Annotations saved", "{:?}", outcome.detail);
+                assert_eq!(outcome.description.as_deref(), Some(name));
+                assert_eq!(outcome.reveal.as_ref(), Some(&path));
+                cx.notify();
+            })
+        });
+    }
+    let text = std::fs::read_to_string(dir.join("notes.txt")).unwrap();
+    assert_eq!(text, "\"A😀\"\nCheck\np. 1\n\n\"😀\"\np. 1");
+    assert!(
+        std::fs::read(dir.join("notes.docx"))
+            .unwrap()
+            .starts_with(b"PK")
+    );
+    // The files are new, so the document is as it was.
+    assert_eq!(
+        std::fs::read(dir.join("sample.pdf")).unwrap(),
+        b"%PDF-1.4\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("no-annotations", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.toggle_sidebar(window, cx);
+            viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+        })
+    });
+    press("icon-button:notes-take-out", cx);
+    cx.update(|_, cx| assert!(!view.read(cx).controls.menu_open(cx)));
+    let _ = std::fs::remove_dir_all(dir);
+}

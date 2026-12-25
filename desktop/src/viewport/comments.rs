@@ -6,7 +6,12 @@
 //! chip, shape style preview (for shapes without text), text, marked words, author, formatted
 //! timestamp, replies, and search-match highlights. Edits keep the list's scroll
 //! position while changing the filter resets it to the top.
-use super::{Viewer, tab::Panel};
+use super::{
+    Viewer,
+    controls::Choice,
+    export::annotations::{TakeOut, TakenOut},
+    tab::Panel,
+};
 use crate::{
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, kinds},
@@ -23,7 +28,12 @@ use gpui::{
     canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+};
 
 type RowFocusMap = Rc<RefCell<HashMap<String, (gpui::FocusHandle, gpui::FocusHandle)>>>;
 
@@ -62,6 +72,7 @@ struct Row {
     color: Option<[u8; 3]>,
     shape_style: Option<ShapeStyle>,
     text: String,
+    marks_text: bool,
     /// The words of the page under a text mark, once they are read.
     words: String,
     author: String,
@@ -89,6 +100,11 @@ pub(super) struct NoteList {
 }
 
 impl Row {
+    /// Whether it says something outside the document. A drawing without a note does not.
+    fn can_be_taken_out(&self) -> bool {
+        self.marks_text || !self.text.is_empty() || !self.replies.is_empty()
+    }
+
     // Selection only changes the paint. Keep it out of the list's layout key
     // so a press on a scrolled row doesn't jump back to the top.
     fn selected(&self, selection: Option<&str>) -> bool {
@@ -367,6 +383,7 @@ fn row(entity: &Entity) -> Row {
         })),
         shape_style,
         text,
+        marks_text: entity.kind == Kind::TextMarkup,
         words: String::new(),
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         created_at_ms,
@@ -532,6 +549,71 @@ impl Viewer {
         Some((rows, focuses, state))
     }
 
+    /// The annotations the list shows that say something outside the document.
+    pub(super) fn annotations_to_take_out(&mut self, cx: &mut Context<Self>) -> Vec<TakenOut> {
+        let Some(sidebar) = self.tab.sidebar.as_mut() else {
+            return Vec::new();
+        };
+        let query = sidebar.notes_filter(cx).read(cx).text(cx);
+        let query = query.trim().to_lowercase();
+        let Some((rows, _, _)) = self.note_rows(&query, cx) else {
+            return Vec::new();
+        };
+        let Some(document) = self.document.as_ref() else {
+            return Vec::new();
+        };
+        let edits = document.edits.as_ref();
+        rows.iter()
+            .filter(|row| row.can_be_taken_out())
+            .map(|row| TakenOut {
+                id: row.id.clone(),
+                page: row.page,
+                printed: document.labels.label(row.page as usize),
+                start: edits
+                    .and_then(|edits| edits.get(&row.id))
+                    .and_then(kinds::start),
+                marks_text: row.marks_text,
+                note: row.text.clone(),
+                replies: row.replies.clone(),
+            })
+            .collect()
+    }
+
+    /// The menu of the list's "Copy or save" button.
+    fn open_take_out_menu(
+        &mut self,
+        below: Bounds<Pixels>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.annotations_to_take_out(cx).len();
+        let sidebar = self.tab.sidebar.as_mut();
+        let filtered = sidebar.is_some_and(|sidebar| {
+            let filter = sidebar.notes_filter(cx);
+            !filter.read(cx).text(cx).trim().is_empty()
+        });
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let copy = if filtered {
+            strings.count("annotations.copyShown", count)
+        } else {
+            strings.text("annotations.copyAll").to_owned()
+        };
+        let item = |form, label: String| ui::MenuItem::new(Choice::TakeOut(form), label).into();
+        let entries = vec![
+            item(TakeOut::Copy, copy),
+            item(TakeOut::Text, strings.text("annotations.saveAsText").into()),
+            item(TakeOut::Word, strings.text("annotations.saveAsWord").into()),
+        ];
+        self.open_menu(
+            strings.text("annotations.copyOrSave").to_owned(),
+            entries,
+            ui::MenuAnchor::BelowEnd(below),
+            tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
     /// Activates an annotation list row, committing any other open note first.
     fn activate_note_row(
         &mut self,
@@ -694,6 +776,16 @@ impl Viewer {
         let rows = self.note_rows(&normalized_query, cx);
         let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
         let filtered = !normalized_query.is_empty();
+        let nothing_to_take = self.exporting()
+            || self.reopening()
+            || self
+                .shared()
+                .is_none_or(|shared| shared.read(cx).importing_annotations())
+            || rows
+                .as_ref()
+                .is_none_or(|(rows, _, _)| !rows.iter().any(Row::can_be_taken_out));
+        let take_out_bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = take_out_bounds.clone();
         let header = div()
             .flex()
             .flex_none()
@@ -731,7 +823,30 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(format!("({count})")),
                 )
-            });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        ui::IconButton::new(
+                            "notes-take-out",
+                            "ph:export",
+                            strings.text("annotations.copyOrSave").to_owned(),
+                        )
+                        .disabled(nothing_to_take)
+                        .on_click(cx.listener(
+                            move |viewer, _, window, cx| {
+                                viewer.open_take_out_menu(take_out_bounds.get(), window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    ),
+            );
         let mut panel = div()
             .flex()
             .flex_col()

@@ -27,6 +27,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+pub(super) mod annotations;
+
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_export_outcome_seq() -> u64 {
@@ -65,6 +67,8 @@ pub(super) struct Export {
 
 enum Running {
     Docx(Stop),
+    /// Copying or saving the listed annotations. The total is zero when no page has to be read.
+    Annotations(Stop),
     Engine(Stop, output::Format),
     PreparingPrint(Stop),
     SystemPrint(Option<Stop>),
@@ -74,6 +78,7 @@ impl Running {
     fn stop(&self) {
         match self {
             Self::Docx(stop)
+            | Self::Annotations(stop)
             | Self::Engine(stop, _)
             | Self::PreparingPrint(stop)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
@@ -355,6 +360,7 @@ impl Viewer {
             cancel.stop();
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
+                Running::Annotations(_) => "annotations-cancel-requested",
                 Running::Engine(..) => "output-cancel-requested",
                 Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
@@ -431,11 +437,12 @@ impl Viewer {
                 };
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
+                Running::Annotations(_) => "annotations.annotations",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
-            let line = if matches!(active, Running::SystemPrint(_)) {
+            let line = if matches!(active, Running::SystemPrint(_)) || total == 0 {
                 label.to_owned()
             } else {
                 format!("{label} · {done}/{total}")
