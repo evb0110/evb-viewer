@@ -1,0 +1,332 @@
+//! Takes the annotations of the list out of the document: copied, or saved as a text or Word file.
+//!
+//! Each one gives the words it marks, its note, its replies, and its page. They stand in page order
+//! and, on one page, from the top down and along the line.
+use super::*;
+use crate::{
+    output::annotations::{Form, save},
+    pilot_edit::geometry::Rect,
+    shell::catalog::Strings,
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::viewport) enum TakeOut {
+    Copy,
+    Text,
+    Word,
+}
+
+impl TakeOut {
+    pub(in crate::viewport) fn name(self) -> &'static str {
+        match self {
+            Self::Copy => "copy-annotations",
+            Self::Text => "save-annotations-as-text",
+            Self::Word => "save-annotations-as-word",
+        }
+    }
+
+    fn form(self) -> Option<Form> {
+        match self {
+            Self::Copy => None,
+            Self::Text => Some(Form::Text),
+            Self::Word => Some(Form::Word),
+        }
+    }
+}
+
+/// One annotation, without the words under it.
+#[derive(Clone, Debug, Default)]
+pub(in crate::viewport) struct TakenOut {
+    pub id: String,
+    /// From 1.
+    pub page: u32,
+    /// The page label printed in the document.
+    pub printed: Option<String>,
+    /// Where it starts on the page.
+    pub start: Option<Rect>,
+    pub marks_text: bool,
+    pub note: String,
+    pub replies: Vec<(String, String)>,
+}
+
+/// The words under each text mark by annotation ID. `None`: the page could not be read.
+type Marked = HashMap<String, Option<String>>;
+
+fn place_in_order(list: &mut [TakenOut], words: &Marked) {
+    let edge = |item: &TakenOut| {
+        item.start
+            .map_or((0., 0., 0.), |r| (r.top, r.left, r.height))
+    };
+    list.sort_by(|a, b| {
+        let by_page = a.page.cmp(&b.page);
+        by_page.then(edge(a).0.total_cmp(&edge(b).0))
+    });
+    let mut from = 0;
+    while from < list.len() {
+        let (top, _, height) = edge(&list[from]);
+        // A tall drawing is not a line of text.
+        let reach = top + height.min(0.03) / 2.;
+        let page = list[from].page;
+        let line = list[from..]
+            .iter()
+            .take_while(|item| item.page == page && edge(item).0 <= reach)
+            .count();
+        let line = &mut list[from..from + line];
+        let rtl = line.iter().any(|item| {
+            let words = words.get(&item.id).and_then(Option::as_deref);
+            words.is_some_and(|words| crate::ocr::review::paragraph_rtl(words, false))
+        });
+        line.sort_by(|a, b| {
+            let order = edge(a).1.total_cmp(&edge(b).1);
+            if rtl { order.reverse() } else { order }
+        });
+        from += line.len();
+    }
+}
+
+fn page_line(item: &TakenOut, strings: &Strings) -> String {
+    let page = item.page.to_string();
+    match &item.printed {
+        Some(printed) if *printed != page => fill(
+            strings.text("annotations.onPrintedPage"),
+            &[("printed", printed.clone()), ("page", page)],
+        ),
+        _ => fill(strings.text("annotations.onPage"), &[("page", page)]),
+    }
+}
+
+/// The list as text, an empty line between two annotations.
+fn compose(list: &mut [TakenOut], words: &Marked, strings: &Strings) -> String {
+    place_in_order(list, words);
+    let mut blocks = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let mut lines = Vec::new();
+        if item.marks_text {
+            lines.push(match words.get(&item.id) {
+                Some(Some(words)) if !words.is_empty() => format!("\"{words}\""),
+                Some(Some(_)) => strings.text("annotations.noMarkedText").to_owned(),
+                _ => strings.text("annotations.unreadMarkedText").to_owned(),
+            });
+        }
+        if !item.note.is_empty() {
+            lines.push(item.note.clone());
+        }
+        for (author, text) in &item.replies {
+            lines.push(if author.is_empty() {
+                text.clone()
+            } else {
+                format!("{author}: {text}")
+            });
+        }
+        lines.push(page_line(item, strings));
+        // A PDF writes line ends in a note as CR.
+        blocks.push(lines.join("\n").replace("\r\n", "\n").replace('\r', "\n"));
+    }
+    blocks.join("\n\n")
+}
+
+/// What the job did.
+struct Done {
+    text: String,
+    count: usize,
+    /// Marks whose page could not be read.
+    unread: usize,
+}
+
+fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
+    let extension = form.extension();
+    let stem = document.file_stem().map(|stem| stem.to_string_lossy());
+    let title = strings.text("annotations.annotations");
+    stem.filter(|stem| !stem.is_empty())
+        .and_then(|stem| {
+            let name = format!("{stem}{extension}");
+            crate::store::publication::name_with_suffix(&name, &format!(" - {title}")).ok()
+        })
+        .unwrap_or_else(|| format!("{title}{extension}"))
+}
+
+impl Viewer {
+    pub(in crate::viewport) fn take_out_annotations(
+        &mut self,
+        how: TakeOut,
+        cx: &mut Context<Self>,
+    ) {
+        if self.exporting() || self.reopening() {
+            return;
+        }
+        let mut list = self.annotations_to_take_out(cx);
+        if list.is_empty() {
+            return;
+        }
+        let ids: HashSet<&str> = list.iter().map(|item| item.id.as_str()).collect();
+        let mut words = self.words_of(&ids);
+        let (Some(document), Some(shared)) = (self.document.as_ref(), self.shared()) else {
+            return;
+        };
+        let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+        let owner = shared.read(cx).key;
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let pages = words.pages_to_read();
+        let mut target = None;
+        if let Some(form) = how.form() {
+            let Some(source) = self.text_source(cx) else {
+                self.open_error("errors.export.writeFailed", None, cx);
+                return;
+            };
+            let directory = source
+                .destination
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned();
+            let name = file_name(&source.destination, form, &strings);
+            let choice = cx.prompt_for_new_path(&directory, Some(&name));
+            self.controls.set_picker(true);
+            target = Some((source, form, choice));
+        }
+        self.export.outcome = None;
+        cx.notify();
+        if target.is_none() && pages == 0 {
+            let done = Done {
+                text: compose(&mut list, &words.found, &strings),
+                count: list.len(),
+                unread: 0,
+            };
+            self.annotations_taken_out(Ok(Some(done)), None, cx);
+            return;
+        }
+        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+            let target = match target {
+                None => None,
+                Some((source, form, choice)) => {
+                    let choice = choice.await;
+                    let path = viewer.update(cx, |viewer, cx| {
+                        viewer.controls.set_picker(false);
+                        cx.notify();
+                        match choice {
+                            Ok(Ok(path)) => path,
+                            _ => {
+                                viewer.open_error("errors.export.writeFailed", None, cx);
+                                None
+                            }
+                        }
+                    });
+                    let Ok(Some(path)) = path else {
+                        return;
+                    };
+                    Some((source, form, path))
+                }
+            };
+            let stop = Stop::default();
+            let started = viewer.update(cx, |viewer, cx| {
+                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    return false;
+                }
+                viewer.export.running = Some((Running::Annotations(stop.clone()), 0, pages));
+                cx.notify();
+                true
+            });
+            if !matches!(started, Ok(true)) {
+                return;
+            }
+            let saved = target.as_ref().map(|(_, _, path)| path.clone());
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let work = cx.background_executor().spawn(async move {
+                words.read(grant, revision, &stop, &|done| {
+                    let _ = tx.unbounded_send((done, pages));
+                });
+                if stop.stopped() {
+                    return Ok(None);
+                }
+                let text = compose(&mut list, &words.found, &strings);
+                if let Some((source, form, path)) = &target
+                    && !save(&text, *form, source, path, &stop, &strings)?
+                {
+                    return Ok(None);
+                }
+                Ok::<_, output::OutputNotice>(Some(Done {
+                    text,
+                    count: list.len(),
+                    unread: words.found.values().filter(|words| words.is_none()).count(),
+                }))
+            });
+            let progress = report_progress(viewer.clone(), cx.clone(), rx);
+            let (result, ()) = futures::join!(work, progress);
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.export.running = None;
+                cx.notify();
+                if viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
+                    viewer.annotations_taken_out(result, saved, cx);
+                }
+            });
+        }));
+    }
+
+    /// Puts the text on the clipboard unless it went to the file `saved`, and says what was done.
+    fn annotations_taken_out(
+        &mut self,
+        result: Result<Option<Done>, output::OutputNotice>,
+        saved: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let mut outcome = ExportOutcome {
+            seq: next_export_outcome_seq(),
+            line: String::new(),
+            description: None,
+            detail: None,
+            warn: false,
+            retry: None,
+            reveal: None,
+        };
+        let event = match result {
+            Ok(Some(done)) => {
+                let name = saved.as_ref().and_then(|path| path.file_name());
+                let mut notes: Vec<String> = name
+                    .iter()
+                    .map(|name| name.to_string_lossy().into())
+                    .collect();
+                if done.unread > 0 {
+                    notes.push(strings.count("annotations.unreadMarks", done.unread));
+                    outcome.warn = true;
+                }
+                outcome.description = (!notes.is_empty()).then(|| notes.join("\n"));
+                if saved.is_some() {
+                    outcome.line = strings.text("annotations.saved").to_owned();
+                    outcome.reveal = saved;
+                    "saved"
+                } else {
+                    outcome.line = strings.count("annotations.copied", done.count);
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(done.text));
+                    "copied"
+                }
+            }
+            Ok(None) => {
+                outcome.line = format!(
+                    "{} · {}",
+                    strings.text("annotations.annotations"),
+                    strings.text("annotations.replyStatus.cancelled")
+                );
+                "cancelled"
+            }
+            Err(notice) => {
+                crate::app_log::error(&format!(
+                    "saving annotations failed: {}",
+                    notice.diagnostic_text()
+                ));
+                outcome.line = notice.line;
+                outcome.detail = notice.detail;
+                outcome.warn = true;
+                "failed"
+            }
+        };
+        self.export.outcome = Some(outcome);
+        self.record(serde_json::json!({"event": "annotations-taken-out", "outcome": event}));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+#[path = "annotations_tests.rs"]
+mod tests;

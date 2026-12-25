@@ -4,6 +4,7 @@ use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
     bookmarks::BookmarkIdentity,
     context_menu::{BookmarkChoice, CanvasChoice},
+    export::annotations::TakeOut,
     pages::Targets,
     step_zoom,
 };
@@ -90,6 +91,8 @@ pub(super) enum Choice {
     Bookmark(BookmarkIdentity, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Copy or save the annotations the list shows.
+    TakeOut(TakeOut),
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -435,6 +438,7 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::TakeOut(form) => form.name(),
         }
     }
 }
@@ -1433,6 +1437,12 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::TakeOut(form) => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                self.take_out_annotations(form, cx);
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {

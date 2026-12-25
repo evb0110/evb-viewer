@@ -63,6 +63,52 @@ fn syllable_keeps_the_vowel_when_selected_or_found() {
 }
 
 #[test]
+fn a_mark_gives_back_the_words_whose_middle_it_covers() {
+    use crate::pilot_edit::geometry::Rect;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    let mark = |[left, bottom, right, top]: [f64; 4]| Rect {
+        left: left / 612.,
+        top: (792. - top) / 792.,
+        width: (right - left) / 612.,
+        height: (top - bottom) / 792.,
+    };
+    // A loose mark that reaches a little into its neighbours does not take them.
+    let text = inventory("mixed");
+    let word = drag(&text, [203., 700.], [167., 700.]);
+    let loose: Vec<Rect> = word
+        .quads
+        .iter()
+        .map(|[l, top, r, _, _, bottom, ..]| mark([l - 2., bottom - 2., r + 2., top + 2.]))
+        .collect();
+    assert_eq!(text.words_under(page, &loose), word.text.trim());
+
+    // A syllable keeps its vowels, and two lines read as one passage.
+    let text = inventory("syriac");
+    let first = mark([99., 690., 141., 722.]);
+    let second = mark([99., 640., 141., 672.]);
+    assert_eq!(text.words_under(page, &[second]), "ܫܠܵܡܵܐ");
+    assert_eq!(text.words_under(page, &[second, first]), "ܫܠܡܐ ܫܠܵܡܵܐ");
+    assert_eq!(text.words_under(page, &[mark([300., 0., 400., 90.])]), "");
+
+    // A word split at a line end is one word again.
+    let mut data = corpus()["plain"].take();
+    let items = data["content"]["items"].as_array_mut().unwrap();
+    let mut second = items[0].clone();
+    items[0]["str"] = json!("of-");
+    items[0]["hasEOL"] = json!(true);
+    second["str"] = json!("fice");
+    second["transform"][5] = json!(650.);
+    items.push(second);
+    let text = Inventory::from_data(data).unwrap();
+    let lines = [mark([99., 690., 160., 722.]), mark([99., 640., 160., 672.])];
+    assert_eq!(text.words_under(page, &lines), "office");
+}
+
+#[test]
 fn skewed_marked_run_uses_its_own_axes_after_zoom() {
     // Apply a known shear to the recorded pointed run. In PDF space the
     // lamedh's top moves 8 points right and its bottom 2 points left.

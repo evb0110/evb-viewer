@@ -63,7 +63,7 @@ A save can change the bytes both panes read while the user continues editing.
 
 ## Adding a document operation
 
-- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`; one new PDF goes through `output::pdf_copy::PdfCopy` (Extract, Optimize). Keep the destination separate from the working revision.
+- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`; one new PDF goes through `output::pdf_copy::PdfCopy` (Extract, Optimize). The annotations list as text or Word goes through `output::annotations::save`. Keep the destination separate from the working revision.
 - For a new command, add the `Action`, its focus rules and menu binding, then invoke the same operation from shortcuts, toolbar and accessibility activation. A new assistant entry must also pass its scope and live guard.
 - For new dimensions, keep physical values in points and derive display units. Use the placed page's combined rotation for screen measurements. Keep the document's intrinsic rotation for file operations.
 

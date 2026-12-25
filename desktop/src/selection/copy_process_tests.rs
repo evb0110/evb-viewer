@@ -30,13 +30,48 @@ for line in sys.stdin:
         if p == 2 and case in ("stale", "modified", "older", "missing"):
             reply("error", code="unavailable" if case == "missing" else "stale-revision",
                   message=case, generation=g-1 if case == "older" else g)
-        reply("data", generation=g, data={"kind":"text","content":{"items":[{"str":str(p)}]}})
+        item = {"str":str(p), "dir":"ltr", "transform":[20,0,0,20,100,700], "width":10, "height":20,
+                "fontName":"f", "hasEOL":False}
+        reply("data", generation=g, data={"kind":"text","content":{"items":[item],"styles":{}}})
 "#;
+
+/// Whether the engine was asked for three pages.
+fn found_enough(requests: &str) -> bool {
+    fs::read_to_string(requests).unwrap().lines().count() > 3
+}
 
 #[test]
 fn copy_uses_only_the_current_terminal_reply() {
     if let Ok(case) = std::env::var("EVB_COPY_CASE") {
         let grant = Grant::acquire(std::env::current_dir().unwrap().join("book.pdf")).unwrap();
+        if let Some(pages) = std::env::var_os("EVB_COPY_PAGES") {
+            assert_eq!(pages, "chosen");
+            let mut found = Vec::new();
+            let stopped = || found_enough("requests");
+            let result = read_pages(
+                grant,
+                "revision".into(),
+                [3, 2, 5, 9],
+                &stopped,
+                |page, text| {
+                    found.push((page, text.ok().map(|text| text.text().to_owned())));
+                },
+            );
+            let three = (3, Some("3".to_owned()));
+            match case.as_str() {
+                // One page's failure leaves the others, and a stop reads no more.
+                "missing" => {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(found, [three, (2, None), (5, Some("5".to_owned()))]);
+                }
+                "modified" => {
+                    assert!(result.unwrap_err().contains("modified"));
+                    assert_eq!(found, [three]);
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
         let request = CopyRequest {
             first_page: 1,
             last_page: 3,
@@ -84,7 +119,9 @@ fn copy_uses_only_the_current_terminal_reply() {
     fs::write(&engine, ENGINE).unwrap();
     fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
-    for case in ["open", "stale", "modified", "missing", "older"] {
+    let whole = ["open", "stale", "modified", "missing", "older"].map(|case| (case, None));
+    let chosen = ["missing", "modified"].map(|case| (case, Some("chosen")));
+    for (case, pages) in whole.into_iter().chain(chosen) {
         fs::write(dir.path().join("requests"), "").unwrap();
         let output = Command::new(&runner)
             .current_dir(dir.path())
@@ -94,6 +131,7 @@ fn copy_uses_only_the_current_terminal_reply() {
                 "--nocapture",
             ])
             .env("EVB_COPY_CASE", case)
+            .envs(pages.map(|pages| ("EVB_COPY_PAGES", pages)))
             .output()
             .unwrap();
         assert!(
