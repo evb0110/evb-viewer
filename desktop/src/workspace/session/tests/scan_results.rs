@@ -369,6 +369,33 @@ fn the_only_copy_of_a_result_stays_while_it_cannot_be_taken_over() {
     }
 }
 
+/// The profile is a link, so the old app's records name the result through it, and its file and folder are
+/// gone. The store has the only copy, which is still a result nobody saved.
+#[cfg(unix)]
+#[test]
+fn the_only_copy_of_a_result_in_a_moved_profile_stays_unsaved() {
+    for case in ["clean", "edit"] {
+        let old = old(case, false);
+        let link = old.profile.with_file_name("linked");
+        std::os::unix::fs::symlink(&old.profile, &link).unwrap();
+        let documents = old.checkpoints.store.root().join("documents");
+        for record in [
+            old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca"),
+            documents.join(DIRECTORY).join("manifest.json"),
+        ] {
+            let text = std::fs::read_to_string(&record).unwrap();
+            let real = format!("{}/", old.profile.display());
+            let through_link = text.replace(&real, &format!("{}/", link.display()));
+            assert_ne!(through_link, text);
+            std::fs::write(&record, through_link).unwrap();
+        }
+        std::fs::remove_dir_all(old.file.parent().unwrap()).unwrap();
+        for _ in 0..2 {
+            old.assert_unsaved(&old.start(), 1, case);
+        }
+    }
+}
+
 /// The disk is full after the note and the first commit of the takeover, and then the old app deletes its file.
 #[test]
 fn a_takeover_is_one_commit() {

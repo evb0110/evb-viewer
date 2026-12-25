@@ -33,10 +33,19 @@ fn is_uuid(text: &str) -> bool {
         })
 }
 
+/// `path` without links, also when the file and its folder are gone: the profile can be a link itself.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        let gone = |dir: &Path| Some(dir.canonicalize().ok()?.join(path.strip_prefix(dir).ok()?));
+        let found = path.ancestors().skip(1).find_map(gone);
+        found.unwrap_or_else(|| path.to_path_buf())
+    })
+}
+
 /// The result `path` names: a PDF in a folder of its own under one of `roots`, as the old app makes them.
 /// The file can be gone already.
 fn result(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = real(path);
     let pdf = path.extension()?.eq_ignore_ascii_case("pdf");
     let inside = |root: &Path| {
         let folder = path.strip_prefix(root).ok().and_then(Path::parent);
