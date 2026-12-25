@@ -660,7 +660,7 @@ impl Viewer {
         // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
         let picks = match saving {
             Saving::Save => self.save_picks_a_file(cx),
-            Saving::SaveAs => true,
+            Saving::SaveAs | Saving::Picked(_) => true,
             Saving::Repair => false,
         };
         if writes && !picks && self.save_stops_unnamed_ocr(cx) {
