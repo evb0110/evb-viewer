@@ -635,20 +635,20 @@ mod tests {
                 viewer.commit_edits(edits, cx);
             })
         });
-        // On the box, then on the free page below it.
-        for (down, new) in [(0.15, false), (0.5, true)] {
+        // On the box, then on the free page beside it.
+        for (across, new) in [(0.2, false), (0.7, true)] {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
             cx.run_until_parked();
             let at = cx.read(|cx| {
                 let doc = view.read(cx).document.as_ref().unwrap();
                 let page = doc.text.placement(1).unwrap().bounds;
-                page.origin + point(page.size.width * 0.2, page.size.height * down)
+                page.origin + point(page.size.width * across, page.size.height * 0.15)
             });
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
             cx.read(|cx| {
                 let editor = &view.read(cx).editor;
-                assert_eq!(editor.label_draft().is_some(), new, "a new box at {down}");
+                assert_eq!(editor.label_draft().is_some(), new, "a new box at {across}");
                 assert!(new || !editor.selected.is_empty(), "the box is taken up");
             });
         }
