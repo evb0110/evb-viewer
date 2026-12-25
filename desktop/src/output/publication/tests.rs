@@ -786,7 +786,7 @@ fn a_move_that_shows_another_time_is_no_change_of_the_file() {
         let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|path| *path != b.output)
+            .filter(|path| path.file_name() != b.output.file_name())
             .filter_map(|path| fs::read(path).ok())
             .collect();
         if changes.is_none() {
