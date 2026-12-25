@@ -527,6 +527,27 @@ fn export_docx(input: &Path, out: &Path) -> (crate::output::docx::Outcome, Optio
     (outcome, xml)
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn docx_exports_readable_text_but_names_incomplete_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mixed.pdf");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+        &input,
+    )
+    .unwrap();
+    let (outcome, xml) = export_docx(&input, &dir.path().join("mixed.docx"));
+    assert_eq!(
+        outcome,
+        crate::output::docx::Outcome::Saved {
+            unavailable: vec![1]
+        }
+    );
+    assert!(xml.unwrap().contains("ABC"));
+}
+
 /// Section 11.1, the required R15 counterexample: identical pixels and words, a structure only one
 /// layer stores, and DOCX from the read-back of each.
 #[test]

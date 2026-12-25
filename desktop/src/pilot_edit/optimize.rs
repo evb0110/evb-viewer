@@ -658,7 +658,14 @@ fn optimize_file(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Optimized, Option<Error>> {
-    let options = choice.options(remove_pdfa);
+    let mut options = choice.options(remove_pdfa);
+    if fs::metadata(input)
+        .map_err(|error| Some(error.into()))?
+        .len()
+        != original
+    {
+        options["comparisonBytes"] = json!(original);
+    }
     let spec = Spec {
         owner,
         job: json!({"kind": "optimize", "options": options}),

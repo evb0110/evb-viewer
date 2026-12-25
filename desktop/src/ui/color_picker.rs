@@ -54,12 +54,7 @@ const UNIT_RANGE: SliderRange = SliderRange {
 
 /// Parses a strict `#rrggbb` string (leading `#` + 6 hex digits) into lowercase `#rrggbb`.
 pub fn normalize_rrggbb(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let hex = trimmed.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("#{}", hex.to_ascii_lowercase()))
+    crate::shell::settings::normalize_hex_color_opt(raw)
 }
 
 fn parse_rrggbb(raw: &str) -> Option<Hsla> {

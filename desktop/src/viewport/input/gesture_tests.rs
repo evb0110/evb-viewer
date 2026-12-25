@@ -869,6 +869,125 @@ fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
 }
 
 #[gpui::test]
+fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::Duration;
+    let (dir, view, cx) = editable_tab("annotation-edge-scroll", cx);
+    let start = saved_square(&view, cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(
+                crate::viewport::Zoom::Manual(4.),
+                (
+                    f64::from(f32::from(start.x) - viewer.origin.0),
+                    f64::from(f32::from(start.y) - viewer.origin.1),
+                ),
+            );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.1, 0.2);
+    let (edge, before, no_scroll_top) = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let doc = viewer.document.as_ref().unwrap();
+        let bounds = doc.text.placement(1).unwrap().bounds;
+        let edge = point(start.x, px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.));
+        assert!(bounds.bottom_right().y > edge.y + px(64.));
+        let marker = |p| {
+            crate::pilot_edit::geometry::marker_point(
+                doc.pages[0],
+                doc.text.pdf_point_on(1, p).unwrap(),
+            )
+        };
+        (
+            edge,
+            viewer.scroll.top,
+            0.1 + marker(edge)[1] - marker(start)[1],
+        )
+    });
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    // No additional pointer movement. The held edge drag drives the scroll.
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.scroll.top > before + 24.,
+            "stationary edge drag did not scroll"
+        );
+        assert_eq!(viewer.page, 1);
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let old = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1)
+                .unwrap()
+                .bounds;
+            let prior = viewer.editor.carry.as_ref().unwrap().last;
+            assert!(viewer.tick_carry_scroll(cx));
+            let carry = viewer.editor.carry.as_ref().unwrap();
+            assert!(carry.last[1] > prior[1] + 1e-6);
+            let expected = 0.1 + carry.last[1] - carry.start[1];
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds,
+                old
+            );
+            assert!(viewer.release_annotation(edge, false, window, cx));
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            let top = edits.get(ID).unwrap().fields["rect"]["top"]
+                .as_f64()
+                .unwrap();
+            assert!(
+                (top - expected).abs() < 1e-6,
+                "release regressed to stale frame: {top} vs {expected}"
+            );
+        })
+    });
+    cx.run_until_parked();
+    let settled = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let moved = edits.get(ID).unwrap();
+        assert!(
+            moved.fields["rect"]["top"].as_f64().unwrap() > no_scroll_top,
+            "drop must include the newly revealed page space"
+        );
+        viewer.scroll.top
+    });
+    for _ in 0..4 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).scroll.top,
+            settled,
+            "release stops autoscroll"
+        )
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn tablet_tip_keeps_coalesced_samples_over_a_shape_despite_palm_contact(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1764,6 +1883,55 @@ fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::T
         });
         cx.run_until_parked();
     }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn zoomed_ink_keeps_visible_small_pointer_movements(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("zoomed-ink-detail", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(crate::viewport::Zoom::Manual(8.), viewer.centre());
+            viewer.arm(Tool::Draw, cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    // Use the middle of the measured canvas (not a marker fraction that may
+    // be outside the clipped page when zoomed). The page must cover the point.
+    let p = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let p = point(
+            px(viewer.origin.0 + viewer.viewport.0 as f32 * 0.5),
+            px(viewer.origin.1 + viewer.viewport.1 as f32 * 0.5),
+        );
+        let doc = viewer.document.as_ref().unwrap();
+        let placement = doc.text.placement(1).unwrap();
+        assert!(placement.bounds.contains(&p));
+        assert!(f32::from(placement.bounds.size.width) > 1600.);
+        p
+    });
+    let offsets = [(0., 0.), (1.5, 0.), (1.5, 1.5), (3., 1.5), (3., 3.)];
+    let pos = |(x, y)| p + point(px(x), px(y));
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    for delta in offsets.into_iter().skip(1) {
+        cx.simulate_mouse_move(pos(delta), Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(pos(offsets[4]), Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(
+            path.len(),
+            offsets.len(),
+            "visible zigzag was reduced: {path:?}"
+        );
+        // The sampled right-angle turns must survive the normal document commit.
+        assert!(path[1]["x"].as_f64().unwrap() > path[0]["x"].as_f64().unwrap());
+        assert!(path[2]["y"].as_f64().unwrap() > path[1]["y"].as_f64().unwrap());
+    });
     let _ = fs::remove_dir_all(dir);
 }
 
