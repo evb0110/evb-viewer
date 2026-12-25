@@ -492,6 +492,13 @@ impl SharedDocument {
         })
     }
 
+    /// Whether `grant` is the copy of its own that the document works on, which no other program writes.
+    pub fn is_own_copy(&self, grant: &Grant) -> bool {
+        self.working
+            .as_ref()
+            .is_some_and(|lease| lease.path == grant.path)
+    }
+
     /// Whether the document holds nothing but what it read from its file, so that reading the file again
     /// loses nothing.
     pub fn is_only_opened(&self) -> bool {

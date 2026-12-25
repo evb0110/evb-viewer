@@ -1347,6 +1347,25 @@ impl Viewer {
             }
         };
         self.controls.recent_click = None;
+        let opened = Opened {
+            grant,
+            path,
+            revision,
+            pages,
+            reader,
+            source,
+        };
+        let Some(Opened {
+            grant,
+            path,
+            revision,
+            pages,
+            reader,
+            source,
+        }) = self.woken(opened, cx)
+        else {
+            return;
+        };
         self.planned.clear();
         let (session, replies) = reader.subscribe();
         #[cfg(not(test))]

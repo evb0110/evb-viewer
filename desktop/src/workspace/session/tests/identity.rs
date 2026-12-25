@@ -482,6 +482,144 @@ fn a_tab_that_wakes_to_an_unseen_change_starts_afresh(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Two panes show `book.pdf` and one of its tabs sleeps behind another. `change` happens to the document and
+/// its file, then the tab wakes, in its window or in another one. Tells whether it still shows its document.
+fn wakes_to_its_document(
+    is_moved: bool,
+    change: impl FnOnce(&Entity<SharedDocument>, &Path, &mut TestAppContext),
+    cx: &mut TestAppContext,
+) -> bool {
+    let root = scratch("linked-tab-wakes");
+    let book = root.join("book.pdf");
+    let (handle, documents) = window_with(&root, &["book.pdf", "other.pdf"], cx);
+    let own = &documents[0];
+    show(handle, own, cx);
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    show(handle, &documents[1], cx);
+    let (id, sleeping) = cx.read(|cx| {
+        assert_eq!(own.read(cx).views(), 2);
+        let tab = &handle.read(cx).unwrap().agent_tabs().1[0];
+        assert!(tab.3.read(cx).shared() == Some(own));
+        (tab.0.clone(), tab.3.clone())
+    });
+    assert!(sleeping.update(cx, |viewer, cx| viewer.release_cold(cx)));
+    change(own, &book, cx);
+    assert!(cx.read(|cx| sleeping.read(cx).is_cold()), "it slept on");
+    let _reader = cx.update(|cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf_pages(book.clone(), vec![PAGE; 2])
+    });
+    let woken = handle.update(cx, |w, window, cx| {
+        if is_moved {
+            w.transfer(&id, window::Target::NewWindow, window, cx);
+        } else {
+            assert!(w.activate_tab(&id, window, cx));
+        }
+    });
+    woken.unwrap();
+    cx.run_until_parked();
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 1 + usize::from(is_moved));
+    let woken = match windows.iter().find(|it| **it != handle) {
+        Some(other) => active(*other, cx),
+        None => sleeping,
+    };
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if cx.read(|cx| woken.read(cx).opened_ok()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let is_own = cx.read(|cx| {
+        assert!(
+            own.read(cx).views() >= 1,
+            "the linked tab keeps its document"
+        );
+        woken.read(cx).shared().expect("the tab opened") == own
+    });
+    for window in windows {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
+    is_own
+}
+
+fn write_as_another_program(path: &Path) {
+    std::fs::write(path, b"%PDF-1.4\n%another program wrote this\n").unwrap();
+}
+
+/// The version of a document is what it opened or last saved. A sleeping tab follows its linked tab to that
+/// version, and to no other: the notes and the undo history would stand on foreign pages.
+#[gpui::test]
+fn a_waking_tab_follows_a_save_of_its_linked_tab_but_no_other_program(cx: &mut TestAppContext) {
+    for is_moved in [false, true] {
+        for passes in [false, true] {
+            if passes {
+                drill::let_time_pass();
+            }
+            let case = format!("moved {is_moved}, time passes {passes}");
+            let saved = |own: &Entity<SharedDocument>, book: &Path, cx: &mut TestAppContext| {
+                save_over(own, book, cx);
+            };
+            assert!(wakes_to_its_document(is_moved, saved, cx), "{case}: saved");
+            let replaced = |own: &Entity<SharedDocument>, book: &Path, cx: &mut TestAppContext| {
+                save_over(own, book, cx);
+                write_as_another_program(book);
+            };
+            assert!(
+                !wakes_to_its_document(is_moved, replaced, cx),
+                "{case}: saved, then replaced"
+            );
+            let rewritten = |own: &Entity<SharedDocument>, book: &Path, cx: &mut TestAppContext| {
+                save_over(own, book, cx);
+                rewrite_unseen(book);
+            };
+            assert!(
+                !wakes_to_its_document(is_moved, rewritten, cx),
+                "{case}: saved, then rewritten"
+            );
+            drill::clear();
+        }
+    }
+}
+
+#[gpui::test]
+fn a_waking_tab_keeps_the_edits_of_its_linked_tab_only_on_the_same_bytes(cx: &mut TestAppContext) {
+    for is_moved in [false, true] {
+        let edited = |own: &Entity<SharedDocument>, _: &Path, cx: &mut TestAppContext| {
+            add_note(own, cx);
+        };
+        assert!(
+            wakes_to_its_document(is_moved, edited, cx),
+            "edited, moved {is_moved}"
+        );
+        let rewritten = |own: &Entity<SharedDocument>, book: &Path, cx: &mut TestAppContext| {
+            add_note(own, cx);
+            rewrite_unseen(book);
+        };
+        assert!(
+            !wakes_to_its_document(is_moved, rewritten, cx),
+            "rewritten, moved {is_moved}"
+        );
+        let replaced = |_: &Entity<SharedDocument>, book: &Path, _: &mut TestAppContext| {
+            write_as_another_program(book);
+        };
+        assert!(
+            !wakes_to_its_document(is_moved, replaced, cx),
+            "replaced, moved {is_moved}"
+        );
+    }
+}
+
 /// Edits win over a file that changed without a trace: they stay in their tab, the file opens beside it,
 /// and a Save does not write over it.
 #[gpui::test]
