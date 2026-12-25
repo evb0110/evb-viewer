@@ -1675,10 +1675,7 @@ fn validate_markup_contents(
     if let Ok(Object::Dictionary(popup_dict)) = dict.get(b"Popup") {
         validate_contents(popup_dict, "embedded popup")?;
     }
-    // A reference to an object that is not in the file reads as `null` and names no popup.
-    if let Some(popup_id) = annotation_related_ref(dict, b"Popup")
-        .filter(|id| !matches!(document.stored_object(*id), Some(Object::Null)))
-    {
+    if let Some(popup_id) = note_popup_ref(document, dict) {
         let popup_dict = document.dictionary(popup_id)?;
         validate_contents(popup_dict, "popup annotation")?;
     }
