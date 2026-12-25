@@ -1336,6 +1336,7 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
+        note_label: &str,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<LinkAction> {
         let mut actions = Vec::new();
@@ -1460,7 +1461,7 @@ impl Layer {
             };
             let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
             let mut node = accesskit::Node::new(Role::Note);
-            node.set_label("FreeText note");
+            node.set_label(note_label);
             // AT-SPI exposes a Note as a comment without the Text interface.
             // Its description is readable independently of the page text.
             node.set_description(note.text.clone());

@@ -2736,6 +2736,11 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
             cannotDraw:
                 'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',

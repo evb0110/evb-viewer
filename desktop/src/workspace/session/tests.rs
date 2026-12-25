@@ -3378,7 +3378,7 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
     });
 
-    // Open the left application menu (PopupMenu steals focus) and choose Edit > Paste.
+    // Open the left application menu (the menu takes the focus) and choose Edit > Paste.
     let paste_shortcut = handle
         .update(cx, |workspace, window, cx| {
             let viewer = workspace.active_viewer().unwrap().clone();

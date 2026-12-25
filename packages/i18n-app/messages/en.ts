@@ -2645,6 +2645,11 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            startupOtherComputer:
+                'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupSameNameComputer:
+                'This profile is marked as open, possibly on another computer with the same name as this one. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupOpenAnyway: 'Open anyway',
             cannotDraw:
                 'The app could not draw its window, with or without the graphics driver. Restart the computer. If that does not help, install the latest graphics driver and Windows updates, then start the app again.',
             reload: 'Reload App',

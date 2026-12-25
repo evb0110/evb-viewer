@@ -2584,7 +2584,7 @@ impl Viewer {
                     "ph:rows",
                     true,
                 )
-                .selected(display == DisplayMode::TopLevelOnly)
+                .pressed(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
                 })),
@@ -2596,7 +2596,7 @@ impl Viewer {
                     "ph:tree-view",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandAll)
+                .pressed(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandAll, cx);
                 })),
@@ -2608,7 +2608,7 @@ impl Viewer {
                     "ph:crosshair-simple",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandCurrentPath)
+                .pressed(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
@@ -2678,7 +2678,7 @@ impl Viewer {
                         edit_mode_icon,
                         editable,
                     )
-                    .selected(edit_mode)
+                    .pressed(edit_mode)
                     .on_click(cx.listener(
                         |viewer, _: &ClickEvent, window, cx| {
                             viewer.toggle_bookmark_edit_mode(window, cx)

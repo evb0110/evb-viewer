@@ -42,6 +42,8 @@ struct Call {
 
 /// A window on a three-page PDF. Its Save settles without the engine.
 fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
+    // The server thread that waits for the answer closes the question from outside this scheduler.
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch(name);
     let path = root.join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
@@ -281,16 +283,13 @@ fn a_question_ends_with_its_tab(cx: &mut TestAppContext) {
     case.delete_pages(true);
     let mut save = case.save();
     case.asked(&mut save);
-    case.cx.update(|window, cx| {
-        case.viewer.update(cx, |viewer, cx| {
-            viewer.run_action(
-                crate::shell::commands::Action::Close,
-                crate::shell::commands::Origin::Platform,
-                window,
-                cx,
-            );
-        });
-    });
+    // The tab strip's close button, as the shortcut waits for the dialog.
+    case.handle
+        .update(case.cx, |w, window, cx| {
+            let tab = w.agent_tabs().1[0].0.clone();
+            w.close_tab(&tab, window, cx);
+        })
+        .unwrap();
     case.cx.run_until_parked();
     // Closing asks its own question about the open edits, in place of this one.
     assert_eq!(case.dialog(), Some("confirm-close"));
