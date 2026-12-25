@@ -1073,20 +1073,29 @@ impl DocumentDirectory {
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
-    pub fn remove(mut self) -> Result<(), StoreError> {
+    pub fn remove(self) -> Result<(), StoreError> {
+        self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
+    }
+
+    /// `remove` at a start, for a directory whose settled save left nothing unsaved. No user closed it.
+    pub fn clean_up(self) -> Result<(), StoreError> {
+        self.remove_recorded(next::clean_up)
+    }
+
+    fn remove_recorded(mut self, record: impl FnOnce(&Path, &str)) -> Result<(), StoreError> {
         self.resolve_pending(true)?;
         if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));
         }
-        next::let_go(&self.root, DOCUMENTS_DIR, &self.id);
+        record(&self.root, &self.id);
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
         Ok(())
     }
 
-    /// `remove` for a directory no view holds, without settling or checking it first.
+    /// `clean_up` for a directory no view holds, without settling or checking it first.
     /// A refused directory stays, however little its manifest says it holds.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.refused.contains(id) {
@@ -1099,7 +1108,7 @@ impl DocumentDirectory {
         }
         // Without a manifest nothing says that its work is in its file.
         if dir.join(MANIFEST_NAME).is_file() {
-            next::let_go(store.root(), DOCUMENTS_DIR, id);
+            next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
         signed::clear(store.root(), id);
