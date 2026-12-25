@@ -16,6 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
+use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -25,7 +26,7 @@ use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, witness};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -230,7 +231,7 @@ pub struct DocumentDirectory {
     leases: Leases,
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<KeptOriginal>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -270,8 +271,8 @@ impl DocumentDirectory {
         }
     }
 
-    /// Takes any `(destination, kept_path)` pairs created while settling interrupted publishes (ED-24).
-    pub fn take_kept_originals(&mut self) -> Vec<(PathBuf, PathBuf)> {
+    /// Takes what was kept beside a destination by interrupted and failed publishes (ED-24).
+    pub fn take_kept_originals(&mut self) -> Vec<KeptOriginal> {
         std::mem::take(&mut self.kept_originals)
     }
 
@@ -672,15 +673,13 @@ impl DocumentDirectory {
         Ok(MutationResult::Committed(revision))
     }
 
-    /// Makes revision `revision_id` that history keeps current again: undo, or redo after an undo.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
-    )]
+    /// Makes revision `revision_id` that history keeps current again, with `drafts` over it in the same
+    /// commit: undo, or redo after an undo.
     pub fn restore(
         &mut self,
         expected: Option<u64>,
         revision_id: u64,
+        drafts: DraftsAfter,
     ) -> Result<RestoreResult, StoreError> {
         self.admit()?;
         if let Some(current) = self.stale(expected) {
@@ -688,9 +687,6 @@ impl DocumentDirectory {
         }
         let manifest = self.manifest.clone();
         let current = manifest.current.clone();
-        if current.as_ref().map_or(1, |current| current.id) == revision_id {
-            return Ok(RestoreResult::Committed(current));
-        }
         let Some(target) = manifest
             .history
             .iter()
@@ -739,11 +735,12 @@ impl DocumentDirectory {
             HistoryRevision::Destination { text_identity, .. } => text_identity.clone(),
             HistoryRevision::File(_) => manifest.destination_text_identity.clone(),
         };
+        let drafts = self.write_drafts(drafts)?;
         self.commit_change(Manifest {
             current: restored.clone(),
             destination_text_identity,
             history,
-            drafts: None,
+            drafts,
             ..manifest
         })?;
         Ok(RestoreResult::Committed(restored))
@@ -897,6 +894,31 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Names the baseline by the destination's present fact when the file was only numbered anew while the
+    /// app was away, so a Save knows it. What is known of the baseline's bytes must be there.
+    pub fn follow_renumbered(&mut self) -> Result<(), StoreError> {
+        let (Some(path), Some(baseline)) = (&self.manifest.destination, &self.manifest.baseline)
+        else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let Some(fact) = witness::path_fact(&path)? else {
+            return Ok(());
+        };
+        if witness::same(Some(&fact), Some(baseline))
+            || !witness::same_version(Some(&fact), Some(baseline))
+        {
+            return Ok(());
+        }
+        let known = publication::Original::of_version(Some(baseline)).or_else(|| self.original());
+        if known.is_some_and(|known| !known.is_at(&path))
+            || witness::path_fact(&path)?.as_deref() != Some(&*fact)
+        {
+            return Ok(());
+        }
+        self.rebaseline(fact)
+    }
+
     /// Records what a start after a crash needs to judge the destination without a copy of it.
     pub fn describe_opened(
         &mut self,
@@ -907,6 +929,29 @@ impl DocumentDirectory {
         let mut next = self.manifest.clone();
         next.describe_opened(content, pages);
         self.commit(next)
+    }
+
+    /// What each kept revision takes on the disk, by id. Revisions in one file share its bytes: the
+    /// shortest takes its length, each longer one what it adds.
+    pub fn revision_bytes(&self) -> BTreeMap<u64, u64> {
+        let manifest = &self.manifest;
+        let mut files: Vec<&Revision> = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .collect();
+        files.sort_by_key(|revision| (&revision.file, revision.length));
+        let mut previous: Option<&Revision> = None;
+        files
+            .into_iter()
+            .map(|revision| {
+                let shared = previous
+                    .replace(revision)
+                    .filter(|other| other.file == revision.file)
+                    .map_or(0, |other| other.length);
+                (revision.id, revision.length - shared)
+            })
+            .collect()
     }
 
     /// The store's own copy of the bytes the baseline names, if it keeps one: the version the
@@ -920,6 +965,23 @@ impl DocumentDirectory {
             .find(|revision| {
                 witness::same(revision.witness.as_deref(), manifest.baseline.as_deref())
             })?;
+        Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
+    }
+
+    /// The store's copy of the bytes an interrupted Save may have left at the destination. Its record stays
+    /// until the next Save or a Discard settles it.
+    pub fn unsettled_copy(&self) -> Option<ReadLease> {
+        let manifest = &self.manifest;
+        let pending = manifest.pending_publish.as_ref()?;
+        let staged = pending.witness.as_deref()?;
+        if !self.is_destination(Path::new(&pending.destination)) {
+            return None;
+        }
+        let copy = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .find(|revision| witness::same(revision.witness.as_deref(), Some(staged)))?;
         Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
     }
 
@@ -1028,7 +1090,12 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
-        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        let dir = store.root().join(DOCUMENTS_DIR).join(id);
+        // A file with the name of a document is not the app's.
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())
     }
@@ -1237,6 +1304,7 @@ impl DocumentDirectory {
         });
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
+        let mut kept_originals = Vec::new();
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1300,8 +1368,14 @@ impl DocumentDirectory {
                         Ok(())
                     },
                 },
+                &mut kept_originals,
             )
         };
+        self.kept_originals.extend(
+            kept_originals
+                .into_iter()
+                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
+        );
         let Progress {
             own,
             attempted,
@@ -1333,6 +1407,14 @@ impl DocumentDirectory {
                         Some(surviving) == own.as_ref() || Some(surviving) == attempted.as_ref()
                     });
                     return Err(StoreError::publication(error, Some(false), pending_publish));
+                }
+                // The replaced version may still have its hidden name: no later start may remove it.
+                let mut next = self.manifest.clone();
+                if let Some(record) = &mut next.pending_publish {
+                    record.mark_reported_failed();
+                    if let Err(error) = self.commit(next) {
+                        log::warn!("Could not record that a Save failed: {error}");
+                    }
                 }
                 let pending = self.manifest.pending_publish.clone().or(own);
                 return Err(StoreError::publication(error, None, pending));
@@ -1407,7 +1489,8 @@ impl DocumentDirectory {
     }
 
     /// Gives revision 1, kept without a file while the destination holds it, a file of its own before a
-    /// publish replaces the destination's bytes.
+    /// publish replaces the destination's bytes. Without the opened bytes it keeps none, and the store
+    /// refuses to restore that revision afterwards.
     fn keep_destination_revision(&mut self) -> Result<(), StoreError> {
         let manifest = self.manifest.clone();
         let Some(kept) = manifest
@@ -1427,6 +1510,13 @@ impl DocumentDirectory {
         let Ok(Some(created)) = self.create_from_destination(&name, false, false) else {
             return Ok(());
         };
+        // Equal metadata does not make another program's version the opened one.
+        let path = self.dir.join(&name);
+        let content = witness::content_of_path(&path, created.length).ok();
+        if content.is_none() || content.as_deref() != manifest.opened_content() {
+            let _ = fsio::remove(&path);
+            return Ok(());
+        }
         let revision = HistoryRevision::File(Revision {
             witness: kept.witness().map(str::to_string),
             text_identity: kept.text_identity().map(str::to_string),
@@ -1563,6 +1653,9 @@ impl DocumentDirectory {
                     .cloned()
             })
             .flatten();
+        // The document went on from a Save reported as failed, by Undo or another change. The version it
+        // replaced may be in no file but this store, which a Discard deletes: it stays beside the file.
+        let keep_replaced = discard || history_pending.is_some();
         let expected_source = (pending.is_some()
             && pending_witness
                 .as_deref()
@@ -1588,7 +1681,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
+        let settle = |record: &PendingPublish, baseline: Option<&str>, is_pending: bool| {
             // The document knows the bytes of its own destination's present baseline only.
             let original = original.as_ref().filter(|_| {
                 self.is_destination(Path::new(&record.destination))
@@ -1599,11 +1692,14 @@ impl DocumentDirectory {
             });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
-                match (&expected_source, with_expected) {
+                match (&expected_source, is_pending) {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            publication::settle(record, baseline, original, discard, expected).ok()
+            // The document went on to another file after a Save to this one did not finish: what that Save
+            // replaced may be the only copy, so it always stays.
+            let keep_replaced = keep_replaced || !is_pending;
+            publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
@@ -1611,7 +1707,11 @@ impl DocumentDirectory {
             match settle(record, record.baseline.as_deref(), false) {
                 Some(settled) => {
                     for kept in settled.kept_originals {
-                        kept_originals.push((PathBuf::from(&record.destination), kept));
+                        kept_originals.push(KeptOriginal::new(
+                            Path::new(&record.destination),
+                            kept,
+                            KeptCause::FailedSave,
+                        ));
                     }
                 }
                 None => left.push(record.clone()),
@@ -1622,7 +1722,7 @@ impl DocumentDirectory {
             .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
         if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
             for kept in &settled.kept_originals {
-                kept_originals.push((PathBuf::from(&pending.destination), kept.clone()));
+                kept_originals.push(kept_original(pending, kept.clone()));
             }
         }
         self.kept_originals.extend(kept_originals);
@@ -1660,6 +1760,16 @@ impl DocumentDirectory {
                     foreign: current.foreign.map(|_| Foreign::Committed),
                     ..current
                 });
+            }
+            // The document went on, so the installed version is in the history: it stays the baseline's copy.
+            if verified && let Some(installed) = &history_pending {
+                for revision in &mut next.history {
+                    if let HistoryRevision::File(revision) = revision
+                        && revision.id == installed.id
+                    {
+                        revision.witness = Some(found.clone());
+                    }
+                }
             }
         }
         // A destination that could not be read keeps its record for later.
@@ -1888,7 +1998,15 @@ impl DocumentDirectory {
             DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
             DraftsAfter::Replace(value) => {
                 let name = format!("drafts-{}.json", fsio::random_uuid());
-                fsio::write_atomic(&self.dir.join(&name), &serde_json::to_vec(&value)?)?;
+                let (path, bytes) = (self.dir.join(&name), serde_json::to_vec(&value)?);
+                if let Err(error) = fsio::write_atomic(&path, &bytes) {
+                    // As with `commit_change`: a file that landed counts although the folder did not sync.
+                    if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                        let _ = fsio::remove(&path);
+                        return Err(error.into());
+                    }
+                    log::warn!("Unsaved edits were written with a sync error: {error}");
+                }
                 Ok(Some(name))
             }
         }
@@ -1952,6 +2070,15 @@ impl DocumentDirectory {
         }
         Ok(created?)
     }
+}
+
+fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
+    let cause = if record.is_reported_failed() {
+        KeptCause::FailedSave
+    } else {
+        KeptCause::OtherProgram
+    };
+    KeptOriginal::new(Path::new(&record.destination), kept, cause)
 }
 
 fn saved_result(revision: Option<Revision>) -> SaveResult {

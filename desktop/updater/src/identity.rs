@@ -1,6 +1,8 @@
 //! Which product this binary is. Packaging pins it at build time; every name
 //! and identifier another program knows us by follows from it here.
 
+use crate::version::Channel;
+
 /// `EVB_APP_DISTRIBUTION` as `desktop/scripts/package-plan.mjs` sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Identity {
@@ -77,9 +79,19 @@ impl Identity {
         }
     }
 
+    /// The releases this app replaces itself with. `None` when a store or
+    /// nobody updates it.
+    pub const fn update_channel(self) -> Option<Channel> {
+        match self {
+            Self::Next => Some(Channel::Nightly),
+            Self::Stable => Some(Channel::Stable),
+            Self::Development | Self::Store => None,
+        }
+    }
+
     /// Whether the app replaces its own files, rather than a store or nobody.
     pub const fn updates_itself(self) -> bool {
-        matches!(self, Self::Next | Self::Stable)
+        self.update_channel().is_some()
     }
 }
 
@@ -116,7 +128,8 @@ mod tests {
         assert_eq!(stable.package_name(), "evb-viewer");
         assert_eq!(stable.bundle_id(), "com.evb.viewer");
         assert_eq!(stable.windows_executable(), "EVB Viewer.exe");
-        assert!(stable.updates_itself());
+        assert_eq!(stable.update_channel(), Some(Channel::Stable));
+        assert_eq!(Identity::Next.update_channel(), Some(Channel::Nightly));
         assert!(!Identity::Store.updates_itself());
         assert!(!Identity::Development.updates_itself());
     }

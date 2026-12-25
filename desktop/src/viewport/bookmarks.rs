@@ -16,6 +16,7 @@
 //! root-end drops with auto-expand on collapsed parents and edge scrolling) and a trailing `⋯`
 //! actions menu trigger matching Stable's `DocumentBookmarkTreeItem.vue`.
 use super::{Source, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -310,6 +311,9 @@ pub(super) struct Outline {
     /// Branches the reader opened by hand (Stable's `expandedIds`).
     expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
+    /// The height of the drawn rows. The timers of a drag run without a window, when the current
+    /// scale can be that of another one.
+    row_height: f32,
     /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
     /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
     pub edit_mode: bool,
@@ -360,6 +364,7 @@ impl Default for Outline {
             active: None,
             marked: None,
             local_source_key: None,
+            row_height: 0.,
             drag: None,
             suppress_next_click: false,
             cache: None,
@@ -1961,7 +1966,7 @@ impl Viewer {
                 }
             }
         }
-        self.refresh_bookmark_drag_target(f32::from(event.position.y), cx);
+        self.refresh_bookmark_drag_target(f32::from(event.position.y));
         self.sync_bookmark_auto_scroll(cx);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
@@ -1984,8 +1989,7 @@ impl Viewer {
         }
     }
 
-    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32, cx: &Context<Self>) {
-        let scale = cx.global::<Settings>().active.scale();
+    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32) {
         let Some((shown, _, _)) = self.sync_outline() else {
             return;
         };
@@ -2002,7 +2006,7 @@ impl Viewer {
                 handle.max_offset().y.into(),
             )
         };
-        let row_height = BOOKMARK_ROW_HEIGHT * scale;
+        let row_height = outline.row_height;
         if let Some(drag) = outline.drag.as_mut() {
             drag.pointer_y = Some(pointer_y);
             drag.target = resolve_drop_destination(&drag.source, &shown, content_y, row_height)
@@ -2106,7 +2110,7 @@ impl Viewer {
                 .base_handle
                 .set_offset(point(current_offset.x, px(-next_y)));
         }
-        self.refresh_bookmark_drag_target(pointer_y, cx);
+        self.refresh_bookmark_drag_target(pointer_y);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
         true
@@ -2158,7 +2162,7 @@ impl Viewer {
                         drag.auto_expand_task = None;
                     }
                     if let Some(py) = pointer_y {
-                        viewer.refresh_bookmark_drag_target(py, cx);
+                        viewer.refresh_bookmark_drag_target(py);
                     }
                     cx.notify();
                 });
@@ -2463,11 +2467,15 @@ impl Viewer {
 
     /// The Bookmarks tab's body.
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
+        if let Some(outline) = self.outline() {
+            outline.row_height = row_height;
+        }
         if let Some(y) = self
             .outline()
             .and_then(|o| o.drag.as_ref().filter(|d| d.active)?.pointer_y)
         {
-            self.refresh_bookmark_drag_target(y, cx);
+            self.refresh_bookmark_drag_target(y);
             self.sync_bookmark_auto_expand(cx);
         }
         let active = &cx.global::<Settings>().active;
@@ -2529,7 +2537,12 @@ impl Viewer {
             return div()
                 .id("bookmarks-empty")
                 .debug_selector(|| "bookmarks-empty".into())
-                .role(Role::Status)
+                .message(
+                    Voice::Status,
+                    message
+                        .map(|key| strings.text(key).to_owned())
+                        .unwrap_or_default(),
+                )
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -2578,7 +2591,7 @@ impl Viewer {
                     "ph:rows",
                     true,
                 )
-                .selected(display == DisplayMode::TopLevelOnly)
+                .pressed(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
                 })),
@@ -2590,7 +2603,7 @@ impl Viewer {
                     "ph:tree-view",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandAll)
+                .pressed(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandAll, cx);
                 })),
@@ -2602,7 +2615,7 @@ impl Viewer {
                     "ph:crosshair-simple",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandCurrentPath)
+                .pressed(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
@@ -2672,7 +2685,7 @@ impl Viewer {
                         edit_mode_icon,
                         editable,
                     )
-                    .selected(edit_mode)
+                    .pressed(edit_mode)
                     .on_click(cx.listener(
                         |viewer, _: &ClickEvent, window, cx| {
                             viewer.toggle_bookmark_edit_mode(window, cx)
@@ -2721,7 +2734,7 @@ impl Viewer {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
-                    viewer.refresh_bookmark_drag_target(event.position.y.into(), cx);
+                    viewer.refresh_bookmark_drag_target(event.position.y.into());
                     viewer.bookmark_drag_finish(cx);
                 }),
             )
@@ -2777,8 +2790,7 @@ impl Viewer {
             container.child(empty)
         } else {
             let entity = cx.entity();
-            // `--bookmark-row-height`.
-            let row_height = px(BOOKMARK_ROW_HEIGHT * scale);
+            let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
             let chosen_bg = color(tokens.choice_selected_bg);
             let chosen_border = color(tokens.choice_selected_border);
@@ -4092,6 +4104,47 @@ mod tests {
         });
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_drag_that_scrolls_while_another_window_was_drawn_keeps_its_target(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let items = (0..200)
+            .map(|i| new_entry(&format!("Page {i}"), i))
+            .collect();
+        let (dir, view, cx) = outline_tab("bookmarks-two-displays", items, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_bookmark_edit_mode(window, cx)
+            });
+        });
+        cx.run_until_parked();
+        // One step of the timer with the pointer at the lower edge of the list.
+        let scrolled_to = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.bookmark_drag_press(vec![0], point(px(40.), px(140.)), cx);
+                let outline = viewer.outline().unwrap();
+                let list = outline.scroll.0.borrow().base_handle.clone();
+                list.set_offset(point(px(0.), px(0.)));
+                let drag = outline.drag.as_mut().unwrap();
+                drag.active = true;
+                drag.pointer_y = Some(f32::from(list.bounds().bottom()) - 2.);
+                assert!(viewer.tick_bookmark_auto_scroll(cx));
+                viewer.outline().unwrap().drag.take().unwrap().target
+            })
+        };
+        let own = scrolled_to(cx);
+        assert!(matches!(own, Some(DropDestination::Target { .. })));
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        other.update(|window, cx| Settings::follow_display(window, cx));
+        assert_eq!(scrolled_to(cx), own);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

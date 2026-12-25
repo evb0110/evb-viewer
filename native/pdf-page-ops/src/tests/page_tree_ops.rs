@@ -321,6 +321,7 @@ fn browser_page_label_rewrites_preserve_text_encoding_and_pdf_alphabetic_sequenc
     source.trailer.set("Root", catalog);
 
     let mut source_bytes = Vec::new();
+    source.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     source.save_to(&mut source_bytes).unwrap();
     let selected_pages = [1, 26, 27, 28, 52, 53, 55, 80, 81, 82, 106, 107, 108];
     let result = extract_browser_pdf_pages(&source_bytes, &selected_pages).unwrap();
@@ -1903,6 +1904,7 @@ fn page_structure_output_verification_catches_writer_faults() {
         .unwrap()
         .set("Contents", content);
     let mut input = Vec::new();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     document.save_to(&mut input).unwrap();
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
     let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
@@ -1957,6 +1959,227 @@ fn page_structure_output_verification_catches_writer_faults() {
     for (fault, bytes) in faults {
         assert!(verify(&bytes).is_err(), "{fault} was not caught");
     }
+}
+
+/// A document of `pages` pages that share a font, saved with its objects
+/// packed into object streams.
+fn packed_document(pages: u32) -> Vec<u8> {
+    let mut document = Document::with_version("1.5");
+    let tree = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let kids = (0..pages)
+        .map(|number| {
+            let mut content = Stream::new(
+                dictionary! {},
+                format!("BT /F1 12 Tf 20 50 Td (Page {number}) Tj ET").into_bytes(),
+            );
+            content.compress().unwrap();
+            let content = document.add_object(content);
+            let links = (0..8)
+                .map(|link| {
+                    document
+                        .add_object(dictionary! {
+                            "Type" => "Annot", "Subtype" => "Link", "Border" => vec![0.into(); 3],
+                            "Rect" => vec![Object::Real(72.125), (link * 20).into(), 300.into(), (link * 20 + 12).into()],
+                            "A" => dictionary! {
+                                "S" => "URI",
+                                "URI" => Object::string_literal(format!("https://example.org/{number}/{link}")),
+                            },
+                        })
+                        .into()
+                })
+                .collect::<Vec<Object>>();
+            document
+                .add_object(dictionary! {
+                    "Type" => "Page", "Parent" => tree, "Contents" => content, "Annots" => links,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+                })
+                .into()
+        })
+        .collect::<Vec<Object>>();
+    document.set_object(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => i64::from(pages), "Kids" => kids },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    document.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    document.save_modern(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn page_edits_of_a_packed_file_stay_packed() {
+    let input = packed_document(200);
+    let every_page = (1..=200).collect::<Vec<_>>();
+    let split = serde_json::json!({
+        "pages": (0..200).map(|index| serde_json::json!({
+            "sourcePageIndex": index,
+            "rotationQuarterTurns": 0,
+            "wholePage": true,
+            "outputs": [{ "cropRect": { "x": 0, "y": 0, "width": 612, "height": 792 } }],
+        })).collect::<Vec<_>>(),
+    });
+    for (name, output) in [
+        ("extract", extract_browser_pdf_pages(&input, &every_page).unwrap().data),
+        ("reorder", reorder_browser_pdf_pages(&input, &every_page).unwrap().data),
+        ("delete", delete_browser_pdf_pages(&input, &[200]).unwrap().data),
+        ("split", split_pages_bytes(&input, split.to_string().as_bytes()).unwrap().data),
+    ] {
+        assert!(
+            output.len() < input.len() * 5 / 4,
+            "{name}: {} of {} bytes",
+            output.len(),
+            input.len()
+        );
+        let before = Document::load_mem(&input).unwrap();
+        let after = Document::load_mem(&output).unwrap();
+        for (number, page) in after.get_pages() {
+            let source = before.get_pages()[&number];
+            assert_eq!(
+                after.get_page_content(page),
+                before.get_page_content(source),
+                "{name}"
+            );
+            assert_eq!(
+                after.get_page_annotations(page).unwrap(),
+                before.get_page_annotations(source).unwrap(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn page_edits_of_a_classic_file_keep_its_table() {
+    let (mut document, _) = create_test_document();
+    let mut input = Vec::new();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    document.save_to(&mut input).unwrap();
+    let output = extract_browser_pdf_pages(&input, &[1]).unwrap().data;
+    assert!(output.windows(6).any(|window| window == b"\nxref\n"));
+    assert!(!output.windows(7).any(|window| window == b"/ObjStm"));
+}
+
+#[test]
+fn packed_page_edit_verification_catches_writer_faults() {
+    let input = packed_document(3);
+    let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
+    let subset = edit_page_structure(PageStructureEdit::Extract(&[1, 3]), &sources).unwrap();
+    let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
+    let good = subset.write(&sources, Vec::new()).unwrap();
+    verify(&good).unwrap();
+
+    let write = |document: &Document, shift: u64| {
+        write_like_sources(
+            document,
+            true,
+            |id| {
+                subset
+                    .raw(&sources, id)
+                    .map(|(source, offset, len)| (source, offset + shift, len))
+            },
+            |_, _, _| None,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let without = |stream: bool| {
+        let mut document = subset.document.clone();
+        let id = *document
+            .objects
+            .iter()
+            .find(|(_, object)| match object {
+                Object::Stream(_) => stream,
+                Object::Dictionary(dictionary) => !stream && dictionary.has(b"Border"),
+                _ => false,
+            })
+            .unwrap()
+            .0;
+        document.objects.remove(&id);
+        write(&document, 0)
+    };
+    for (fault, bytes) in [
+        ("a stream copied from a range shifted by one byte", write(&subset.document, 1)),
+        ("a stream left out", without(true)),
+        ("a packed object left out", without(false)),
+        ("a file cut before %%EOF", good[..good.len() - 2].to_vec()),
+        ("a file cut in half", good[..good.len() / 2].to_vec()),
+    ] {
+        assert!(verify(&bytes).is_err(), "{fault} was not caught");
+    }
+}
+
+/// The text of each object stream of `pdf`.
+fn unpacked_objects(pdf: &[u8]) -> Vec<Vec<u8>> {
+    let position = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).position(|w| w == name);
+    let mut texts = Vec::new();
+    let mut rest = pdf;
+    while let Some(at) = position(rest, b"/ObjStm") {
+        rest = &rest[at..];
+        let start = position(rest, b"stream\n").unwrap() + 7;
+        let end = position(rest, b"\nendstream").unwrap();
+        let stream = Stream::new(dictionary! { "Filter" => "FlateDecode" }, rest[start..end].to_vec());
+        texts.push(stream.decompressed_content().unwrap());
+        rest = &rest[end..];
+    }
+    texts
+}
+
+#[test]
+fn page_edits_split_large_objects_over_object_streams() {
+    const MIB: usize = 1024 * 1024;
+
+    // 70 notes would fit into one object stream by number, but fill more than
+    // the 64 MiB that a reader decodes of it.
+    let mut document = Document::with_version("1.5");
+    let tree = document.new_object_id();
+    let mut sizes = vec![MIB; 70];
+    sizes.push(5 * MIB);
+    let notes = sizes
+        .iter()
+        .map(|size| {
+            document
+                .add_object(dictionary! {
+                    "Type" => "Annot", "Subtype" => "Text",
+                    "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+                    "Contents" => Object::string_literal(vec![b'n'; *size]),
+                })
+                .into()
+        })
+        .collect::<Vec<Object>>();
+    let page = document.add_object(dictionary! {
+        "Type" => "Page", "Parent" => tree, "Annots" => notes, "Resources" => dictionary! {},
+        "MediaBox" => vec![0.into(), 0.into(), 99.into(), 99.into()],
+    });
+    document.set_object(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    document.trailer.set("Root", catalog);
+    let mut input = Vec::new();
+    document.save_to(&mut input).unwrap();
+
+    let output = extract_browser_pdf_pages(&input, &[1]);
+    assert!(output.is_ok(), "{:?}", output.err().map(|error| error.to_string()));
+    let output = output.unwrap().data;
+    let packs = unpacked_objects(&output);
+    assert!(packs.len() > 17, "{} object streams", packs.len());
+    assert!(packs.iter().all(|pack| pack.len() <= 4 * MIB));
+    assert!(output.len() > 5 * MIB, "the largest note is not loose");
+    let after = Document::load_mem(&output).unwrap();
+    let page = after.get_pages()[&1];
+    let kept = after
+        .get_page_annotations(page)
+        .unwrap()
+        .iter()
+        .map(|note| note.get(b"Contents").unwrap().as_str().unwrap().len())
+        .collect::<Vec<_>>();
+    assert_eq!(kept, sizes);
 }
 
 /// The real tokens of `bytes` that an `f32` does not print back exactly.
@@ -2063,7 +2286,7 @@ fn page_structure_edits_keep_compressed_and_inherited_reals_as_spelled() {
     let output = extract_browser_pdf_pages(&input, &[1]).unwrap();
     assert_eq!(output.page_count, 1);
     assert_eq!(
-        long_reals(&output.data),
+        long_reals(&unpacked_objects(&output.data).concat()),
         ["10.123456789", "40.987654321", "660.0762001524", "792.123456789", "860.09906019812"]
     );
 }
@@ -2949,7 +3172,15 @@ fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
             let first_id = root.get(b"First").unwrap().as_reference().unwrap();
             let first = out.get_dictionary(first_id).unwrap();
             assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
-            assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
+            // Split needs coordinates to pick an output half; a copy only needs the page.
+            if name == "outline-short-dest" && op == "extract" {
+                assert_eq!(
+                    first.get(b"Dest").unwrap().as_array().unwrap(),
+                    &vec![Object::Reference(out_p1), "XYZ".into()]
+                );
+            } else {
+                assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
+            }
             let second_id = first.get(b"Next").unwrap().as_reference().unwrap();
             let second = out.get_dictionary(second_id).unwrap();
             assert_eq!(second.get(b"Title").unwrap().as_str().unwrap(), b"Valid", "{name} {op}");
@@ -3893,4 +4124,136 @@ fn page_structure_edit_on_empty_password_encrypted_r3_and_r4_mints_plaintext_id(
     let _ = remove_file(&in_path);
     let _ = remove_file(&unlocked_path);
     let _ = remove_file(decrypt_outcome_sidecar_path(&unlocked_path));
+}
+
+#[test]
+fn page_edits_keep_incomplete_and_overlong_destinations_on_kept_pages() {
+    let shapes: Vec<Vec<Object>> = vec![
+        vec![],
+        vec!["XYZ".into()],
+        vec!["XYZ".into(), 10.into()],
+        vec!["FitH".into()],
+        vec!["Fit".into(), 0.into()],
+        vec!["XYZ".into(), 0.into(), 70.into(), 0.into(), 0.into()],
+    ];
+    let (mut doc, _, p1, p2) = ws09_two_page_doc();
+    let links = shapes
+        .iter()
+        .map(|shape| {
+            doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+                "Dest" => [vec![Object::Reference(p2)], shape.clone()].concat(),
+            })
+            .into()
+        })
+        .collect::<Vec<Object>>();
+    doc.get_dictionary_mut(p1).unwrap().set("Annots", links);
+    let bytes = ws09_save(&mut doc);
+
+    let moved = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bytes]).unwrap();
+    let out = Document::load_mem(&moved.data).unwrap();
+    let pages = out.get_pages();
+    let destinations = out
+        .get_dictionary(pages[&2])
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| out.dereference(link).unwrap().1.as_dict().unwrap())
+        .map(|link| link.get(b"Dest").ok().and_then(|dest| dest.as_array().ok()).cloned())
+        .collect::<Vec<_>>();
+    let expected = shapes
+        .into_iter()
+        .map(|shape| Some([vec![Object::Reference(pages[&1])], shape].concat()))
+        .collect::<Vec<_>>();
+    assert_eq!(destinations, expected);
+}
+
+#[test]
+fn inline_links_follow_their_own_document_and_drop_removed_pages() {
+    let source = || {
+        let (mut doc, catalog, p1, p2) = ws09_two_page_doc();
+        let link = |dest: Object| {
+            Object::Dictionary(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Dest" => dest,
+            })
+        };
+        let explicit = Object::Array(vec![Object::Reference(p2), "Fit".into()]);
+        doc.get_dictionary_mut(p1).unwrap().set(
+            "Annots",
+            vec![link(Object::string_literal("chapter")), link(explicit.clone())],
+        );
+        doc.get_dictionary_mut(catalog).unwrap().set(
+            "Names",
+            dictionary! {"Dests" => dictionary! {
+                "Names" => vec![Object::string_literal("chapter"), explicit],
+            }},
+        );
+        ws09_save(&mut doc)
+    };
+    let link_destinations = |out: &Document, page: u32| {
+        out.get_dictionary(out.get_pages()[&page])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link.as_dict().unwrap().get(b"Dest").ok().cloned())
+            .collect::<Vec<_>>()
+    };
+
+    // The same name in both files: the second file's link opens its own page.
+    let (first, second) = (source(), source());
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &second]).unwrap();
+    let out = Document::load_mem(&merged.data).unwrap();
+    let own = Some(Object::Array(vec![
+        Object::Reference(out.get_pages()[&4]),
+        "Fit".into(),
+    ]));
+    assert_eq!(link_destinations(&out, 3), [own.clone(), own]);
+    assert_eq!(
+        link_destinations(&out, 1)[0],
+        Some(Object::string_literal("chapter"))
+    );
+
+    let deleted = delete_browser_pdf_pages(&first, &[2]).unwrap();
+    let out = Document::load_mem(&deleted.data).unwrap();
+    assert_eq!(link_destinations(&out, 1), [None, None]);
+}
+
+#[test]
+fn page_edits_keep_the_structure_namespaces_their_elements_use() {
+    let (mut doc, catalog, p1, _) = ws09_two_page_doc();
+    let namespace = doc.add_object(dictionary! {
+        "Type" => "Namespace", "NS" => Object::string_literal("http://iso.org/pdf2/ssn"),
+    });
+    let missing = doc.new_object_id();
+    let root = doc.new_object_id();
+    let element = doc.add_object(dictionary! {
+        "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => p1, "K" => 0, "NS" => namespace,
+    });
+    let nums = vec![0.into(), Object::Array(vec![element.into()])];
+    doc.set_object(root, dictionary! {
+        "Type" => "StructTreeRoot", "K" => element,
+        "ParentTree" => dictionary! {"Nums" => nums},
+        "Namespaces" => vec![Object::Reference(namespace), Object::Reference(missing)],
+    });
+    doc.get_dictionary_mut(p1).unwrap().set("StructParents", 0);
+    doc.get_dictionary_mut(catalog).unwrap().set("StructTreeRoot", root);
+    let bytes = ws09_save(&mut doc);
+
+    let deleted = delete_browser_pdf_pages(&bytes, &[2]).unwrap();
+    let out = Document::load_mem(&deleted.data).unwrap();
+    let tree = out.catalog().unwrap().get_deref(b"StructTreeRoot", &out).unwrap();
+    let tree = tree.as_dict().unwrap();
+    let element = tree.get_deref(b"K", &out).unwrap().as_dict().unwrap();
+    assert_eq!(
+        tree.get(b"Namespaces").ok(),
+        Some(&Object::Array(vec![element.get(b"NS").unwrap().clone()]))
+    );
 }
