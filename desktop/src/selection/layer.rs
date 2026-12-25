@@ -1312,9 +1312,10 @@ impl Layer {
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
-            if let Some(quads) = self.mark_quads(mark) {
-                let color = if mark.current { CURRENT_MARK } else { MARK };
-                self.paint_quads(window, mark.page, &quads, color);
+            if let Some(quads) = self.mark_quads(mark)
+                && let Some(page) = self.pages.get(&mark.page)
+            {
+                paint_mark(window, page.placement, &quads, mark.current);
             }
         }
         for (number, selection) in self.visible_selected() {
@@ -1576,6 +1577,21 @@ fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accessk
 /// The search match colours: the current one and the others in the window.
 const CURRENT_MARK: u32 = 0xff8c0090;
 const MARK: u32 = 0xffd23f5c;
+
+/// A search match, on a page of the layer or on a picture that outlives its page's text.
+pub(crate) fn paint_mark(
+    window: &mut Window,
+    placement: Placement,
+    quads: &[[f64; 8]],
+    current: bool,
+) {
+    paint_at(
+        window,
+        placement,
+        quads,
+        if current { CURRENT_MARK } else { MARK },
+    );
+}
 
 /// Fills page-space quads on a placed page, clipped to the page.
 fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
