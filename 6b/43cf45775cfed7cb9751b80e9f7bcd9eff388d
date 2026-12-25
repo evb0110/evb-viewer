@@ -1,0 +1,273 @@
+scripts/release/desktopReleaseFiles.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 1-140
+desktop/src/pilot_edit.rs
+  s_1f15482e47b125::t_aa113e93c295dc 195-197,409,558-648,652-653,1341,1428-1435,1438-1439,1558-1567,1569,1572,1591-1593,1596-1608,1632-1642,1663-1666
+desktop/updater/tests/selector/check-builds.sh
+  s_1f15482e47b125::t_aa113e93c295dc 26,30
+packages/contracts/releaseChannels.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 45-47,53-54
+scripts/release/publish-release-mirror.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 294-306,1841-1850,1863,1866-1875
+tests/unit/scripts/publishReleaseMirror.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 882-885,925-927
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 130-132,620,635-636,661-682,1339-1346,1486,1509,1720
+scripts/release/rehearsal/frozenClient.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-126
+desktop/Cargo.toml
+  s_1f15482e47b125::t_aa113e93c295dc 97,99
+desktop/src/jobs/mod.rs
+  s_1f15482e47b125::t_aa113e93c295dc 198
+desktop/src/scan/job.rs
+  s_1f15482e47b125::t_aa113e93c295dc 303-316,376
+scripts/ci/classify-changed-areas.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 25,501-508,948-949,986-990,997-1001,1003-1006,1508-1511,2056,2070,2094
+scripts/release/rehearsal/predecessorFeedConfig.d.mts
+  s_1f15482e47b125::t_aa113e93c295dc 9-21
+desktop/src/ocr/run.rs
+  s_1f15482e47b125::t_aa113e93c295dc 232-237,250-251,253-256
+desktop/src/viewport/controls/ocr.rs
+  s_1f15482e47b125::t_aa113e93c295dc 2895-2896
+desktop/src/assistant/secrets/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 6-128
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2878-2879,2881
+desktop/src/shell/placement.rs
+  s_1f15482e47b125::t_aa113e93c295dc 9-10
+native/pdf-page-ops/src/tests/page_tree_ops.rs
+  s_1f15482e47b125::t_aa113e93c295dc 2332
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_1f15482e47b125::t_aa113e93c295dc 32,963,967,977-985,991-993,1000,1003,1021-1028
+desktop/src/jobs/scratch.rs
+  s_1f15482e47b125::t_aa113e93c295dc 28-31,106-110,187-252,316-347
+scripts/release/release-status.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 9,35
+scripts/release/verify-update-delivery.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 2-10,12-16,18-29,32-34,36-51,53,56-66,68,70-76,78-80,82-93,95-101,103-105,107-111,114-126,128-142,144-147
+scripts/ci/run-desktop-engine-tests.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 1-126
+desktop/src/store/directory.rs
+  s_1f15482e47b125::t_aa113e93c295dc 315,320,327,946-955,985,994,998,1083-1102
+desktop/src/viewport/annotations_panel.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1568-1631
+desktop/src/scan/review.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1214
+desktop/src/assistant/usage.rs
+  s_1f15482e47b125::t_aa113e93c295dc 12-18,223-232,262,324-371
+desktop/src/store/installed/next.rs
+  s_1f15482e47b125::t_aa113e93c295dc 324-325,863
+desktop/src/assistant/panel/header.rs
+  s_1f15482e47b125::t_aa113e93c295dc 124-129,140
+native/pdf-page-ops/src/tests/crop.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1042,1147,1192,1237,1282,1320,1981
+desktop/src/assistant/providers/store.rs
+  s_1f15482e47b125::t_aa113e93c295dc 387,416,457-486,501,504,506,517,520-538,557-592,595-597,604,609-646
+scripts/release/release-hash.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 4-6,10
+desktop/scripts/package.test.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 89-99,181-183,218-219,338,341,343,351,410-495,502,724,738
+scripts/release/desktopReleaseFiles.d.mts
+  s_1f15482e47b125::t_aa113e93c295dc 1-20
+desktop/src/workspace/document_scan.rs
+  s_1f15482e47b125::t_aa113e93c295dc 370-371,2351-2404,3164
+scripts/release/nativeFeed.ts
+  s_1f15482e47b125::t_aa113e93c295dc 9-10
+desktop/src/pilot_edit/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1897,1918-1919,1923-1924,1927,1933-1940,1945,1954,1971,1991-2310,2324-2333,2405-2415,2448,2555-2556,2796-2799,2816,2821-2830,2990-2991
+desktop/src/viewport/controls/settings_providers.rs
+  s_1f15482e47b125::t_aa113e93c295dc 235-241,255-264,334-337,360-366,386-388,391,397-399,406-408,490,492,500-502,505,527-530,532-533,545,553-625,638,651,665-667,685,705,782,798-820,911-914,918-919,921-928,935-966,970,974,1015,1173-1176,1202-1212
+build/installer.nsh
+  s_1f15482e47b125::t_aa113e93c295dc 21,39,52-58,83-86,196,205,448-463,517,555,683-716,997-1046,1053-1054,1059-1066,1068-1086,1101,1116-1120,1129,1131-1146,1248-1249,1253,1257,1259,1357-1358,1360-1362,1414-1415,1512-1515,1570-1571
+desktop/src/viewport/controls/more_tools.rs
+  s_1f15482e47b125::t_aa113e93c295dc 32-33,1377-1379,1760-1766
+tests/unit/scripts/finalReleaseAssets.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 5-17,19-20,22-23,25-42,44-49,51-90,93-105,108-146,149-169,171,173-178,181-185,188-196
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-160
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 75-77
+desktop/src/viewport/scan/mod.rs
+  s_1f15482e47b125::t_aa113e93c295dc 3308,4672,4941,5095,5491-5528
+desktop/src/engine.rs
+  s_1f15482e47b125::t_aa113e93c295dc 43-45,137-147,1226,1230-1231,1233-1241,1258-1261,1277-1280,1307-1322
+desktop/updater/tests/selector/build.rs
+  s_1f15482e47b125::t_aa113e93c295dc 35
+desktop/src/viewport/scan/overlays.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1266-1268,1270-1273,1829-1833,2063-2065
+scripts/release/cut-release.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 24,424
+desktop/src/store/installed/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 4,91,93-110,502-504,508-659,661-667,669-709,711-713,715-739,743,746-763,765-822
+desktop/updater/src/version.rs
+  s_1f15482e47b125::t_aa113e93c295dc 62,69-71,228,230-231,234
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2826-2827,2829
+desktop/src/application.rs
+  s_1f15482e47b125::t_aa113e93c295dc 802-803,805,807-812
+tests/unit/packages/releaseChannels.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 5,70-89,97,99-101
+desktop/src/store/drill.rs
+  s_1f15482e47b125::t_aa113e93c295dc 88-91,132-164,166-168,170-174,182-184
+tests/unit/scripts/releasePublicationOrder.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-115
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 44-47
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 37-41
+desktop/src/assistant/secrets/mod.rs
+  s_1f15482e47b125::t_aa113e93c295dc 14,26,29,64-65,68,70,72,104,113,124-143,276-279,281-290,293-294,296-298,304-318,320-323,335-350,352-361,363-364,368-376,378-398,408-410,413,415-416,418-424,426-431,436-437
+desktop/src/assistant/runtime/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 242-244,247-385,387-388,390-397,399-403,405-422
+native/pdf-page-ops/src/tests/equalize_sizes.rs
+  s_1f15482e47b125::t_aa113e93c295dc 853,1920-2207,2603-2614
+tests/unit/contracts/androidBridge.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 13-15,33
+landing/server/api/releases/next.get.ts
+  s_1f15482e47b125::t_aa113e93c295dc 107-108
+desktop/src/store/publication.rs
+  s_1f15482e47b125::t_aa113e93c295dc 144-158,191-213,228
+desktop/src/viewport.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1171-1176,1383-1389,1458
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-82
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 43-50,676,925-943,1205,1276,1447-1459,3622
+desktop/src/assistant/panel/mod.rs
+  s_1f15482e47b125::t_aa113e93c295dc 7
+scripts/release/assert-final-release-assets.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 3,5,7-15,21-27,32-50,52-56
+scripts/release/rehearsal/frozenClientProcess.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 1-146
+desktop/src/shell/settings.rs
+  s_1f15482e47b125::t_aa113e93c295dc 15-18,891-897,908-909,914-915,1100,1108,1114-1116,1126-1159,1178,1180-1181,1192,1422,1489-1493,1979-2007
+desktop/src/workspace/session/tests/recovery.rs
+  s_1f15482e47b125::t_aa113e93c295dc 49-51,290-350,493-594
+desktop/src/store/installed/inspection.rs
+  s_1f15482e47b125::t_aa113e93c295dc 67-68,295-297,307,348-353,364,383,430-438
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_aa113e93c295dc 3513-3516,3518-3522,3576-3579,3744-3747,3783-3786,5877-5908
+desktop/ARCHITECTURE.md
+  ai_agent 97
+desktop/scripts/package-macos.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 6,54-58
+desktop/src/scan/process_tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 18,68,438,713,1189,1206,1265
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 364-438,12390-12406
+.github/workflows/offload.yml
+  s_1f15482e47b125::t_aa113e93c295dc 613
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2840-2841,2843
+scripts/release/verify-native-stable.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 7,17
+tests/unit/scripts/verifyUpdateDelivery.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-170
+desktop/src/assistant/providers/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 459,465,540-541,587,598,633,654-656,670
+desktop/src/assistant/runtime.rs
+  s_1f15482e47b125::t_aa113e93c295dc 26-29,92-93,97-108,139-158,319-320,350-356,379-382,816-849,851-857,859-865,867-871,876,879,890-961,966,968,973-991,994-995,1004-1044,1046-1078,1082,1084,1086-1113,1116-1117,1122-1127,1143,1193-1199,1446-1452,1472
+desktop/src/store/manifest.rs
+  s_1f15482e47b125::t_aa113e93c295dc 21-23,240-247,252-254,261,272-289
+native/pdf-page-ops/src/file_request.rs
+  s_1f15482e47b125::t_aa113e93c295dc 741-745
+docs/release-channels.md
+  s_1f15482e47b125::t_aa113e93c295dc 125-128,141-146,153-199,203-205,211,215,222-223,313-314
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2770-2771,2773
+scripts/release/rehearsal/stableSwitchRehearsal.ts
+  s_1f15482e47b125::t_aa113e93c295dc 1-206
+.github/workflows/ci.yml
+  s_1f15482e47b125::t_aa113e93c295dc 138,344,739-767,1114-1115,1365-1383,1882-1892,1913-2062,2768-2769,2866
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 23,90-91,292-295,817-821,877-878,922-941,1406-1407,2214-2299,2312-2327
+desktop/src/assistant/secrets/linux.rs
+  s_1f15482e47b125::t_aa113e93c295dc 7-8,11,45-56,63-64,156-178,184-218,223-240,244-259
+desktop/src/output/publication/tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 279-283,1272,1534-1544,1546,1557,1583-1586,1593-1650,1679-1683,1766-1770
+desktop/src/pilot_edit/late_edits.rs
+  s_1f15482e47b125::t_aa113e93c295dc 95-99
+.github/workflows/release.yml
+  s_1f15482e47b125::t_aa113e93c295dc 1971-1972,2141,2272-2290,2298-2302,2351-2362
+tests/unit/scripts/ensureGithubReleaseAssets.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 10-77
+tests/unit/scripts/releaseStatus.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 75-81
+desktop/src/workspace/session.rs
+  s_1f15482e47b125::t_aa113e93c295dc 213-214,339-341,421,499,518-521,840-841,845,2380,2382-2383,2385,2769-2773,2811
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1638
+desktop/src/preview_cache.rs
+  s_1f15482e47b125::t_aa113e93c295dc 9,21,47-48,63-66,69-70,72,76-86,89,91,95-98,108-109,120-124,126,131-134,140-141,146-149,223-224,226-229,247,260,262,270-296,736-786,820-823
+native/pdf-page-ops/src/page_sizes.rs
+  s_1f15482e47b125::t_aa113e93c295dc 8,17,833-1009,1025-1031,1044-1045,1055-1061,1075,1101
+desktop/src/store/fsio.rs
+  s_1f15482e47b125::t_aa113e93c295dc 107-144,147-155,162
+desktop/src/store/witness.rs
+  s_1f15482e47b125::t_aa113e93c295dc 12,108-109,123-126,134-197,201,203-211,213-215,217,224-250,253-259,295-296,321-325,447-555,612,620-629,631,640,879-889
+packages/i18n-app/messages/nl.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2826-2827,2829
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 39-60,329,433-435,437-440,445-446
+desktop/src/app_log.rs
+  s_1f15482e47b125::t_aa113e93c295dc 6,883,895,898-905,919,1115-1133
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2811-2812,2814
+tests/unit/scripts/cutRelease.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 45-46,502
+desktop/src/viewport/controls/settings_assistant.rs
+  s_1f15482e47b125::t_aa113e93c295dc 2552,2560-2566,4044,4111,4152
+desktop/Cargo.lock
+  ai_agent 1664
+scripts/ci/apt-install.sh
+  s_1f15482e47b125::t_aa113e93c295dc 22
+desktop/src/store/installed/next_tests.rs
+  s_1f15482e47b125::t_aa113e93c295dc 4,129,131-150,1754-1755,1758,1761-1762
+desktop/src/store/tests/foreign.rs
+  s_1f15482e47b125::t_aa113e93c295dc 156,1390-1442
+tests/unit/server/nextReleaseEndpoint.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 186,188,192,195,231,233,238
+desktop/src/assistant/secrets/limited.rs
+  s_1f15482e47b125::t_aa113e93c295dc 1-118
+desktop/scripts/package-plan.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 11-12,86
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_1f15482e47b125::t_aa113e93c295dc 140,315,1306-1309,1313,1317-1319,1332,1399,1401,1405,1454-1518,1857-1862,1966-1974,2169,2171,2182,2361,2818,2824,2832
+desktop/src/workspace/document.rs
+  s_1f15482e47b125::t_aa113e93c295dc 153-154,161-163,1018,1026-1032,1034-1041
+desktop/src/viewport/tab.rs
+  s_1f15482e47b125::t_aa113e93c295dc 45-50,2328-2435,2471-2482,2772-2819
+desktop/src/pilot_edit/combine.rs
+  s_1f15482e47b125::t_aa113e93c295dc 294,303
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2831-2832,2834
+desktop/src/assistant/panel/guide.rs
+  s_1f15482e47b125::t_aa113e93c295dc 478,485-495,572-602
+desktop/src/output/publication.rs
+  s_1f15482e47b125::t_aa113e93c295dc 12,16,268-318,364-367,374,506,536,552,651-657,938-944
+desktop/scripts/windows/setup-test.ps1
+  s_1f15482e47b125::t_aa113e93c295dc 12,74,163-200,341-348,357-376,399,406,513-581,601-613
+packages/i18n-app/messages/de.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2864-2865,2867
+packages/i18n-app/messages/it.ts
+  s_1f15482e47b125::t_aa113e93c295dc 2825-2826,2828
+scripts/ci/lanes.ts
+  s_1f15482e47b125::t_aa113e93c295dc 80-102,277-294,827,836,839-840
+scripts/release/ensure-github-release-assets.mjs
+  s_1f15482e47b125::t_aa113e93c295dc 23,93-119,272-274,285,306-307,314-316,346,369-370,372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6b43cf45775cfed7cb9751b80e9f7bcd9eff388d",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
