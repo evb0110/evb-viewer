@@ -1,0 +1,9 @@
+desktop/scripts/package.test.mjs
+  ai_agent 1195-1196,1203,1210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "477dadabf86f564cf1a0e3afe3beb96815badf41",
+  "prompts": {}
+}
