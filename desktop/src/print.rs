@@ -574,8 +574,8 @@ mod platform {
     /// already has the user's page selection and imposition applied.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
-        raster::check(&request.stop)?;
-        let sheets = engine::read_page_sizes(path)?.page_count;
+        let sheets =
+            engine::read_page_sizes_cancellable(path, &|| request.stop.stopped())?.page_count;
         if sheets == 0
             || request
                 .expected_sheets
@@ -600,7 +600,9 @@ mod platform {
             sheets,
             engine::run_budget(1),
             &request.stop,
-            |scratch, job| engine::run(&[path], scratch, job),
+            |scratch, job, stopped| {
+                engine::run_cancellable(&[path], scratch, job, stopped, |_, _| {})
+            },
             |png, size| printer.page(png, size),
         )
         .and_then(|()| printer.finish())

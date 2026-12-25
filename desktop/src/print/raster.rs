@@ -102,16 +102,16 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
     Ok(())
 }
 
-/// Draws every sheet in order, a group of them in one engine job: a group then
-/// takes about as long as one sheet, so a cancelled print still stops soon.
+/// Draws every sheet in order, a group of them in one engine job. A group of
+/// heavy sheets can take long, so `run` gets the question whether the print was
+/// cancelled and must end the job at once when it was.
 pub(super) fn draw(
     sheets: u32,
     budget: JobBudget,
     stop: &Stop,
-    mut run: impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
+    mut run: impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
     mut page: impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    check(stop)?;
     let step = group_size(budget);
     let mut first = 1;
     while first <= sheets {
@@ -128,7 +128,7 @@ pub(super) fn draw(
         }
         first = last + 1;
     }
-    Ok(())
+    check(stop)
 }
 
 /// The drawn sheets of one engine job, in the order of the document.
@@ -144,8 +144,9 @@ struct Group {
 fn rasterize(
     numbers: RangeInclusive<u32>,
     stop: &Stop,
-    run: &mut impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
+    run: &mut impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
 ) -> Result<Group, Error> {
+    check(stop)?;
     let numbers: Vec<u32> = numbers.collect();
     let scratch = Scratch::create()?;
     let outcome = run(
@@ -157,8 +158,8 @@ fn rasterize(
                 "print": true, "pageNumbers": numbers,
             },
         }),
+        &|| stop.stopped(),
     )?;
-    check(stop)?;
     let stream = outcome
         .output
         .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
@@ -199,10 +200,10 @@ impl Group {
         page: &mut impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
     ) -> Result<(), Error> {
         for (length, size) in &self.sheets {
+            check(stop)?;
             let mut png = vec![0; *length as usize];
             self.file.read_exact(&mut png)?;
             page(&png, size)?;
-            check(stop)?;
         }
         Ok(())
     }
@@ -344,7 +345,7 @@ mod tests {
                 count,
                 budget(cores, memory_mb),
                 &Stop::default(),
-                |scratch, job| {
+                |scratch, job, _| {
                     started += 1;
                     sheet(scratch, job)
                 },
@@ -367,7 +368,7 @@ mod tests {
             6,
             budget(4, 4096),
             &Stop::default(),
-            |scratch, job| {
+            |scratch, job, _| {
                 let numbers = numbers(&job);
                 if numbers.len() > 1 && numbers.contains(&3) {
                     return Err(Error::new("too-large", "too many pixels"));
@@ -390,7 +391,7 @@ mod tests {
             21,
             budget(2, 4096),
             &Stop::default(),
-            |scratch, job| {
+            |scratch, job, _| {
                 if numbers(&job).contains(&4) {
                     return Err(Error::new("too-large", "oversized sheet"));
                 }
@@ -413,7 +414,7 @@ mod tests {
             21,
             budget(4, 4096),
             &stop,
-            |scratch, job| {
+            |scratch, job, _| {
                 rendered += 1;
                 sheet(scratch, job)
             },
@@ -425,6 +426,62 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
         assert_eq!((rendered, drawn), (1, 1));
+    }
+
+    #[test]
+    fn cancelling_ends_the_running_job_and_starts_no_other() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            21,
+            budget(4, 4096),
+            &stop,
+            |_, _, stopped| {
+                started += 1;
+                assert!(!stopped());
+                stop.stop();
+                assert!(stopped(), "the running job is not told of the cancel");
+                Err(Error::new("cancelled", "the engine was stopped"))
+            },
+            |_, _| panic!("drew a sheet of a cancelled print"),
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
+    }
+
+    #[test]
+    fn cancelling_before_sheets_print_one_by_one_starts_none_of_them() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            8,
+            budget(8, 4096),
+            &stop,
+            |_, _, _| {
+                started += 1;
+                stop.stop();
+                Err(Error::new("too-large", "too many pixels"))
+            },
+            |_, _| panic!("drew a sheet of a cancelled print"),
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
+    }
+
+    #[test]
+    fn cancelling_during_the_last_sheet_cancels_the_document() {
+        let stop = Stop::default();
+        let result = draw(
+            1,
+            budget(1, 4096),
+            &stop,
+            |scratch, job, _| sheet(scratch, job),
+            |_, _| {
+                stop.stop();
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
     }
 
     #[test]
@@ -443,7 +500,7 @@ mod tests {
                 1,
                 budget(1, 4096),
                 &Stop::default(),
-                |scratch, job| {
+                |scratch, job, _| {
                     let mut output = sheet(scratch, job)?;
                     output.report[key] = value.clone();
                     Ok(output)
