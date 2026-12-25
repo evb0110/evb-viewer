@@ -3311,6 +3311,169 @@ fn preserves_an_untouched_imported_appearance_when_a_sibling_shape_changes() {
     }
 }
 
+/// Marks with numbers the writer refuses: the app does not offer them, and nothing it does changes them.
+#[test]
+fn a_mark_too_far_or_too_wide_to_write_stays_as_it_is_and_the_page_still_shows() {
+    let far = || number_object(1e30);
+    let (mut document, page_id) = create_test_document();
+    let content = Stream::new(Dictionary::new(), b"0 0 1 rg 100 50 80 40 re f".to_vec());
+    let content = document.add_object(content);
+    document
+        .get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Contents", content);
+    let mark = |subtype: &str, key: &str, value: Object| {
+        let mut dict = dictionary! {
+            "Type" => "Annot", "Subtype" => subtype, "F" => 4, "P" => page_id,
+            "NM" => Object::string_literal(format!("evb-shape:{subtype}")),
+            "Rect" => vec![10.into(), 10.into(), 40.into(), 40.into()],
+            "C" => vec![1.into(), 0.into(), 0.into()],
+        };
+        dict.set(key, value);
+        dict
+    };
+    let point = |x: Object| vec![10.into(), 10.into(), x, 20.into()];
+    let kept = [
+        mark("Line", "L", point(far()).into()),
+        mark("PolyLine", "Vertices", point(far()).into()),
+        mark(
+            "Ink",
+            "InkList",
+            vec![point(30.into()).into(), point(far()).into()].into(),
+        ),
+        mark(
+            "Square",
+            "BS",
+            dictionary! {"W" => number_object(2e6)}.into(),
+        ),
+    ]
+    .map(|dict| document.add_object(dict));
+    let editable_id = document.add_object(on_page_square_dict());
+    let editable = document.get_dictionary_mut(editable_id).unwrap();
+    editable.set("NM", Object::string_literal("evb-shape:editable"));
+    editable.set("P", page_id);
+    let annots = kept.iter().chain([&editable_id]);
+    let annots = annots.map(|id| Object::Reference(*id)).collect::<Vec<_>>();
+    document
+        .get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", annots.clone());
+
+    let assert_not_offered = |document: &Document| {
+        let entries = collect_parsed_annotations(document, "D:20261104000000Z").unwrap();
+        let mut offered = 0;
+        let mut foreign = Vec::new();
+        for entry in &entries {
+            match entry {
+                PdfAnnotationParseEntry::Foreign(value) => foreign.extend(value.object_number()),
+                _ => offered += 1,
+            }
+        }
+        assert_eq!(foreign, kept.map(|id| u64::from(id.0)));
+        assert_eq!(offered, 1, "the square");
+    };
+    assert_not_offered(&document);
+
+    // Save and Save As, alone and with a turn and a crop of the page.
+    let mut changed = imported_on_page_square("evb-shape:editable");
+    changed.annotation_id = Some(format!("{} 0 R", editable_id.0));
+    changed.color = "#112233".to_string();
+    for route in ["full", "path", "bytes"] {
+        for page_changes in [false, true] {
+            let mut mutation = shapes_mutation(vec![changed.clone()]);
+            if page_changes {
+                mutation.page_rotations = vec![PageRotationMutation {
+                    page_index: 0,
+                    angle: 90,
+                }];
+                mutation.page_crops = vec![PageCropMutation {
+                    page_index: 0,
+                    top: 1.0,
+                    bottom: 1.0,
+                    left: 1.0,
+                    right: 1.0,
+                    physical: false,
+                }];
+            }
+            let saved =
+                saved_annotation_regression(&document, &mutation, route, "D:20261104000100Z");
+            assert_eq!(get_page_annots(&saved, page_id).unwrap(), annots, "{route}");
+            for id in kept {
+                assert_eq!(
+                    saved.get_dictionary(id).unwrap(),
+                    document.get_dictionary(id).unwrap(),
+                    "{route}, page changes {page_changes}"
+                );
+            }
+            assert_not_offered(&saved);
+        }
+    }
+
+    // Pages joined, reordered, extracted and deleted.
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    let marks = |document: &Document, page: ObjectId| {
+        get_page_annots(document, page)
+            .unwrap()
+            .iter()
+            .map(|annot| {
+                let mut dict = document
+                    .get_dictionary(annot.as_reference().unwrap())
+                    .unwrap()
+                    .clone();
+                dict.remove(b"P");
+                dict
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = marks(&document, page_id);
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&bytes, &bytes]).unwrap();
+    let edits = [
+        PageStructureEdit::Reorder(&[2, 1]),
+        PageStructureEdit::Extract(&[2]),
+        PageStructureEdit::Delete(&[1]),
+    ];
+    for edit in edits {
+        let edited = page_structure_bytes(edit, &[&merged.data]).unwrap();
+        let edited = Document::load_mem(&edited.data).unwrap();
+        for page in edited.get_pages().into_values() {
+            let after = marks(&edited, page);
+            assert_eq!(after.len(), before.len());
+            for (after, before) in after.iter().zip(&before) {
+                for key in ["Subtype", "Rect", "C", "L", "Vertices", "InkList", "BS"] {
+                    let value = |dict: &Dictionary| dict.get(key.as_bytes()).ok().cloned();
+                    assert_eq!(value(after), value(before), "{key}");
+                }
+            }
+        }
+    }
+
+    // The page keeps its own content, whatever the marks say.
+    let mut session =
+        pdf_source::viewer::ViewerSourceSession::request(bytes.as_slice(), bytes.len() as u64)
+            .unwrap();
+    let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+        &mut session,
+        1,
+        br#"{"intent":"display"}"#,
+        0,
+    )
+    .unwrap();
+    let pixels = evb_pdf_tile::SinglePageSlice::open(slice)
+        .unwrap()
+        .render_tile(
+            200,
+            100,
+            evb_pdf_tile::TileBackground::OpaqueWhite,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        )
+        .and_then(evb_pdf_tile::Rendered::complete)
+        .unwrap();
+    let at = |x: usize, y: usize| pixels[(y * 200 + x) * 4..][..3].to_vec();
+    assert_eq!(at(140, 30), [0, 0, 255], "the drawing of the page");
+    assert_eq!(at(60, 10), [255, 255, 255], "the empty paper");
+}
+
 #[test]
 fn preserves_restricted_and_two_color_shapes_when_a_sibling_changes() {
     let (mut document, page_id) = create_test_document();

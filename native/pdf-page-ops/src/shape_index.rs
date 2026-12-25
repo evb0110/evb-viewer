@@ -473,7 +473,7 @@ fn parse_rect_shape(
         read_shape_rect(document, dict).ok_or_else(|| "Missing or malformed /Rect".to_string())?;
     let marker_rect = marker_rect_from_pdf_rect(rect, page_view, page_rotation)
         .ok_or_else(|| "Cannot project /Rect into marker coordinates".to_string())?;
-    let common = read_common_shape_fields(document, dict, true, false);
+    let common = read_common_shape_fields(document, dict, true, false)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -523,7 +523,7 @@ fn parse_line_shape(
         return Err("/L reaches too far from the page".to_string());
     }
 
-    let common = read_common_shape_fields(document, dict, false, true);
+    let common = read_common_shape_fields(document, dict, false, true)?;
     let shape_type = if common.line_start_style.as_deref().unwrap_or("none") == "none"
         && common.line_end_style.as_deref().unwrap_or("none") == "none"
     {
@@ -576,7 +576,7 @@ fn parse_vertices_shape(
         return Err("/Vertices must contain at least two complete points".to_string());
     }
     let (x, y, width, height) = points_bounds(&points)?;
-    let common = read_common_shape_fields(document, dict, subtype == "Polygon", true);
+    let common = read_common_shape_fields(document, dict, subtype == "Polygon", true)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -638,9 +638,8 @@ fn parse_ink_shape(
         let Some(values) = resolved_numbers(document, stroke_values) else {
             continue;
         };
-        let Ok(points) = marker_points_from_pdf_numbers(&values, page_view, page_rotation) else {
-            continue;
-        };
+        // Without this stroke, a save would erase it from the file.
+        let points = marker_points_from_pdf_numbers(&values, page_view, page_rotation)?;
         if points.len() >= 2 {
             point_count = point_count
                 .checked_add(points.len())
@@ -656,7 +655,7 @@ fn parse_ink_shape(
     }
     let all_points = strokes.iter().flatten().cloned().collect::<Vec<_>>();
     let (x, y, width, height) = points_bounds(&all_points)?;
-    let common = read_common_shape_fields(document, dict, false, false);
+    let common = read_common_shape_fields(document, dict, false, false)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -702,7 +701,7 @@ fn read_common_shape_fields(
     dict: &Dictionary,
     include_fill: bool,
     include_line_endings: bool,
-) -> CommonShapeFields {
+) -> std::result::Result<CommonShapeFields, String> {
     let fill_color = if include_fill {
         let color = pdf_color_to_hex(read_shape_color(document, dict, b"IC").as_deref(), "");
         (!color.is_empty()).then_some(color)
@@ -715,16 +714,16 @@ fn read_common_shape_fields(
         (None, None)
     };
     let (created_at, modified_at) = read_shape_dates(dict);
-    CommonShapeFields {
+    Ok(CommonShapeFields {
         color: read_shape_stroke_color(document, dict),
         fill_color,
         opacity: read_shape_opacity(document, dict),
-        stroke_width: read_shape_stroke_width(document, dict),
+        stroke_width: read_shape_stroke_width(document, dict)?,
         line_start_style,
         line_end_style,
         created_at,
         modified_at,
-    }
+    })
 }
 
 fn read_shape_stroke_color(document: &impl PdfObjectSource, dict: &Dictionary) -> String {
@@ -914,10 +913,18 @@ pub(crate) fn read_shape_opacity(document: &impl PdfObjectSource, dict: &Diction
         .unwrap_or(1.0)
 }
 
-fn read_shape_stroke_width(document: &impl PdfObjectSource, dict: &Dictionary) -> f64 {
-    shape_stroke_width(document, dict)
-        .filter(|value| (0.0..=MAX_SHAPE_STROKE_WIDTH).contains(value))
-        .unwrap_or(1.0)
+/// A save would write the width back, so a mark with one the writer refuses is not offered.
+fn read_shape_stroke_width(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<f64, String> {
+    let width = shape_stroke_width(document, dict)
+        .filter(|value| *value >= 0.0)
+        .unwrap_or(1.0);
+    if width > MAX_SHAPE_STROKE_WIDTH {
+        return Err("Stroke is too wide to write back".to_string());
+    }
+    Ok(width)
 }
 
 fn read_line_ending_styles(
@@ -1568,7 +1575,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_too_far_from_the_page_to_write_is_not_offered() {
+    fn a_mark_too_far_or_too_wide_to_write_is_not_offered() {
         let far = 1e30;
         let mut line = complete_shape_dict("Line", Some("evb-shape:far-line"));
         line.set("L", number_array(&[10.0, 10.0, far, 20.0]));
@@ -1578,8 +1585,16 @@ mod tests {
         near.set("L", number_array(&[10.0, 10.0, 20_000.0, 20.0]));
         let mut wide = complete_shape_dict("Square", Some("evb-shape:wide"));
         wide.set("BS", dictionary! { "W" => number_object(far) });
+        let mut ink = complete_shape_dict("Ink", Some("evb-shape:far-stroke"));
+        ink.set(
+            "InkList",
+            vec![
+                number_array(&[10.0, 10.0, 20.0, 20.0]),
+                number_array(&[10.0, 10.0, far, 20.0]),
+            ],
+        );
         let (mut document, page_id) = page_document(0);
-        let ids = [line, polyline, near, wide]
+        let ids = [line, polyline, near, wide, ink]
             .into_iter()
             .map(|dict| document.add_object(Object::Dictionary(dict)))
             .collect::<Vec<_>>();
@@ -1589,12 +1604,10 @@ mod tests {
         let offered = collection
             .entries
             .iter()
-            .map(|entry| (entry.stable_key.as_deref().unwrap(), entry.stroke_width))
+            .map(|entry| entry.stable_key.as_deref().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(offered.len(), 2, "{offered:?}");
-        assert_eq!(offered[0].0, "evb-shape:near-line");
-        assert_eq!(offered[1], ("evb-shape:wide", 1.0));
-        assert_eq!(collection.diagnostics.len(), 2);
+        assert_eq!(offered, ["evb-shape:near-line"]);
+        assert_eq!(collection.diagnostics.len(), 4);
     }
 
     #[test]
