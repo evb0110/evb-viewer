@@ -95,6 +95,9 @@ impl NoticeText {
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
+            UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
+            UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
+            UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
@@ -265,6 +268,13 @@ impl Strings {
             self.format_decimal(percent, max_fraction_digits),
             fmt.percent_suffix
         )
+    }
+
+    /// Formats a percentage value with exactly `fraction_digits` fractional digits, for a live
+    /// value whose width should not change.
+    pub fn format_percent_fixed(&self, percent: f64, fraction_digits: usize) -> String {
+        let suffix = self.number_format().percent_suffix;
+        format!("{}{suffix}", self.format_fixed(percent, fraction_digits))
     }
 
     /// Formats a byte count using Stable's `formatBytes` rules
@@ -545,6 +555,9 @@ mod tests {
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
             UserReason::DocumentNotEditable,
+            UserReason::HistoryBusy,
+            UserReason::HistoryAfterSave,
+            UserReason::HistoryFileChanged,
             UserReason::SaveReadingAnnotations,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
@@ -819,6 +832,7 @@ mod tests {
         assert_eq!(de.format_decimal(f64::NAN, 1), "0");
         assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
         assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
+        assert_eq!(de.format_percent_fixed(2.0, 1), "2,0\u{a0}%");
 
         // Exact ties round away from zero (Intl.NumberFormat halfExpand),
         // matching Node's Intl.NumberFormat rather than Rust's ties-to-even.

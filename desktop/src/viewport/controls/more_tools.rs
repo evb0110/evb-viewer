@@ -5,6 +5,7 @@
 //! command of `shell/commands.rs`: availability, checked state and execution path
 //! (`Viewer::chosen`) come from there.
 use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, End},
     shell::{
@@ -1346,8 +1347,7 @@ impl Viewer {
             body = body.child(
                 div()
                     .id("more-tools-empty")
-                    .role(Role::Status)
-                    .aria_label(empty_text.clone())
+                    .message(Voice::Status, empty_text.clone())
                     .px(inset)
                     .py(px(tokens::SPACE_9XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
@@ -1365,8 +1365,7 @@ impl Viewer {
             body = body.child(
                 div()
                     .id("more-tools-status")
-                    .role(Role::Status)
-                    .aria_label(status_text)
+                    .message(Voice::Status, status_text)
                     .h(px(0.0)),
             );
         }

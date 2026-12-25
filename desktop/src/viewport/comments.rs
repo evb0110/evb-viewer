@@ -7,6 +7,7 @@
 //! timestamp, replies, and search-match highlights. Edits keep the list's scroll
 //! position while changing the filter resets it to the top.
 use super::{Viewer, tab::Panel};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, kinds},
@@ -703,8 +704,7 @@ impl Viewer {
                 h.child(
                     div()
                         .id("notes-count")
-                        .role(Role::Status)
-                        .aria_label(format!("({count})"))
+                        .message(Voice::Quiet, format!("({count})"))
                         .flex_none()
                         .text_size(px(tokens::TEXT_SIZE_META * scale))
                         .text_color(theme.muted)
@@ -744,8 +744,7 @@ impl Viewer {
                     .child(
                         div()
                             .id("notes-loading")
-                            .role(Role::Status)
-                            .aria_label(strings.text("common.loading").to_owned())
+                            .message(Voice::Status, strings.text("common.loading").to_owned())
                             .flex_1()
                             .text_sm()
                             .text_color(theme.muted)
@@ -782,11 +781,6 @@ impl Viewer {
             panel = panel.child(
                 div()
                     .id("notes-inventory-incomplete")
-                    .role(Role::Status)
-                    .aria_label(format!(
-                        "{} · {detail}",
-                        strings.text("annotations.inventoryIncompleteTitle")
-                    ))
                     .flex()
                     .gap_1p5()
                     .p_2()
@@ -804,6 +798,14 @@ impl Viewer {
                     )
                     .child(
                         div()
+                            .id("notes-inventory-incomplete-text")
+                            .message(
+                                Voice::Status,
+                                format!(
+                                    "{} · {detail}",
+                                    strings.text("annotations.inventoryIncompleteTitle")
+                                ),
+                            )
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -858,8 +860,6 @@ impl Viewer {
                             div()
                                 .id("notes-empty")
                                 .debug_selector(|| "notes-empty".into())
-                                .role(Role::Status)
-                                .aria_label(strings.text(title).to_owned())
                                 .relative()
                                 .flex()
                                 .flex_col()
@@ -882,6 +882,8 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
+                                        .id("notes-empty-title")
+                                        .message(Voice::Status, strings.text(title).to_owned())
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(strings.text(title).to_owned()),
                                 )
