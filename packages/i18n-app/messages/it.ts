@@ -2692,6 +2692,11 @@ export default {
             description: 'L’app ha riscontrato un errore imprevisto e potrebbe non funzionare correttamente finché non viene ricaricata.',
             startupTitle: 'Avvio dell’app non riuscito',
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
+            startupOtherComputer:
+                'Questo profilo risulta aperto su un altro computer, “{name}”. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupSameNameComputer:
+                'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupOpenAnyway: 'Apri comunque',
             cannotDraw:
                 'L’app non è riuscita a disegnare la finestra, né con il driver grafico né senza. Riavvia il computer. Se non basta, installa il driver grafico più recente e gli aggiornamenti di Windows, poi avvia di nuovo l’app.',
             reload: 'Ricarica app',

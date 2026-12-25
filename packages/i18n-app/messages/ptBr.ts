@@ -2691,6 +2691,11 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente em outro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupOpenAnyway: 'Abrir mesmo assim',
             cannotDraw:
                 'O aplicativo não conseguiu desenhar a janela, com ou sem o driver de vídeo. Reinicie o computador. Se isso não ajudar, instale o driver de vídeo mais recente e as atualizações do Windows e abra o aplicativo novamente.',
             reload: 'Recarregar aplicativo',
