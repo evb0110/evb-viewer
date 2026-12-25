@@ -422,15 +422,21 @@ impl Entry {
         self.staged.as_ref()?;
         self.before.as_ref()?;
         let there = |path: &Path| matches!(path.try_exists(), Ok(true));
-        let is_original = |path: &Path| {
-            let found = witness::path_fact(path).ok().flatten();
-            witness::same_length(found.as_deref(), self.before.as_deref())
+        // Only a staged export stays out of the notice. A file that nothing proves to be ours may be the
+        // reader's, also when it was changed since. Naming it removes nothing, so size and time are enough for
+        // a record without contents, whatever number its drive has now.
+        let is_ours = |path: &Path| {
+            if self.exported.is_some() {
+                self.is_export(path)
+            } else {
+                is_moved(path, self.staged.as_deref(), None)
+            }
         };
         let (before, approved) = (self.before.as_deref(), self.approved.as_deref());
         let hidden = if there(&self.backup) {
             &self.backup
-        } else if is_original(&self.temp)
-            && !self.is_export(&self.temp).unwrap_or(false)
+        } else if there(&self.temp)
+            && !is_ours(&self.temp).unwrap_or(false)
             && !is_moved(&self.target, before, approved).unwrap_or(false)
         {
             &self.temp
