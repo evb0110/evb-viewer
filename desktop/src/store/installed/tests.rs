@@ -293,14 +293,14 @@ fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
     let names = fsio::list(&kept).unwrap();
     assert_eq!(names.len(), 1);
     assert_eq!(fs::read(kept.join(&names[0])).unwrap(), damaged);
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let strings = crate::shell::catalog::Strings::new(0);
     let notices = untold.notices(&copy.root, &strings);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains(&names[0]), "{notices:?}");
     untold.told(&copy.root).unwrap();
     copy.open().unwrap();
-    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
     assert_eq!(fsio::list(&kept).unwrap().len(), 1);
     // Without its original the document cannot be protected, so it is left alone.
     let mut manifest =
@@ -334,13 +334,13 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     assert_eq!(copy.start().unwrap().0, kept);
     assert_eq!(copy.files(), before);
     let strings = crate::shell::catalog::Strings::new(0);
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let notices = untold.notices(&copy.root, &strings);
     assert_eq!(notices.len(), 1, "{notices:?}");
     let place = copy.root.join("documents").join("work");
     assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
     untold.told(&copy.root).unwrap();
-    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
     // The next checkpoint no longer names them, and a later start still leaves them alone.
     copy.window("one", &["book"]);
     let (refused, _) = copy.start().unwrap();
@@ -348,7 +348,7 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     checkpoints(&copy, refused).remove_leftovers();
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
-    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
     // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
     assert_eq!(copy.start().unwrap().0, kept);
@@ -398,12 +398,12 @@ fn an_unreadable_window_record_is_set_aside_and_the_others_open() {
     };
     let kept = BTreeSet::from([torn.to_vec(), later.to_vec()]);
     assert_eq!(aside(), kept);
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let strings = crate::shell::catalog::Strings::new(0);
     assert_eq!(untold.notices(&copy.root, &strings).len(), 2);
     untold.told(&copy.root).unwrap();
     copy.start().unwrap();
-    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
     assert_eq!(aside(), kept);
 }
 
@@ -450,7 +450,7 @@ fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     assert_eq!(refused, BTreeSet::from(["not a document".to_owned()]));
     checkpoints(&copy, refused).remove_leftovers();
     assert_eq!(copy.files(), before);
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let strings = crate::shell::catalog::Strings::new(0);
     let notices = untold.notices(&copy.root, &strings);
     assert_eq!(notices.len(), 1, "{notices:?}");
@@ -480,7 +480,7 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
         }
         copy.start().unwrap();
         assert!(!place.exists());
-        let untold = left_out::untold(&copy.root).unwrap();
+        let untold = left_out::untold(&copy.root);
         let notices = untold.notices(&copy.root, &strings);
         assert_eq!(notices.len(), 1, "{notices:?}");
         let aside = fsio::list(&copy.root)
@@ -496,7 +496,7 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
         fs::create_dir(&place).unwrap();
         fs::write(place.join(".DS_Store"), b"new").unwrap();
         copy.start().unwrap();
-        assert!(left_out::untold(&copy.root).unwrap().is_empty());
+        assert!(left_out::untold(&copy.root).is_empty());
         mode(&copy.root.join(&aside), 0o755);
         let (refused, _) = copy.start().unwrap();
         assert!(!copy.root.join(&aside).exists());
@@ -527,7 +527,7 @@ fn an_unreadable_store_or_protection_folder_does_not_stop_the_start() {
     let (refused, _) = copy.start().unwrap();
     assert_eq!(refused, BTreeSet::from(["book".to_owned()]));
     assert!(records.exists());
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let strings = crate::shell::catalog::Strings::new(0);
     let notices = untold.notices(&copy.root, &strings);
     assert!(notices[0].contains(records.to_str().unwrap()));
@@ -544,7 +544,7 @@ fn an_unreadable_store_or_protection_folder_does_not_stop_the_start() {
         .into_iter()
         .find(|name| name.starts_with("document-store.unread-"))
         .unwrap();
-    let untold = left_out::untold(&copy.root).unwrap();
+    let untold = left_out::untold(&copy.root);
     let notices = untold.notices(&copy.root, &strings);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains(&aside), "{notices:?}");
@@ -634,5 +634,199 @@ fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
         assert_eq!(receipt.documents_checked, 1);
         assert!(copy.open().unwrap().is_none());
         assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+fn denied(times: usize) -> impl FnMut() -> io::Result<()> {
+    let mut left = times;
+    move || {
+        if left == 0 {
+            return Ok(());
+        }
+        left -= 1;
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+fn stores_beside(copy: &Copy) -> Vec<PathBuf> {
+    let beside = copy.root.parent().unwrap();
+    fsio::list(beside)
+        .unwrap()
+        .into_iter()
+        .filter(|name| name.starts_with("document-store.unread-"))
+        .map(|name| beside.join(name))
+        .collect()
+}
+
+fn told_folders(copy: &Copy) -> Vec<String> {
+    let strings = crate::shell::catalog::Strings::new(0);
+    left_out::untold(&copy.root).notices(&copy.root, &strings)
+}
+
+/// A store with work that the last start could not read, and its files.
+fn set_aside_store() -> (Copy, std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    fs::create_dir(copy.root.join("signed-originals")).unwrap();
+    let before = copy.files();
+    hooks::on("store-read", denied(usize::MAX));
+    assert!(copy.start().unwrap().0.is_empty());
+    hooks::clear();
+    assert!(copy.files().is_empty());
+    assert_eq!(stores_beside(&copy).len(), 1);
+    (copy, before)
+}
+
+#[test]
+fn a_passing_read_error_sets_nothing_aside() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    let records = copy.root.join("signed-originals");
+    fs::create_dir(&records).unwrap();
+    let original = copy.base.join("book").join("same.pdf");
+    signed::write(&copy.root, "book", &signed::capture(&original)).unwrap();
+    fs::create_dir(copy.root.join("left-out")).unwrap();
+    fs::write(copy.root.join("left-out/left-out.json"), b"{}").unwrap();
+    let before = copy.files();
+    for point in [
+        "store-read",
+        "store-folder-read",
+        "store-record-read",
+        "left-out-read",
+    ] {
+        hooks::on(point, denied(3));
+        let refused = copy.start().unwrap().0;
+        hooks::clear();
+        assert!(refused.is_empty(), "{point}: {refused:?}");
+        assert_eq!(copy.files(), before, "{point}");
+        assert!(stores_beside(&copy).is_empty(), "{point}");
+        assert!(left_out::untold(&copy.root).is_empty(), "{point}");
+    }
+}
+
+#[test]
+fn a_store_set_aside_returns_while_the_new_one_holds_no_work() {
+    let (copy, before) = set_aside_store();
+    let aside = stores_beside(&copy).remove(0);
+    let notices = told_folders(&copy);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(aside.to_str().unwrap()), "{notices:?}");
+    // The session leaves a window with only the Start page.
+    copy.window("two", &[]);
+    assert!(copy.start().unwrap().0.is_empty());
+    assert_eq!(copy.files(), before);
+    assert!(stores_beside(&copy).is_empty());
+    assert!(left_out::untold(&copy.root).is_empty());
+}
+
+#[test]
+fn a_store_set_aside_never_returns_over_new_work() {
+    for work in ["document", "window"] {
+        let (copy, before) = set_aside_store();
+        if work == "document" {
+            copy.document("new");
+        } else {
+            copy.window("two", &["gone"]);
+        }
+        let new = copy.files();
+        let aside = stores_beside(&copy).remove(0);
+        for _ in 0..2 {
+            copy.start().unwrap();
+            assert_eq!(copy.files(), new, "{work}");
+            assert_eq!(stores_beside(&copy), [aside.clone()], "{work}");
+            // The notice stays, however often it was shown.
+            let notices = told_folders(&copy);
+            assert_eq!(notices.len(), 1, "{work}: {notices:?}");
+            assert!(notices[0].contains(aside.to_str().unwrap()), "{notices:?}");
+            left_out::untold(&copy.root).told(&copy.root).unwrap();
+        }
+        fs::remove_dir_all(&copy.root).unwrap();
+        copy.start().unwrap();
+        assert_eq!(copy.files(), before, "{work}");
+    }
+}
+
+#[test]
+fn a_return_cut_between_its_renames_ends_at_the_next_start() {
+    let (copy, before) = set_aside_store();
+    copy.window("two", &[]);
+    // As a crash there: the old store has not moved yet and the new one is out of its place.
+    hooks::on("store-return", || Err(io::Error::other("cut")));
+    hooks::on("profile-checked", || Err(io::Error::other("cut")));
+    assert!(copy.start().is_err());
+    hooks::clear();
+    assert!(!copy.root.exists());
+    assert_eq!(stores_beside(&copy).len(), 2);
+    assert!(copy.start().unwrap().0.is_empty());
+    assert_eq!(copy.files(), before);
+    assert!(stores_beside(&copy).is_empty());
+}
+
+#[test]
+fn an_unreadable_left_out_folder_does_not_stop_the_start() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    fs::create_dir(copy.root.join("documents/loose")).unwrap();
+    let folder = copy.root.join("left-out");
+    fs::create_dir(&folder).unwrap();
+    let list: &[u8] = br#"{"documents":{"loose":"settled"}}"#;
+    fs::write(folder.join("left-out.json"), list).unwrap();
+    let before = copy.files();
+    hooks::on("left-out-read", denied(usize::MAX));
+    let refused = copy.start().unwrap().0;
+    hooks::clear();
+    // The list may have named every directory without a manifest.
+    assert_eq!(refused, BTreeSet::from(["loose".to_owned()]));
+    assert_eq!(copy.files(), before);
+    let aside = fsio::list(&copy.root)
+        .unwrap()
+        .into_iter()
+        .find(|name| name.starts_with("left-out.unread-"))
+        .unwrap();
+    let kept = copy.root.join(&aside).join("left-out.json");
+    assert_eq!(fs::read(kept).unwrap(), list);
+    let notices = told_folders(&copy);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&aside), "{notices:?}");
+    left_out::untold(&copy.root).told(&copy.root).unwrap();
+    assert_eq!(copy.start().unwrap().0, refused);
+    assert!(left_out::untold(&copy.root).is_empty());
+
+    // Even where the folder cannot be moved, only what it may name is left alone.
+    hooks::on("left-out-read", denied(usize::MAX));
+    hooks::on("store-aside", denied(usize::MAX));
+    let started = copy.start();
+    hooks::clear();
+    assert_eq!(started.unwrap().0, refused);
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
+fn what_can_be_neither_read_nor_moved_stays_and_the_app_starts() {
+    for (point, place) in [
+        ("store-read", "document-store"),
+        ("store-folder-read", "documents"),
+    ] {
+        let copy = Copy::new();
+        copy.document("book");
+        copy.window("one", &["book"]);
+        let before = copy.files();
+        hooks::on(point, denied(usize::MAX));
+        hooks::on("store-aside", denied(usize::MAX));
+        let started = copy.start();
+        hooks::clear();
+        // Nothing checked the document, so it does not open now.
+        assert_eq!(started.unwrap().0, BTreeSet::from(["book".to_owned()]));
+        assert_eq!(copy.files(), before, "{point}");
+        let notices = told_folders(&copy);
+        assert!(
+            notices.iter().any(|notice| notice.contains(place)),
+            "{notices:?}"
+        );
+        assert!(copy.start().unwrap().0.is_empty(), "{point}");
+        assert_eq!(copy.files(), before, "{point}");
     }
 }

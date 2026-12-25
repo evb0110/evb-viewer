@@ -1948,14 +1948,8 @@ pub async fn start(
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    match left_out::untold(&root) {
-                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
-                        Ok(_) => None,
-                        Err(error) => {
-                            stderr_line!("evb-viewer-next: what was left out: {error}");
-                            None
-                        }
-                    }
+                    let untold = left_out::untold(&root);
+                    (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
         }

@@ -5,7 +5,7 @@ use super::left_out::Notice;
 use crate::{
     pilot_edit::recovery,
     store::{
-        fsio,
+        drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
         publication, replace, signed, witness,
     },
@@ -15,7 +15,48 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// The waits between the reads of something that does not open, about two seconds for a whole start.
+const WAITS_MS: [u64; 6] = [100, 200, 300, 400, 500, 500];
+
+/// A disk or a virus scanner can refuse one read and allow the next. Nothing is set aside before
+/// these waits are used up.
+pub(super) struct Patience(std::array::IntoIter<u64, { WAITS_MS.len() }>);
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self(WAITS_MS.into_iter())
+    }
+}
+
+impl Patience {
+    pub fn read<T>(&mut self, mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        loop {
+            match read() {
+                Err(error) if can_pass(&error) => match self.0.next() {
+                    Some(wait) => std::thread::sleep(Duration::from_millis(wait)),
+                    None => return Err(error),
+                },
+                result => return result,
+            }
+        }
+    }
+}
+
+/// Damaged content and an entry of the wrong kind are the same at the next read.
+fn can_pass(error: &io::Error) -> bool {
+    !fsio::is_missing(error)
+        && !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput
+                | io::ErrorKind::InvalidData
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::NotADirectory
+                | io::ErrorKind::IsADirectory
+        )
+}
 
 pub(super) struct Checked {
     pub documents: usize,
@@ -33,6 +74,10 @@ pub(super) struct Checked {
     pub unread_originals: BTreeMap<String, PathBuf>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
+    /// Documents a window names.
+    pub named: BTreeSet<String>,
+    /// What is left of the waits of this start.
+    pub patience: Patience,
 }
 
 impl Checked {
@@ -113,7 +158,7 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
-fn interrupted_write(name: &str) -> Option<&str> {
+pub(super) fn interrupted_write(name: &str) -> Option<&str> {
     let (base, uuid) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
     (uuid.len() == 36
         && uuid.bytes().enumerate().all(|(i, b)| {
@@ -233,6 +278,15 @@ fn document(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a window record shows no document and lists none that did not reopen.
+pub(super) fn shows_nothing(path: &Path) -> io::Result<bool> {
+    let (stored, _) = window(path)?;
+    let workspace = &stored.workspace;
+    Ok(stored.directories.is_empty()
+        && workspace.not_reopened.as_ref().is_none_or(Vec::is_empty)
+        && !workspace.tabs.iter().any(|tab| tab.has_document()))
+}
+
 /// The file a document protects with its signed-original record.
 fn protected_original(dir: &Path) -> io::Result<PathBuf> {
     manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?)
@@ -254,15 +308,25 @@ pub(super) fn inspect(root: &Path) -> Checked {
         unread_folders: Vec::new(),
         unread_originals: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
+        named: BTreeSet::new(),
+        patience: Patience::default(),
     };
-    if let Err(error) = fsio::list(root) {
+    let listed = checked.patience.read(|| {
+        drill::point("store-read")?;
+        fsio::list(root)
+    });
+    if let Err(error) = listed {
         stderr_line!("evb-viewer-next: the document store cannot be read: {error}");
         checked.unread_folders.push(root.to_owned());
         return checked;
     }
     let mut folder = |name: &str, is_record: fn(&str) -> bool| {
         let dir = root.join(name);
-        records(&dir, is_record).unwrap_or_else(|error| {
+        let read = checked.patience.read(|| {
+            drill::point("store-folder-read")?;
+            records(&dir, is_record)
+        });
+        read.unwrap_or_else(|error| {
             stderr_line!("evb-viewer-next: the folder {name} cannot be read: {error}");
             checked.unread_folders.push(dir);
             Default::default()
@@ -304,7 +368,13 @@ pub(super) fn inspect(root: &Path) -> Checked {
     }
     for name in originals {
         let id = name.strip_suffix(".json").unwrap_or(&name);
-        let readable = fsio::assert_no_symlink(&root.join(signed::DIR).join(&name)).is_ok()
+        let path = root.join(signed::DIR).join(&name);
+        let bytes = checked.patience.read(|| {
+            drill::point("store-record-read")?;
+            read(&path)
+        });
+        let readable = bytes.is_ok()
+            && fsio::assert_no_symlink(&path).is_ok()
             && signed::read(root, id)
                 .is_some_and(|protected| Path::new(&protected.raw_path).is_absolute());
         // Without a document that opens, the record protects nothing.
@@ -325,7 +395,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
 
     for name in windows {
         let path = root.join(WORKSPACES_DIR).join(&name);
-        let (stored, bytes) = match window(&path) {
+        let read = checked.patience.read(|| {
+            drill::point("store-record-read")?;
+            window(&path)
+        });
+        let (stored, bytes) = match read {
             Ok(found) => found,
             Err(error) => {
                 stderr_line!("evb-viewer-next: window record {name} is set aside: {error}");
@@ -333,6 +407,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 continue;
             }
         };
+        checked.named.extend(stored.directories.values().cloned());
         // The old app removes a discarded document before it rewrites the window record, or only
         // its manifest while a reader holds the directory. Neither holds unsaved work for it.
         for id in stored.directories.values().filter(|id| !ids.contains(*id)) {

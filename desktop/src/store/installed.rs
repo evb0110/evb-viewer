@@ -224,7 +224,7 @@ fn prepare_in(
         .is_none()
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let refused = left_out::keep(&root, checked)?;
+    let refused = left_out::keep(&root, checked);
     Ok((root, refused, activation))
 }
 
