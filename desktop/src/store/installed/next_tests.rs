@@ -694,6 +694,37 @@ fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     assert_eq!(models["favorites"]["one"], json!(["b", "c", "a"]));
 }
 
+/// The general choices of Next are the usual ones here, so only the documents have something.
+#[test]
+fn scan_choices_of_single_documents_move_with_the_newest_first() {
+    let hash = |number: u32| format!("{number:064x}");
+    let entry = |used: u32, mode: &str| json!({"layoutMode": mode, "lastUsedAtMs": used});
+    let save = |profile: &Path, entries: serde_json::Map<String, Value>| {
+        let record = json!({"schemaVersion": 2, "settings": {}, "documentOverrides": entries});
+        write(
+            &crate::scan::preferences::path(profile),
+            record.to_string().as_bytes(),
+        );
+    };
+    let pair = Pair::new();
+    save(
+        &pair.next,
+        (1..=60).map(|n| (hash(n), entry(n, "theirs"))).collect(),
+    );
+    save(
+        &pair.profile,
+        [(hash(60), entry(1, "ours"))].into_iter().collect(),
+    );
+    assert!(pair.run().unwrap());
+    assert_eq!(pair.records()[0]["left"], json!([]));
+    let moved = json(&crate::scan::preferences::path(&pair.profile));
+    let entries = moved["documentOverrides"].as_object().unwrap();
+    assert_eq!(entries.len(), 50);
+    assert_eq!(entries[&hash(60)], entry(1, "ours"));
+    assert_eq!(entries[&hash(59)], entry(59, "theirs"));
+    assert!(entries.contains_key(&hash(11)) && !entries.contains_key(&hash(10)));
+}
+
 /// The rule behind the import: what is not carried is named and stays, or is worth nothing.
 #[test]
 fn every_file_of_next_is_carried_or_named_or_only_its_own() {

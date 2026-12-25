@@ -50,7 +50,7 @@ const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 14] = [
+pub(super) const OWN: [&str; 16] = [
     LOCK,
     "native-instance",
     HANDOVER_FILE,
@@ -60,6 +60,9 @@ pub(super) const OWN: [&str; 14] = [
     evb_updater::health::CANDIDATE_RECORD_FILE,
     ".last-panic",
     ".graphics-start",
+    // How many files a Combine from the file manager missed.
+    "native-combine-missed",
+    "native-combine-missed.lock",
     "preview-cache",
     crate::crash_report::DIR,
     // EVB Viewer has its own address and token, and writes its own extension for Pi.
