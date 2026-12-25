@@ -2271,6 +2271,7 @@ export default {
         deselectPageTooltip: 'Снять выделение со страницы',
         deselect: 'Снять выделение',
         operationInProgress: 'Обработка страниц...',
+        notInserted: 'Не вставлено, тип файла не поддерживается: {names}',
         movePages: 'Переместить страницы',
         movePagesUp: 'Переместить страницы вверх',
         movePagesDown: 'Переместить страницы вниз',

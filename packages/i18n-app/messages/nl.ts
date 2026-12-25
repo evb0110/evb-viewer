@@ -2209,6 +2209,7 @@ export default {
         deselectPageTooltip: 'Pagina deselecteren',
         deselect: 'Alles deselecteren',
         operationInProgress: 'Pagina’s verwerken...',
+        notInserted: 'Niet ingevoegd, bestandstype niet ondersteund: {names}',
         movePages: 'Pagina’s verplaatsen',
         movePagesUp: 'Pagina’s omhoog verplaatsen',
         movePagesDown: 'Pagina’s omlaag verplaatsen',

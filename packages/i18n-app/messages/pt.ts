@@ -2217,6 +2217,7 @@ export default {
         deselectPageTooltip: 'Desselecionar página',
         deselect: 'Desselecionar tudo',
         operationInProgress: 'A processar páginas...',
+        notInserted: 'Não inserido, tipo de ficheiro não suportado: {names}',
         movePages: 'Mover páginas',
         movePagesUp: 'Mover páginas para cima',
         movePagesDown: 'Mover páginas para baixo',

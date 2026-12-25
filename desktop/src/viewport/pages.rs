@@ -316,8 +316,9 @@ impl Viewer {
         let id = self.document.as_ref().map(|doc| doc.id);
         let mut event = json!({"event": "page-operation", "operation": name,
             "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
-        if let PageOp::Insert { after, .. } = &op {
+        if let PageOp::Insert { after, sources } = &op {
             event["after"] = json!(after);
+            event["files"] = json!(sources.len());
         }
         self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
@@ -504,28 +505,50 @@ impl Viewer {
         self.insert_pages_at(after, before, generation, cx);
     }
 
-    /// Inserts dropped files directly after the first `after` pages of the bytes of
-    /// `generation` (ED-31, SB-T9). Returns `true` when the files were accepted.
+    /// Inserts dropped files after the first `after` pages of the bytes of `generation`, in their
+    /// order (ED-31, SB-T9). Names the files that cannot go in, or says why none can now.
     pub(super) fn insert_files_at(
         &mut self,
         after: u32,
-        sources: Vec<std::path::PathBuf>,
+        files: Vec<std::path::PathBuf>,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editor.busy()
-            || sources.is_empty()
-            || !sources
-                .iter()
-                .all(|path| crate::pilot_edit::combine::combinable(path))
-        {
-            return false;
+    ) {
+        if let Some(key) = self.insert_refusal(cx) {
+            let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+            self.record(json!({"event": "page-drop-refused", "reason": key}));
+            cx.emit(super::TabEvent::DropNotice(text));
+            return;
         }
-        self.after_note(window, cx, move |viewer, _, cx| {
-            viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
-        });
-        true
+        let (sources, left_out): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|path| crate::pilot_edit::combine::combinable(path));
+        if !left_out.is_empty() {
+            let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
+            self.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
+            cx.emit(super::TabEvent::DropNotice(text));
+        }
+        if !sources.is_empty() {
+            self.after_note(window, cx, move |viewer, _, cx| {
+                viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+            });
+        }
+    }
+
+    /// Why no pages can go into this document now, as a catalog key.
+    fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
+        let (Some(shared), Some(_)) = (self.shared(), self.pdf_pages()) else {
+            return Some("errors.annotation.documentNotEditable");
+        };
+        if !self.accepts_input() {
+            return Some("errors.annotation.historyBusy");
+        }
+        match shared.read(cx).pages_blocked() {
+            Some("errors.pageOps.prepare") => Some("errors.pageOps.prepare"),
+            Some(_) => Some("errors.annotation.historyBusy"),
+            None => None,
+        }
     }
 
     pub(super) fn sync_whiteboard_flow(&self, cx: &gpui::App) {
@@ -880,9 +903,122 @@ impl Viewer {
     }
 }
 
+/// Names the first dropped files that cannot be inserted.
+fn not_inserted(files: &[std::path::PathBuf], strings: &crate::shell::catalog::Strings) -> String {
+    const NAMED: usize = 5;
+    let mut names: Vec<String> = files
+        .iter()
+        .take(NAMED)
+        .map(|path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            format!("\u{2068}{}\u{2069}", name.to_string_lossy())
+        })
+        .collect();
+    if files.len() > NAMED {
+        names.push("…".into());
+    }
+    strings
+        .text("pageOps.notInserted")
+        .replace("{names}", &names.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drops `names` on the page list with a real file drag. Returns what the window would open as
+    /// tabs, and the notices.
+    fn drop_on_list(
+        dir: &std::path::Path,
+        view: &gpui::Entity<Viewer>,
+        names: &[&str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Vec<std::path::PathBuf>, Vec<String>) {
+        use std::{cell::RefCell, rc::Rc};
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let seen = notices.clone();
+        let watch = cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event, _| {
+                if let super::super::TabEvent::DropNotice(text) = event {
+                    seen.borrow_mut().push(text.clone());
+                }
+            })
+        });
+        let position = view.read_with(cx, |viewer, _| {
+            viewer.rail.shown.expect("the page list is shown").center()
+        });
+        let mut paths = gpui::ExternalPaths(Default::default());
+        paths.0.extend(names.iter().map(|name| dir.join(name)));
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        drop(watch);
+        let opened = cx.update(|_, cx| crate::application::queued_for_test(cx));
+        let notices = notices.borrow().clone();
+        (opened, notices)
+    }
+
+    fn list_shown<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.log = crate::workspace::session::Trace::open(&dir.join("viewer.jsonl"));
+            viewer.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        (dir, view, cx)
+    }
+
+    /// The number of files of each insertion that began.
+    fn inserted(dir: &std::path::Path) -> Vec<serde_json::Value> {
+        let log = dir.join("viewer.jsonl");
+        crate::viewport::tab::tests::logged(&log, "editing", "page-operation")
+            .into_iter()
+            .map(|line| line["files"].clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_mixed_drop_on_the_page_list_inserts_the_pages_and_names_the_rest(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = list_shown("list-drop-mixed", cx);
+        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx"];
+        let (opened, notices) = drop_on_list(&dir, &view, &names, cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(
+            notices,
+            [
+                "Not inserted, unsupported file type: \u{2068}notes.docx\u{2069}, \u{2068}table.xlsx\u{2069}"
+            ]
+        );
+        assert_eq!(inserted(&dir), [2]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_drop_the_page_list_cannot_take_says_so_and_opens_no_tab(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = list_shown("list-drop-refused", cx);
+        let (opened, notices) = drop_on_list(&dir, &view, &["notes.docx"], cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("notes.docx"), "{notices:?}");
+
+        view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        let (opened, notices) = drop_on_list(&dir, &view, &["b.pdf", "notes.docx"], cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(notices, ["The document is busy. Try again in a moment."]);
+        assert!(inserted(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn only_a_close_that_ends_the_app_asks_about_pages_being_extracted(

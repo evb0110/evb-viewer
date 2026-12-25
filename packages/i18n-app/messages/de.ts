@@ -2224,6 +2224,7 @@ export default {
         deselectPageTooltip: 'Seitenauswahl aufheben',
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
+        notInserted: 'Nicht eingefügt, Dateityp nicht unterstützt: {names}',
         movePages: 'Seiten verschieben',
         movePagesUp: 'Seiten nach oben verschieben',
         movePagesDown: 'Seiten nach unten verschieben',

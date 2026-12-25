@@ -2698,6 +2698,11 @@ impl WorkspaceWindow {
             TabEvent::DjvuTextLost(lost) => {
                 self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
+            TabEvent::DropNotice(text) => {
+                let item =
+                    ui::ToastItem::new("page-list-drop", ui::ToastTone::Warning, text.clone());
+                self.toasts.update(cx, |host, cx| host.push(item, cx));
+            }
             TabEvent::OpenView {
                 document,
                 path,
