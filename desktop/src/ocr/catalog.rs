@@ -72,6 +72,7 @@ pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
         let (layout, word_map) = layout::read_mapped(lines);
         Read::Page(Page {
             number,
+            incomplete: false,
             digest: digest(&text, Some(lines)),
             layout: Some(layout),
             word_map: Some(word_map),
@@ -144,8 +145,9 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             read.insert(
                 number,
                 match text {
-                    PageText::Text { text, .. } if !text.trim().is_empty() => Read::Page(Page {
+                    PageText::Text { text, incomplete } if !text.trim().is_empty() => Read::Page(Page {
                         number,
+                        incomplete,
                         digest: digest(&text, None),
                         layout: None,
                         word_map: None,
