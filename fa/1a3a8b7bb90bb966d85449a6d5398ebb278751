@@ -1,0 +1,9 @@
+desktop/src/pilot_edit/page_process_tests.rs
+  ai_agent 244-245,256-263,265-266,285,290-294,303,322-333,345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fa1a3a8b7bb90bb966d85449a6d5398ebb278751",
+  "prompts": {}
+}
