@@ -1381,6 +1381,17 @@ impl PilotEdit {
         }
     }
 
+    /// The engine read the file for this new document's copy after it was at `version`. Which bytes it read is
+    /// known only if nothing touched the file since.
+    fn is_copy_of(&mut self, version: Version) {
+        let slot = Arc::get_mut(&mut self.document).expect("a new document has one owner");
+        slot.seen = slot.seen.take().map(|now| Version {
+            lasts: version.lasts
+                && store::witness::proves_unchanged(&version.witness, &now.witness),
+            ..version
+        });
+    }
+
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {

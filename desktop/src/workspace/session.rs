@@ -26,7 +26,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
-    application::grant::Grant,
+    application::{Refused, grant::Grant},
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::Stop,
@@ -1319,19 +1319,22 @@ fn present_settled(
 }
 
 /// Shows an open error in the window in front.
-/// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
-/// else a view opens it through its working copy.
+#[cfg(test)]
 pub fn open_prepared(path: PathBuf, new_tab: bool, cx: &mut App) {
-    open_prepared_in(path, new_tab, None, cx);
+    open_prepared_in(path, None, new_tab, None, cx);
 }
 
+/// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
+/// else a view opens it through its working copy.
+/// `grant`: the file as the worker that refused it had it. Without one no open tab is looked for.
 pub(crate) fn open_prepared_in(
     path: PathBuf,
+    grant: Option<Grant>,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let Ok(grant) = Grant::acquire(path.clone()) else {
+    let Some(grant) = grant else {
         return open_prepared_settled(path, None, new_tab, target, cx);
     };
     identity::settle(grant.clone(), target.clone(), cx, move |cx| {
@@ -2449,7 +2452,7 @@ fn claim_reading(
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(
     options: Options,
-    initial: Option<Result<Opened, Error>>,
+    initial: Option<Result<Opened, Refused>>,
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
@@ -2559,20 +2562,20 @@ pub async fn start(
     });
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
-        Some(Err(error)) if error.code == "image" && options.file.is_some() => {
+        Some(Err(Refused { error, .. })) if error.code == "image" && options.file.is_some() => {
             let path = options.file.clone().unwrap_or_default();
             cx.update(|cx| open_image(path, cx));
         }
         Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, false, cx)),
-        Some(Err(error))
+        Some(Err(Refused { error, grant }))
             if restored > 0
                 && crate::pilot_edit::opens_prepared(&error.code)
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            cx.update(|cx| open_prepared(path, false, cx));
+            cx.update(|cx| open_prepared_in(path, grant, false, None, cx));
         }
-        Some(Err(error)) if restored > 0 => {
+        Some(Err(Refused { error, .. })) if restored > 0 => {
             cx.update(|cx| {
                 log(
                     json!({"event": "open-failed", "error": error.to_string()}),
@@ -2590,7 +2593,9 @@ pub async fn start(
             cx.update(|cx| {
                 window::open(
                     options,
-                    vec![initial.map_or_else(Seed::blank, Seed::opened)],
+                    vec![initial.map_or_else(Seed::blank, |initial| {
+                        Seed::opened(initial.map_err(|refused| refused.error))
+                    })],
                     Some(ready),
                     cx,
                 )

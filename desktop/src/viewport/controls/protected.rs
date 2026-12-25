@@ -7,6 +7,7 @@
 use super::{AfterOcr, Dialog, Panel, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
+    application::grant::Grant,
     field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
     shell::{settings::Settings, theme::Theme},
@@ -164,12 +165,34 @@ impl Viewer {
     /// Opens the protected PDF at `path`: an open document of it is joined, else the engine tries it
     /// without a password, for restrictions alone, and asks for one when it needs it.
     pub(crate) fn unlock(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(shared) = document::find_prepared(&path, cx) {
-            self.join_prepared(shared, cx);
-            return;
-        }
         self.status = Status::Opening;
-        self.attempt(path, None, window, cx);
+        self.next_document += 1;
+        let id = self.next_document;
+        let source = path.clone();
+        #[cfg(test)]
+        let gate = cx.global::<Session>().readers.take_open_gate();
+        // A share can stop answering. The tab can be closed or used for another file meanwhile.
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            Grant::acquire(source).ok()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let grant = task.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if id != viewer.next_document {
+                    return;
+                }
+                match grant.and_then(|grant| document::find(&grant, false, cx)) {
+                    Some(shared) => viewer.join_prepared(shared, cx),
+                    None => viewer.attempt(path, None, window, cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn store(

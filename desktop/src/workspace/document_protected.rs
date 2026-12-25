@@ -2,9 +2,9 @@
 //! damaged PDF's repaired one, with the source as the destination. A Save of a protected PDF writes the
 //! file without its protection, so the first Save of an open session asks first
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
-use super::{SharedDocument, find, session};
+use super::{SharedDocument, session};
 use crate::{
-    application::grant::{Grant, Version},
+    application::grant::Version,
     pilot_edit::PilotEdit,
     shell::settings::Settings,
     store::{publication::name_with_suffix, signed, witness},
@@ -19,12 +19,11 @@ use std::path::{Path, PathBuf};
 pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
     let seen = edits.projection().version;
     let seen = seen.and_then(|version| edits.seen_at_open(&version).cloned());
-    let open = session::documents(cx)
-        .find(|document| {
-            let document = document.read(cx);
-            seen.as_ref().is_some_and(|seen| document.opened(seen))
-        })
-        .or_else(|| find(&Grant::acquire(path.clone()).ok()?, false, cx));
+    // Never by the file now at `path`, which can be a newer one: its document has other content.
+    let open = session::documents(cx).find(|document| {
+        let document = document.read(cx);
+        seen.as_ref().is_some_and(|seen| document.opened(seen))
+    });
     if let Some(open) = open {
         let _ = edits.retire(true);
         return open;
@@ -32,12 +31,6 @@ pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedD
     let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
     session::register(&entity, cx);
     entity
-}
-
-/// The open document of the file now at `path`: another view of the file joins it instead of
-/// preparing it again.
-pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
-    find(&Grant::acquire(path.to_owned()).ok()?, false, cx)
 }
 
 /// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.
