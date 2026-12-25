@@ -11,7 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -280,9 +280,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    // An engine whose exit is not proven may still write to its scratch.
+    let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
         if stopped() {
-            let _ = process.kill();
+            let _ = gone(process.kill());
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
@@ -299,11 +301,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
-            process.kill()?;
+            gone(process.kill())?;
         }
     }
     let result = result?;
@@ -508,12 +510,14 @@ impl RunProcess {
         let mut engine = Engine::spawn(engine, "run")?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
-        stdin.write_all(&line)?;
-        drop(stdin);
         let catalog = catalog_job(job);
         thread::Builder::new()
             .name("evb-run-events".into())
             .spawn(move || {
+                // Only here, where the caller already holds the engine: one that does not read holds
+                // this write until it is killed. What went wrong is in the reply or its absence.
+                let _ = stdin.write_all(&line);
+                drop(stdin);
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
                 let result = parse_job_reply::<R>(
                     reader,
@@ -1209,7 +1213,9 @@ impl ViewProcess {
 pub struct Scratch(
     PathBuf,
     // Held for its lock.
-    #[allow(dead_code)] Option<OwnedScratch>,
+    Option<OwnedScratch>,
+    // Whether dropping it leaves the files.
+    AtomicBool,
 );
 
 impl Scratch {
@@ -1232,7 +1238,7 @@ impl Scratch {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
             match builder.create(&path) {
-                Ok(()) => return Ok(Self(path, None)),
+                Ok(()) => return Ok(Self(path, None, AtomicBool::new(false))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
@@ -1242,16 +1248,28 @@ impl Scratch {
     /// Job scratch, which the next start's sweep also removes if this process dies first.
     pub fn swept() -> io::Result<Self> {
         let owned = OwnedScratch::create(&crate::jobs::root())?;
-        Ok(Self(owned.path().to_owned(), Some(owned)))
+        let path = owned.path().to_owned();
+        Ok(Self(path, Some(owned), AtomicBool::new(false)))
     }
 
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Dropping it leaves the files, locked while this process runs.
+    fn keep(&self) {
+        self.2.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if *self.2.get_mut() {
+            if let Some(owned) = self.1.take() {
+                owned.retain();
+            }
+            return;
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -1314,6 +1332,16 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.code, "request");
+    }
+
+    #[test]
+    fn scratch_of_an_engine_that_may_still_run_stays() {
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().to_owned();
+        scratch.keep();
+        drop(scratch);
+        assert!(path.exists());
+        fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]

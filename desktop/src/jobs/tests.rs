@@ -297,6 +297,32 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
     }
 }
 
+/// More inputs than the pipe holds, for an engine that hangs before it reads any.
+#[test]
+fn cancel_ends_an_engine_that_never_reads_its_request() {
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("deaf-{resumable}"));
+        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let supervisor = fixture.supervisor(1);
+        let (sender, updates) = mpsc::channel();
+        let mut spec = spec(1, json!({}), resumable);
+        spec.inputs = (0..4000)
+            .map(|page| PathBuf::from(format!("/scans/{page}/{}", "x".repeat(200))))
+            .collect();
+        let id = supervisor.submit(spec, sender).unwrap();
+        let Report::Started { engine, .. } = next(&updates).report else {
+            panic!("the engine is not handed over");
+        };
+        assert!(alive(engine));
+        assert!(!fixture.leftovers().is_empty());
+
+        assert!(supervisor.cancel(id));
+        assert!(matches!(ending(&updates).report, Report::Cancelled));
+        assert!(!alive(engine), "engine {engine} survived the cancel");
+        assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    }
+}
+
 #[test]
 fn reports_of_a_cancelled_attempt_are_dropped() {
     let fixture = Fixture::new("stale");
