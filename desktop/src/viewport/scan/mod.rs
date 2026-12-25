@@ -4420,6 +4420,42 @@ mod tests {
         );
         tab_to(&corner, cx);
         assert_eq!(corner_in_view(cx), Some(true));
+
+        // It also scrolls after a handle the arrow keys move.
+        for _ in 0..8 {
+            cx.simulate_keystrokes("shift-down");
+            cx.run_until_parked();
+            let area = *page(cx).manual_content_boxes.get(Half::Left).unwrap();
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let sheet = scan.image.unwrap();
+                let corner = point(
+                    sheet.left() + sheet.size.width * area.x_normalized as f32,
+                    sheet.top() + sheet.size.height * area.y_normalized as f32,
+                );
+                let stage = scan.preview_ui.stage_bounds.unwrap();
+                assert!(stage.contains(&corner), "{corner:?} is outside {stage:?}");
+            });
+        }
+
+        tab_to(&cutter, cx);
+        for (key, presses) in [("shift-left", 6), ("shift-right", 12)] {
+            for _ in 0..presses {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                let split = page(cx).manual_split.unwrap().x_normalized as f32;
+                cx.read(|cx| {
+                    let scan = &view.read(cx).scan;
+                    let (sheet, stage) =
+                        (scan.image.unwrap(), scan.preview_ui.stage_bounds.unwrap());
+                    let x = sheet.left() + sheet.size.width * split;
+                    assert!(
+                        stage.left() <= x && x <= stage.right(),
+                        "{key}: the cut at {split} is at {x:?}, outside {stage:?}"
+                    );
+                });
+            }
+        }
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
