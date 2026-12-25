@@ -128,7 +128,7 @@ impl SystemColors {
         let Self {
             window, text, gray, ..
         } = self;
-        let (hover, selected, strong) = (self.tint(0.08), self.tint(0.2), self.tint(0.3));
+        let (hover, selected, strong) = (self.tint(0.08), self.tint(0.16), self.tint(0.3));
         // A person may choose a highlight that only works as a fill. It is also an ink here.
         let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
             (self.highlight, ink_on(self.highlight, self.highlight_text))
@@ -389,6 +389,12 @@ pub(crate) mod tests {
                         "hover {hover}, selected {selected}, dark: {dark}, {colors:x?}"
                     );
                     assert!(ratio(hex(theme.primary), hex(theme.selected)) >= 4.5);
+                    // A small button of a selected row shows under the pointer too.
+                    let action = step(theme.row_action_hover);
+                    assert!(
+                        action >= selected + 18.,
+                        "row action {action}, selected {selected}, dark: {dark}, {colors:x?}"
+                    );
                 }
             }
             set(None, cx);

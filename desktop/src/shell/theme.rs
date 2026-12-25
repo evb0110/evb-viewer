@@ -152,9 +152,9 @@ impl Theme {
             selected: color(tokens.toolbar_control_active_hover_bg),
             hover: color(tokens.chrome_hover),
             row_action_hover: if dark {
-                mix(tokens.bg, tokens.text, 0.20)
+                mix(tokens.bg, tokens.text, 0.30)
             } else {
-                mix(tokens.bg, tokens.text, 0.14)
+                mix(tokens.bg, tokens.text, 0.21)
             },
             subtle_hover: color(tokens.chrome_subtle_hover),
             tab_hover: if dark {
@@ -273,16 +273,16 @@ mod tests {
         let (light, dark) = (Theme::new(false), Theme::new(true));
         assert_eq!(light.canvas, hex(0xf3f2efff));
         assert_eq!(dark.canvas, hex(0x191a19ff));
-        assert_eq!(light.selected, hex(0xe7e8e9ff));
-        assert_eq!(dark.selected, hex(0x363b3cff));
+        assert_eq!(light.selected, hex(0xd8dcdeff));
+        assert_eq!(dark.selected, hex(0x41474aff));
         assert_eq!(light.hover, hex(0xeeede8ff));
         assert_eq!(dark.hover, hex(0x343533ff));
         assert_ne!(light.row_action_hover, light.hover);
         assert_ne!(light.row_action_hover, light.selected);
         assert_ne!(dark.row_action_hover, dark.hover);
         assert_ne!(dark.row_action_hover, dark.selected);
-        assert_eq!(light.row_action_hover, hex(0xdfdedcff));
-        assert_eq!(dark.row_action_hover, hex(0x4e4e4cff));
+        assert_eq!(light.row_action_hover, hex(0xd1d0cdff));
+        assert_eq!(dark.row_action_hover, hex(0x636461ff));
         assert_eq!(light.muted, hex(0x64625dff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));
