@@ -454,82 +454,86 @@ export function auditWorkflowSubsets(reader: IRepoFileReader): ISubsetViolation[
                 .filter((result) => result.success)
                 .map((result) => result.output);
 
-            const checkouts = parsedSteps.filter((step) => step.uses?.startsWith('actions/checkout@'));
-            if (checkouts.length === 0) {
-                continue;
-            }
-            const primaryCheckout = checkouts.find((step) => !step.with?.path) ?? checkouts[0];
-            const rawSparse = primaryCheckout?.with?.['sparse-checkout'];
-            if (typeof rawSparse !== 'string' || rawSparse.trim().length === 0) {
-                continue;
-            }
-            const patterns = rawSparse
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean);
-            const coneMode = primaryCheckout?.with?.['sparse-checkout-cone-mode'] !== false;
+            const isCheckout = (step: (typeof parsedSteps)[number]) => step.uses?.startsWith('actions/checkout@');
+            const primaryCheckout = parsedSteps.find((step) => isCheckout(step) && !step.with?.path) ?? parsedSteps.find(isCheckout);
+            // A later checkout into the same directory replaces the files for the steps after it.
+            const checkouts = parsedSteps.filter((step) => step === primaryCheckout || (isCheckout(step) && !step.with?.path));
 
-            if (coneMode) {
-                for (const pattern of patterns) {
-                    const clean = pattern.replace(/^\/+|\/+$/gu, '');
-                    // Git cone mode accepts directories only (root-level files are always included automatically).
-                    if (clean.includes('/') && !allDirs.has(clean)) {
-                        violations.push({
-                            kind: 'cone-mode-file-path',
-                            location: `${wfPath}:${jobId}`,
-                            entry: pattern,
-                            missing: [clean],
-                            detail: `${wfPath}:${jobId} passes non-directory "${pattern}" in cone-mode sparse-checkout (use a directory path or set sparse-checkout-cone-mode: false)`,
+            for (const [index, checkout] of checkouts.entries()) {
+                const next = checkouts[index + 1];
+                const steps = parsedSteps.slice(index === 0 ? 0 : parsedSteps.indexOf(checkout), next && parsedSteps.indexOf(next));
+                const rawSparse = checkout.with?.['sparse-checkout'];
+                if (typeof rawSparse !== 'string' || rawSparse.trim().length === 0) {
+                    continue;
+                }
+                const patterns = rawSparse
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter(Boolean);
+                const coneMode = checkout.with?.['sparse-checkout-cone-mode'] !== false;
+
+                if (coneMode) {
+                    for (const pattern of patterns) {
+                        const clean = pattern.replace(/^\/+|\/+$/gu, '');
+                        // Git cone mode accepts directories only (root-level files are always included automatically).
+                        if (clean.includes('/') && !allDirs.has(clean)) {
+                            violations.push({
+                                kind: 'cone-mode-file-path',
+                                location: `${wfPath}:${jobId}`,
+                                entry: pattern,
+                                missing: [clean],
+                                detail: `${wfPath}:${jobId} passes non-directory "${pattern}" in cone-mode sparse-checkout (use a directory path or set sparse-checkout-cone-mode: false)`,
+                            });
+                        }
+                    }
+                }
+
+                const invocations: Array<{ origin: string; wd: string; cmd: string }> = [];
+                for (const step of steps) {
+                    if (step.run) {
+                        invocations.push({
+                            origin: step.name ?? 'step',
+                            wd: step['working-directory'] ?? jobWd,
+                            cmd: step.run,
                         });
                     }
-                }
-            }
-
-            const invocations: Array<{ origin: string; wd: string; cmd: string }> = [];
-            for (const step of parsedSteps) {
-                if (step.run) {
-                    invocations.push({
-                        origin: step.name ?? 'step',
-                        wd: step['working-directory'] ?? jobWd,
-                        cmd: step.run,
-                    });
-                }
-                if (step.uses?.startsWith('./.github/actions/')) {
-                    const actionPath = `${step.uses.slice(2).replace(/\/+$/u, '')}/action.yml`;
-                    const actionRaw = reader.readFile(actionPath);
-                    if (!actionRaw) {
-                        continue;
-                    }
-                    const parsedAction = v.safeParse(ActionDocSchema, parseYaml(actionRaw));
-                    if (!parsedAction.success || !parsedAction.output.runs?.steps) {
-                        continue;
-                    }
-                    for (const rawActionStep of parsedAction.output.runs.steps) {
-                        const actionStep = v.safeParse(WorkflowStepSchema, rawActionStep);
-                        if (!actionStep.success || !actionStep.output.run) {
+                    if (step.uses?.startsWith('./.github/actions/')) {
+                        const actionPath = `${step.uses.slice(2).replace(/\/+$/u, '')}/action.yml`;
+                        const actionRaw = reader.readFile(actionPath);
+                        if (!actionRaw) {
                             continue;
                         }
-                        const rawWd = actionStep.output['working-directory'] ?? '.';
-                        invocations.push({
-                            origin: `${step.uses}:${actionStep.output.name ?? 'step'}`,
-                            wd: rawWd.includes('${{') ? '.' : rawWd,
-                            cmd: actionStep.output.run,
-                        });
+                        const parsedAction = v.safeParse(ActionDocSchema, parseYaml(actionRaw));
+                        if (!parsedAction.success || !parsedAction.output.runs?.steps) {
+                            continue;
+                        }
+                        for (const rawActionStep of parsedAction.output.runs.steps) {
+                            const actionStep = v.safeParse(WorkflowStepSchema, rawActionStep);
+                            if (!actionStep.success || !actionStep.output.run) {
+                                continue;
+                            }
+                            const rawWd = actionStep.output['working-directory'] ?? '.';
+                            invocations.push({
+                                origin: `${step.uses}:${actionStep.output.name ?? 'step'}`,
+                                wd: rawWd.includes('${{') ? '.' : rawWd,
+                                cmd: actionStep.output.run,
+                            });
+                        }
                     }
                 }
-            }
 
-            for (const { origin, entry } of collectJobEntryPoints(invocations, npmScripts, allFiles)) {
-                const closed = computeTransitiveClosure([entry], reader, allFiles, { includeUrlAssets: true });
-                const uncovered = closed.filter((dep) => !sparseCheckoutCoversFile(dep, patterns, coneMode, allDirs));
-                if (uncovered.length > 0) {
-                    violations.push({
-                        kind: 'sparse-checkout-missing-dep',
-                        location: `${wfPath}:${jobId} (${origin})`,
-                        entry,
-                        missing: uncovered,
-                        detail: `${wfPath}:${jobId} (${origin}) runs ${entry} but sparse-checkout omits: ${uncovered.join(', ')}`,
-                    });
+                for (const { origin, entry } of collectJobEntryPoints(invocations, npmScripts, allFiles)) {
+                    const closed = computeTransitiveClosure([entry], reader, allFiles, { includeUrlAssets: true });
+                    const uncovered = closed.filter((dep) => !sparseCheckoutCoversFile(dep, patterns, coneMode, allDirs));
+                    if (uncovered.length > 0) {
+                        violations.push({
+                            kind: 'sparse-checkout-missing-dep',
+                            location: `${wfPath}:${jobId} (${origin})`,
+                            entry,
+                            missing: uncovered,
+                            detail: `${wfPath}:${jobId} (${origin}) runs ${entry} but sparse-checkout omits: ${uncovered.join(', ')}`,
+                        });
+                    }
                 }
             }
         }
@@ -639,6 +643,26 @@ describe('workflow sparse-checkout and archive import closure', () => {
         const violations = auditWorkflowSubsets(reader);
         expect(violations.some((item) => item.kind === 'cone-mode-file-path')).toBe(true);
         expect(violations.some((item) => item.kind === 'sparse-checkout-missing-dep')).toBe(true);
+    });
+
+    it('judges each step by the checkout before it', () => {
+        const workflow = (steps: readonly string[]) =>
+            createMemoryReader({
+                '.github/workflows/two.yml': ['jobs:', '  build:', '    steps:', ...steps].join('\n'),
+                'scripts/entry.mjs': 'export const ok = true;\n',
+                'desktop/main.rs': '',
+            });
+        const checkout = (pattern: string) => [
+            '      - uses: actions/checkout@v7',
+            '        with:',
+            `          sparse-checkout: ${pattern}`,
+            '          sparse-checkout-cone-mode: false',
+        ];
+        const run = '      - run: node scripts/entry.mjs';
+        expect(auditWorkflowSubsets(workflow([...checkout('/desktop/'), ...checkout('/*'), run]))).toEqual([]);
+        expect(auditWorkflowSubsets(workflow([...checkout('/desktop/'), run, ...checkout('/*')]))).toMatchObject([
+            { kind: 'sparse-checkout-missing-dep', missing: ['scripts/entry.mjs'] },
+        ]);
     });
 
     it('rejects missing transitive imports and new URL(..., import.meta.url) assets in non-cone sparse checkouts', () => {

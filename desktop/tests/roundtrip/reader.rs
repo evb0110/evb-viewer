@@ -1,5 +1,5 @@
 //! Inspect unmodified bytes first. Only the recover pass may open a document for writing.
-use super::{Sandbox, json_file};
+use super::{Sandbox, json_file, work};
 use crate::store::{
     directory::DocumentDirectory,
     fsio,
@@ -40,14 +40,20 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         .as_ref()
         .map(DocumentDirectory::snapshot)
         .unwrap_or(&raw);
-    let current = manifest.current.as_ref().unwrap();
     let destination = manifest.destination.as_deref().unwrap();
     let relative = sandbox.path(destination);
-    let committed = prefix(&dir, current);
+    // Until a document has bytes of its own, its file is revision 1.
+    let revision = manifest.current.as_ref().map_or(1, |current| current.id);
+    let committed = match &manifest.current {
+        Some(current) => prefix(&dir, current),
+        None => digest(&fs::read(destination).unwrap()),
+    };
     let state = doc.as_ref().map(DocumentDirectory::state);
     if let Some(open) = &doc {
         assert!(!state.as_ref().unwrap().damaged);
-        assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
+        if let Some(current) = &manifest.current {
+            assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
+        }
     }
     let drafts = manifest.drafts.as_ref().map(|name| {
         let data = match &doc {
@@ -55,8 +61,12 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
             None => json_file(&dir.join(name)),
         };
         let draft = &data["annotationRecovery"];
-        assert_eq!(draft["workingByteRevision"], current.id.to_string());
-        assert_eq!(draft["workingCopyRef"], json!(dir.join("document.pdf")));
+        assert_eq!(draft["workingByteRevision"], revision.to_string());
+        if draft["workingCopyRef"].is_null() {
+            assert_eq!(draft["documentInstanceId"], id);
+        } else {
+            assert_eq!(draft["workingCopyRef"], json!(dir.join("document.pdf")));
+        }
         let mut payload = draft["payload"].clone();
         assert!(payload.is_object());
         payload.sort_all_objects();
@@ -68,13 +78,17 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         .filter_map(|item| item.as_file())
         .map(|revision| json!({"id":revision.id, "digest":prefix(&dir, revision)}))
         .collect::<Vec<_>>();
-    json!({
+    let mut observed = json!({
         "id":id, "destination":relative, "destinationDigest":digest(&fs::read(destination).unwrap()),
-        "current":committed, "revision":current.id, "history":history, "drafts":drafts,
+        "current":committed, "revision":revision, "history":history, "drafts":drafts, "work":null,
         "dirty":state.map_or_else(|| manifest.is_dirty(), |state| state.dirty),
         "pendingPublish":manifest.pending_publish.is_some(),
         "unsettled":manifest.unsettled.as_ref().map_or(0, Vec::len),
-    })
+    });
+    if let Some(doc) = doc.filter(work::recorded) {
+        observed["work"] = work::replay(sandbox, doc);
+    }
+    observed
 }
 
 // Until the workspace owner is wired in, check the fixture's versioned envelope and

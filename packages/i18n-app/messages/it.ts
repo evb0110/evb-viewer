@@ -2481,6 +2481,8 @@ export default {
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
+            savedWithoutRecovered:
+                'Salvato, tranne le modifiche recuperate a segnalibri, etichette di pagina o pagina iniziale. Non è stato possibile leggere completamente questo PDF. Queste modifiche sono conservate e verrà fatto un nuovo tentativo al prossimo avvio.',
             savedLostRights:
                 'Salvato. Non è stato possibile conservare i diritti di accesso di questo file. Ora ha i diritti di accesso della sua cartella.',
             savedOtherKept:
@@ -2665,6 +2667,11 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
+            folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
+            protectionLeftOut:
+                'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
+            secretsNotCarried:
+                'I segreti dell’assistente salvati dalla versione precedente non possono essere letti. Inseriscili di nuovo nelle impostazioni per: {accounts}.',
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
@@ -2695,6 +2702,11 @@ export default {
             description: 'L’app ha riscontrato un errore imprevisto e potrebbe non funzionare correttamente finché non viene ricaricata.',
             startupTitle: 'Avvio dell’app non riuscito',
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
+            startupOtherComputer:
+                'Questo profilo risulta aperto su un altro computer, “{name}”. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupSameNameComputer:
+                'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupOpenAnyway: 'Apri comunque',
             cannotDraw:
                 'L’app non è riuscita a disegnare la finestra, né con il driver grafico né senza. Riavvia il computer. Se non basta, installa il driver grafico più recente e gli aggiornamenti di Windows, poi avvia di nuovo l’app.',
             reload: 'Ricarica app',

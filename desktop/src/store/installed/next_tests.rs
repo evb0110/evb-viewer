@@ -1,4 +1,4 @@
-use super::{inspection, next::*, resolve, space, tests::kill_child_at};
+use super::{inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
     stable_import,
     store::{
@@ -17,7 +17,7 @@ use crate::{
         recent::{self, ReadingView, Recent},
     },
 };
-use evb_updater::successor::NextApp;
+use evb_updater::{ReleaseTag, successor::NextApp};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,7 +109,6 @@ impl Pair {
 
     fn refused(&self) -> Vec<String> {
         inspection::inspect(&self.root)
-            .unwrap()
             .refused
             .into_iter()
             .collect()
@@ -898,16 +897,54 @@ fn a_running_next_is_left_alone() {
 
 #[test]
 fn a_store_that_cannot_open_takes_nothing_in() {
+    for point in ["store-read", "store-folder-read"] {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        hooks::on(point, || Err(io::ErrorKind::PermissionDenied.into()));
+        let notice = pair.run_with(space::available);
+        hooks::clear();
+        assert_eq!(notice.unwrap(), Some(Notice::Later), "{point}");
+        assert_eq!(files(&pair.next), before);
+        assert!(!pair.board().exists());
+        pair.run().unwrap();
+        pair.assert_moved(&before);
+    }
+}
+
+/// The start sets the unreadable store aside and goes on with an empty one.
+#[test]
+fn work_that_is_on_its_way_waits_for_a_store_that_cannot_be_read() {
     let pair = Pair::filled();
     let before = files(&pair.next);
-    let bad = pair.root.join("signed-originals/own.json");
-    write(&bad, br#"{"version":7}"#);
+    hooks::on("next-committed", || Err(io::ErrorKind::StorageFull.into()));
     assert!(pair.run().is_err());
-    assert_eq!(files(&pair.next), before);
-    assert!(!pair.board().exists());
-    fs::remove_file(bad).unwrap();
-    pair.run().unwrap();
+    hooks::clear();
+    let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
+    hooks::on("store-read", || Err(io::ErrorKind::PermissionDenied.into()));
+    let notice = pair.run_with(space::available);
+    let started = prepare_in(&pair.profile, &pair.state, &build, space::available);
+    hooks::clear();
+    assert_eq!(notice.unwrap(), Some(Notice::Later));
+    assert!(started.is_ok());
+    assert!(files(&pair.root).is_empty());
+    assert!(pair.run().unwrap());
     pair.assert_moved(&before);
+}
+
+/// The folder comes back at the end of the start, under the ids it had.
+#[test]
+fn work_gets_new_ids_while_a_folder_of_the_store_is_set_aside() {
+    let pair = Pair::filled();
+    working_copy(&pair.root, "book", &pair.base.join("ours.pdf"));
+    fs::rename(
+        pair.root.join("documents"),
+        pair.root.join("documents.unread-01234567"),
+    )
+    .unwrap();
+    assert!(pair.run().unwrap());
+    let ids = fsio::list(&pair.root.join("documents")).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.iter().any(|id| id == "book" || id == "board"));
 }
 
 #[test]
@@ -1414,7 +1451,7 @@ fn what_could_not_move_is_named() {
     assert!(pair.run().unwrap());
     assert_eq!(
         pair.records()[0]["left"],
-        json!(["signed-originals/board.json", "documents/book", "diary.txt"])
+        json!(["documents/book", "signed-originals/board.json", "diary.txt"])
     );
     // The document this version does not understand is there, only not opened.
     assert_eq!(pair.refused(), ["book"]);

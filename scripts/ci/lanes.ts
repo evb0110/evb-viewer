@@ -71,6 +71,8 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'packages/contracts/t3ModelManifest.json',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',
+    'scripts/release/roundtrip/**',
+    'tests/fixtures/release/roundtrip/**',
 ] as const satisfies readonly string[];
 
 export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_NATIVE_EXTERNAL_INPUTS] as const satisfies readonly string[];

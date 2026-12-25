@@ -5,7 +5,7 @@
 //! starts over, after it the staged copies only have to be put in place. This app never
 //! deletes the renamed profile: a backup can bring that folder and this record back without the
 //! store that took the work in.
-use super::{inspection, private, resolve, space};
+use super::{inspection, left_out, private, resolve, space};
 use crate::{
     assistant::secrets,
     ocr::registry,
@@ -418,6 +418,16 @@ pub(super) fn run_in(
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
     let staging = namespace.join(STAGING);
+    // Work must not enter a store that only stands in for one an earlier start could not read, nor
+    // one that this start cannot read. That includes the signed originals, which stay in place then:
+    // until their folder can be read, every start answers "later".
+    if let Err(error) = left_out::take_back_store(&root) {
+        log::warn!("a store that was set aside stays there: {error}");
+    }
+    if !inspection::inspect(&root).unread_folders.is_empty() {
+        log::warn!("the document store cannot be read, so the work of EVB Viewer Next waits");
+        return Ok(Some(Notice::Later));
+    }
     for receipt in pending {
         if token(next).as_deref() == Some(receipt.id.as_str()) {
             fsio::remove(&receipt.path(profile))?;
@@ -434,8 +444,6 @@ pub(super) fn run_in(
         log::warn!("EVB Viewer Next is open, so its work moves at a later start");
         return Ok(Some(Notice::Later));
     };
-    // Next's work must not enter a store that this start could not open.
-    inspection::inspect(&root)?;
     private(namespace)?;
     if let Some(path) = shared(next, profile, namespace)? {
         log::warn!("{} leads to a folder of both apps", path.display());
@@ -602,7 +610,11 @@ fn prepare(
             })?;
             fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
         }
-        let checked = inspection::inspect(staged)?;
+        let checked = inspection::inspect(staged);
+        if let Some(folder) = checked.unread_folders.first() {
+            let error = format!("the copy in {} cannot be read", folder.display());
+            return Err(io::Error::other(error));
+        }
         drill::point("next-staged")?;
         Ok((work, files, checked))
     })();
@@ -614,7 +626,14 @@ fn prepare(
         checked
             .refused
             .iter()
+            .chain(checked.left_out.keys())
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
+    );
+    left.extend(
+        checked
+            .unread_originals
+            .keys()
+            .map(|id| format!("{}/{id}.json", signed::DIR)),
     );
     if !checked.unread_windows.is_empty() {
         left.push(WORKSPACES_DIR.to_owned());
@@ -1448,7 +1467,14 @@ fn copy_store(
     left: &mut Vec<String>,
     known: &Earlier,
 ) -> io::Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+    // What a folder that was set aside holds returns under its own names.
+    let returns = fsio::list(root)?
+        .iter()
+        .any(|name| name.contains(left_out::UNREAD));
     let taken = |dir: &str, name: &str| {
+        if returns {
+            return Ok(true);
+        }
         // The name of something the user let go of would say the same of what comes now.
         if is_file(&closed(root, dir, name)) {
             return Ok(true);
@@ -1554,16 +1580,11 @@ fn copy_store(
         let path = staged.join(signed::DIR).join(format!("{target}.json"));
         if kind.is_file() {
             let source = from.join(signed::DIR).join(&name);
+            // A damaged one comes too: the start replaces it, so the original stays protected.
             write_new(&path, &rewritten(&fs::read(source)?, names, SIGNED))?;
-            // One bad record would keep the whole store from opening.
-            if signed::read(staged, target)
-                .is_some_and(|protected| Path::new(&protected.raw_path).is_absolute())
-            {
-                continue;
-            }
-            fsio::remove(&path)?;
+        } else {
+            left.push(format!("{}/{name}", signed::DIR));
         }
-        left.push(format!("{}/{name}", signed::DIR));
     }
     fsio::sync_dir(&staged.join(signed::DIR))?;
 
