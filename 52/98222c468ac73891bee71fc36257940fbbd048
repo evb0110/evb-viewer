@@ -1,0 +1,55 @@
+desktop/src/assistant/panel/picker.rs
+  ai_agent 784,815,832,1278,1352,1436,1472,1522,1550,1594,1632,1695,1704,1713,1760,1796,1930,1935,1956,1962
+desktop/src/ui/menu.rs
+  ai_agent 47-55,558,1262,1917,2812,2861-2863
+desktop/src/viewport/comments.rs
+  ai_agent 995,1053-1055,1062
+desktop/src/viewport/editor/note.rs
+  ai_agent 614,622,638
+desktop/src/viewport/scan/controls.rs
+  ai_agent 36
+desktop/src/viewport/scan/preview.rs
+  ai_agent 32,2544,2702
+desktop/src/ui/README.md
+  ai_agent 13-14
+desktop/src/assistant/panel/work.rs
+  ai_agent 283,414,422,449,463
+desktop/src/viewport/controls/view.rs
+  ai_agent 1405-1406
+desktop/src/viewport/controls/ocr.rs
+  ai_agent 1256,1719
+desktop/src/viewport/scan/rail.rs
+  ai_agent 20
+desktop/src/ui/choice.rs
+  ai_agent 14-15
+desktop/src/assistant/panel/header.rs
+  ai_agent 185,306,350,398
+desktop/src/viewport/scan/mod.rs
+  ai_agent 28
+desktop/src/viewport/review.rs
+  ai_agent 1543-1544,1605,1982,2019,2178,2301,2304
+desktop/src/assistant/panel/timeline.rs
+  ai_agent 410,624,633-635,760,784,787,864,923,946,970,1025,1035,1110,1117
+desktop/src/ui/toast.rs
+  ai_agent 1032-1034,1105,1162,1206,1275,1437
+desktop/src/assistant/panel/composer.rs
+  ai_agent 67,69-76,347,352,663-665,685,883
+desktop/src/assistant/panel/mod.rs
+  ai_agent 480
+desktop/src/field.rs
+  ai_agent 586-587,600
+desktop/src/ui/switch.rs
+  ai_agent 148,157
+desktop/src/ui/markdown.rs
+  ai_agent 921,973,1061,1140,1148,1157,1160,1188,1190-1192,1199,1247,1250
+desktop/src/viewport/controls/optimize.rs
+  ai_agent 39,2067,3781
+desktop/src/ui/mod.rs
+  ai_agent 214-230,329,359,389-391,414,494-605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5298222c468ac73891bee71fc36257940fbbd048",
+  "prompts": {}
+}
