@@ -32,6 +32,11 @@ for (const docsOnly of [false, true]) {
             git('init', '-b', 'main');
             git('config', 'user.name', 'Build Test');
             git('config', 'user.email', 'build@example.invalid');
+            // This temporary repository must not inherit workstation signing or hooks.
+            git('config', 'commit.gpgsign', 'false');
+            const hooks = join(dir, '.git', 'test-empty-hooks');
+            mkdirSync(hooks);
+            git('config', 'core.hooksPath', hooks);
             write(contract, 'export const limit = 1; export const oldLimit = 2;\n');
             write(exporter, consume('limit'));
             git('add', '.');

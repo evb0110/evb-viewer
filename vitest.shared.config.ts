@@ -494,6 +494,7 @@ function createUnitTestProject(
                   }
                 : {}),
             ...(name === vitestProjectNames.unitElectron ? { globalSetup: ['tests/setupUnitElectronGlobal.ts'] } : {}),
+            ...(name === vitestProjectNames.nativeIntegration ? { globalSetup: ['scripts/stagedNativeTools.ts'] } : {}),
             setupFiles: setupFiles ?? unitTestSetupFiles,
         },
     } satisfies TestProjectConfiguration;

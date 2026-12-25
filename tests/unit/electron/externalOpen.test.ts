@@ -97,7 +97,7 @@ describe('createMacOpenFileRouter', () => {
 
 describe('external open delivery across windows', () => {
     it('delivers a queued file once when the reloading main window closes and an already ready window takes over', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const noop = () => {};
         const noopAsync = async () => {};
         const logger = createLogger();
@@ -268,6 +268,7 @@ describe('createExternalOpenManager', () => {
     }
 
     it('keeps an existing trailing-whitespace filename through dispatch', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/report.pdf ');
         mocks.exists.mockImplementation((path) => path === exactPath || path === exactPath.trim());
@@ -280,6 +281,7 @@ describe('createExternalOpenManager', () => {
     });
 
     it('rejects a missing exact path instead of opening its trimmed sibling', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const harness = createManagerHarness();
         const sibling = resolve('/docs/missing-exact.pdf');
         mocks.exists.mockImplementation((path) => path === sibling);
@@ -296,6 +298,7 @@ describe('createExternalOpenManager', () => {
     });
 
     it('does not join separate argv tokens into another existing filename', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const harness = createManagerHarness();
         const sibling = resolve('/docs/report final.pdf');
         mocks.exists.mockImplementation((path) => path === sibling);
@@ -308,6 +311,7 @@ describe('createExternalOpenManager', () => {
     });
 
     it('decodes an explicit file URI exactly once at argv admission', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/Отчёт%20 空.pdf ');
         mocks.exists.mockImplementation((path) => path === exactPath);
@@ -320,6 +324,7 @@ describe('createExternalOpenManager', () => {
     });
 
     it('does not decode a plain percent-containing native path', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/report%20name.pdf');
         mocks.exists.mockImplementation((path) => path === exactPath);

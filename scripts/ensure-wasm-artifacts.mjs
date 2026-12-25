@@ -8,6 +8,8 @@ import { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCa
 import { getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment } from './lib/build-environment.mjs';
 import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import {
+    ArtifactCacheMissError,
+    getArtifactCliExitCode,
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
     pruneLocalCacheDirectory,
@@ -440,7 +442,7 @@ export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }
     }
 }
 
-export const WASM_LOCAL_CACHE_KEEP_COUNT = 8;
+export const WASM_LOCAL_CACHE_KEEP_COUNT = 16;
 
 /**
  * Stores the artifact and its staged digest in the user-level cache.
@@ -544,7 +546,7 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
     }
     if (restoreOnly) {
         const missing = toBuild.map(({ artifact }) => artifact.label).join(', ');
-        throw new Error(
+        throw new ArtifactCacheMissError(
             `WASM cache miss in --restore-only mode for: ${missing}. Run \`node scripts/ensure-wasm-artifacts.mjs\` to build and populate the cache.`,
         );
     }
@@ -613,6 +615,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         .then(() => ensureWasmArtifacts(parseEnsureWasmArgs()))
         .catch((error) => {
             console.error(getCliErrorMessage(error));
-            process.exitCode = 1;
+            process.exitCode = getArtifactCliExitCode(error);
         });
 }

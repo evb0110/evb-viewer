@@ -1266,17 +1266,19 @@ describe('createDocumentWorkspaceAgent', () => {
         const originalIdentity = createDocumentIdentity('revision-1', 1);
         const documentIdentity = ref<IDocumentRevisionInfo | null>(originalIdentity);
         const pdfViewerRef = ref(createAgentViewerPort({ registerAnnotationHistoryCommand: (command) => originalHistory.push(command) }));
-        let finishPersist: (saved: boolean) => void = () => undefined;
+        const persistStarted = Promise.withResolvers<void>();
+        const persistResult = Promise.withResolvers<boolean>();
+        const persistAnnotationNote = vi.fn(() => {
+            persistStarted.resolve();
+            return persistResult.promise;
+        });
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
                 annotationComments: ref([comment]),
                 sortedAnnotationNoteWindows: noteWindows,
                 documentIdentity,
                 pdfViewerRef,
-                persistAnnotationNote: () =>
-                    new Promise<boolean>((resolve) => {
-                        finishPersist = resolve;
-                    }),
+                persistAnnotationNote,
             }),
         );
 
@@ -1294,16 +1296,17 @@ describe('createDocumentWorkspaceAgent', () => {
                 assertCurrentDocument: () => undefined,
             },
         );
-        await Promise.resolve();
+        await persistStarted.promise;
         // Another document takes the workspace before the note commit settles.
         documentIdentity.value = {
             ...createDocumentIdentity('revision-b', 1),
             documentRef: requireDocumentRef('/tmp/replacement.pdf'),
         };
         pdfViewerRef.value = createAgentViewerPort({ registerAnnotationHistoryCommand: (command) => replacementHistory.push(command) });
-        finishPersist(true);
+        persistResult.resolve(true);
 
         await expect(update).rejects.toThrow('Agent command target document changed.');
+        expect(persistAnnotationNote).toHaveBeenCalledOnce();
         expect(originalHistory).toEqual([]);
         expect(replacementHistory).toEqual([]);
     });
