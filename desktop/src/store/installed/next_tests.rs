@@ -1972,6 +1972,7 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
         let notice = run_in(&pair.next, &pair.profile, &mut chosen, space::available).unwrap();
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
+        acknowledge(&pair.profile);
         pair.assert_moved(&before);
         let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
         let started = prepare_in(&pair.profile, chosen, &build, space::available).unwrap();
