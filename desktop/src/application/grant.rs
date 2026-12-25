@@ -14,6 +14,8 @@ pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
     source: witness::Stat,
+    /// The `witness::approval` of the file as it was granted.
+    version: String,
 }
 
 impl Grant {
@@ -29,10 +31,12 @@ impl Grant {
         }
         let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
         let source = witness::stat(&handle)?;
+        let version = witness::approval_of(&handle, &source);
         Ok(Self {
             path,
             handle,
             source,
+            version,
         })
     }
 
@@ -42,6 +46,10 @@ impl Grant {
 
     pub(crate) fn fact(&self) -> String {
         self.source.fact()
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.version
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
