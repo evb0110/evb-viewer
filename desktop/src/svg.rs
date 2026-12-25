@@ -206,25 +206,37 @@ fn parsed(bytes: &[u8]) -> Result<Document<'_>, Refused> {
 /// Whether a browser would show HTML in this picture. The drawing leaves it out without an error. What
 /// stands beside it for other programs is no replacement: diagram tools shorten the labels there.
 fn has_html(picture: &Document) -> bool {
+    // An attribute that hides HTML is no proof where one of these can overrule it, or draw a part of a
+    // hidden group elsewhere.
+    let overruled = picture.descendants().any(|node| {
+        matches!(
+            node.tag_name().name(),
+            "style" | "link" | "script" | "set" | "animate" | "use"
+        ) || node.pi().is_some_and(|pi| pi.target == "xml-stylesheet")
+    });
     picture.descendants().any(|node| {
         let empty = |side: &str| {
             node.attribute(side)
                 .is_some_and(|side| side.trim().parse::<f32>() == Ok(0.))
+        };
+        let hidden = || {
+            let mut outer = node.ancestors();
+            !overruled
+                && !outer.clone().any(|outer| outer.has_attribute("style"))
+                && (empty("width")
+                    || empty("height")
+                    || outer.any(|outer| outer.attribute("display") == Some("none")))
         };
         node.tag_name().name() == "foreignObject"
             && matches!(
                 node.tag_name().namespace(),
                 None | Some("http://www.w3.org/2000/svg")
             )
-            && !node
-                .ancestors()
-                .any(|outer| outer.attribute("display") == Some("none"))
+            && !hidden()
             && node.children().any(|inside| {
                 inside.is_element()
                     || inside.is_text() && inside.text().is_some_and(|text| !text.trim().is_empty())
             })
-            && !empty("width")
-            && !empty("height")
             // Illustrator keeps its own data in one that no browser shows.
             && node.attribute("requiredExtensions").is_none_or(|names| {
                 names.split_whitespace().all(|name| {
@@ -418,6 +430,32 @@ mod tests {
         let nested =
             format!(r#"<image width="8" height="8" href="data:image/svg+xml;base64,{inside}"/>"#);
         assert_eq!(draw(&svg("", &nested)).err(), Some(Refused::Html));
+
+        // CSS and the like can show what an attribute hides.
+        for shown in [
+            label(r#"display="none" style="display:inline""#, html),
+            label(r#"width="0" height="9" style="width:9px""#, html),
+            svg(
+                "",
+                &format!(
+                    r#"<style>foreignObject {{ display: inline }}</style><foreignObject display="none">{html}</foreignObject>"#
+                ),
+            ),
+            svg(
+                "",
+                &format!(
+                    r#"<g display="none" style="display:inline"><foreignObject>{html}</foreignObject></g>"#
+                ),
+            ),
+            svg(
+                "",
+                &format!(
+                    r##"<g display="none"><foreignObject id="a">{html}</foreignObject></g><use href="#a"/>"##
+                ),
+            ),
+        ] {
+            assert_eq!(draw(&shown).err(), Some(Refused::Html));
+        }
 
         let own_data = r#"requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/" width="1" height="1""#;
         for nothing_lost in [
