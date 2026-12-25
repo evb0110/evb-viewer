@@ -335,12 +335,13 @@ pub(super) fn record(
             .unwrap();
         return (edits.directory_id().unwrap(), edits.opened_decrypted());
     }
+    let decrypted = edits.opened_decrypted();
     let permit = Arc::new(());
     let id = edits
         .store_drafts(&file, &notes, &Arc::downgrade(&permit))
         .unwrap()
         .unwrap();
-    (id, edits.opened_decrypted())
+    (id, decrypted)
 }
 
 /// Whether the drafts hold replayable work; the store scenarios write an opaque draft.
