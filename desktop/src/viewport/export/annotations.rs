@@ -4,7 +4,7 @@
 //! and, on one page, from the top down and along the line.
 use super::*;
 use crate::{
-    output::annotations::{Form, save},
+    output::annotations::{Form, Target},
     pilot_edit::geometry::Rect,
     shell::catalog::Strings,
 };
@@ -74,8 +74,10 @@ fn place_in_order(list: &mut [TakenOut], words: &Marked) {
             .count();
         let line = &mut list[from..from + line];
         let rtl = line.iter().any(|item| {
+            // A sticky note marks no words, and neither does a mark on a scan.
             let words = words.get(&item.id).and_then(Option::as_deref);
-            words.is_some_and(|words| crate::ocr::review::paragraph_rtl(words, false))
+            let text = words.filter(|words| !words.is_empty());
+            crate::ocr::review::paragraph_rtl(text.unwrap_or(&item.note), false)
         });
         line.sort_by(|a, b| {
             let order = edge(a).1.total_cmp(&edge(b).1);
@@ -232,6 +234,12 @@ impl Viewer {
             let saved = target.as_ref().map(|(_, _, path)| path.clone());
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
+                // Reading the pages can take long, so the file is looked at first.
+                let target = target
+                    .map(|(source, form, path)| Target::choose(source, form, &path, &strings))
+                    .transpose()?;
+                #[cfg(test)]
+                crate::store::drill::point("annotations:chosen").unwrap();
                 words.read(grant, revision, &stop, &|done| {
                     let _ = tx.unbounded_send((done, pages));
                 });
@@ -239,8 +247,8 @@ impl Viewer {
                     return Ok(None);
                 }
                 let text = compose(&mut list, &words.found, &strings);
-                if let Some((source, form, path)) = &target
-                    && !save(&text, *form, source, path, &stop, &strings)?
+                if let Some(target) = target
+                    && !target.save(&text, &stop, &strings)?
                 {
                     return Ok(None);
                 }
