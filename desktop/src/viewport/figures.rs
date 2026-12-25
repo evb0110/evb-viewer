@@ -968,10 +968,7 @@ mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.ocr_adopted(crate::pilot_edit::Adopted {
-                    before: 1,
-                    after: 2,
-                });
+                edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
                 viewer.commit_edits(edits, cx);
             });
         });
