@@ -1212,6 +1212,7 @@ test(
         const [status, message] = run('upgrade', '0.1.637');
         assert.equal(status, 1);
         assert.match(message, /^EVB Viewer is open\. Save your work, close EVB Viewer, then install this package again\./u);
+        assert.match(message, /If no window is open, an AI assistant .* still uses EVB Viewer: close the assistant first\./u);
         assert.equal(app.exitCode, null, 'the open app is left alone');
         assert.deepEqual(run('install'), [0, ''], 'a first install');
         rmSync(marker);
