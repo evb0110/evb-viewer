@@ -1,0 +1,64 @@
+tests/integration/browser/browserDjvuFinalizationAcceptance.test.ts
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 169-170
+packages/i18n-app/messages/en.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1313-1316
+  ai_agent 1312
+packages/i18n-app/messages/de.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1333-1337
+tests/unit/electron/engineCheckpoints.test.ts
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 255
+tests/fixtures/djvu/README.md
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 45-49
+packages/i18n-app/messages/fr.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1329-1333
+packages/i18n-app/messages/nl.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1326-1330
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 1327
+  s_84b357b50b1ccc::t_cd97004b98a594 1328-1331
+desktop/src/output.rs
+  s_84b357b50b1ccc::t_cd97004b98a594 202-203,402,410-411,423,425,450
+native/evb-djvu/tests/conversion.rs
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 128,130,161
+desktop/src/viewport/export.rs
+  ai_agent 14,2012-2032
+  s_84b357b50b1ccc::t_cd97004b98a594 607-630,1130,1146,1148,1169
+docs/user/formats-and-languages.md
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 51-53
+packages/i18n-app/messages/it.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1325-1329
+packages/i18n-app/messages/ru.ts
+  ai_agent 1346
+  s_84b357b50b1ccc::t_cd97004b98a594 1347-1352
+packages/i18n-app/messages/es.ts
+  s_84b357b50b1ccc::t_cd97004b98a594 1322-1326
+android/app/src/androidTest/java/com/evbviewer/app/engine/EngineServiceTest.kt
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 188
+desktop/src/output/tests.rs
+  s_84b357b50b1ccc::t_cd97004b98a594 133,135-137,252,257-274
+tests/unit/app/platform/browserDjvuPublication.test.ts
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 14
+packages/i18n-app/messages/pt.ts
+  ai_agent 1328
+  s_84b357b50b1ccc::t_cd97004b98a594 1329-1332
+native/evb-engine/tests/jobs.rs
+  s_84b357b50b1ccc::t_6ecd602a2c8f09 4-9,88,91-93,95-99,108,132-160,162-194,197,202-218
+  s_84b357b50b1ccc::t_beed9c3ad3201a 195-196,408-422
+  ai_agent 161,198-201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "836a2231400101eda3e00a9251f1be1f3cf99d13",
+  "prompts": {},
+  "sessions": {
+    "s_84b357b50b1ccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "65c15f40-9c2e-4559-89fd-7140f33a62a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
