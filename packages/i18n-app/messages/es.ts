@@ -22,8 +22,8 @@ export default {
                 crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamaño: {value}',
                 pageAlignment: 'Alineación: {value}',
-                marginsMm: 'Márgenes: I {left} / S {top} / D {right} / I {bottom} mm',
-                despeckleLevel: 'Eliminar manchas: {value}',
+                marginsMm: 'Márgenes: Izq. {left} / Sup. {top} / Der. {right} / Inf. {bottom} mm',
+                despeckleLevel: 'Eliminación de motas: {value}',
                 autoDewarp: 'Curvatura: {value}',
                 skipBlankPages: 'Páginas en blanco: {value}',
                 outputMode: 'Salida: {value}',
@@ -1337,7 +1337,7 @@ export default {
         noPagesToProcess: 'Ninguna página necesitaba OCR',
         exportDocx: 'Exportar documento de Word',
         start: 'Iniciar OCR',
-        keepReading: 'Puede cerrar esta ventana y seguir leyendo o añadiendo notas.',
+        keepReading: 'Puedes cerrar esta ventana y seguir leyendo o añadiendo notas.',
         cancel: 'Cancelar OCR',
         stillRunning: {
             title: 'El OCR sigue en curso',
@@ -1862,7 +1862,7 @@ export default {
         pageEyebrow: 'Herramientas PDF',
         dropTitle: 'Suelta los archivos para combinarlos',
         dropDescription:
-            'Use PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
+            'Usa PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
         chooseFiles: 'Elegir archivos',
         addMore: 'Añadir más',
         listTitle: 'Orden en el PDF',
@@ -1890,7 +1890,7 @@ export default {
         progressPage: 'Página {page} de {total}',
         progressFile: 'Archivo {file} de {total}',
         progressWriting: 'Escribiendo el PDF…',
-        outputHint: 'El PDF combinado se abre como un documento sin guardar para que pueda revisarlo antes de guardarlo.',
+        outputHint: 'El PDF combinado se abre como un documento sin guardar para que puedas revisarlo antes de guardarlo.',
         unsupportedFiles: plural({
             one: 'Se omitió {count} archivo no compatible.',
             other: 'Se omitieron {count} archivos no compatibles.',
@@ -1923,7 +1923,7 @@ export default {
         toolResults: 'Resultados: {count}',
         pagesAndBookmarks: 'Páginas y marcadores',
         cleanupControls: 'Controles',
-        workspace: 'Área de trabajo',
+        workspace: 'Espacio de trabajo',
         app: 'Aplicación',
         documents: 'Documentos',
         openTabCount: plural({
@@ -2392,7 +2392,7 @@ export default {
         noNewerVersionDescription: 'No hay ninguna versión más reciente disponible.',
         noNewerVersionWithLatestDescription: 'No hay ninguna versión más reciente disponible. Última versión publicada: {version}.',
         errorTitle: 'Error de actualización',
-        errorDescription: 'No se pudieron comprobar las actualizaciones: {message}',
+        errorDescription: 'No se pudo completar la actualización: {message}',
         checkFailed:
             'La búsqueda de actualizaciones ha fallado, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         checkTimedOut: 'Se agotó el tiempo de espera al buscar actualizaciones. Inténtalo de nuevo más tarde.',
@@ -2697,7 +2697,7 @@ export default {
         pageOps: {
             prepare: 'No se pudo preparar el documento de forma segura para esta operación. Sus cambios siguen abiertos aquí.',
             deleteAll: 'No se pueden eliminar todas las páginas del documento',
-            changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelva a elegir las páginas.',
+            changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelve a elegir las páginas.',
             delete: 'No se pudieron eliminar las páginas',
             extract: 'No se pudieron extraer las páginas',
             rotate: 'No se pudieron girar las páginas',

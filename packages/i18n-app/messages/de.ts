@@ -18,7 +18,7 @@ export default {
                 layoutMode: 'Layout: {value}',
                 binarization: 'Binarisierung: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
-                readingOrder: 'Leserichtung: {value}',
+                readingOrder: 'Lesereihenfolge: {value}',
                 thickness: 'S/W-Schwelle: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
@@ -58,7 +58,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „oben mittig“ aus.',
+                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -2422,7 +2422,7 @@ export default {
         noNewerVersionDescription: 'Es ist keine neuere Version verfügbar.',
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update fehlgeschlagen',
-        errorDescription: 'Updates konnten nicht geprüft werden: {message}',
+        errorDescription: 'Das Update konnte nicht abgeschlossen werden: {message}',
         checkFailed:
             'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',
