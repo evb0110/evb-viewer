@@ -40,6 +40,9 @@ pub struct PageSize {
     /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
     #[serde(default)]
     pub has_viewport: bool,
+    /// What tells this page from others of its size, where `read_page_marks` asked for it.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -129,6 +132,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
     let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
     validate_page_sizes(report.data)
+}
+
+/// A mark of what each page paints: moving a page takes its mark along. Pages without any are `None`.
+/// Reads every page's content and pictures, so only a worker may ask.
+pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation",
+        "options": { "operation": "readPageSizes", "afterPage": 1 } });
+    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let sizes = validate_page_sizes(report.data)?;
+    Ok(sizes.pages.into_iter().map(|page| page.mark).collect())
 }
 
 /// Reads and validates page sizes while allowing a stopped job to reap its child.
@@ -692,6 +706,12 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
 }
 
 pub fn engine_path() -> io::Result<PathBuf> {
+    // An earlier job can leave an engine in a reused build folder. Only the ignored
+    // tests require one, so any other test finds none, whatever lies there.
+    #[cfg(test)]
+    if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+    }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
 
@@ -1253,6 +1273,15 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
+        let asked = env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
+        let beside = env::current_exe()
+            .unwrap()
+            .with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
+        assert_eq!(engine_path().unwrap() == beside, asked);
+    }
 
     #[cfg(unix)]
     #[test]

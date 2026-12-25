@@ -457,7 +457,7 @@ export default {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative “Pular páginas em branco”.',
             noIncludedPages: 'Inclua pelo menos uma página antes de iniciar a limpeza.',
-            loadingChoices: 'Carregando opções…',
+            loadingChoices: 'Carregando configurações…',
             invalidMargins: 'As margens devem estar entre 0 e 25 mm.',
             unavailable: 'A limpeza de digitalização não está disponível neste sistema.',
             otherDocumentRunning: 'Outro documento está sendo limpo. Inicie este quando terminar.',
@@ -472,10 +472,10 @@ export default {
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
-            title: 'Estas opções de limpeza não são salvas',
-            fileChanged: 'O arquivo foi alterado depois de aberto. Suas opções valem até você fechá-lo.',
-            tooManyPages: 'Não é possível salvar opções para mais de {max} páginas. Elas valem até você fechar o arquivo.',
-            failed: 'Não foi possível gravar o arquivo de configurações. Suas opções valem até você fechar o arquivo.',
+            title: 'Estas configurações de limpeza não são salvas',
+            fileChanged: 'O arquivo foi alterado depois de aberto. Suas configurações valem até você fechá-lo.',
+            tooManyPages: 'Não é possível salvar configurações para mais de {max} páginas. Elas valem até você fechar o arquivo.',
+            failed: 'Não foi possível salvar estas configurações. Elas valem até você fechar o documento.',
         },
         notSavedYet: 'Ainda não foi salvo.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
@@ -2763,7 +2763,7 @@ export default {
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
             storeLeftOut:
-                'Há trabalho de uma sessão anterior também em um segundo local, que o aplicativo não abriu. Ele foi mantido em {path}.',
+                'Parte do trabalho de uma sessão anterior está em outra pasta. O aplicativo não a abriu. Ela foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
             protectionLeftOut:
                 'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
@@ -2784,8 +2784,10 @@ export default {
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas caso a cópia de trabalho seja encontrada em uma próxima inicialização.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto o aplicativo estava fechado e suas alterações não salvas não correspondem às páginas, por isso não são mostradas. Elas são mantidas. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
+                '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
         settings: {
             load: 'Não foi possível carregar as configurações',

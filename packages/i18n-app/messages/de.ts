@@ -476,10 +476,10 @@ export default {
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         choicesNotStored: {
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
-            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie sie schließen.',
+            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
             tooManyPages:
                 'Einstellungen für mehr als {max} Seiten können nicht gespeichert werden. Sie gelten, bis Sie die Datei schließen.',
-            failed: 'Die Einstellungsdatei konnte nicht geschrieben werden. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
+            failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
@@ -2800,7 +2800,7 @@ export default {
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
-                'Arbeit aus einer früheren Sitzung liegt noch an einem zweiten Ort, den die App nicht geöffnet hat. Sie bleibt erhalten in {path}.',
+                'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
             protectionLeftOut:
@@ -2822,8 +2822,10 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Die Änderungen bleiben erhalten, falls die Arbeitskopie bei einem späteren Start gefunden wird.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            earlierVersionShownDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
-                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',

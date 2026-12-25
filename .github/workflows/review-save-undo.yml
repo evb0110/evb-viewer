@@ -377,7 +377,7 @@ jobs:
           cp "$RUNNER_TEMP"/in/program-*/* "$RUNNER_TEMP"/in/tools-*/* "$run/"
           chmod +x "$run"/*; ls -l "$run"
           exe="$run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          list="$("$exe" --ignored --list pilot_edit::page_process_tests pilot_edit::combine_process_tests pilot_edit::protected_process_tests | tr -d '\r' | sed -n 's/: test$//p')"
+          list="$("$exe" --ignored --list pilot_edit::page_process_tests pilot_edit::combine_process_tests pilot_edit::protected_process_tests pilot_edit::tests | tr -d '\r' | sed -n 's/: test$//p')"
           [ -n "$list" ]
           pass=0; failed=()
           n=0
@@ -408,6 +408,17 @@ jobs:
           done
           echo "ENGINE $pass passed, ${#failed[@]} failed: ${failed[*]}"
           [ "${#failed[@]}" = 0 ]
+      - name: Store, edit and session tests
+        if: ${{ !cancelled() }}
+        run: |
+          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
+          set -o pipefail
+          "$exe" store:: pilot_edit:: workspace:: 2>&1 | tee "$RUNNER_TEMP/logs/unit.txt" | grep -E "^test .*FAILED|panicked|test result|^failures" 
+      - name: The first window with a large file
+        if: ${{ !cancelled() }}
+        run: |
+          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
+          "$exe" the_first_window_after_a_crash --ignored --nocapture 2>&1 | grep -E "FIRST WINDOW|panicked|test result"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:

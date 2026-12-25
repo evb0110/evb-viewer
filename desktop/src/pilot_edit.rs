@@ -192,6 +192,9 @@ struct Slot {
     /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
     /// which is not the version a plain Save may replace.
     changed_since_crash: bool,
+    /// Recovered edits whose file changed while the app was away and whose own version the store has: the
+    /// views show that version, not the file.
+    on_earlier_version: bool,
     /// The destination does not hold the version the edits were made on: the views show the store's copy.
     replaced: AtomicBool,
     /// The destination's bytes were compared and are another version's, or could not be read after a crash.
@@ -403,7 +406,7 @@ impl Slot {
             None => content(&mut File::open(path)?)?,
         };
         directory
-            .describe_opened(&opened, None)
+            .describe_opened(&opened, None, None)
             .map_err(store_error)
     }
 
@@ -552,10 +555,102 @@ fn page_fingerprint(page: impl Fn(u32) -> Option<PageBox>, limit: u32) -> Option
     (count > 0).then(|| format!("{count}:{}", store::witness::hex(&hash.finalize())))
 }
 
+/// The marks of the pages of the PDF at `path`, one word each. Call it on a worker.
+fn page_marks(path: &Path) -> Option<String> {
+    let marks = engine::read_page_marks(path).ok()?;
+    let words: Vec<_> = marks
+        .iter()
+        .map(|mark| mark.as_deref().unwrap_or("-"))
+        .collect();
+    Some(words.join(" "))
+}
+
+/// The pages of `now` known to be at the place they had in `opened`: their mark is there in both, and
+/// no other page has it. A changed page, one of several that paint the same, and one without a mark
+/// prove nothing.
+fn pages_in_place(opened: &str, now: &str) -> BTreeSet<u32> {
+    let alone = |marks: &str| {
+        let mut places = HashMap::new();
+        for (index, mark) in (0u32..).zip(marks.split(' ')) {
+            places
+                .entry(mark.to_owned())
+                .and_modify(|place| *place = None)
+                .or_insert(Some(index));
+        }
+        places.remove("-");
+        places
+    };
+    let now = alone(now);
+    alone(opened)
+        .into_iter()
+        .filter_map(|(mark, place)| place.filter(|_| now.get(&mark) == Some(&place)))
+        .collect()
+}
+
+/// The pages whose box no other page has.
+fn pages_of_their_own_size(page: impl Fn(u32) -> Option<PageBox>) -> BTreeSet<u32> {
+    let mut places = HashMap::new();
+    for (index, page) in (0u32..).map_while(|index| Some((index, page(index)?))) {
+        let key = (
+            page.view_box.map(f64::to_bits),
+            page.rotation,
+            page.user_unit.to_bits(),
+        );
+        places
+            .entry(key)
+            .and_modify(|place| *place = None)
+            .or_insert(Some(index));
+    }
+    places.into_values().flatten().collect()
+}
+
+/// Whether every page the recovered edits belong to is known in a file another program changed, where
+/// `manifest` describes the opened version. `recover` has found the same page boxes in the same order.
+/// Without any description the edits show only on a file of the same size and time (`same_version`).
+fn edits_fit(
+    manifest: &store::manifest::Manifest,
+    same_version: bool,
+    source: &Path,
+    page: impl Fn(u32) -> Option<PageBox>,
+    recovered: &recovery::Recovered,
+) -> bool {
+    if same_version && manifest.opened_content().is_none() && manifest.opened_pages().is_none() {
+        return true;
+    }
+    let mut pages: BTreeSet<u32> = recovered
+        .entities
+        .iter()
+        .map(|entity| entity.page_index)
+        .chain(
+            recovered
+                .notes
+                .values()
+                .map(|note| note.annotation().page_index),
+        )
+        .chain(recovered.late.iter().map(late_edits::LateEdit::page_index))
+        .collect();
+    // Bookmarks, labels and the opening page name pages of the whole document.
+    if !recovered.metadata.is_empty() {
+        pages.extend((0..).take_while(|index| page(*index).is_some()));
+    }
+    if manifest.opened_pages().is_none() {
+        return pages.is_empty();
+    }
+    let sized = pages_of_their_own_size(&page);
+    pages.retain(|page| !sized.contains(page));
+    // The pages of a scanned book often have one size, which cannot tell them apart.
+    pages.is_empty()
+        || manifest
+            .opened_marks()
+            .and_then(|opened| Some(pages_in_place(opened, &page_marks(source)?)))
+            .is_some_and(|known| pages.is_subset(&known))
+}
+
 /// Why the edits a crash left did not come back. Their directory stays.
 #[derive(Debug, PartialEq)]
 pub enum Unrecovered {
-    /// Another program replaced the file, no copy of the opened version exists, and the pages differ.
+    /// Another program replaced the file, no copy of the opened version exists, and the pages of the
+    /// edits differ, cannot be told from others, or were never described.
     OtherPages,
     Failed(String),
 }
@@ -1051,6 +1146,12 @@ impl NoteDraft {
             || Self::editing(&self.base).is_none_or(|original| original.text != self.text)
     }
 
+    /// Whether a crash must not lose this editor: also an emptied label, for its style. A label that
+    /// was only placed holds nothing of the reader's.
+    pub(crate) fn worth_recovering(&self) -> bool {
+        self.has_local_changes() || !self.style.is_empty() || (self.existing && self.touched())
+    }
+
     /// Whether this draft has uncommitted local edits relative to its own
     /// `base` snapshot (text, style, or place), independent of external changes
     /// made to the shared document elsewhere.
@@ -1237,6 +1338,7 @@ impl PilotEdit {
                 content: Default::default(),
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
+                on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
                 copied: Default::default(),
@@ -1323,14 +1425,18 @@ impl PilotEdit {
         let Some(content) = slot.content.get() else {
             return;
         };
-        let pages = page_fingerprint(page, u32::MAX).filter(|_| {
-            slot.fact
-                .as_ref()
-                .is_some_and(|fact| holds(&self.source, fact))
-        });
+        let described = page_fingerprint(page, u32::MAX)
+            .map(|pages| (pages, page_marks(&self.source)))
+            .filter(|_| {
+                slot.fact
+                    .as_ref()
+                    .is_some_and(|fact| holds(&self.source, fact))
+            });
+        let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && directory.snapshot().current.is_none()
-            && let Err(error) = directory.describe_opened(content, pages.as_deref())
+            && let Err(error) =
+                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
@@ -1449,11 +1555,12 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let opened = match directory.judge_destination() {
-            Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(&fact) => {
-                store::witness::same(directory.snapshot().baseline.as_deref(), Some(&fact))
+        let now = directory.judge_destination_to_show();
+        let opened = match &now {
+            Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
+                store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact))
                     || directory
-                        .rebaseline(fact)
+                        .rebaseline(fact.clone())
                         .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
                         .is_ok()
             }
@@ -1474,9 +1581,24 @@ impl PilotEdit {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
         }
+        slot.on_earlier_version = directory.snapshot().current.is_some()
+            && directory.snapshot().pending_publish.is_none()
+            && matches!(now, Ok(Destination::Unproven | Destination::Other));
         // The edits stay on the version they were made on when the store has it; a failure here must not
         // lose them.
-        let _ = slot.destination(&mut directory);
+        if matches!(now, Ok(Destination::Other)) && !slot.changed_since_crash {
+            // The file was read just now. What it holds can matter again only under the numbers it had.
+            let manifest = directory.snapshot();
+            let held = manifest
+                .destination
+                .as_deref()
+                .zip(manifest.baseline.as_deref())
+                .is_some_and(|(path, baseline)| holds(Path::new(path), baseline));
+            *slot.disproved.get_mut() = held;
+            *slot.replaced.get_mut() = true;
+        } else {
+            let _ = slot.destination(&mut directory);
+        }
         if slot.changed_since_crash
             && let Some(opened) = directory.snapshot().opened_pages()
         {
@@ -1500,6 +1622,17 @@ impl PilotEdit {
                 tab,
                 &page,
             )?;
+            if edits.document.changed_since_crash
+                && !edits_fit(
+                    directory.snapshot(),
+                    matches!(now, Ok(Destination::Unproven)),
+                    &edits.source,
+                    &page,
+                    &recovered,
+                )
+            {
+                return Err(Unrecovered::OtherPages);
+            }
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -1518,6 +1651,12 @@ impl PilotEdit {
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
         self.document.changed_since_crash
+    }
+
+    /// Whether recovered edits show on the store's copy of their version because the file changed while the
+    /// app was away.
+    pub fn on_earlier_version(&self) -> bool {
+        self.document.on_earlier_version
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.

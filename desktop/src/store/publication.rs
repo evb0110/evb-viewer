@@ -64,18 +64,13 @@ impl Installed {
 
     /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
-        #[cfg(test)]
-        drill::testing::IN_COMPARE.set(true);
         let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
             let is_same =
                 length == self.length && witness::same_as_file(&self.revision, file, length)?;
             drill::point("installed-compared")?;
             Ok(is_same)
-        });
-        #[cfg(test)]
-        drill::testing::IN_COMPARE.set(false);
-        let compared = compared?;
+        })?;
         let Some((true, approval)) = compared else {
             return Ok(None);
         };
@@ -146,6 +141,19 @@ impl Original {
         }
     }
 
+    /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
+    /// of another length is not read.
+    fn compare_once(&self, path: &Path) -> io::Result<bool> {
+        let same = witness::read_once(path, |file, length| match self {
+            Self::Copy(copy) => {
+                Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
+            }
+            Self::Content(content) => Ok(content.starts_with(&format!("content-v2:{length}:"))
+                && witness::content_of_file(file, length)? == *content),
+        })?;
+        Ok(same == Some(true))
+    }
+
     /// As `compare`. A file that cannot be read counts as different, so it is kept.
     pub(super) fn is_at(&self, path: &Path) -> bool {
         self.compare(path).unwrap_or_else(|error| {
@@ -178,6 +186,24 @@ pub enum Destination {
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
 pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+    judge_by(path, baseline, original, Original::compare)
+}
+
+/// As `judge`, to show the document after a crash: reads the file once. A Save judges it again.
+pub fn judge_to_show(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+) -> io::Result<Destination> {
+    judge_by(path, baseline, original, Original::compare_once)
+}
+
+fn judge_by(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+    compare: fn(&Original, &Path) -> io::Result<bool>,
+) -> io::Result<Destination> {
     let known = Original::of_version(Some(baseline)).or(original);
     for _ in 0..2 {
         let Some(fact) = witness::path_fact(path)? else {
@@ -192,7 +218,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
                 Destination::Other
             });
         };
-        if !known.compare(path)? {
+        if !compare(known, path)? {
             break;
         }
         // The bytes just read are those of `fact` only if nothing changed the file meanwhile.

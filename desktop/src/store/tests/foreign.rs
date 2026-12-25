@@ -5,7 +5,7 @@ use super::super::publication::{Destination, Expected};
 use super::*;
 
 /// Changes `path` in place and puts its time back. No metadata the store compares tells.
-pub(super) fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
+fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Write;
     let fact = witness::path_fact(path)?;
     let mut bytes = fs::read(path)?;
@@ -19,7 +19,7 @@ pub(super) fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn changed(bytes: &[u8]) -> Vec<u8> {
+fn changed(bytes: &[u8]) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     bytes[10] ^= 1;
     bytes
@@ -153,7 +153,7 @@ fn a_described_version_is_judged_by_its_bytes() {
     let baseline = doc.snapshot().baseline.clone().unwrap();
     assert_eq!(witness::content_fact(&baseline), None);
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
-    doc.describe_opened(&content, None).unwrap();
+    doc.describe_opened(&content, None, None).unwrap();
     assert_eq!(
         doc.judge_destination().unwrap(),
         Destination::Same(baseline)

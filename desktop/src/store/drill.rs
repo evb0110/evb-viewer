@@ -85,9 +85,7 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
-        /// TEST ONLY: the reads as they were before every file was read twice.
-        pub static OLD_READS: Cell<bool> = const { Cell::new(false) };
-        pub static IN_COMPARE: Cell<bool> = const { Cell::new(false) };
+        static READ: Cell<u64> = const { Cell::new(0) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.
@@ -126,6 +124,15 @@ pub mod testing {
     /// Every change of a file falls into one step of the volume's clock, until `clear`.
     pub fn stop_clock() {
         CLOCK_STANDS.set(true);
+    }
+
+    pub fn count_read(bytes: u64) {
+        READ.set(READ.get() + bytes);
+    }
+
+    /// The bytes of documents this thread has read to judge them, since the last call.
+    pub fn take_read() -> u64 {
+        READ.replace(0)
     }
 
     /// The change time a file shows by this clock.
