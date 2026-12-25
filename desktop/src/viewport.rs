@@ -9566,6 +9566,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());
