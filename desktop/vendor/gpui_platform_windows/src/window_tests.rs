@@ -36,7 +36,8 @@ unsafe extern "system" fn recording_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    SEEN.with_borrow_mut(|seen| seen.push((message, wparam.0)));
+    // Windows still sends messages while the thread ends, after its list is gone.
+    let _ = SEEN.try_with(|seen| seen.borrow_mut().push((message, wparam.0)));
     if message == WM_ENTERMENULOOP {
         unsafe { PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0)) }.unwrap();
     }
@@ -112,17 +113,24 @@ fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
 /// Alt+Space still opens the window's own menu.
 #[test]
 fn unused_alt_letters_never_reach_the_system_menu() {
-    with_window(async |hwnd, _, _| {
+    let (letter, menu, space) = with_window(async |hwnd, _, _| {
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         let alt_held = 0x2000_0001;
         forget_seen();
         send(hwnd, WM_SYSCHAR, 'v' as usize, alt_held);
-        assert!(seen(WM_SYSCOMMAND).is_empty());
+        let letter = seen(WM_SYSCOMMAND);
         send(hwnd, WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
-        assert!(seen(WM_ENTERMENULOOP).is_empty());
+        let menu = seen(WM_ENTERMENULOOP);
+        forget_seen();
         send(hwnd, WM_SYSCHAR, VK_SPACE.0 as usize, alt_held);
-        assert_eq!(seen(WM_SYSCOMMAND).last(), Some(&(SC_KEYMENU as usize)));
+        (letter, menu, seen(WM_SYSCOMMAND))
     });
+    assert!(
+        letter.is_empty(),
+        "the letter asked for a menu: {letter:x?}"
+    );
+    assert!(menu.is_empty(), "a menu loop started");
+    assert_eq!(space, [SC_KEYMENU as usize]);
 }
 
 /// The window is hidden, so the pointer cannot really be over it.
