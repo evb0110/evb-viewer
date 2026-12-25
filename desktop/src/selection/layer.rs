@@ -475,12 +475,14 @@ impl Layer {
         Some(query)
     }
 
-    /// Answers a DjVu page's text read, as its view session would.
+    /// Reads a DjVu page's text anew and answers, as its view session would.
     #[cfg(test)]
     pub fn answer_djvu_for_test(&mut self, number: usize, value: Value) {
+        if let Some(page) = self.pages.get_mut(&number) {
+            page.state = State::Waiting;
+        }
         self.pending = Some((1, number, Read::Text));
         self.receive(
-            1,
             1,
             PageData::decode(json!({"op": "page-text", "value": value})),
         );
@@ -514,17 +516,30 @@ impl Layer {
         }
     }
 
-    /// The session has already checked the process epoch. The current plan
-    /// can have advanced without sending a new request during this read.
+    /// Whether `page` still waits for `read`. A page that left the view during
+    /// the read and came back starts over, so its cursors no longer match.
+    fn owes(page: &Page, read: Read) -> bool {
+        match read {
+            Read::Text => matches!(page.state, State::Waiting),
+            Read::Structure => page.structure.is_none(),
+            Read::Annotations { start, notes: true } => page.next_index == Some(start),
+            Read::Annotations {
+                start,
+                notes: false,
+            } => page.link_index == Some(start),
+            Read::Resolve(link) => page.links.get(link).is_some_and(|link| {
+                matches!(link.target, Target::Reference(..) | Target::Named(_))
+            }),
+        }
+    }
+
+    /// The session has already checked the process epoch. The view can have
+    /// scrolled during this read: a page that still waits for it keeps the
+    /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(
-        &mut self,
-        generation: u64,
-        current: u64,
-        data: Option<PageData>,
-    ) -> Option<usize> {
+    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
         let (sent, number, read) = self.pending.take()?;
-        if sent != generation || sent != current {
+        if sent != generation {
             return None;
         }
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
@@ -545,7 +560,7 @@ impl Layer {
             }
             return None;
         }
-        if !self.pages.contains_key(&number) {
+        if !(self.pages.get(&number)).is_some_and(|page| Self::owes(page, read)) {
             return None;
         }
         match (read, data) {

@@ -5887,7 +5887,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page one",
                                 "dir": "ltr",
@@ -5903,7 +5902,6 @@ mod tests {
                     assert!(doc.text.request(2, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            2,
                             2,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page two",
@@ -5952,7 +5950,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Outside",
                                 "dir": "ltr",
@@ -5994,7 +5991,6 @@ mod tests {
                     let (cos, sin) = (rad.cos(), rad.sin());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([
                                 {
