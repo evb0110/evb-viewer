@@ -1,0 +1,55 @@
+desktop/updater/src/macos/install.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 169,195
+scripts/release/verify-native-stable.mjs
+  s_17c7cf8b692bf7::t_86d719656e3331 4-5,16-18
+desktop/updater/src/macos/signature.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 265-290,292
+desktop/updater/src/windows.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 40,47-52
+desktop/scripts/package.test.mjs
+  s_17c7cf8b692bf7::t_86d719656e3331 416-431
+desktop/updater/src/lib.rs
+  s_17c7cf8b692bf7::t_ec902cbb98c989 20,159-169,365-366,402-409
+desktop/updater/src/windows/successor.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 1-159
+desktop/updater/src/successor.rs
+  s_17c7cf8b692bf7::t_3e40ab5d69629b 42-44,46-48,50-52
+  s_17c7cf8b692bf7::t_96fefd40165f33 1-41,45,49,53-76
+desktop/updater/Cargo.toml
+  s_17c7cf8b692bf7::t_ec902cbb98c989 41
+desktop/updater/src/windows/sys.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 84-125,345-352,355
+desktop/src/updates/tests.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 110
+desktop/updater/src/selector.rs
+  s_17c7cf8b692bf7::t_ec902cbb98c989 32-35,124-125,173-185,189,203,230,243,304-306,311-317
+desktop/updater/tests/windows_handoff.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 1135
+desktop/updater/src/macos/successor.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 1-327
+desktop/updater/src/macos/handoff.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 97-100,110-111
+desktop/updater/src/macos.rs
+  s_17c7cf8b692bf7::t_96fefd40165f33 29
+docs/release-channels.md
+  ai_agent 128-130
+desktop/updater/tests/selector.rs
+  s_17c7cf8b692bf7::t_86d719656e3331 996-1054
+  s_17c7cf8b692bf7::t_96fefd40165f33 92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8d5253a5279ef263b6da491626b1c57a5b5fd97b",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
