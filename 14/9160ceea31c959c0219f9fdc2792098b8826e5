@@ -1,0 +1,30 @@
+desktop/scripts/old-reader/generated/app.mjs
+  s_96299d99ffc43a::t_908721266ed5b9 91-93,118-119,194,196-197,201,211-212,215-216,218,220,222,260-272,289-292,323-325,340-347,381,384-386,394-398,509,513-515,525-531,544-571,726,847-848,862-865,936-937,940,1044,1055-1056,1197,1225-1239,1241,1262,1277-1278,1306,1405,1407-1410,1508,1512-1518,1520-1522,1524-1525,1694,1760,1963-2464,2466-2666,2668,2670-2672,2674-2691,2694-2707,2710-2711,2715-2718,2720-2938,2940-2993,3002,3013-3021,3025,3343-3348,3350,3388,3409-3410
+  s_96299d99ffc43a::t_113a3205adfac0 1962,2465,2667,2669,2673,2692-2693,2708-2709,2712-2714,2719,2939,3411
+desktop/scripts/old-reader/start.mjs
+  s_96299d99ffc43a::t_342a4e81b44810 32-34
+  s_96299d99ffc43a::t_113a3205adfac0 1-31,35-90
+desktop/scripts/old-reader/freeze.mjs
+  s_96299d99ffc43a::t_908721266ed5b9 36-39
+desktop/src/store/installed/tests.rs
+  s_96299d99ffc43a::t_0a14308d57d5db 17-18,732-760,774
+desktop/src/store/installed/tests/way_back.rs
+  s_96299d99ffc43a::t_0a14308d57d5db 1-341,347-422
+  ai_agent 342-346
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "149160ceea31c959c0219f9fdc2792098b8826e5",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
