@@ -967,11 +967,7 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let palette = if cx.global::<Settings>().active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
         let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
@@ -1178,11 +1174,7 @@ impl Viewer {
         let scale = active.scale();
         let pad = |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let session = &document.ocr;
         let form = ocr.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();

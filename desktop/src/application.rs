@@ -676,6 +676,7 @@ pub fn run(
         cx.set_global(settings);
         crate::ui::install(cx);
         crate::ui::motion::follow_system(cx);
+        crate::ui::contrast::follow_system(cx);
         if let Some(updates) = updates {
             update::install(updates, cx);
         }

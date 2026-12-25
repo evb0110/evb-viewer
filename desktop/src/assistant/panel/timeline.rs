@@ -565,7 +565,7 @@ fn render_timeline_contents(
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
     let mono = crate::ui::mono_font(cx);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let user_bg: Hsla = rgba(palette.assistant_user_bg).into();
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();

@@ -1101,7 +1101,7 @@ fn placement_picker(
     cx: &App,
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let hover_bg = theme.elevated;
     let is_open = pop.read(cx).is_open();
@@ -2576,8 +2576,7 @@ impl Viewer {
         let inc_label = t("common.increment");
         let unit_mm = t("scanCleanup.margins.unit");
         let lossless = options.preserve_original_quality;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
+        let palette = crate::ui::contrast::palette(dark);
 
         let shared = self.shared();
         let pages = shared
@@ -3531,7 +3530,7 @@ impl Viewer {
                                     .bg(theme.error)
                                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(primary_fg)
+                                    .text_color(rgba(palette.text_inverted))
                                     .keyboard_control(*theme)
                                     .hover({
                                         let err_hover = theme.error.opacity(0.88);
@@ -4420,7 +4419,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
 
         let mut card = div()

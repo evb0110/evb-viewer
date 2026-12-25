@@ -1233,7 +1233,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let entity = cx.entity();
         let page = self.scan.page;
@@ -1497,7 +1497,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let entity = cx.entity();
         let theme_copy = *theme;
@@ -1770,7 +1770,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = &active.strings;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
@@ -1863,7 +1863,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;

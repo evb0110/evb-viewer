@@ -253,7 +253,9 @@ pub fn caption_controls(
                 .h_full()
                 .text_color(theme.text)
                 .when(danger, |button| {
-                    button.hover(move |style| style.bg(theme.error).text_color(theme.page))
+                    button
+                        .group("caption-close")
+                        .hover(move |style| style.bg(theme.error))
                 })
                 .when(!danger, |button| {
                     button.hover(move |style| style.bg(theme.subtle_hover))
@@ -279,7 +281,12 @@ pub fn caption_controls(
                     svg()
                         .path(icon)
                         .size(px(tokens::CONTROL_ICON_XS))
-                        .text_color(theme.text),
+                        .text_color(theme.text)
+                        .when(danger, |icon| {
+                            icon.group_hover("caption-close", move |style| {
+                                style.text_color(super::contrast::on_status(theme.text))
+                            })
+                        }),
                 )
         });
     Some(

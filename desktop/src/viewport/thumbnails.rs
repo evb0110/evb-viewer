@@ -210,12 +210,7 @@ impl ThumbnailReveal {
 /// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
 /// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
 pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
-    rgba(if dark {
-        tokens::DARK.bg_accented
-    } else {
-        tokens::LIGHT.bg_accented
-    })
-    .into()
+    rgba(crate::ui::contrast::palette(dark).bg_accented).into()
 }
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
@@ -1549,12 +1544,7 @@ impl Viewer {
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
-        let primary_fg: Hsla = rgba(if active.dark {
-            tokens::DARK.primary_fg
-        } else {
-            tokens::LIGHT.primary_fg
-        })
-        .into();
+        let primary_fg: Hsla = rgba(crate::ui::contrast::palette(active.dark).primary_fg).into();
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();

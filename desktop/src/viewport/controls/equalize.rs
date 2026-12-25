@@ -1274,11 +1274,7 @@ impl Viewer {
         let unit = eq.unit;
         let unit_label = text(cx, unit_label_key(unit));
         let decimal_sep = decimal_separator(cx);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let apply_count = eq.apply_page_count();
         let target_valid = eq.target_size().is_some();
 

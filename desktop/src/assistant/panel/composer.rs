@@ -312,11 +312,7 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let palette = if cx.global::<Settings>().active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
         .flex()
@@ -397,7 +393,7 @@ pub(super) fn render_composer(
     cx: &mut App,
 ) -> AnyElement {
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
 
     let busy = status
@@ -733,7 +729,7 @@ pub(super) fn render_lightbox(
     let (_, name, thumb) = pasted.get(idx)?.clone();
     let total = pasted.len();
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let overlay_bg = rgba(palette.assistant_image_overlay_bg);
     let overlay_fg: gpui::Hsla = rgba(palette.assistant_image_overlay_text).into();
     let caption = if total > 1 {

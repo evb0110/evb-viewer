@@ -662,6 +662,7 @@ impl WorkspaceWindow {
             if window.is_window_active() {
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
+                ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
@@ -675,6 +676,9 @@ impl WorkspaceWindow {
                 viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
             }
         });
+        // A contrast theme can change while the window stays in front.
+        cx.observe_window_appearance(window, |_, _, cx| ui::contrast::follow_system(cx))
+            .detach();
         let restored = !model.tabs().is_empty();
         let split_menu = ui::Menu::new(cx);
         let _split_menu_chosen = cx.subscribe_in(

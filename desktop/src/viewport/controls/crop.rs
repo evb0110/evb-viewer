@@ -837,11 +837,7 @@ impl Viewer {
             return self.crop_selection(dialog, crop, theme, cx);
         }
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();

@@ -115,7 +115,7 @@ impl FileTypeKind {
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
 pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
             palette.file_icon_pdf_fill,

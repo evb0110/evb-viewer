@@ -201,11 +201,7 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let palette = if active.dark {
-            &tokens::DARK
-        } else {
-            &tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let scale = active.scale();
         let labels = active.strings.clone();
 
@@ -253,7 +249,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -456,7 +452,7 @@ impl Viewer {
         disabled: bool,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         let box_size = px(tokens::ICON_SIZE_XS * scale);
@@ -516,7 +512,7 @@ impl Viewer {
                             svg()
                                 .path("ph:check")
                                 .size(check_size)
-                                .text_color(theme.page),
+                                .text_color(crate::ui::contrast::on_fill(theme.page)),
                         )
                     }),
             )
@@ -578,7 +574,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -700,7 +696,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,

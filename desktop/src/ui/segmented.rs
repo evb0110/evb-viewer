@@ -175,7 +175,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let hover_tint: Hsla = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);

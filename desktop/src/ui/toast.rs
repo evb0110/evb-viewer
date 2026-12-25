@@ -1036,7 +1036,7 @@ impl ToastHost {
 }
 
 fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     palette
         .shadow_popup
         .iter()
@@ -1069,7 +1069,7 @@ impl Render for ToastHost {
             .try_global::<Settings>()
             .is_some_and(|settings| settings.active.dark);
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let (
             popover_bg,
             popover_fg,
