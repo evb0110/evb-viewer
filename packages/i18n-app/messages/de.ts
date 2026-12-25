@@ -2805,6 +2805,8 @@ export default {
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
             keptOriginalsLeftOut:
                 'Die Liste früherer PDF-Fassungen, die neben Ihren Dateien aufbewahrt wurden, war beschädigt. Die darin genannten Fassungen können noch vorhanden sein. Die beschädigte Liste liegt in {path}.',
+            versionLeftBehind:
+                'Ein Speichervorgang wurde in einer früheren Sitzung unterbrochen. Die Fassung der Datei von davor kann noch im Ordner {path} liegen, in einer versteckten Datei mit .evb-replaced, .bak oder .tmp im Namen. Die App konnte nicht feststellen, zu welcher Datei sie gehört.',
             protectionLeftOut:
                 'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
             secretsNotCarried:

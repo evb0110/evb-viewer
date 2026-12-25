@@ -80,7 +80,7 @@ pub fn normalize_key(path: &Path) -> String {
     }
 }
 
-/// Sets a damaged file aside, so that the start can name its place (`left_out::untold`).
+/// Sets a damaged file aside, so that the start can name its place (`Untold::with_lists`).
 pub(crate) fn check(profile: &Path) -> io::Result<()> {
     let _held = WRITE_LOCK
         .lock()

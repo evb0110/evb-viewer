@@ -1,7 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
-use super::left_out::Notice;
+use super::left_out::{self, Notice};
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -72,6 +72,8 @@ pub(super) struct Checked {
     pub unread_folders: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
+    /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
+    pub publishes: BTreeMap<String, Vec<String>>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
     /// Documents a window names.
@@ -329,6 +331,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
         unread_originals: BTreeMap::new(),
+        publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
         patience: Patience::default(),
@@ -374,6 +377,19 @@ pub(super) fn inspect(root: &Path) -> Checked {
         if let Err(error) = document(&dir) {
             stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
             checked.refused.insert(id.clone());
+        }
+        let publishes = read(&dir.join(MANIFEST_NAME))
+            .map(|bytes| manifest::unplaced_publishes(&bytes))
+            .unwrap_or_default();
+        for (destination, temp) in publishes {
+            if publication::may_have_left(&destination, temp.as_deref()) {
+                let publish = left_out::publish(&destination, temp.as_deref());
+                checked
+                    .publishes
+                    .entry(id.clone())
+                    .or_default()
+                    .push(publish);
+            }
         }
         // A directory that cannot be read can have a manifest.
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {

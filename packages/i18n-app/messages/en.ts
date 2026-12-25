@@ -2712,6 +2712,8 @@ export default {
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
             keptOriginalsLeftOut:
                 'The list of earlier PDF versions kept beside your files was damaged. Versions it named may still be there. The damaged list is kept in {path}.',
+            versionLeftBehind:
+                'A save was interrupted in an earlier session. The version of the file from before that save may still be in the folder {path}, in a hidden file with .evb-replaced, .bak or .tmp in its name. The app could not tell which file it belongs to.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
             secretsNotCarried:

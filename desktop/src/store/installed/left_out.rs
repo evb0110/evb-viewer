@@ -6,7 +6,8 @@
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
 //! second store of the same profile stays in its own place, and only its path is noted. So does a damaged list
-//! of kept originals, which lies beside the store.
+//! of kept originals, which lies in the profile. Of an interrupted publish to a place that cannot be told, the
+//! folder is named, because a version of the file can be left there and the document can forget the record.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
@@ -19,6 +20,7 @@
 //! documents it concerns alone.
 use super::inspection::{self, Checked};
 use crate::{
+    bounded_json::shown,
     shell::catalog::Strings,
     store::{
         drill, fsio, kept_notices,
@@ -61,6 +63,15 @@ struct LeftOut {
     folders: BTreeMap<String, Notice>,
     /// Damaged records of signed originals, by their file name in `left-out/signed-originals`.
     originals: BTreeMap<String, Notice>,
+    /// Interrupted publishes to a place that cannot be told, by `publish`.
+    publishes: BTreeMap<String, Notice>,
+    /// The damaged lists of kept originals the reader was told about, by their file name in the profile.
+    told_lists: BTreeSet<String>,
+}
+
+/// Names a publish by its destination and its own staging name.
+pub(super) fn publish(destination: &str, temp: Option<&str>) -> String {
+    format!("{destination}\n{}", temp.unwrap_or_default())
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -392,6 +403,9 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
     }
+    for publish in checked.publishes.values().flatten() {
+        left.publishes.entry(publish.clone()).or_insert(Notice::Due);
+    }
     for place in store.map(places).unwrap_or_default() {
         let name = listed_name(root, &place);
         if super::last_work(&place).is_err() {
@@ -429,6 +443,7 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     refused.extend(left.documents.keys().cloned());
     if !listed {
         // Without a record nothing moves. What could not be checked does not open.
+        refused.extend(checked.publishes.into_keys());
         if folders
             .iter()
             .any(|(folder, _)| *folder == root.join(DOCUMENTS_DIR))
@@ -589,6 +604,9 @@ pub(crate) struct Untold {
     files: Vec<String>,
     folders: Vec<String>,
     originals: Vec<String>,
+    publishes: Vec<String>,
+    /// Damaged lists of kept originals.
+    lists: Vec<PathBuf>,
 }
 
 /// The entries nobody was told about, without those whose place is missing. An interrupted start can
@@ -622,14 +640,6 @@ pub(crate) fn untold(root: &Path) -> Untold {
             ..Untold::default()
         }
     });
-    // A Save can have set it aside since the last start.
-    let lists = fsio::list(above(root)).unwrap_or_default();
-    let told = load(root).unwrap_or_default().folders;
-    untold.folders.extend(
-        lists
-            .into_iter()
-            .filter(|name| kept_notices::is_aside(name) && !told.contains_key(name)),
-    );
     for store in stores_aside(root).unwrap_or_default() {
         untold.folders.push(listed_name(root, &store));
     }
@@ -645,6 +655,8 @@ fn listed(root: &Path) -> io::Result<Untold> {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
             })
             .collect(),
+        publishes: due(left.publishes, |_| root.to_owned()),
+        lists: Vec::new(),
         documents: left
             .documents
             .into_iter()
@@ -657,6 +669,17 @@ fn listed(root: &Path) -> io::Result<Untold> {
 }
 
 impl Untold {
+    /// Adds the damaged lists of kept originals in `profile`, which a start or a Save set aside there.
+    pub(crate) fn with_lists(mut self, root: &Path, profile: &Path) -> Self {
+        let told = load(root).unwrap_or_default().told_lists;
+        let mut names = fsio::list(profile).unwrap_or_default();
+        names.retain(|name| kept_notices::is_aside(name) && !told.contains(name));
+        names.sort();
+        self.lists
+            .extend(names.into_iter().map(|name| profile.join(name)));
+        self
+    }
+
     /// Takes out the copies of unsaved changes, whose notice the reader has to close.
     pub(crate) fn take_copies(&mut self, root: &Path) -> Vec<PathBuf> {
         self.files
@@ -670,6 +693,8 @@ impl Untold {
             && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
+            && self.publishes.is_empty()
+            && self.lists.is_empty()
     }
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
@@ -693,8 +718,6 @@ impl Untold {
                 "errors.workspace.storeLeftOut"
             } else if name.contains(REPLACED) {
                 "errors.workspace.windowLeftOut"
-            } else if kept_notices::is_aside(name) {
-                "errors.workspace.keptOriginalsLeftOut"
             } else {
                 "errors.workspace.folderLeftOut"
             };
@@ -706,10 +729,22 @@ impl Untold {
                 original_place(root, name),
             )
         });
+        let publishes = self.publishes.iter().map(|publish| {
+            let destination = publish.lines().next().unwrap_or_default();
+            let folder = Path::new(destination).parent().unwrap_or(Path::new(""));
+            let folder = shown(&folder.to_string_lossy()).into_owned();
+            text("errors.workspace.versionLeftBehind", folder.into())
+        });
+        let lists = self
+            .lists
+            .iter()
+            .map(|list| text("errors.workspace.keptOriginalsLeftOut", list.clone()));
         folders
             .chain(documents)
             .chain(files)
             .chain(originals)
+            .chain(publishes)
+            .chain(lists)
             .collect()
     }
 
@@ -731,6 +766,12 @@ impl Untold {
             for name in self.originals {
                 left.originals.insert(name, Notice::Settled);
             }
+            for publish in self.publishes {
+                left.publishes.insert(publish, Notice::Settled);
+            }
+            let lists = self.lists.iter().filter_map(|list| list.file_name());
+            left.told_lists
+                .extend(lists.map(|name| name.to_string_lossy().into_owned()));
         })
     }
 }

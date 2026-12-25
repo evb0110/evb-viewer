@@ -2781,6 +2781,8 @@ export default {
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
             keptOriginalsLeftOut:
                 'La liste des versions précédentes de PDF conservées à côté de vos fichiers était endommagée. Les versions qu’elle mentionnait peuvent toujours s’y trouver. La liste endommagée est conservée dans {path}.',
+            versionLeftBehind:
+                'Un enregistrement a été interrompu lors d’une session précédente. La version du fichier d’avant cet enregistrement peut encore se trouver dans le dossier {path}, dans un fichier masqué dont le nom contient .evb-replaced, .bak ou .tmp. L’application n’a pas pu déterminer à quel fichier elle appartient.',
             protectionLeftOut:
                 'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
             secretsNotCarried:

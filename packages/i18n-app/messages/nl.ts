@@ -2768,6 +2768,8 @@ export default {
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
             keptOriginalsLeftOut:
                 'De lijst met eerdere PDF-versies die naast uw bestanden zijn bewaard, was beschadigd. De versies in die lijst kunnen er nog zijn. De beschadigde lijst is bewaard in {path}.',
+            versionLeftBehind:
+                'Het opslaan is in een eerdere sessie onderbroken. De versie van het bestand van vóór dat opslaan kan nog in de map {path} staan, in een verborgen bestand met .evb-replaced, .bak of .tmp in de naam. De app kon niet bepalen bij welk bestand die hoort.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
             secretsNotCarried:

@@ -536,7 +536,8 @@ fn history_revision(value: &Value) -> Decoded<HistoryRevision> {
     }
 }
 
-/// `None` for a publish to a place that cannot be told: nothing can settle it.
+/// `None` for a publish to a place that cannot be told: nothing can settle it. A start names
+/// its folder where a version of the file can be left (`unplaced_publishes`).
 fn pending(value: &Value) -> Decoded<Option<PendingPublish>> {
     let record = object(value, "a publish record")?;
     let destination =
@@ -629,6 +630,23 @@ pub fn decode_bytes(bytes: &[u8]) -> Decoded<Manifest> {
     let value: Value =
         crate::bounded_json::from_slice(bytes).map_err(|error| format!("not JSON: {error}"))?;
     decode(&value)
+}
+
+/// The destination and the staging name of each publish that `decode` leaves out.
+pub(super) fn unplaced_publishes(bytes: &[u8]) -> Vec<(String, Option<String>)> {
+    let value: Value = crate::bounded_json::from_slice(bytes).unwrap_or_default();
+    let unsettled = value["unsettled"].as_array().into_iter().flatten();
+    [&value["pendingPublish"]]
+        .into_iter()
+        .chain(unsettled)
+        .filter_map(|record| {
+            let destination = record["destination"]
+                .as_str()
+                .filter(|path| !is_place(path))?;
+            let temp = record["temp"].as_str().map(str::to_owned);
+            Some((destination.to_owned(), temp))
+        })
+        .collect()
 }
 
 // ---- Encoding: the same JSON names, absent fields left out as `JSON.stringify` leaves out `undefined`.

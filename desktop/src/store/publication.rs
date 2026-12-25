@@ -11,6 +11,7 @@ use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
 use super::{StoreError, access, attributes, drill, fsio, witness};
+use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -263,6 +264,33 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
     }
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
     destination.with_file_name(format!(".{digest}.evb-replaced"))
+}
+
+/// Whether a publish to a place that cannot be told may have left a version of the file under a name that only
+/// its record gives. Only lists the folder.
+pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
+    let folder = Path::new(destination).parent();
+    let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
+        return true;
+    };
+    let is_left =
+        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
+    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+        return true;
+    }
+    let is_moved_aside = |name: &str| {
+        let backup = name.rsplit_once(".bak-").map(|(_, id)| id);
+        name.starts_with('.') && name.ends_with(".evb-replaced")
+            || backup.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    // A folder that is away or cannot be read says nothing.
+    fs::read_dir(folder).map_or(true, |entries| {
+        entries.into_iter().any(|entry| {
+            entry.map_or(true, |entry| {
+                is_moved_aside(&entry.file_name().to_string_lossy())
+            })
+        })
+    })
 }
 
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.

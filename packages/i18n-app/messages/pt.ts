@@ -2772,6 +2772,8 @@ export default {
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
             keptOriginalsLeftOut:
                 'A lista de versões anteriores de PDF conservadas ao lado dos seus ficheiros estava danificada. As versões que indicava ainda podem lá estar. A lista danificada foi mantida em {path}.',
+            versionLeftBehind:
+                'Uma gravação foi interrompida numa sessão anterior. A versão do ficheiro anterior a essa gravação pode ainda estar na pasta {path}, num ficheiro oculto com .evb-replaced, .bak ou .tmp no nome. A aplicação não conseguiu determinar a que ficheiro pertence.',
             protectionLeftOut:
                 'O registo que protege um ficheiro assinado estava danificado. Ao guardar esse documento, o EVB Viewer pedirá um novo ficheiro. O registo foi mantido em {path}.',
             secretsNotCarried:

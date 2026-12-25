@@ -2423,14 +2423,15 @@ pub async fn start(
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    if let Some(profile) = profile_of_notices
-                        && let Err(error) = crate::store::kept_notices::check(&profile)
-                    {
-                        stderr_line!(
-                            "evb-viewer-next: kept-original notices cannot be read: {error}"
-                        );
+                    let mut untold = left_out::untold(&root);
+                    if let Some(profile) = profile_of_notices {
+                        if let Err(error) = crate::store::kept_notices::check(&profile) {
+                            stderr_line!(
+                                "evb-viewer-next: kept-original notices cannot be read: {error}"
+                            );
+                        }
+                        untold = untold.with_lists(&root, &profile);
                     }
-                    let untold = left_out::untold(&root);
                     (!untold.is_empty()).then_some((root, untold))
                 })
                 .await

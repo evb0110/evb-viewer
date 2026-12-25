@@ -2767,6 +2767,8 @@ export default {
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
             keptOriginalsLeftOut:
                 'L’elenco delle versioni precedenti dei PDF conservate accanto ai tuoi file era danneggiato. Le versioni che indicava possono essere ancora lì. L’elenco danneggiato è conservato in {path}.',
+            versionLeftBehind:
+                'Un salvataggio è stato interrotto in una sessione precedente. La versione del file di prima del salvataggio può essere ancora nella cartella {path}, in un file nascosto con .evb-replaced, .bak o .tmp nel nome. L’app non ha potuto stabilire a quale file appartiene.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
             secretsNotCarried:
