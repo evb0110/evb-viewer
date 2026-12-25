@@ -1,0 +1,11 @@
+desktop/updater/src/macos/signature.rs
+  ai_agent 13-14,84-91,270,278-287,422-432,440-450
+desktop/updater/src/macos/install.rs
+  ai_agent 812,822
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f0c73603c4fd8ee1a40cbd662e97fcca96af593c",
+  "prompts": {}
+}
