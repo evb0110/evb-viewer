@@ -1210,6 +1210,7 @@ impl Viewer {
                         if let Some(draft) = &mut self.editor.draft {
                             draft.note.set_page_index(new_page);
                         }
+                        self.sync_note(cx);
                     }
                     None => self.close_draft_silently(cx),
                 }

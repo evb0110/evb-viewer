@@ -30,6 +30,9 @@ impl SharedDocument {
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
         self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
+            // An emptied label does not stop a page operation, and its page may be gone now. Its view
+            // sends it again once it knows where the pages went.
+            self.notes.retain(|_, note| note.has_local_changes());
             self.scan.moved(&map, checkpoint);
             self.moves.push((self.generation, map));
             if self.moves.len() > KEPT_MOVES {
@@ -374,6 +377,26 @@ mod draft_receipts {
                     Paged::Done { .. }
                 ));
             })
+        });
+    }
+
+    /// An emptied label is kept for its style and stops no page operation. A record that names its
+    /// deleted page could not be opened after a crash, and all other work in it would be lost too.
+    #[gpui::test]
+    fn a_page_move_drops_the_emptied_label_whose_page_may_be_gone(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let rect =
+            crate::pilot_edit::geometry::Rect::from_pdf(PAGE, [30., 100., 130., 130.]).unwrap();
+        let mut label = NoteDraft::label(1, rect, 12., 0);
+        label.restyle_label("fontSize", json!(20.));
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_note("other", Some(label), cx);
+                assert!(doc.notes.contains_key("other") && !doc.has_open_note());
+                doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
+                assert!(doc.notes.is_empty());
+            });
         });
     }
 
