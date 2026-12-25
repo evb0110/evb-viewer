@@ -1830,6 +1830,10 @@ impl WorkspaceWindow {
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.laterDescription").to_owned(),
             ),
+            Notice::Full => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.fullDescription").to_owned(),
+            ),
             Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
             Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
         };

@@ -2927,6 +2927,7 @@ export default {
         leftDescription: 'Certains éléments sont restés dans l’ancien dossier et y sont conservés : {path}',
         laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
         laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
+        fullDescription: 'Rien n’est perdu, mais l’espace disque libre est insuffisant. Libérez de l’espace, puis redémarrez EVB Viewer.',
         sharedDescription:
             '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
         linkedDescription:

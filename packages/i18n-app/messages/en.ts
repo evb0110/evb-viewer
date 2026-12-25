@@ -2853,6 +2853,7 @@ export default {
         leftDescription: 'Some items stayed in the old folder and are kept there: {path}',
         laterTitle: 'EVB Viewer Next has not moved yet',
         laterDescription: 'Nothing is lost. EVB Viewer tries again the next time it starts.',
+        fullDescription: 'Nothing is lost, but there is not enough free disk space. Free some space, then start EVB Viewer again.',
         sharedDescription:
             '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
         linkedDescription:

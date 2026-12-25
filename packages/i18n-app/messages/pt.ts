@@ -2912,6 +2912,7 @@ export default {
         leftDescription: 'Alguns itens ficaram na pasta antiga e são mantidos lá: {path}',
         laterTitle: 'O EVB Viewer Next ainda não foi transferido',
         laterDescription: 'Nada se perdeu. O EVB Viewer tenta novamente no próximo arranque.',
+        fullDescription: 'Nada se perdeu, mas não há espaço livre suficiente no disco. Liberte espaço e inicie novamente o EVB Viewer.',
         sharedDescription:
             '{path} conduz a uma pasta usada por ambas as aplicações. Nada foi transferido e o seu trabalho continua no EVB Viewer Next. Dê a cada aplicação a sua própria pasta e inicie novamente o EVB Viewer.',
         linkedDescription:
