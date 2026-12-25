@@ -921,10 +921,12 @@ impl SharedDocument {
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
             || self.placed_pictures().next().is_some();
-        let is_stored = self
-            .edits
-            .as_ref()
-            .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
+        // A running Save counts work as stored before its own record of it is written.
+        let is_stored = !self.saving
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
         kept && !is_stored
     }
 
