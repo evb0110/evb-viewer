@@ -8,7 +8,42 @@ pub(crate) fn split_form(
     target: &mut Document,
     annotations: &SplitAnnotationMap,
 ) -> Result<Option<Dictionary>> {
-    split_form_with_copy(source, target, annotations, &mut |object| Ok(object))
+    let mut form = split_form_with_copy(source, target, annotations, &mut |object| Ok(object))?;
+    if let Some(form) = &mut form {
+        drop_signatures(source, target, form);
+    }
+    Ok(form)
+}
+
+/// A signature covers the bytes of the file it was made in, so a rebuilt file
+/// would only show it as broken. The field and its picture on the page stay.
+/// Only a signature field has a dictionary as its value.
+fn drop_signatures(source: &Document, target: &mut Document, form: &mut Dictionary) {
+    form.remove(b"SigFlags");
+    let references = |field: &Dictionary, key: &[u8]| {
+        field
+            .get(key)
+            .and_then(Object::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| child.as_reference().ok())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = references(form, b"Fields");
+    while let Some(id) = pending.pop() {
+        let Ok(field) = target.get_dictionary_mut(id) else {
+            continue;
+        };
+        pending.extend(references(field, b"Kids"));
+        let signed = field
+            .get(b"V")
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .is_some_and(|value| matches!(value, Object::Dictionary(_)));
+        if signed {
+            field.remove(b"V");
+        }
+    }
 }
 
 pub(crate) fn split_form_with_copy(

@@ -40,6 +40,9 @@ pub(crate) fn split_catalog(
         SplitCatalog::Source => source_catalog.clone(),
         SplitCatalog::Assembly => dictionary! {"Type" => "Catalog"},
     };
+    // Both belong to signatures of the source file.
+    catalog.remove(b"Perms");
+    catalog.remove(b"DSS");
     catalog.remove(b"OCProperties");
     let oc_sources = [OptionalContentSource {
         index: 0,
