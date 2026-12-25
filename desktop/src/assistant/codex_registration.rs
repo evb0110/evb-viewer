@@ -119,6 +119,8 @@ impl Codex {
     }
 
     fn run_for(&self, args: &[&str], timeout: Duration) -> Result<Output, String> {
+        let deadline = Instant::now() + timeout;
+        let timeout_error = || format!("Codex did not finish within {} seconds.", timeout.as_secs());
         let mut child = Command::new(&self.program)
             .args(args)
             .env_clear()
@@ -129,33 +131,42 @@ impl Codex {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Codex could not start: {e}"))?;
-        let (mut out, mut err) = (
-            child.stdout.take().expect("piped"),
-            child.stderr.take().expect("piped"),
-        );
-        let reader = std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = (&mut out).take(MAX_OUTPUT as u64).read_to_end(&mut buffer);
-            buffer
-        });
-        let mut stderr = Vec::new();
-        let _ = (&mut err).take(MAX_OUTPUT as u64).read_to_end(&mut stderr);
-        let deadline = Instant::now() + timeout;
+        let collect = |reader: Box<dyn Read + Send>| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = reader.take(MAX_OUTPUT as u64).read_to_end(&mut buffer);
+                let _ = sender.send(buffer);
+            });
+            receiver
+        };
+        let stdout = collect(Box::new(child.stdout.take().expect("piped")));
+        let stderr = collect(Box::new(child.stderr.take().expect("piped")));
         let status = loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                break status;
-            }
-            if Instant::now() > deadline {
+            if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "Codex did not finish within {} seconds.",
-                    timeout.as_secs()
-                ));
+                return Err(timeout_error());
             }
-            std::thread::sleep(Duration::from_millis(20));
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.to_string());
+                }
+            }
         };
-        let stdout = reader.join().unwrap_or_default();
+        let receive = |stream: std::sync::mpsc::Receiver<Vec<u8>>| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout_error());
+            }
+            stream.recv_timeout(remaining).map_err(|_| timeout_error())
+        };
+        let stdout = receive(stdout)?;
+        let stderr = receive(stderr)?;
         Ok(Output {
             ok: status.success(),
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
