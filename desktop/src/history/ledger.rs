@@ -154,7 +154,9 @@ impl<C: Clone> Ledger<C> {
     }
 
     pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut C> {
-        self.entries.iter_mut().map(|entry| &mut entry.command)
+        self.entries
+            .iter_mut()
+            .map(|entry| &mut Arc::make_mut(entry).command)
     }
 
     pub fn can_undo(&self) -> bool {
