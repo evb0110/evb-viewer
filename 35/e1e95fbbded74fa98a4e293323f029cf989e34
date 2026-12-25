@@ -1,0 +1,9 @@
+desktop/src/workspace/recent.rs
+  ai_agent 201,203,1161-1237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "35e1e95fbbded74fa98a4e293323f029cf989e34",
+  "prompts": {}
+}
