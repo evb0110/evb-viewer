@@ -12174,6 +12174,7 @@ fn a_restored_whiteboard_on_a_renumbered_volume_asks_once_where_nothing_is_known
 }
 
 fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
+    crate::pilot_edit::NO_SIGNATURE.set(true);
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,

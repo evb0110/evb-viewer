@@ -82,8 +82,18 @@ impl Drop for Secret {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For the unit tests, which have no engine to ask.
+    pub static NO_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether the PDF at `path` is signed; `None` where that cannot be told.
 pub(super) fn signed(path: &Path) -> Option<bool> {
+    #[cfg(test)]
+    if NO_SIGNATURE.get() {
+        return Some(false);
+    }
     let scratch = Scratch::create().ok()?;
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});

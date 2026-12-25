@@ -35,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -57,6 +57,8 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
+#[cfg(test)]
+pub(crate) use protected::NO_SIGNATURE;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
@@ -205,8 +207,8 @@ struct Slot {
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
-    /// The file a plain Save replaces was asked for a signature and has none.
-    unsigned: AtomicBool,
+    /// The revision that is known to have no signature, or 0: the question reads every object of a file.
+    unsigned: AtomicU64,
 }
 
 impl Slot {
@@ -3317,7 +3319,8 @@ fn keep_incomplete_original(
 }
 
 /// Refuses a plain Save over a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`).
-/// `input` can have lost the page with the signature, so the file the Save would replace is asked too.
+/// `input` can have lost the page with the signature, so the file the first Save would replace is asked too.
+/// One that cannot answer, being damaged or encrypted, has its copy in `input`.
 fn keep_signed_original(
     document: &mut DocumentDirectory,
     slot: &Slot,
@@ -3326,17 +3329,20 @@ fn keep_signed_original(
     let Some(destination) = document.state().destination.map(PathBuf::from) else {
         return Ok(());
     };
-    // Each later Save writes bytes that were asked as its input.
-    let is_judged = destination == input || slot.unsigned.load(Ordering::Relaxed);
-    let signed = match protected::signed(input) {
-        Some(false) if !is_judged && destination.is_file() => protected::signed(&destination),
-        signed => signed,
-    };
+    let unsigned = slot.unsigned.load(Ordering::Relaxed);
+    if unsigned == history_revision(document) {
+        return Ok(());
+    }
+    let mut signed = protected::signed(input);
+    if signed == Some(false)
+        && unsigned == 0
+        && destination != input
+        && protected::signed(&destination) == Some(true)
+    {
+        signed = Some(true);
+    }
     let (reason, message) = match signed {
-        Some(false) => {
-            slot.unsigned.store(true, Ordering::Relaxed);
-            return Ok(());
-        }
+        Some(false) => return Ok(()),
         Some(true) => (
             crate::engine::UserReason::SignedOriginal,
             "The file is signed. Choose a new file name to save a copy.",
@@ -3500,6 +3506,11 @@ fn publish(
         save_as_expected,
     });
     drop((opened, scratch, repaired, rebuilt, optimized));
+    if save_as.is_none() {
+        // Edits bring no signature. A page operation makes a revision of its own.
+        let revision = history_revision(document);
+        slot.unsigned.store(revision, Ordering::Relaxed);
+    }
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
