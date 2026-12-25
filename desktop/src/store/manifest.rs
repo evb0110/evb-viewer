@@ -19,8 +19,10 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
-/// The `approval` of the destination when it became the baseline.
+/// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The last `meanwhile` number whose files later drafts replaced.
+const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -269,11 +271,22 @@ impl Manifest {
         self.extra.get(OPENED_PAGES)?.as_str()
     }
 
+    pub(super) fn meanwhile_ended(&self) -> u64 {
+        self.extra
+            .get(MEANWHILE_ENDED)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_meanwhile(&mut self, number: u64) {
+        self.extra.insert(MEANWHILE_ENDED.into(), number.into());
+    }
+
     pub fn opened_marks(&self) -> Option<&str> {
         self.extra.get(OPENED_MARKS)?.as_str()
     }
 
-    /// Notes when the system last saw the destination change, as it became the baseline.
+    /// Notes the `witness::Seen::lasting` of the look that made the destination the baseline.
     pub(super) fn note_approval(&mut self, approval: Option<String>) {
         match approval {
             Some(approval) => self.extra.insert(BASELINE_APPROVAL.into(), approval.into()),
@@ -281,8 +294,8 @@ impl Manifest {
         };
     }
 
-    /// The `approval` of the destination as it became the baseline. The predecessor keeps the note when it
-    /// names another baseline, which this one then does not belong to.
+    /// That note, while it is one of the present baseline. A Save names another one without a note: its new
+    /// file changed a moment ago.
     pub(super) fn baseline_approval(&self) -> Option<&str> {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())

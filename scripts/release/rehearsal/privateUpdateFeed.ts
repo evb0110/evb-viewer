@@ -29,6 +29,7 @@ import { compareSemverTags, isNightlyVersion, isReleaseTagForChannel } from '@co
 import { parseNextReleaseVersion } from '../../../landing/shared/nextRelease';
 import { androidReleaseNames } from '@contracts/androidVersionCode.mjs';
 import { parseUpdateInfo } from 'electron-updater/out/providers/Provider.js';
+import { nativeMarker, nativeMarkerFile, windowsFloor } from '../desktopReleaseFiles.mjs';
 import { GITHUB_OWNER, GITHUB_REPO, PRIVATE_FEED_ROUTES } from './privateFeedRoutes';
 
 export { GITHUB_OWNER, GITHUB_REPO, PRIVATE_FEED_ROUTES };
@@ -959,10 +960,11 @@ export function fixtureBytes(label: string, size = 48 * 1024) {
 /**
  * A release with the production asset names (Windows x64 and ARM64 NSIS, macOS ARM64 DMG and update ZIP, Linux
  * amd64 and arm64 deb, provenance, Android, feeds) and fixture bytes. `wrongArch` swaps the two Windows feeds.
+ * `native` is the set of the native app: its marker, no block maps or provenance, the oldest Windows in its feeds, only the ZIP on macOS.
  */
 export function syntheticDesktopRelease(
     tag: string,
-    options: { publishedAt?: string; wrongArch?: boolean } = {},
+    options: { publishedAt?: string; wrongArch?: boolean; native?: boolean } = {},
 ): IPrivateFeedReleaseInput {
     const version = tag.slice(1);
     const prefix = `EVB-Viewer-${version}`;
@@ -972,27 +974,33 @@ export function syntheticDesktopRelease(
     const macZip = file(`${prefix}-arm64.zip`);
     const macDmg = file(`${prefix}-arm64.dmg`);
     const other = [
-        `${prefix}-x64-setup.exe.blockmap`,
-        `${prefix}-arm64-setup.exe.blockmap`,
-        `${prefix}-arm64.dmg.blockmap`,
+        ...(options.native
+            ? []
+            : [
+                  `${prefix}-x64-setup.exe.blockmap`,
+                  `${prefix}-arm64-setup.exe.blockmap`,
+                  `${prefix}-arm64.dmg.blockmap`,
+                  `${prefix}-win-x64-provenance.json`,
+                  `${prefix}-win-arm64-provenance.json`,
+              ]),
         `${prefix}-amd64.deb`,
         `${prefix}-arm64.deb`,
-        `${prefix}-win-x64-provenance.json`,
-        `${prefix}-win-arm64-provenance.json`,
         ...Object.values(androidReleaseNames(tag)),
         GITHUB_ONLY_PRODUCER_ARCHIVE,
     ].map(file);
-    const x64Feed = electronBuilderFeed(version, winX64);
-    const arm64Feed = electronBuilderFeed(version, winArm64);
+    const floor = Buffer.from(options.native ? `minimumSystemVersion: ${windowsFloor}\n` : '');
+    const x64Feed = Buffer.concat([electronBuilderFeed(version, winX64), floor]);
+    const arm64Feed = Buffer.concat([electronBuilderFeed(version, winArm64), floor]);
     const assets = [
         winX64,
         winArm64,
         macZip,
         macDmg,
         ...other,
+        ...(options.native ? [{ name: nativeMarkerFile, bytes: Buffer.from(nativeMarker(version, '0'.repeat(40))) }] : []),
         { name: 'latest-win-x64.yml', bytes: options.wrongArch ? arm64Feed : x64Feed },
         { name: 'latest-win-arm64.yml', bytes: options.wrongArch ? x64Feed : arm64Feed },
-        { name: 'latest-mac.yml', bytes: electronBuilderFeed(version, macZip, [macDmg]) },
+        { name: 'latest-mac.yml', bytes: electronBuilderFeed(version, macZip, options.native ? [] : [macDmg]) },
     ];
     return {
         tag,
@@ -1010,9 +1018,14 @@ export async function releaseFromDirectory(tag: string, dir: string, publishedAt
         .map(({ name }) => {
             if (
                 !name.startsWith('EVB-Viewer-' + tag.slice(1) + '-') &&
-                !['latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml', GITHUB_ONLY_PRODUCER_ARCHIVE, CHECKSUM_ASSET].includes(
-                    name,
-                )
+                ![
+                    'latest-mac.yml',
+                    'latest-win-x64.yml',
+                    'latest-win-arm64.yml',
+                    nativeMarkerFile,
+                    GITHUB_ONLY_PRODUCER_ARCHIVE,
+                    CHECKSUM_ASSET,
+                ].includes(name)
             ) {
                 throw new Error('Unexpected file in the private release directory: ' + name);
             }

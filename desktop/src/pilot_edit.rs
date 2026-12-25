@@ -42,6 +42,7 @@ use std::{
 
 pub mod combine;
 pub mod combine_progress;
+mod during_save;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
@@ -49,6 +50,7 @@ mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
+pub use during_save::DuringSave;
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
@@ -847,8 +849,7 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
-    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
-    waiting: Option<(crate::history::metadata::Recovered, u64)>,
+    during: DuringSave,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -1555,14 +1556,21 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let now = directory.judge_destination_to_show();
+        let (now, lasting) = directory.judge_destination_to_show().map_or_else(
+            |error| (Err(error), None),
+            |(now, lasting)| (Ok(now), lasting),
+        );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
-                store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact))
+                let is_named =
+                    store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
+                // Under a note, the next start need not read the file.
+                (is_named && lasting.is_none())
                     || directory
-                        .rebaseline(fact.clone())
+                        .rebaseline_seen(fact.clone(), lasting)
                         .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
                         .is_ok()
+                    || is_named
             }
             Ok(Destination::Other) => {
                 *slot.disproved.get_mut() = true;
@@ -2695,7 +2703,7 @@ impl PilotEdit {
         if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
-        if document.snapshot().drafts.is_none() && !pending {
+        if document.snapshot().drafts.is_none() && !document.has_meanwhile() && !pending {
             return Ok(named(slot));
         }
         let expected = document
@@ -2826,11 +2834,7 @@ impl PilotEdit {
             pictures,
             written,
             metadata,
-            waiting: self
-                .history
-                .metadata()
-                .waiting()
-                .map(|parts| (parts.clone(), self.generation)),
+            during: DuringSave::new(self.clone()),
             pages,
             repair,
             optimize_lossless,
@@ -3010,6 +3014,11 @@ fn preview(
 }
 
 impl SaveTicket {
+    /// Where edits and notes go while the Save runs.
+    pub fn during(&self) -> DuringSave {
+        self.during.clone()
+    }
+
     /// The engine writes the frozen edits onto the document's current bytes; the store commits them as
     /// the working revision (S2a) and publishes. Runs on a worker, holding the document's directory.
     pub fn run(self) -> SaveDone {
@@ -3024,7 +3033,7 @@ impl SaveTicket {
             pictures,
             written,
             metadata,
-            waiting,
+            during,
             pages,
             repair,
             optimize_lossless,
@@ -3069,20 +3078,33 @@ impl SaveTicket {
         let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
-                Ok(directory) => publish(
-                    directory,
-                    &document,
-                    save_as.as_deref(),
-                    save_as_expected,
-                    &deletes,
-                    (&pictures, &mut kept_pictures),
-                    &written,
-                    &metadata,
-                    waiting,
-                    &pages,
-                    repair,
-                    optimize_lossless,
-                ),
+                Ok(directory) => {
+                    let (files, earlier) = directory.begin_meanwhile();
+                    during.begin(files.clone(), directory.id(), history_revision(directory));
+                    match &earlier {
+                        Some(_) => during.write_anew(),
+                        None => during.write(),
+                    }
+                    if let Some(Err(error)) = earlier.map(|earlier| earlier.remove()) {
+                        log::warn!("Cannot remove what an earlier Save left: {error}");
+                    }
+                    let done = publish(
+                        directory,
+                        &document,
+                        save_as.as_deref(),
+                        save_as_expected,
+                        &deletes,
+                        (&pictures, &mut kept_pictures),
+                        &written,
+                        &metadata,
+                        (&pending, &during),
+                        &pages,
+                        repair,
+                        optimize_lossless,
+                    );
+                    directory.leave_meanwhile(files);
+                    done
+                }
                 Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
             };
         // A leased working copy can disappear before either the writer or
@@ -3316,7 +3338,7 @@ fn publish(
     (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
-    waiting: Option<(crate::history::metadata::Recovered, u64)>,
+    (pending, during): (&PendingSave, &DuringSave),
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3439,15 +3461,16 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
-    let next = document.snapshot().next;
-    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
-        DraftsAfter::Replace(recovery::encode_waiting(
-            parts,
-            generation,
-            document.id(),
-            next,
-        ))
-    });
+    let drafts = match &output {
+        Some(_) => {
+            let next = document.snapshot().next;
+            match during.settle(pending.clone(), bindings.clone(), next) {
+                Ok(drafts) => DraftsAfter::Replace(drafts),
+                Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+            }
+        }
+        None => DraftsAfter::Keep,
+    };
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),

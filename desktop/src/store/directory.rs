@@ -23,6 +23,7 @@ use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
     Revision,
 };
+use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, witness};
 use serde_json::Value;
@@ -236,6 +237,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// What the last Save left written of the work done meanwhile, until drafts replace it.
+    meanwhile: Option<Meanwhile>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -272,7 +275,51 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            meanwhile: None,
         }
+    }
+
+    /// A Save starts, whose worker keeps this directory. The caller writes what an earlier one left before
+    /// it drops that.
+    pub fn begin_meanwhile(&mut self) -> (Meanwhile, Option<Meanwhile>) {
+        let earlier = self.meanwhile.take();
+        let last = earlier.as_ref().map_or(0, |earlier| earlier.number);
+        let number = last.max(self.manifest.meanwhile_ended()) + 1;
+        (Meanwhile::new(&self.dir, number), earlier)
+    }
+
+    /// The Save is over. The next drafts replace what it left.
+    pub fn leave_meanwhile(&mut self, left: Meanwhile) {
+        self.meanwhile = Some(left);
+    }
+
+    pub fn has_meanwhile(&self) -> bool {
+        self.meanwhile.is_some()
+    }
+
+    /// Notes in `next`, which names new drafts, that they replace what the last Save left.
+    fn replace_meanwhile(&self, next: &mut Manifest) {
+        if let Some(left) = &self.meanwhile {
+            next.end_meanwhile(left.number);
+        }
+    }
+
+    /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
+    /// revision that is current now.
+    fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
+        let revision = self.manifest.current.as_ref().map_or(1, |r| r.id);
+        let ended = self.manifest.meanwhile_ended();
+        let Some((number, name)) = meanwhile::latest(names.iter().cloned(), revision, ended) else {
+            return Ok(());
+        };
+        let drafts: Value = crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)
+            .map_err(unreadable_drafts)?;
+        let mut next = Manifest {
+            drafts: (!drafts.is_null()).then_some(name),
+            ..self.manifest.clone()
+        };
+        next.end_meanwhile(number);
+        self.commit(next)
     }
 
     /// Takes what was kept beside a destination by interrupted and failed publishes (ED-24).
@@ -312,19 +359,20 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let baseline = publication::witness(destination, false)?.ok_or_else(|| {
+                let look = witness::Seen::at_path(destination)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
                     destination: Some(destination.to_string_lossy().into_owned()),
-                    baseline: Some(baseline),
+                    baseline: Some(look.fact().into()),
                     destination_text_identity: Some(manifest::mint_text_identity()),
                     ..base
                 };
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
-                doc.commit_with(doc.approving(initial), true)
+                initial.note_approval(look.lasting());
+                doc.commit_with(initial, true)
             }
             Init::Source {
                 source,
@@ -493,6 +541,7 @@ impl DocumentDirectory {
         }
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
+        self.adopt_meanwhile(names)?;
         let mut keep = self.manifest.named_files();
         keep.extend(self.manifest.taken_file());
         for name in names {
@@ -741,6 +790,7 @@ impl DocumentDirectory {
         if revision.witness.is_some() {
             next.forget_opened();
         }
+        self.replace_meanwhile(&mut next);
         self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
@@ -808,13 +858,15 @@ impl DocumentDirectory {
             HistoryRevision::File(_) => manifest.destination_text_identity.clone(),
         };
         let drafts = self.write_drafts(drafts)?;
-        self.commit_change(Manifest {
+        let mut next = Manifest {
             current: restored.clone(),
             destination_text_identity,
             history,
             drafts,
             ..manifest
-        })?;
+        };
+        self.replace_meanwhile(&mut next);
+        self.commit_change(next)?;
         Ok(RestoreResult::Committed(restored))
     }
 
@@ -899,10 +951,11 @@ impl DocumentDirectory {
             Some(drafts) => DraftsAfter::Replace(drafts),
             None => DraftsAfter::Clear,
         })?;
-        let next = Manifest {
+        let mut next = Manifest {
             drafts,
             ..self.manifest.clone()
         };
+        self.replace_meanwhile(&mut next);
         self.commit_with(next, false)?;
         Ok(DraftResult::Stored(self.manifest.current.clone()))
     }
@@ -942,7 +995,16 @@ impl DocumentDirectory {
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
     /// those bytes keep naming them, and a baseline that names its content keeps that.
-    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
+    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+        self.rebaseline_seen(fact, None)
+    }
+
+    /// As `rebaseline`, with the `witness::Seen::lasting` of the file whose bytes were compared.
+    pub fn rebaseline_seen(
+        &mut self,
+        mut fact: String,
+        lasting: Option<String>,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if witness::content_fact(&fact).is_none()
             && let Some(content) = self
@@ -972,6 +1034,7 @@ impl DocumentDirectory {
                 *witness = fact.clone();
             }
         }
+        next.note_approval(lasting);
         self.commit(next)
     }
 
@@ -1071,11 +1134,14 @@ impl DocumentDirectory {
 
     /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
     /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
-    /// read once. Neither is enough to replace the file: a Save compares the bytes itself.
-    pub fn judge_destination_to_show(&self) -> io::Result<publication::Destination> {
+    /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
+    /// replace the file: a Save compares the bytes itself.
+    pub fn judge_destination_to_show(
+        &self,
+    ) -> io::Result<(publication::Destination, Option<String>)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
-            return Ok(publication::Destination::Missing);
+            return Ok((publication::Destination::Missing, None));
         };
         let path = Path::new(path);
         if let Some(noted) = manifest.baseline_approval()
@@ -1083,7 +1149,7 @@ impl DocumentDirectory {
             && witness::proves_unchanged(&found, noted)
             && let Some(fact) = witness::approved_fact(&found)
         {
-            return Ok(publication::Destination::Same(fact.into()));
+            return Ok((publication::Destination::Same(fact.into()), None));
         }
         publication::judge_to_show(path, baseline, self.original())
     }
@@ -2203,28 +2269,13 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        self.commit_with(self.approving(next), false)
-    }
-
-    /// `next`, with a note of the destination's last change where it names a new baseline. Only then: a later
-    /// note could take another program's change for the baseline.
-    fn approving(&self, mut next: Manifest) -> Manifest {
-        let before = &self.manifest;
-        if next.baseline != before.baseline || next.destination != before.destination {
-            let approval = next
-                .destination
-                .as_deref()
-                .and_then(|path| witness::approval(Path::new(path)).ok().flatten());
-            next.note_approval(approval);
-        }
-        next
+        self.commit_with(next, false)
     }
 
     /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
     /// like any other: the view must follow it.
     fn commit_change(&mut self, next: Manifest) -> Result<(), StoreError> {
-        let next = self.approving(next);
-        match self.commit_with(next.clone(), false) {
+        match self.commit(next.clone()) {
             Err(error) if self.manifest == next => {
                 log::warn!("A document change committed with a sync error: {error}");
                 Ok(())
@@ -2271,6 +2322,14 @@ impl DocumentDirectory {
         }
         if let Some(error) = failure {
             return Err(error.into());
+        }
+        if let Some(left) = self
+            .meanwhile
+            .take_if(|left| left.number <= self.manifest.meanwhile_ended())
+            && let Err(error) = left.remove()
+        {
+            // The manifest tells the next start that these are over.
+            log::warn!("Cannot remove unsaved edits that were replaced: {error}");
         }
         drill::point("s6-before-release")?;
         let named = self.manifest.named_files();

@@ -1412,8 +1412,12 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
-    // What a Save leaves of parts it could not write, for the revision it commits.
-    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    // What a Save leaves of parts it could not write.
+    let mut waiting = PilotEdit::new("book.pdf".into(), None);
+    Arc::make_mut(&mut waiting.history).recover_metadata(recovered.metadata.clone());
+    let left = encode(&waiting, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
     let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
     assert!(replayed.entities.is_empty() && replayed.notes.is_empty());

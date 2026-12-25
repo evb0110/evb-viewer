@@ -2197,6 +2197,7 @@ fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
     for copy in [Copy::Background, Copy::Absent] {
         for saved in [false, true] {
             let root = tempfile::tempdir().unwrap();
+            drill::let_time_pass();
             let (source, store, id) = with_known_bytes(root.path(), copy);
             if saved {
                 let mut directory = DocumentDirectory::open(&store, &id).unwrap();
@@ -2223,7 +2224,9 @@ fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
                 assert!(!edits.changed_since_crash(), "{case}");
                 assert_eq!(edits.on_earlier_version(), !same, "{case}");
             };
-            recover("unchanged", 0, true);
+            // A Save has just changed its file, so the first start after it reads it.
+            recover("unchanged", if saved { length } else { 0 }, true);
+            recover("unchanged, again", 0, true);
             touch(&source);
             recover("touched", length, true);
             recover("touched, again", 0, true);
@@ -2236,6 +2239,7 @@ fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
                 std::fs::write(&source, b"%PDF-1.7\n").unwrap();
                 recover("another length", 0, false);
             }
+            drill::clear();
         }
     }
 }
@@ -2256,9 +2260,10 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         let (source, store, id) = with_known_bytes(root.path(), copy);
         if named {
             let witness = store::witness::file_witness(&source, true).unwrap();
+            let look = store::witness::Seen::at_path(&source).unwrap().unwrap();
             DocumentDirectory::open(&store, &id)
                 .unwrap()
-                .rebaseline(witness.unwrap())
+                .rebaseline_seen(witness.unwrap(), look.lasting())
                 .unwrap();
         }
         let fact = store::witness::path_fact(&source).unwrap();

@@ -142,16 +142,18 @@ impl Original {
     }
 
     /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
-    /// of another length is not read.
-    fn compare_once(&self, path: &Path) -> io::Result<bool> {
-        let same = witness::read_once(path, |file, length| match self {
+    /// of another length is not read. `lasting` takes the `witness::Seen::lasting` of a file that is the same.
+    fn compare_once(&self, path: &Path, lasting: &mut Option<String>) -> io::Result<bool> {
+        let read = witness::read_once(path, |file, length| match self {
             Self::Copy(copy) => {
                 Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
             }
             Self::Content(content) => Ok(content.starts_with(&format!("content-v2:{length}:"))
                 && witness::content_of_file(file, length)? == *content),
         })?;
-        Ok(same == Some(true))
+        let is_same = matches!(read, Some((true, _)));
+        *lasting = read.and_then(|(_, look)| look).filter(|_| is_same);
+        Ok(is_same)
     }
 
     /// As `compare`. A file that cannot be read counts as different, so it is kept.
@@ -186,23 +188,28 @@ pub enum Destination {
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
 pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
-    judge_by(path, baseline, original, Original::compare)
+    judge_by(path, baseline, original, |known| known.compare(path))
 }
 
-/// As `judge`, to show the document after a crash: reads the file once. A Save judges it again.
+/// As `judge`, to show the document after a crash: reads the file once. A Save judges it again. With the
+/// `witness::Seen::lasting` of the file, where a read proved it to be `Same`.
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
     original: Option<Original>,
-) -> io::Result<Destination> {
-    judge_by(path, baseline, original, Original::compare_once)
+) -> io::Result<(Destination, Option<String>)> {
+    let mut lasting = None;
+    let found = judge_by(path, baseline, original, |known| {
+        known.compare_once(path, &mut lasting)
+    })?;
+    Ok((found, lasting))
 }
 
 fn judge_by(
     path: &Path,
     baseline: &str,
     original: Option<Original>,
-    compare: fn(&Original, &Path) -> io::Result<bool>,
+    mut compare: impl FnMut(&Original) -> io::Result<bool>,
 ) -> io::Result<Destination> {
     let known = Original::of_version(Some(baseline)).or(original);
     for _ in 0..2 {
@@ -218,7 +225,7 @@ fn judge_by(
                 Destination::Other
             });
         };
-        if !compare(known, path)? {
+        if !compare(known)? {
             break;
         }
         // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
