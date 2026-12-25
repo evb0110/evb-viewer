@@ -77,6 +77,30 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
 
 export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_NATIVE_EXTERNAL_INPUTS] as const satisfies readonly string[];
 
+/** What desktop/scripts/package.test.mjs loads, and the packages it checks. */
+export const PACKAGING_SCRIPT_INPUTS = [
+    'desktop/scripts/**',
+    'desktop/assets/next/**',
+    'desktop/src/assistant/proxy.rs',
+    'desktop/Cargo.toml',
+    'desktop/updater/src/**',
+    'build/**',
+    'electron-builder.yml',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'patches/**',
+    'packages/contracts/**',
+    'packages/i18n-app/**',
+    'packages/i18n-core/**',
+    'scripts/ci/**',
+    'scripts/lib/**',
+    'scripts/release/**',
+    'scripts/win-system-dll-pattern.sh',
+    '.github/workflows/ci.yml',
+    '.github/actions/setup-ci-env/**',
+] as const satisfies readonly string[];
+
 export const NATIVE_RUST_INPUTS = [
     'native/**',
     '**/Cargo.*',
@@ -259,6 +283,14 @@ export const CI_LANES = [
         platform: 'linux-x64',
         reason: 'Page, combine and protected-file tests of EVB Viewer Next against the real evb-engine on Linux and Windows; after every merge',
         afterMerge: true,
+    },
+    {
+        id: 'packaging_scripts',
+        workflows: [{ file: 'ci.yml', jobId: 'packaging_scripts' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: PACKAGING_SCRIPT_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Setup order, names, signing rules and update files of the desktop packages; on every main push',
     },
 
     // --- platform-breakpoint.yml orchestration & unsigned package dry-runs ---
@@ -793,6 +825,7 @@ export function buildCiRunLaneSummary(options: {
     readonly mode: TCiPolicyMode;
     readonly selected: readonly string[];
     readonly completeSet: boolean;
+    readonly packagingScripts: boolean;
 }): string {
     const matrixLabels = new Set(
         selectDesktopMatrixLanes(options.selected.includes('desktop_native'), options.completeSet).map(({ label }) => label),
@@ -803,6 +836,9 @@ export function buildCiRunLaneSummary(options: {
         }
         if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {
             return options.completeSet && matrixLabels.size > 0;
+        }
+        if (lane.id === 'packaging_scripts') {
+            return options.packagingScripts;
         }
         return options.selected.includes(lane.id === 'browser_integration_esbuild' ? 'browser_integration' : lane.id);
     };

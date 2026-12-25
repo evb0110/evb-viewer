@@ -783,6 +783,7 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
                 crate::store::installed::next::take_models(&profile);
                 crate::store::installed::next::retire_app(&profile, &root)
             });
@@ -794,10 +795,23 @@ pub fn run(
             .detach();
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch.
+        // The first use sweeps what a session that crashed left in job scratch. The previews of
+        // protected PDFs that older versions stored go too.
         if !diagnostic {
+            let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async { drop(crate::jobs::app()) })
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
+                    }
+                })
                 .detach();
         }
         update::observe_session(cx);

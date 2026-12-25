@@ -162,6 +162,9 @@ pub enum Event {
     InstallBlocked(Problem, String),
     /// The installer has been released. Exit now.
     Exit,
+    /// A copy of EVB Viewer that a move took out of its place is here. Until the
+    /// user has moved or deleted it, there is no other move.
+    CopyKept(PathBuf),
 }
 
 /// A dropped preparation must never install, including after a late completion.
@@ -255,6 +258,11 @@ trait Installer: Send + Sync {
         None
     }
     fn running(&self) -> bool;
+    /// An app that an earlier installation took out of its place and could not
+    /// put back. The next installation waits until the user has taken it.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
     /// Reports that this version is usable, which can take seconds.
@@ -290,6 +298,8 @@ struct Engine {
     running: ReleaseTag,
     channel: Channel,
     cohort: Option<String>,
+    /// Where the silence of this app's own feed is noted. Another app's has none.
+    silence: Option<Arc<HealthStore>>,
 }
 
 impl Engine {
@@ -301,6 +311,17 @@ impl Engine {
         }
     }
 
+    /// Asks the feed. Every good answer of the own one ends its silence.
+    fn ask(&self) -> Result<Selection, Refusal> {
+        let selection = self.updater.check(&self.request())?;
+        if let Some(store) = &self.silence
+            && let Err(error) = store.feed_answered()
+        {
+            log::warn!("{error}");
+        }
+        Ok(selection)
+    }
+
     /// The offer comes with what is in its way, so that nobody downloads or
     /// quits for nothing.
     fn checked(&self, selection: Selection) -> Done {
@@ -309,6 +330,19 @@ impl Engine {
             _ => None,
         };
         Done::Checked(Box::new(selection), obstacle)
+    }
+}
+
+/// Whether the move to EVB Viewer comes next, given the `newest` release of this
+/// app, and then the cohort to ask with.
+fn move_from(newest: &Selection, passed_over: &[String]) -> Option<Option<String>> {
+    match newest {
+        Selection::UpToDate { cohort, .. } => Some(cohort.clone()),
+        Selection::Available(candidate) => passed_over
+            .iter()
+            .any(|version| version == candidate.tag.version())
+            .then(|| candidate.cohort.clone()),
+        Selection::NoFeed { .. } => None,
     }
 }
 
@@ -355,6 +389,8 @@ pub struct Progress {
 enum Done {
     /// See [`Event::Unsettled`].
     Unsettled(String),
+    /// See [`Event::CopyKept`].
+    CopyKept(PathBuf),
     Checked(Box<Selection>, Option<Blocked>),
     Retry(Box<Candidate>, Refusal),
     Staged(Box<Candidate>),
@@ -394,7 +430,7 @@ impl Job {
 }
 
 struct Health {
-    store: HealthStore,
+    store: Arc<HealthStore>,
     ticket: StartTicket,
     report: StartupReport,
 }
@@ -404,6 +440,8 @@ pub struct Updates {
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
     successor: Option<Engine>,
+    /// The version that the reader does not want to be asked about again.
+    skipped: Option<String>,
     /// Holds the previous version until this one is usable. It does not depend
     /// on `engine`: a start without updates has to be confirmed too.
     unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
@@ -471,6 +509,7 @@ impl Updates {
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
                     cohort: None,
+                    silence: None,
                 });
             }
             (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
@@ -486,6 +525,24 @@ impl Updates {
         }
         self.successor()
             .filter(|other| tag.channel() == other.channel)
+    }
+
+    /// Call before [`Self::check`].
+    pub fn set_skipped(&mut self, version: Option<String>) {
+        self.skipped = version;
+    }
+
+    /// The versions of this app that must not keep the reader from the move to
+    /// EVB Viewer: the skipped one, and one that is held back because it did
+    /// not start.
+    fn passed_over(&self) -> Vec<String> {
+        let held_back = self.engine.as_ref().zip(self.health.as_ref());
+        // If this cannot be read, the offer of that version says so.
+        let held_back = held_back.and_then(|(engine, health)| {
+            let running = engine.running.version();
+            health.store.suppressed_version(running).ok().flatten()
+        });
+        self.skipped.iter().cloned().chain(held_back).collect()
     }
 
     fn successor(&self) -> Option<Engine> {
@@ -506,6 +563,7 @@ impl Updates {
                 health: None,
                 engine: None,
                 successor: None,
+                skipped: None,
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
@@ -518,7 +576,7 @@ impl Updates {
             Ok(running) => running,
             Err(reason) => return disabled(reason, None),
         };
-        let store = HealthStore::new(settings.profile_dir);
+        let store = Arc::new(HealthStore::new(settings.profile_dir));
         let installer = installer();
         if store
             .pending_install_handoff(running.version(), INSTALL_HANDOFF_GRACE_MS, || {
@@ -601,6 +659,7 @@ impl Updates {
                     running,
                     channel: settings.channel,
                     cohort: settings.cohort,
+                    silence: Some(store.clone()),
                 }),
                 State::Idle,
             ),
@@ -619,6 +678,7 @@ impl Updates {
             }),
             engine,
             successor: None,
+            skipped: None,
             unconfirmed,
             usable: false,
             state,
@@ -710,25 +770,32 @@ impl Updates {
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
+        let passed_over = self.passed_over();
+        let store = self.health.as_ref()?.store.clone();
         self.state = State::Checking;
         Some(Job {
-            attempt,
+            attempt: attempt.clone(),
             staging: None,
             gate: None,
             work: Box::new(move || {
                 // A power cut can have ended the move halfway. Until the EVB
                 // Viewer it left is settled there is nothing to offer.
                 let unsettled = successor.as_ref().and_then(|successor| {
+                    let damaged = |error| {
+                        log::warn!("cannot settle the last move to EVB Viewer: {error}");
+                        Some(Ok(Done::Unsettled(error)))
+                    };
                     match successor.installer.recover(&successor.running) {
-                        Ok(None) => None,
+                        Ok(None) => {}
                         Ok(_) => {
                             log::info!("the last move to EVB Viewer is not finished yet");
-                            Some(Err(Refusal::Busy))
+                            return Some(Err(Refusal::Busy));
                         }
-                        Err(error) => {
-                            log::warn!("cannot settle the last move to EVB Viewer: {error}");
-                            Some(Ok(Done::Unsettled(error)))
-                        }
+                        Err(error) => return damaged(error),
+                    }
+                    match successor.installer.kept() {
+                        Ok(copy) => copy.map(|copy| Ok(Done::CopyKept(copy))),
+                        Err(error) => damaged(error),
                     }
                 });
                 if open {
@@ -746,19 +813,42 @@ impl Updates {
                         _ => {}
                     }
                 }
-                let selection = engine.updater.check(&engine.request());
+                let selection = engine.ask();
+                let moves =
+                    (selection.as_ref().ok()).and_then(|newest| move_from(newest, &passed_over));
                 // Only a newer Next goes first. It can bring the repair.
-                if !matches!(selection, Ok(Selection::Available(_)))
+                if (moves.is_some() || !matches!(selection, Ok(Selection::Available(_))))
                     && let Some(unsettled) = unsettled
                 {
                     return unsettled;
                 }
-                let selection = selection?;
-                if let Selection::UpToDate { cohort, .. } = &selection
+                let selection = match selection {
+                    Ok(selection) => selection,
+                    // The move does not wait for ever for an answer about Next.
+                    Err(refusal) => {
+                        let Some(successor) = successor else {
+                            return Err(refusal);
+                        };
+                        let offer = successor.ask();
+                        if offer.is_ok()
+                            && attempt.strong_count() != 0
+                            && let Err(error) = store.feed_did_not_answer()
+                        {
+                            log::warn!("{error}");
+                        }
+                        return match offer {
+                            Ok(offer @ Selection::Available(_)) if store.feed_is_silent() => {
+                                Ok(successor.checked(offer))
+                            }
+                            _ => Err(refusal),
+                        };
+                    }
+                };
+                if let Some(cohort) = moves
                     && let Some(mut successor) = successor
                 {
-                    successor.cohort = cohort.clone();
-                    match successor.updater.check(&successor.request()) {
+                    successor.cohort = cohort;
+                    match successor.ask() {
                         Ok(offer @ Selection::Available(_)) => return Ok(successor.checked(offer)),
                         Ok(_) => {}
                         Err(error) => log::info!("no answer about EVB Viewer: {error}"),
@@ -838,9 +928,7 @@ impl Updates {
                     // The user asked for the update, not for one build of it.
                     // Follow a newer release with the same request.
                     let result = match staged.map(drop) {
-                        Err(refusal) if refusal.replaced() => {
-                            engine.updater.check(&engine.request())
-                        }
+                        Err(refusal) if refusal.replaced() => engine.ask(),
                         Ok(()) => return Ok(Done::Staged(candidate)),
                         Err(error) => Err(error),
                     };
@@ -909,6 +997,10 @@ impl Updates {
             Done::Unsettled(reason) => {
                 self.state = State::Idle;
                 Ok(Event::Unsettled(reason))
+            }
+            Done::CopyKept(copy) => {
+                self.state = State::Idle;
+                Ok(Event::CopyKept(copy))
             }
             Done::Checked(selection, obstacle) => {
                 self.state = State::Idle;
@@ -1062,6 +1154,10 @@ impl Updates {
             return InstallStep::Stale;
         }
         let tag = tag.clone();
+        let own = self.engine.clone();
+        let own = own.filter(|own| tag.channel() != own.channel);
+        let passed_over = self.passed_over();
+        let silent = (self.health.as_ref()).is_some_and(|health| health.store.feed_is_silent());
         if let Err(reason) = result {
             self.state = State::Held { tag, reason };
             return InstallStep::Held;
@@ -1084,6 +1180,18 @@ impl Updates {
                     Ok(true) => return Ok(Done::Occupied),
                     Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
                 }
+                // A newer Next can have come out since the offer, and it may
+                // be there to repair this very move.
+                if let Some(own) = own {
+                    match own.ask() {
+                        Ok(newest) if move_from(&newest, &passed_over).is_some() => {}
+                        Ok(newest) => return Ok(own.checked(newest)),
+                        Err(refusal) if silent => {
+                            log::info!("no answer about EVB Viewer Next for too long: {refusal}");
+                        }
+                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                    }
+                }
                 let request = engine.request();
                 if let Some(native) = engine.installer.ready_made(&tag) {
                     let blocked = match engine.installer.start(&native.app, &attempt) {
@@ -1105,7 +1213,7 @@ impl Updates {
                         Ok(true) => return Ok(Done::Occupied),
                         Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
                     }
-                    let candidate = match engine.updater.check(&request) {
+                    let candidate = match engine.ask() {
                         Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
                         Ok(selection) => return Ok(engine.checked(selection)),
                         Err(refusal) => return Ok(Done::Kept(refusal)),
@@ -1140,7 +1248,7 @@ impl Updates {
                     // Never install a replaced release: a withdrawn one looks
                     // the same from here. Offer the current one instead.
                     Err(refusal) if refusal.replaced() => {
-                        let selection = engine.updater.check(&request)?;
+                        let selection = engine.ask()?;
                         return Ok(engine.checked(selection));
                     }
                     Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
@@ -1160,12 +1268,18 @@ impl Updates {
                     engine
                         .installer
                         .prepare(stage, request, engine.updater.policy(), &attempt);
+                if let Err(blocked) = &prepared
+                    && let Ok(Some(copy)) = engine.installer.kept()
+                {
+                    log::warn!("a copy is kept at {}: {blocked}", copy.display());
+                    return Ok(Done::CopyKept(copy));
+                }
                 // The helper checks the release once more. If that is why it
                 // refused, a check now answers with another selection.
                 if prepared
                     .as_ref()
                     .is_err_and(|blocked| !blocked.problem.keeps_download())
-                    && let Ok(selection) = engine.updater.check(&request)
+                    && let Ok(selection) = engine.ask()
                     && !selection.selects(&tag)
                 {
                     return Ok(engine.checked(selection));

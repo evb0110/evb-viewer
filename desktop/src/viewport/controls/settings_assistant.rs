@@ -187,7 +187,7 @@ pub(super) fn provider_status(
         return ProviderStatus {
             tone: ProviderTone::Warning,
             headline: strings.text("assistant.statusNotAuthenticated").to_owned(),
-            message: Some(sign_in_message(instance, checked.home.as_deref(), strings)),
+            message: Some(checked.sign_in_message(instance, strings)),
         };
     }
     if let Some(Catalog::Failed(why)) = catalog {
@@ -231,29 +231,6 @@ pub(super) fn provider_status(
         },
         message: None,
     }
-}
-
-/// How to sign in: with the CLI and the account directory this instance uses.
-fn sign_in_message(instance: &Instance, home: Option<&str>, strings: &Strings) -> String {
-    let key = match (instance.driver, home.is_some()) {
-        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
-        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
-        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
-        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
-        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
-        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
-    };
-    let command = match &instance.binary_path {
-        None => instance.driver.id().to_owned(),
-        Some(path) if cfg!(windows) => {
-            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
-        }
-        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
-    };
-    strings
-        .text(key)
-        .replace("{command}", &command)
-        .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
 }
 
 /// The version beside a provider's name (`formatSettingsAssistantVersion`).
@@ -2549,7 +2526,7 @@ pub(super) fn render_modal(
             );
         }
     };
-    let submit = act(state, |s, window, cx| s.submit_add(window, cx));
+    let submit = act(state, |s, _, cx| s.submit_add(cx));
     let dialog = ui::Dialog::new(
         &modal.focus,
         strings.text("assistant.addProvider").to_owned(),
@@ -2557,10 +2534,13 @@ pub(super) fn render_modal(
     .keyboard(false)
     .on_dismiss(close_label, close.clone())
     .button(cancel)
-    .button(ui::DialogButton::primary(
-        strings.text("assistant.addProvider").to_owned(),
-        submit.clone(),
-    ))
+    .button(
+        ui::DialogButton::primary(
+            strings.text("assistant.addProvider").to_owned(),
+            submit.clone(),
+        )
+        .disabled(state.read(cx).storing),
+    )
     .child(render_add_form(state, form, layout, cx))
     .children(
         state
@@ -4038,7 +4018,7 @@ mod tests {
         second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.environment.push(EnvEntry {
                 name: "KEY".into(),
                 secret: true,
@@ -4105,7 +4085,7 @@ mod tests {
         let cx = &mut cx;
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.enabled = false;
             i.launch_args_secret = true;
         })
@@ -4146,6 +4126,7 @@ mod tests {
         for (case, read) in reads.into_iter().enumerate() {
             forget(cx);
             cx.update(|_, cx| read(cx));
+            draw(cx);
             assert!(shown(cx), "case {case}");
             toggle(cx);
             kept(&rig);

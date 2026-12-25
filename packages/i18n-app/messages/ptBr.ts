@@ -752,7 +752,7 @@ export default {
         resetProviderTitle: 'Redefinir provedor',
         resetProviderConfirm: 'Redefinir {name} para as configurações padrão?',
         deleteProviderTitle: 'Excluir provedor',
-        deleteProviderConfirm: 'Remover a instância de provedor {name}?',
+        deleteProviderConfirm: 'Remover a instância de provedor {name}? As conversas dela neste aplicativo também serão removidas.',
         accentColor: 'Cor de destaque',
         clearAccentColor: 'Limpar cor',
         runtime: 'Execução',
@@ -2456,6 +2456,8 @@ export default {
             'Outra versão foi publicada ou instalada nesse meio-tempo, mas sua versão atual continua funcionando: busque atualizações novamente.',
         installDidNotStart:
             'A nova versão não abriu, mas sua versão atual continua funcionando: reinicie o computador e depois busque atualizações novamente.',
+        copyKept:
+            'Uma mudança anterior para o EVB Viewer deixou uma cópia do aplicativo em {path}. Sua versão atual continua funcionando: mova essa cópia para outra pasta ou exclua-a e busque atualizações novamente.',
         installInterrupted:
             'Uma atualização anterior não foi concluída, mas sua versão atual continua funcionando: feche o aplicativo, abra-o novamente e busque atualizações.',
         installRestartComputer:
@@ -2818,8 +2820,10 @@ export default {
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas caso a cópia de trabalho seja encontrada em uma próxima inicialização.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto o aplicativo estava fechado e suas alterações não salvas não correspondem às páginas, por isso não são mostradas. Elas são mantidas. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
+                '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
         settings: {
             load: 'Não foi possível carregar as configurações',
