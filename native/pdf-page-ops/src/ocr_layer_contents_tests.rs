@@ -355,7 +355,7 @@ fn a_page_whose_annotation_list_is_null_or_missing_takes_new_text() {
         doc.trailer.set("Root", catalog_id);
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        let mut source = SourcePdf::open_append_base(&bytes, bytes.len() as u64).unwrap();
+        let mut source = SourcePdf::open_append_base(&bytes[..], bytes.len() as u64).unwrap();
         let mut incremental = source.take_append_base().unwrap();
         prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
         let page = incremental.new_document.get_dictionary(page_id).unwrap();
