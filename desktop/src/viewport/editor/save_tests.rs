@@ -15,10 +15,7 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.ocr_adopted(crate::pilot_edit::Adopted {
-                before: 1,
-                after: 2,
-            });
+            edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
             edits
                 .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
                 .unwrap();
@@ -37,6 +34,94 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
         });
         assert_eq!(b.read(cx).note_draft(cx), Some(note));
     });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
+/// views follow, and an agent gets its answer when the step is done.
+#[gpui::test]
+fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::TestAppContext) {
+    use crate::{pilot_edit::NoteDrafts, store::Store};
+    let (views, cx) = linked(cx, "history-file-step");
+    let (a, b, shared, dir, log) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+            views.log.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.import(Vec::new(), &revision).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = dir.join("candidate.pdf");
+    fs::write(&candidate, b"%PDF-1.4\n% searchable\n").unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    let held = edits.clone();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let generation = cx.read(|cx| shared.read(cx).generation);
+    // A worker holds the document's directory; the view does not wait for it.
+    held.with_directory_held_for_test(|| {
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| viewer.history(false, cx));
+            assert!(shared.read(cx).paging);
+            b.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+    let steps = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.paging);
+            for view in [&a, &b] {
+                let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+                assert_eq!(edits.generation(), doc.edits.as_ref().unwrap().generation());
+                assert!(edits.editable());
+            }
+            let edits = doc.edits.as_ref().unwrap();
+            (doc.generation, edits.can_undo(), edits.can_redo())
+        })
+    };
+    assert_eq!(steps(cx), (generation + 1, false, true));
+    // The view went on to read the new bytes, which this fixture has no engine for.
+    assert_eq!(
+        cx.read(|cx| a.read(cx).editor.feedback_state().map(|n| n.key())),
+        Some("errors.save.reopenFailed")
+    );
+    let logged = crate::viewport::tab::tests::logged;
+    assert_eq!(logged(&log, "tab-a", "undo").len(), 1);
+    assert_eq!(logged(&log, "tab-b", "undo").len(), 0);
+
+    let run = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    let Ok(crate::viewport::agent::Run::Wait(mut wait)) = run else {
+        panic!("the agent waits for a file step");
+    };
+    assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+    cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    assert_eq!(answer["canUndo"], true);
+    assert_eq!(answer["canRedo"], false);
+    assert_eq!(steps(cx), (generation + 2, true, false));
     fs::remove_dir_all(dir).unwrap();
 }
 
