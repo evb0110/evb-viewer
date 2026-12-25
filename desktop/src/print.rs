@@ -251,12 +251,10 @@ mod platform {
         if available_portal()?.is_some() {
             return Ok(Vec::new());
         }
-        let list = Command::new("lpstat")
-            .env("LC_ALL", "C")
-            .arg("-a")
-            .output()
-            .map_err(|e| Error::new("no-service", e))?;
-        let queues: Vec<_> = String::from_utf8_lossy(&list.stdout)
+        let mut command = Command::new("lpstat");
+        command.env("LC_ALL", "C").arg("-a");
+        let (status, stdout) = queue_listing(command, &crate::jobs::Stop::default())?;
+        let queues: Vec<_> = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();
@@ -264,13 +262,48 @@ mod platform {
                 (words.next() == Some("accepting")).then(|| queue.to_owned())
             })
             .collect();
-        if !list.status.success() || queues.is_empty() {
+        if !status.success() || queues.is_empty() {
             return Err(Error::new(
                 "no-service",
                 "No available print dialog or accepting print queue",
             ));
         }
         Ok(queues)
+    }
+
+    fn queue_listing(mut command: Command, _stop: &crate::jobs::Stop) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
+        let list = command.output().map_err(|e| Error::new("no-service", e))?;
+        Ok((list.status, list.stdout))
+    }
+
+    #[test]
+    fn stopped_printer_discovery_does_not_start_the_command() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let stop = crate::jobs::Stop::default();
+        stop.stop();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf x > \"$1\"", "sh"]).arg(&marker);
+        assert_eq!(queue_listing(command, &stop).err().unwrap().code, "cancelled");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn printer_discovery_retires_a_running_command_when_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let stop = crate::jobs::Stop::default();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"]).arg(&marker);
+        let cancel = stop.clone();
+        let running = std::thread::spawn(move || queue_listing(command, &cancel));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marker.exists());
+        stop.stop();
+        assert_eq!(running.join().unwrap().err().unwrap().code, "cancelled");
     }
 
     fn portal_error(error: zbus::Error) -> Error {
