@@ -3369,6 +3369,41 @@ fn gif_has_block(bytes: &[u8]) -> bool {
     matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
 }
 
+enum IconPicture<'a> {
+    Png(&'a [u8]),
+    /// The icon with this picture as its only one.
+    Alone(Vec<u8>),
+}
+
+/// The largest picture of an icon with several, of equal ones the one with the most colours, as Windows
+/// and browsers choose it. The decoder would take the most colours first, so a small picture before a
+/// large one. `None` when there is nothing to choose or the entry is damaged.
+fn largest_icon(bytes: &[u8]) -> Option<IconPicture<'_>> {
+    const HEADER: usize = 6;
+    const ENTRY: usize = 16;
+    let count = usize::from(u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]));
+    let entries = bytes.get(HEADER..HEADER + count * ENTRY)?;
+    let side = |byte: u8| if byte == 0 { 256 } else { u32::from(byte) };
+    let entry = entries.chunks_exact(ENTRY).max_by_key(|entry| {
+        (
+            side(entry[0]) * side(entry[1]),
+            u16::from_le_bytes([entry[6], entry[7]]),
+        )
+    })?;
+    let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+    let (length, start) = (number(8), number(12));
+    let picture = bytes.get(start..start.checked_add(length)?)?;
+    if image::guess_format(picture).ok() == Some(image::ImageFormat::Png) {
+        return Some(IconPicture::Png(picture));
+    }
+    (count > 1).then(|| {
+        let mut icon = bytes.to_vec();
+        icon[4..HEADER].copy_from_slice(&1_u16.to_le_bytes());
+        icon[HEADER..HEADER + ENTRY].copy_from_slice(entry);
+        IconPicture::Alone(icon)
+    })
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3397,6 +3432,15 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
     if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
+    }
+    if format == image::ImageFormat::Ico
+        && let Some(picture) = largest_icon(bytes)
+    {
+        // A PNG in an icon is a whole file of its own.
+        return match picture {
+            IconPicture::Png(png) => prepare_image(png),
+            IconPicture::Alone(icon) => prepare_image(&icon),
+        };
     }
     let direct_mime = match format {
         image::ImageFormat::Png => Some("image/png"),
