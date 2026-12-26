@@ -223,7 +223,7 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     // A device or named pipe must
     // never enter a JSON reader or an external content check.
     let meta = path.symlink_metadata()?;
-    if !meta.is_file() || meta.len() > fsio::MAX_RECORD {
+    if !meta.is_file() || meta.len() > fsio::max_record() {
         return Err(fsio::invalid("invalid document store record"));
     }
     fs::read(path)

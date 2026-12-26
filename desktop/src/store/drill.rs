@@ -88,6 +88,7 @@ pub mod testing {
         static READ: Cell<u64> = const { Cell::new(0) };
         static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
         static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+        static RECORD_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
@@ -163,6 +164,15 @@ pub mod testing {
         NAME_LIMIT.set(bytes);
     }
 
+    /// The largest record of the store has `bytes`, until `clear`.
+    pub fn records_up_to(bytes: u64) {
+        RECORD_LIMIT.set(Some(bytes));
+    }
+
+    pub fn record_limit() -> Option<u64> {
+        RECORD_LIMIT.get()
+    }
+
     pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
         let name = path.file_name().unwrap_or_default();
         if name.len() > NAME_LIMIT.get() {
@@ -218,6 +228,7 @@ pub mod testing {
         CLOCK_STANDS.set(false);
         HAS_NO_IDS.set(false);
         NAME_LIMIT.set(usize::MAX);
+        RECORD_LIMIT.set(None);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());

@@ -1532,6 +1532,18 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         ("cut", whole("later")[..20].to_owned(), None, false),
         ("no number", r#"{"one": null}"#.to_owned(), None, false),
         ("no draft", r#"{"1": {}}"#.to_owned(), None, false),
+        (
+            "two spellings",
+            whole("later").replace("1", "01"),
+            None,
+            false,
+        ),
+        (
+            "three",
+            r#"{"1": null, "2": null, "3": null}"#.to_owned(),
+            None,
+            false,
+        ),
         ("a list", r#"{"1": [], "2": null}"#.to_owned(), None, false),
         ("two that differ", whole("later"), Some("older"), false),
         ("two that agree", whole("later"), Some("later"), true),
@@ -1618,16 +1630,50 @@ fn a_record_of_a_save_holds_whatever_two_drafts_can() {
     }
 
     // Empty space on the disk, which is refused before it is read.
-    let two = 2 * crate::store::fsio::MAX_RECORD;
-    let name = format!(r#"{{"{0}":,"{0}":}}"#, u64::MAX);
-    assert!(two + name.len() as u64 <= crate::store::meanwhile::MAX_STATES);
     let next = folder.join("drafts-meanwhile-9.json");
     let large = fs::File::create(&next).unwrap();
     large
-        .set_len(crate::store::meanwhile::MAX_STATES + 1)
+        .set_len(crate::store::meanwhile::max_states() + 1)
         .unwrap();
     let error = crate::store::meanwhile::read_manifest(&folder).unwrap_err();
     assert!(error.to_string().contains("too large"), "{error}");
+}
+
+/// Each state in the file of a Save becomes a record of its own at the next start, which must be able to read it.
+#[test]
+fn no_state_in_a_record_of_a_save_is_larger_than_a_record() {
+    let fixture = Fixture::new("foreign-meanwhile-size");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
+        .unwrap();
+    let limit = draft(&"x".repeat(5000));
+    let over = draft(&"x".repeat(5001));
+    hooks::records_up_to(limit.to_string().len() as u64);
+    let (files, _) = doc.begin_meanwhile();
+    let folder = doc.path("");
+    let is_read = || crate::store::meanwhile::read_manifest(&folder).is_ok();
+    let (last, small) = (u64::MAX, draft("small"));
+    for (own, other, fits) in [
+        (&limit, &limit, true),
+        (&over, &small, false),
+        (&small, &over, false),
+    ] {
+        let written = files.write(&[(1, own.clone()), (last, other.clone())]);
+        assert_eq!(written.is_ok(), fits);
+        // The same from somewhere else.
+        let text = format!(r#"{{"1":{own},"{last}":{other}}}"#);
+        fs::write(folder.join("drafts-meanwhile-1.json"), text).unwrap();
+        assert_eq!(is_read(), fits);
+    }
+    let three = [1, 2, 3].map(|revision| (revision, small.clone()));
+    assert!(files.write(&three).is_err());
+    files
+        .write(&[(1, limit.clone()), (last, limit.clone())])
+        .unwrap();
+    drop(doc);
+    assert_eq!(fixture.reopen().drafts().unwrap(), Some(limit));
+    hooks::clear();
 }
 
 /// A Save fails after its writer learned the next revision, and that writer is slow. The reader corrects the

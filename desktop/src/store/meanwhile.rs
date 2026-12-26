@@ -33,12 +33,8 @@ impl Meanwhile {
 
     /// The whole unsaved state over each of these revisions; `null` where nothing is unsaved.
     pub fn write(&self, states: &[(u64, Value)]) -> io::Result<()> {
-        let states: serde_json::Map<_, _> = states
-            .iter()
-            .map(|(revision, drafts)| (revision.to_string(), drafts.clone()))
-            .collect();
         let name = format!("{PREFIX}{}{SUFFIX}", self.number);
-        fsio::write_atomic(&self.dir.join(name), &serde_json::to_vec(&states)?)
+        fsio::write_atomic(&self.dir.join(name), &encode(states)?)
     }
 
     /// Removes the files up to this number that are not over yet.
@@ -57,8 +53,34 @@ impl Meanwhile {
 const PREFIX: &str = "drafts-meanwhile-";
 const SUFFIX: &str = ".json";
 
-/// The largest file for all revisions that is read: two whole records and what names them.
-pub(super) const MAX_STATES: u64 = 2 * fsio::MAX_RECORD + 1024;
+/// The revision a Save begins with, and the one it makes.
+const MAX_REVISIONS: usize = 2;
+
+/// The largest file for all revisions: a whole record for each and what names them.
+pub(super) fn max_states() -> u64 {
+    MAX_REVISIONS as u64 * fsio::max_record() + 1024
+}
+
+/// The file with `states`. Each of them has to fit into a record of its own, which a start makes of it.
+fn encode(states: &[(u64, Value)]) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![b'{'];
+    for (index, (revision, drafts)) in states.iter().enumerate() {
+        if index > 0 {
+            bytes.push(b',');
+        }
+        bytes.extend(format!("\"{revision}\":").bytes());
+        let start = bytes.len();
+        serde_json::to_writer(&mut bytes, drafts)?;
+        if (bytes.len() - start) as u64 > fsio::max_record() {
+            return Err(fsio::invalid("the unsaved work is too large for a record"));
+        }
+    }
+    bytes.push(b'}');
+    if states.len() > MAX_REVISIONS || bytes.len() as u64 > max_states() {
+        return Err(fsio::invalid("the record of a Save is too large"));
+    }
+    Ok(bytes)
+}
 
 /// The number a file name gives, and the revision where the file is of one alone.
 fn parse(name: &str) -> Option<(u64, Option<u64>)> {
@@ -112,7 +134,7 @@ pub(super) fn adopted(
         let path = dir.join(name);
         let length = path.metadata().map(|meta| meta.len());
         let bytes = length.and_then(|length| {
-            if of.is_none() && length > MAX_STATES {
+            if of.is_none() && length > max_states() {
                 return Err(fsio::invalid("the record of a Save is too large"));
             }
             fs::read(&path)
@@ -164,11 +186,20 @@ fn states(bytes: &[u8]) -> io::Result<serde_json::Map<String, Value>> {
     let states = crate::bounded_json::files_from_slice(bytes)
         .map_err(|error| fsio::invalid(error.to_string()))?;
     let is_whole = states.iter().all(|(revision, drafts)| {
-        revision.parse::<u64>().is_ok()
+        let number = revision.parse::<u64>();
+        number.is_ok_and(|number| number.to_string() == *revision)
             && (drafts.is_null() || drafts["annotationRecovery"]["payload"].is_object())
     });
-    if states.is_empty() || !is_whole {
+    if states.is_empty() || states.len() > MAX_REVISIONS || !is_whole {
         return Err(fsio::invalid("damaged record of a Save"));
+    }
+    // A smaller file has no state that is too large.
+    if bytes.len() as u64 > fsio::max_record() {
+        for drafts in states.values() {
+            if serde_json::to_vec(drafts)?.len() as u64 > fsio::max_record() {
+                return Err(fsio::invalid("the unsaved work is too large for a record"));
+            }
+        }
     }
     Ok(states)
 }

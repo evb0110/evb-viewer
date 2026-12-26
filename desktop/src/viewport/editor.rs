@@ -1726,14 +1726,14 @@ impl Viewer {
         self.save_with_receipt(None, cx);
     }
 
-    /// The `receipt` ends unfinished where the reader has to choose a file first.
+    /// The `receipt` goes along where the reader has to choose a file first.
     pub(super) fn save_with_receipt(
         &mut self,
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.retained_output() {
-            self.save_as(cx);
+            self.save_as_with_receipt(receipt, cx);
             return;
         }
         let (repair, unplaced) = self.shared().map_or((false, false), |shared| {
@@ -1746,7 +1746,7 @@ impl Viewer {
         });
         if unplaced {
             // It has no place of its own that a Save could write to.
-            self.save_as(cx);
+            self.save_as_with_receipt(receipt, cx);
         } else if repair {
             self.publish_with_receipt(FailedSave::Repair, receipt, cx);
         } else {
@@ -2016,20 +2016,27 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let (result, partial, later) = shared.update(cx, |shared, cx| {
+            let (result, partial, later, own) = shared.update(cx, |shared, cx| {
                 let result = shared.finish_save(done, cx);
-                (result, shared.saved_without_waiting(), shared.unsaved())
+                let partial = shared.saved_without_waiting();
+                (result, partial, shared.unsaved(), shared.destination())
             });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(if partial {
+                let end = if partial {
                     super::agent::saved_in_part()
                 } else if later {
                     super::agent::saved_with_later_changes()
                 } else {
                     json!({})
-                }));
+                };
+                let place = match &intent {
+                    FailedSave::SaveAs { path, .. } => path,
+                    FailedSave::Save | FailedSave::Repair => &own,
+                };
+                let place = json!({"savedPath": place.to_string_lossy()});
+                receipt.finish(Ok(super::agent::completed(place, end)));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -2105,7 +2112,7 @@ impl Viewer {
                             cx.notify();
                         });
                         viewer.record(json!({"event":"save-refused","code":error.code}));
-                        viewer.save_as(cx);
+                        viewer.save_as_with_receipt(receipt.take(), cx);
                     }
                     Err(error) => {
                         if let Some(receipt) = receipt.take() {

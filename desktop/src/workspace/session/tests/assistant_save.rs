@@ -35,14 +35,7 @@ struct Case<'a> {
 }
 
 fn repair() -> Command {
-    Command::Action {
-        tab_id: None,
-        id: "file.repair_save".into(),
-        input: serde_json::json!({}),
-        dry_run: false,
-        scoped: false,
-        edits: false,
-    }
+    action("file.repair_save")
 }
 
 /// A command under way on a server thread, as a tool call runs it.
@@ -339,6 +332,81 @@ fn another_save_does_not_answer_for_the_assistants(cx: &mut TestAppContext) {
     case.cx.run_until_parked();
     assert!(!case.dirty(), "the other Save was written");
     case.answer(&mut save).unwrap_err();
+}
+
+fn action(id: &str) -> Command {
+    Command::Action {
+        tab_id: None,
+        id: id.into(),
+        input: serde_json::json!({}),
+        dry_run: false,
+        scoped: false,
+        edits: false,
+    }
+}
+
+/// The document has no place a Save may write to, so the reader chooses one. The Assistant's Save waits for that
+/// and hears how it ended.
+#[gpui::test]
+fn a_save_that_needs_a_file_name_answers_after_the_choice(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-unplaced", cx);
+    for chosen in [None, Some(case.root.join("copy.pdf"))] {
+        case.annotate("Remark");
+        case.cx.update(|_, cx| {
+            case.shared.update(cx, |document, _| {
+                document.edits.as_ref().unwrap().set_unplaced()
+            });
+        });
+        case.cx.run_until_parked();
+        let mut save = case.save();
+        case.step(&mut save);
+        case.cx.run_until_parked();
+        assert!(case.cx.did_prompt_for_new_path());
+        assert!(save.answer.try_recv().is_err(), "the reader still chooses");
+        let path = chosen.clone();
+        case.cx.simulate_new_path_selection(move |_| path);
+        let answer = case.answer(&mut save);
+        match chosen {
+            None => assert!(answer.unwrap_err().message.contains("cancelled")),
+            Some(path) => {
+                let saved = answer.unwrap().result;
+                assert_eq!(saved["saved"], true);
+                assert_eq!(saved["savedPath"], *path.to_string_lossy());
+            }
+        }
+    }
+}
+
+/// The window the action began in closes before the file is written. It is written all the same.
+#[gpui::test]
+fn a_save_as_answers_though_its_window_closed(cx: &mut TestAppContext) {
+    answers_without_window("file.save_as", cx);
+}
+
+#[gpui::test]
+fn a_repair_answers_though_its_window_closed(cx: &mut TestAppContext) {
+    answers_without_window("file.repair_save", cx);
+}
+
+fn answers_without_window(id: &str, cx: &mut TestAppContext) {
+    let mut case = open(&format!("assistant-window-{id}"), cx);
+    case.annotate("Remark");
+    case.cx.run_until_parked();
+    let mut save = case.call(action(id), Turn::default());
+    case.step(&mut save);
+    let mut path = case.path.clone();
+    if id == "file.save_as" {
+        path = case.root.join("copy.pdf");
+        let chosen = path.clone();
+        case.cx.run_until_parked();
+        case.cx.simulate_new_path_selection(move |_| Some(chosen));
+    }
+    case.handle
+        .update(case.cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let saved = case.answer(&mut save).unwrap().result;
+    assert_eq!(saved["ok"], true);
+    assert_eq!(saved["savedPath"], *path.to_string_lossy());
 }
 
 /// The user edits on while the Assistant's Save runs: it was written all the same, and says what is left.
