@@ -43,10 +43,10 @@ fn cut(text: &str, limit: usize) -> String {
 /// long user name that poses as one.
 fn address(url: &url::Url) -> String {
     let whole = url.as_str();
-    let Some(host) = url.host_str().filter(|_| whole.len() > ADDRESS) else {
+    let named = !url.username().is_empty() || url.password().is_some();
+    let Some(host) = url.host_str().filter(|_| named || whole.len() > ADDRESS) else {
         return cut(whole, ADDRESS);
     };
-    let named = !url.username().is_empty() || url.password().is_some();
     let host = match host.len().checked_sub(HOST).and_then(|at| host.get(at..)) {
         Some(end) if host.len() > HOST => format!("\u{2026}{end}"),
         _ => host.to_owned(),
@@ -68,15 +68,16 @@ fn address(url: &url::Url) -> String {
 impl Viewer {
     /// The link a click at `position` would follow.
     fn link_under(&self, position: Point<Pixels>) -> Option<LinkKey> {
+        let doc = self.document.as_ref()?;
+        let key = doc.text.link_key(position)?;
         if self.page_cursor_at(position) != CursorStyle::PointingHand {
             return None;
         }
-        let doc = self.document.as_ref()?;
         let covered = doc.note_entity_at(position).is_some()
             || doc
                 .entity_at_with_selection(position, &self.editor.selected)
                 .is_some_and(|entity| entity.kind != Kind::TextMarkup);
-        doc.text.link_key(position).filter(|_| !covered)
+        (!covered).then_some(key)
     }
 
     pub(super) fn link_tip_hover(
@@ -85,7 +86,11 @@ impl Viewer {
         pressed: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = self.link_under(position).filter(|_| !pressed);
+        let key = if pressed {
+            None
+        } else {
+            self.link_under(position)
+        };
         if self.link_tip.hovered == key {
             return;
         }
@@ -188,6 +193,10 @@ mod tests {
         let path = shown(&format!("https://example.org:8080/{}", "a".repeat(200)));
         assert!(path.starts_with("https://example.org:8080/aaa"), "{path}");
         assert_eq!(path.chars().count(), 120);
+        assert_eq!(
+            shown("https://user:pass@example.org/x"),
+            "https://\u{2026}@example.org/x"
+        );
         // A user name that poses as the host does not hide the real one.
         let posing = shown(&format!(
             "https://example.com{}@evil.example/x",

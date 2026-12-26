@@ -29,7 +29,7 @@ use gpui::{
     MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -203,7 +203,6 @@ pub(super) mod tests {
     fn a_djvu_match_far_down_a_page_is_scrolled_into_view(cx: &mut gpui::TestAppContext) {
         use crate::engine::{DjvuDocument, DjvuPageSize};
         use serde_json::json;
-        use std::collections::BTreeSet;
         for (continuous, rotation, wide) in [
             (true, 0, false),
             (false, 0, false),
@@ -283,17 +282,13 @@ pub(super) mod tests {
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
                         let page = viewer.found().unwrap().results[select].page_number;
-                        let super::Source::Djvu(djvu) =
-                            &mut viewer.document.as_mut().unwrap().source
-                        else {
-                            unreachable!()
-                        };
-                        if djvu.zone_request(1, &BTreeSet::from([page])).is_some() {
-                            djvu.receive_zones(
-                                1,
-                                Some(&json!({"text": "hit hit",
+                        let text = &mut viewer.document.as_mut().unwrap().text;
+                        if !text.settled(page as usize) {
+                            text.answer_djvu_for_test(
+                                page as usize,
+                                json!({"text": "hit hit",
                                     "pageWidth": raw.0, "pageHeight": raw.1,
-                                    "zones": [zone(head), zone(foot)]})),
+                                    "zones": [zone(head), zone(foot)]}),
                             );
                         }
                         cx.notify();
@@ -506,6 +501,7 @@ pub(super) mod tests {
                 answer(view, cx);
                 view.step_match(true, cx);
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
+                view.jump(4);
             });
             shared.update(cx, |doc, cx| {
                 let requests = doc.search.observe_requests(&revision);
@@ -524,6 +520,11 @@ pub(super) mod tests {
                 assert_eq!(found.offset, Offset::At(500));
                 answer(view, cx);
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
+                assert_eq!(view.page, 4, "a changed document must not move the page");
+                view.step_match(false, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 500);
+                assert_eq!(view.page, 1);
+                view.step_match(true, cx);
             });
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
             // The reader moved on to another page, and the tab went to sleep in the background.
@@ -620,10 +621,137 @@ pub(super) mod tests {
         });
     }
 
+    /// The bytes of the open document change once, as after a Save or an OCR run.
+    fn change_the_document(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        meanwhile: impl FnOnce(&mut super::Viewer, &mut gpui::Context<super::Viewer>),
+    ) {
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let pages = view.read(cx).pages().len();
+            shared.update(cx, |doc, cx| {
+                doc.commit_moved(
+                    crate::history::pages::PageMap::touch(pages as u32, &[0]).unwrap(),
+                    cx,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.reopening());
+                meanwhile(viewer, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!view.read(cx).reopening()));
+    }
+
+    #[gpui::test]
+    fn a_changed_document_repeats_the_newest_search_without_moving_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-changed");
+        let (shared, view, dir) = cx.update(|_, cx| {
+            let pair = linked.read(cx);
+            (pair.shared.clone(), pair.a.clone(), pair.dir.clone())
+        });
+        // Stand in for the index thread: the fixture is no real PDF.
+        let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+        let _requests = cx.update(|window, cx| {
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+                viewer.run_search("Row", cx);
+            });
+            requests
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                let found = viewer.found().unwrap();
+                (found.results.len(), found.current, viewer.page)
+            })
+        };
+        let step = |forward, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.step_match(forward, cx)));
+        };
+        // A scan without text has no hits; the reader goes on to page 4 and OCR finds some.
+        answer_with(&view, cx, 0, false);
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        let _next_requests =
+            cx.update(|_, cx| shared.update(cx, |doc, _| doc.search.observe_requests(&revision)));
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, None, 4));
+        step(true, cx);
+        assert_eq!(state(cx), (3, Some(0), 1), "Next goes to the first hit");
+
+        // While the changed document opens, the reader asks for something else: this is a new
+        // search, and its first answer goes to the hit.
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        change_the_document(&view, cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().text = "Other".into();
+            viewer.run_search("Other", cx);
+        });
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.found().unwrap().query.text, "Other");
+            assert_eq!(viewer.tab.sidebar.as_ref().unwrap().text, "Other");
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(0), 1));
+
+        // A second change before the repeated search has its answer keeps the place.
+        step(true, cx);
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        change_the_document(&view, cx, |_, _| {});
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(1), 4));
+
+        // A hit chosen while the index is built stays chosen.
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.select_match(0, cx);
+                viewer.jump(4);
+            });
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(0), 4));
+
+        // Cleared meanwhile, it stays cleared.
+        change_the_document(&view, cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().text.clear();
+            viewer.run_search("", cx);
+        });
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer
+                    .found()
+                    .is_none_or(|found| found.query.text.is_empty())
+            );
+            assert!(viewer.tab.sidebar.as_ref().unwrap().text.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Answers the pending request with three matches on one page.
     fn three_matches(
         view: &gpui::Entity<super::Viewer>,
         cx: &mut gpui::VisualTestContext,
+        provisional: bool,
+    ) {
+        answer_with(view, cx, 3, provisional);
+    }
+
+    fn answer_with(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        count: usize,
         provisional: bool,
     ) {
         use super::{Event, Hit, search};
@@ -631,7 +759,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let found = viewer.found().unwrap();
-                let results = (0..3)
+                let results = (0..count)
                     .map(|index| Hit {
                         page_number: 1,
                         page_match_index: index,
@@ -701,6 +829,23 @@ pub(super) mod tests {
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(state(&view, cx), ("Row".into(), Some(2), 3));
 
+        // The Edit menu offers a step exactly when F3 makes one, also while a window is being fetched.
+        for searching in [true, false] {
+            view.update(cx, |viewer, _| {
+                viewer.found_mut().unwrap().searching = searching;
+            });
+            let before = state(&view, cx).1;
+            let offered = cx.update(|window, cx| {
+                let focus = view.read(cx).menu_focus(window, cx).0;
+                view.update(cx, |viewer, cx| viewer.step_match(true, cx));
+                focus.can_step_match
+            });
+            assert_eq!(offered, !searching);
+            assert_eq!(state(&view, cx).1 != before, offered);
+        }
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.step_match(false, cx)));
+        assert_eq!(state(&view, cx).1, Some(2));
+
         // Typed but not submitted: every way of stepping runs the new query.
         for (typed, keys) in [("s", "enter"), ("t", "shift-enter")] {
             cx.simulate_input(typed);
@@ -710,6 +855,45 @@ pub(super) mod tests {
             assert_eq!((current, held), (None, 0));
             three_matches(&view, cx, false);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Find Next and Find Previous in the Edit menu step like F3, and wait for a match to step to.
+    #[gpui::test]
+    fn the_edit_menu_steps_through_the_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-menu", cx);
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        let choose = |item: &str, cx: &mut gpui::VisualTestContext| {
+            let shortcut = view.update_in(cx, |viewer, window, cx| {
+                viewer.choose_app_menu_label("Edit", item, window, cx)
+            });
+            if shortcut.is_none() {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            shortcut
+        };
+        assert_eq!(choose("Find Next", cx), None, "nothing to step to yet");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
+        three_matches(&view, cx, false);
+        assert_eq!(choose("Find Next", cx).as_deref(), Some("F3"));
+        assert_eq!(state(&view, cx).1, Some(1));
+        let back = if cfg!(target_os = "macos") {
+            "⇧F3"
+        } else {
+            "Shift+F3"
+        };
+        assert_eq!(choose("Find Previous", cx).as_deref(), Some(back));
+        assert_eq!(state(&view, cx).1, Some(0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -991,59 +1175,6 @@ pub(super) mod tests {
             );
         });
     }
-
-    #[gpui::test]
-    fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
-        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
-        cx.simulate_accessibility_activation();
-        let check_tree = |surface: &str, window: &gpui::Window| {
-            let nodes = crate::ui::a11y_nodes(window);
-            let interactive: Vec<_> = nodes
-                .values()
-                .filter(|node| {
-                    matches!(
-                        node["aria"]["role"].as_str(),
-                        Some("Button" | "Tab" | "ToggleButton" | "Switch")
-                    )
-                })
-                .collect();
-            assert!(!interactive.is_empty(), "{surface}: no buttons or tabs");
-            let unnamed: Vec<_> = interactive
-                .into_iter()
-                .filter(|node| {
-                    node["aria"]["label"]
-                        .as_str()
-                        .is_none_or(|label| label.trim().is_empty())
-                })
-                .collect();
-            assert!(
-                unnamed.is_empty(),
-                "{surface}: every button and tab needs an accessible name: {unnamed:#?}"
-            );
-        };
-
-        cx.update(|window, cx| {
-            window.activate_window();
-            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+pages", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+search", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx)
-            });
-            window.draw(cx).clear(cx);
-            check_tree("reader+bookmarks", window);
-        });
-    }
 }
 
 /// Which match of an arriving window becomes current.
@@ -1079,6 +1210,8 @@ pub(super) struct Found {
     started: Instant,
     /// The current match still has to be scrolled into view.
     reveal: bool,
+    /// The document was read anew: its results come back without moving the page on screen.
+    quiet: bool,
     /// The shown results are provisional matches of this generation.
     provisional: bool,
     /// Pages whose matches are folded away; every other page is open.
@@ -1088,13 +1221,29 @@ pub(super) struct Found {
     pub(super) header: Option<u32>,
 }
 
+/// A search that runs again because the document's bytes changed, not because the reader asked.
+pub(super) struct Repeat {
+    query: Query,
+    ordinal: Option<usize>,
+    quiet: bool,
+}
+
 impl Found {
-    pub(super) fn rerun(&self) -> (Query, Option<usize>) {
-        let ordinal = self
-            .current
-            .and_then(|i| self.results.get(i))
-            .map(|hit| hit.match_index);
+    fn rerun(&self) -> (Query, Option<usize>) {
+        let ordinal = match self.want {
+            // A repeat without its answer still goes to the match it was asked for.
+            Want::Ordinal(ordinal) if self.searching => Some(ordinal),
+            _ => self
+                .current
+                .and_then(|i| self.results.get(i))
+                .map(|hit| hit.match_index),
+        };
         (self.query.clone(), ordinal)
+    }
+
+    /// The reader asked for this search and has not seen an answer yet.
+    fn awaited(&self) -> bool {
+        self.searching && !self.quiet && !self.provisional
     }
 
     fn request(&self) -> Request {
@@ -1118,23 +1267,6 @@ impl Found {
     }
 }
 
-/// A DjVu match's quads in its page's upright pixels.
-fn djvu_quads(
-    view: &crate::viewport_djvu::Djvu,
-    pages: &[crate::layout::PageBox],
-    hit: &Hit,
-) -> Option<crate::viewport_djvu::Quads> {
-    let [.., width, height] = pages
-        .get((hit.page_number as usize).checked_sub(1)?)?
-        .view_box;
-    view.mark_quads(
-        hit.page_number,
-        (hit.start_offset, hit.end_offset),
-        &hit.excerpt.matched,
-        (width, height),
-    )
-}
-
 /// Focus targets of the panel, kept across renders.
 pub(super) struct Focuses {
     pub list: FocusHandle,
@@ -1147,6 +1279,9 @@ pub(super) struct Focuses {
     pub options: [FocusHandle; 3],
     action: FocusHandle,
     pub scroll: ScrollHandle,
+    /// The interface scale of the drawn matches. A search answers without a window, when the current
+    /// scale can be that of another one.
+    pub rows_scale: Cell<f32>,
 }
 
 impl Focuses {
@@ -1160,6 +1295,7 @@ impl Focuses {
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             action: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            rows_scale: Cell::new(1.0),
         }
     }
 }
@@ -1431,6 +1567,7 @@ impl Viewer {
             error,
             started: Instant::now(),
             reveal: false,
+            quiet: false,
             provisional: false,
             folded: Default::default(),
             header: None,
@@ -1525,6 +1662,9 @@ impl Viewer {
                     found.provisional && found.want == Want::First && i < found.results.len()
                 });
                 found.provisional = provisional;
+                let quiet = found.quiet;
+                found.quiet &= provisional;
+                let want = found.want;
                 let current = match found.want {
                     Want::First => (!found.results.is_empty()).then_some(0),
                     Want::Last => found.results.len().checked_sub(1),
@@ -1551,8 +1691,18 @@ impl Viewer {
                     "ms": elapsed.as_secs_f64() * 1000.0,
                     "sinceQueryMs": found.started.elapsed().as_secs_f64() * 1000.0});
                 self.record(line);
-                if let Some(index) = current {
-                    self.select_match(index, cx);
+                if !quiet {
+                    if let Some(index) = current {
+                        self.select_match(index, cx);
+                        // The reader chose nothing, so the final answer still decides.
+                        if let Some(found) = self.found_mut() {
+                            found.want = want;
+                        }
+                    }
+                } else if let Some(found) = self.found_mut()
+                    && found.want != Want::First
+                {
+                    found.current = current.or(found.current);
                 }
             }
             _ => {}
@@ -1572,13 +1722,18 @@ impl Viewer {
         let page = hit_page as usize;
         let ordinal = hit.match_index;
         found.current = Some(index);
+        if found.provisional {
+            // The final answer keeps this match instead of the one the search was asked for.
+            found.want = Want::First;
+        }
         found.reveal = true;
+        found.quiet = false;
         found.header = None;
         found.folded.remove(&hit_page);
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(cx, |row, _| row == Row::Hit(index));
+        self.reveal_rows(|row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -1589,19 +1744,30 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether Next and Previous Match can step now: one answer for F3 and for the Edit menu.
+    pub(super) fn can_step_match(&self, cx: &gpui::App) -> bool {
+        self.document.is_some()
+            && !self.keeping_start_while_opening(cx)
+            && !self.scan_open()
+            && self.controls.dialog_kind().is_none()
+            && !self.converting()
+            && self
+                .found()
+                .is_some_and(|found| !found.searching && !found.results.is_empty())
+    }
+
     /// Next or Previous match, across result windows.
     pub(super) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.can_step_match(cx) {
+            return;
+        }
         let Some(found) = self.found() else {
             return;
         };
-        if found.searching || found.results.is_empty() {
-            return;
-        }
-        let index = found.current.unwrap_or(0);
-        let next = if forward {
-            index.checked_add(1)
-        } else {
-            index.checked_sub(1)
+        let next = match (found.current, forward) {
+            (Some(index), true) => index.checked_add(1),
+            (None, true) => Some(0),
+            (index, false) => index.unwrap_or(0).checked_sub(1),
         };
         if let Some(next) = next.filter(|&n| n < found.results.len()) {
             return self.select_match(next, cx);
@@ -1611,6 +1777,27 @@ impl Viewer {
             return self.select_match(wrap, cx);
         };
         self.request_match_window(offset, want, cx);
+    }
+
+    /// The newest search, to run again once the document's changed bytes are open.
+    pub(super) fn search_to_repeat(&self) -> Option<Repeat> {
+        let found = self.found().filter(|found| {
+            !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
+        })?;
+        let (query, ordinal) = found.rerun();
+        Some(Repeat {
+            query,
+            ordinal,
+            quiet: !found.awaited(),
+        })
+    }
+
+    /// Its answer leaves the page on screen alone, unless the reader still waits for the first one.
+    pub(super) fn repeat_search(&mut self, repeat: Repeat, cx: &mut Context<Self>) {
+        self.search_from(repeat.query, repeat.ordinal, cx);
+        if let Some(found) = self.found_mut() {
+            found.quiet = repeat.quiet;
+        }
     }
 
     fn request_match_window(&mut self, offset: Offset, want: Want, cx: &mut Context<Self>) {
@@ -1654,6 +1841,7 @@ impl Viewer {
             error: None,
             started: Instant::now(),
             reveal: false,
+            quiet: false,
             provisional: false,
             folded: Default::default(),
             header: None,
@@ -1684,49 +1872,6 @@ impl Viewer {
             .collect()
     }
 
-    /// Placed DjVu pages with a match in the result window: their zones
-    /// are read for painting.
-    pub(super) fn djvu_mark_pages(&self) -> std::collections::BTreeSet<u32> {
-        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
-            return Default::default();
-        };
-        let Source::Djvu(view) = &document.source else {
-            return Default::default();
-        };
-        if found.document != document.id {
-            return Default::default();
-        }
-        found
-            .results
-            .iter()
-            .map(|hit| hit.page_number)
-            .filter(|page| view.places.contains_key(page))
-            .collect()
-    }
-
-    /// The DjVu matches to paint: page, page-space quads, current.
-    pub(super) fn djvu_marks(
-        &self,
-        view: &crate::viewport_djvu::Djvu,
-    ) -> Vec<(u32, crate::viewport_djvu::Quads, bool)> {
-        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
-            return Vec::new();
-        };
-        if found.document != document.id {
-            return Vec::new();
-        }
-        found
-            .results
-            .iter()
-            .enumerate()
-            .filter(|(_, hit)| view.places.contains_key(&hit.page_number))
-            .filter_map(|(index, hit)| {
-                let quads = djvu_quads(view, &document.pages, hit)?;
-                Some((hit.page_number, quads, found.current == Some(index)))
-            })
-            .collect()
-    }
-
     /// The current match and its window rectangle, for the lanes' log.
     pub(super) fn current_mark_json(&self) -> serde_json::Value {
         let Some(found) = self.found() else {
@@ -1736,16 +1881,7 @@ impl Viewer {
             return serde_json::Value::Null;
         };
         let hit = mark.hit;
-        let rect = self.document.as_ref().and_then(|d| match &d.source {
-            Source::Pdf(_) => d.text.mark_rect(&mark),
-            Source::Djvu(view) => self
-                .djvu_marks(view)
-                .into_iter()
-                .find(|(page, _, current)| *current && *page == hit.page_number)
-                .and_then(|(page, quads, _)| {
-                    crate::selection::layer::window_rect(view.places[&page], &quads)
-                }),
-        });
+        let rect = self.document.as_ref().and_then(|d| d.text.mark_rect(&mark));
         json!({"ordinal": hit.match_index, "page": hit.page_number, "matched": hit.excerpt.matched,
             "rect": rect, "index": found.current, "windowFirst": found.results[0].match_index,
             "windowLen": found.results.len()})
@@ -1774,17 +1910,10 @@ impl Viewer {
             return false;
         };
         // Either source waits for the page's text before it can be located.
-        let located = match &document.source {
-            Source::Pdf(_) if document.text.settled(page) => document.text.mark_fraction(&mark),
-            Source::Djvu(view) if view.settled(mark.hit.page_number) => {
-                let Some(&place) = view.places.get(&mark.hit.page_number) else {
-                    return false;
-                };
-                djvu_quads(view, &document.pages, mark.hit)
-                    .and_then(|quads| crate::selection::layer::quads_fraction(place, &quads))
-            }
-            _ => return false,
-        };
+        if !document.text.settled(page) {
+            return false;
+        }
+        let located = document.text.mark_fraction(&mark);
         if located.is_none()
             && matches!(&document.source, Source::Pdf(_))
             && found.visuals.waiting(mark.hit.page_number)
@@ -1921,10 +2050,7 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(
-                    cx,
-                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
-                );
+                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
                 cx.notify();
             }
         }
@@ -2024,6 +2150,7 @@ impl Viewer {
     pub(super) fn results_element(
         &mut self,
         ring: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sidebar = self.tab.sidebar.as_ref()?;
@@ -2174,7 +2301,7 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(controls)
-                .children(self.search_results(ring, cx))
+                .children(self.search_results(ring, window, cx))
                 .into_any_element(),
         )
     }

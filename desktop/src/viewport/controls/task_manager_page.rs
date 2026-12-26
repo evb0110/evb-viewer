@@ -320,14 +320,15 @@ fn collect_sampling_inputs(
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
-                        fill_placeholders(
+                        let steps = fill_placeholders(
                             strings.text("taskManager.jobProgress"),
                             &[
                                 ("completed", done.to_string()),
                                 ("total", total.to_string()),
                                 ("percent", pct.to_string()),
                             ],
-                        )
+                        );
+                        jobs::eta::with_time(steps, job.left, strings)
                     }
                     _ => strings.text("taskManager.jobRunning").to_owned(),
                 },
@@ -404,9 +405,9 @@ fn collect_sampling_inputs(
     for (id, server, label, subtitle) in servers {
         let Some(server) = server else { continue };
         let activity = if server.active_requests > 0 {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerHandling"),
-                &[("count", server.active_requests.to_string())],
+            strings.count(
+                "taskManager.assistantServerHandling",
+                server.active_requests,
             )
         } else {
             fill_placeholders(
@@ -444,7 +445,7 @@ fn collect_sampling_inputs(
         gpu_peak_bytes: pool.gpu_peak_bytes,
         host_total_memory_bytes: host_memory(),
         host_available_memory_bytes: host_available_memory(),
-        performance_mode: settings.performance_mode,
+        performance_mode: crate::ledger::resources::start_mode(),
         memory_tier: pool.tier,
         logical_cpus,
     };
@@ -753,7 +754,7 @@ impl Viewer {
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
         let free_label = text(cx, "taskManager.freeMemory");
         let copy_label = text(cx, "taskManager.copyReport");
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
         let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
 
@@ -989,6 +990,8 @@ impl Viewer {
         // Table rows.
         let mut rows_el = div()
             .id("tm-table-body")
+            .role(Role::List)
+            .aria_label(text(cx, "taskManager.sectionTasks"))
             .w_full()
             .flex()
             .flex_col()
@@ -1019,7 +1022,7 @@ impl Viewer {
                     strings.text("taskManager.inTheApp").to_owned()
                 } else {
                     row.cpu_percent
-                        .map(|v| format!("{v:.1}%"))
+                        .map(|v| strings.format_percent_fixed(v, 1))
                         .unwrap_or_else(|| "-".into())
                 };
                 let numeric_muted = row.descriptor.in_process || row.memory_bytes.is_none();
@@ -1105,6 +1108,17 @@ impl Viewer {
 
                 let row_view = div()
                     .id(row_el_id)
+                    .role(Role::ListItem)
+                    .aria_label(format!(
+                        "{}, {}: {mem_text}, {}: {cpu_text}",
+                        row.descriptor.title(),
+                        strings.text("taskManager.columnMemory"),
+                        strings.text("taskManager.columnProcessor"),
+                    ))
+                    .aria_description(subtitle_line.clone())
+                    .aria_selected(is_selected)
+                    // Up and Down move the mark while the page keeps the keyboard.
+                    .when(is_selected, |el| el.aria_active_descendant())
                     .w_full()
                     .flex()
                     .items_center()
@@ -1225,16 +1239,12 @@ impl Viewer {
             .unwrap_or_else(|| "-".into());
         let total_cpu_text = snapshot_opt
             .as_ref()
-            .and_then(|snap| snap.total_cpu_percent.map(|v| format!("{v:.1}%")))
+            .and_then(|snap| snap.total_cpu_percent)
+            .map(|v| strings.format_percent_fixed(v, 1))
             .unwrap_or_else(|| "-".into());
         let total_proc_text = snapshot_opt
             .as_ref()
-            .map(|snap| {
-                fill_placeholders(
-                    strings.text("taskManager.processCount"),
-                    &[("count", snap.total_process_count.to_string())],
-                )
-            })
+            .map(|snap| strings.count("taskManager.processCount", snap.total_process_count))
             .unwrap_or_default();
 
         let table_footer = div()
@@ -1372,7 +1382,9 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .justify_between()
+                    .gap_x(s(8.0))
                     .child(
                         div()
                             .text_size(s(tokens::FONT_SIZE_XS))
@@ -1584,7 +1596,6 @@ mod tests {
             "taskManager.end",
             "taskManager.restart",
             "taskManager.total",
-            "taskManager.processCount",
             "taskManager.sectionTasks",
             "taskManager.sectionCaches",
             "taskManager.sectionComputer",
@@ -1629,6 +1640,10 @@ mod tests {
                 assert_ne!(value, *key, "missing translation {code}.{key}");
                 assert!(!value.trim().is_empty(), "empty translation {code}.{key}");
             }
+            let count = |n| strings.count("taskManager.processCount", n);
+            assert!(count(1).starts_with("1 "), "{code}: {}", count(1));
+            // French writes both forms alike.
+            assert_eq!(count(1)[1..] == count(5)[1..], *code == "fr", "{code}");
             if *code == "en" {
                 for key in visible_keys {
                     let lower = strings.text(key).to_ascii_lowercase();
@@ -1724,6 +1739,11 @@ mod tests {
                 crate::shell::settings::PreferenceEdit::Dark(true),
                 cx,
             );
+            // Counts from the next start, so this run's report must not name it.
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::PerformanceMode(PerformanceMode::High),
+                cx,
+            );
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
         });
         cx.run_until_parked();
@@ -1756,27 +1776,29 @@ mod tests {
         assert!(copied.contains("Document names omitted for privacy."));
         assert!(copied.contains("Total | Memory:"));
         assert!(copied.contains("Caches & Graphics Memory:"));
+        let mode = crate::ledger::resources::start_mode().as_str();
+        assert!(
+            copied.contains(&format!("Performance mode: {mode} ")),
+            "{copied}"
+        );
 
-        // Verify Help menu and More tools entries include Task Manager.
+        // The Help menu includes Task Manager, at any depth.
+        fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
+            entries.iter().any(|entry| match entry {
+                ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
+                ui::MenuEntry::Item(item) => matches!(
+                    item.value,
+                    super::super::Choice::Command {
+                        action: Action::TaskManager,
+                        ..
+                    }
+                ),
+                _ => false,
+            })
+        }
         let has_help_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
-                let entries = v.app_menu_entries(window, cx);
-                entries.iter().any(|entry| match entry {
-                    ui::MenuEntry::Submenu { entries, .. } => entries.iter().any(|child| {
-                        matches!(
-                            child,
-                            ui::MenuEntry::Item(item)
-                                if matches!(
-                                    item.value,
-                                    super::super::Choice::Command {
-                                        action: Action::TaskManager,
-                                        ..
-                                    }
-                                )
-                        )
-                    }),
-                    _ => false,
-                })
+                lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(

@@ -28,9 +28,9 @@ describe('browser document lifecycle UI', () => {
             await filter.fill('password');
             await password.waitFor();
             expect(await theme.isVisible()).toBe(false);
-            expect(await page.getByRole('switch', { name: 'Optimize saved PDFs' }).isVisible()).toBe(true);
+            expect(await page.getByRole('switch', { name: 'Make files smaller on Save As' }).isVisible()).toBe(true);
             expect(await password.isChecked()).toBe(false);
-            await filter.fill('PDF optimize');
+            await filter.fill('PDF smaller');
             await password.waitFor();
             expect(await theme.isVisible()).toBe(false);
             await filter.fill('unknown preference xyz');
@@ -226,7 +226,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 });
                 const consent = page.getByRole('switch', {
-                    name: 'Send privacy-sanitized error diagnostics',
+                    name: 'Send error reports without personal data',
                     exact: true,
                 });
                 expect(await consent.isChecked()).toBe(false);
