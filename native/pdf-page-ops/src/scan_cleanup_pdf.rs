@@ -1486,15 +1486,10 @@ fn page_raster_inventory_read<'d>(
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
     stream_length_of: impl Fn(Option<ObjectId>, &Stream) -> Option<u64>,
 ) -> Result<RasterInventory> {
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let resources = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
     // Inherited resources are the fallback; nearer page resources override them.
-    let inherited = resource_ids
-        .into_iter()
-        .rev()
-        .filter_map(|id| document.get_dictionary(id).ok());
-    let scope = resource_scope(document, inherited.chain(direct_resources));
+    let scope = resource_scope(document, resources.into_iter().rev());
     let mut walk = InventoryWalk {
         document,
         optional_content: OptionalContent::read(document),
@@ -2615,14 +2610,9 @@ fn scan_paint_program_read<'d>(
     if catalog_has_non_device_output_intent(document) {
         return Ok(Err("document has output intents"));
     }
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let mut resources = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
-    let inherited = resource_ids
-        .into_iter()
-        .rev()
-        .filter_map(|id| document.get_dictionary(id).ok());
-    let resources: Vec<&Dictionary> = inherited.chain(direct_resources).collect();
+    resources.reverse();
     let scope = resource_scope(document, resources.iter().copied());
     let states = ext_g_states(document, &resources);
     let content_bytes = crate::page_content_read_with_limit(

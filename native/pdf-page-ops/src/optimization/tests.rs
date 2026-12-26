@@ -400,3 +400,103 @@ fn custom_color_respects_the_selected_scope() -> Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn optimize_succeeds_up_to_255_level_page_tree_and_refuses_256() -> Result<()> {
+    fn build_deep_image_pdf(depth: usize) -> Result<Vec<u8>> {
+        let mut doc = Document::with_version("1.7");
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 8,
+                "Height" => 8,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![128u8; 64],
+        ));
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => image_id },
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 612 0 0 792 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let mut parent_id: Option<ObjectId> = None;
+        let mut root_pages_id = (0, 0);
+        for level in 0..depth {
+            let node_id = doc.new_object_id();
+            if level == 0 {
+                root_pages_id = node_id;
+            }
+            let mut dict = dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => Vec::<Object>::new(),
+            };
+            if level == 0 {
+                dict.set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into()]);
+                dict.set("Resources", resources_id);
+            }
+            if let Some(pid) = parent_id {
+                dict.set("Parent", pid);
+                doc.get_dictionary_mut(pid)?
+                    .set("Kids", vec![node_id.into()]);
+            }
+            doc.objects.insert(node_id, Object::Dictionary(dict));
+            parent_id = Some(node_id);
+        }
+        let leaf_parent = parent_id.expect("depth >= 1");
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => leaf_parent,
+            "Contents" => content_id,
+        });
+        doc.get_dictionary_mut(leaf_parent)?
+            .set("Kids", vec![page_id.into()]);
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => root_pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    let root = std::env::temp_dir().join(format!("optimize-depth-256-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root)?;
+    let options: OptimizeOptions = serde_json::from_value(json!({ "preset": "lossless" }))?;
+
+    for depth in [101usize, 128, 255] {
+        let host = Fixture {
+            bytes: build_deep_image_pdf(depth)?,
+            root: root.clone(),
+        };
+        let result = optimize(&host, &options)
+            .unwrap_or_else(|err| panic!("optimize at depth {depth} should succeed: {err}"));
+        assert!(
+            matches!(
+                result.outcome,
+                OptimizeOutcome::Ready | OptimizeOutcome::NotSmaller
+            ),
+            "unexpected outcome at depth {depth}: {:?}",
+            result.outcome
+        );
+        let _ = fs::remove_file(root.join("output"));
+    }
+
+    let host_256 = Fixture {
+        bytes: build_deep_image_pdf(256)?,
+        root: root.clone(),
+    };
+    assert!(
+        optimize(&host_256, &options).is_err(),
+        "depth 256 must remain rejected at PAGE_TREE_DEPTH_LIMIT"
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
