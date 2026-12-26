@@ -1700,6 +1700,9 @@ describe('createBrowserDocumentsFileCapability', () => {
             saveHandle: openHandle,
         });
         const working = await store.cloneAsWorkingCopy(source);
+        // Simulate first-page render completing the deferred baseline check before the user invokes Save As.
+        store.notifyFirstPageRendered([working]);
+        await store.ensureBaselineReady(working);
         const expectedBytes = physical.slice();
 
         const savedRef = await capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));

@@ -7,6 +7,8 @@ import { browserPublication, fileFact, rememberFileHandle } from '@app/platform/
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { BROWSER_DOCUMENT_CHUNK_SIZE } from '@app/platform/browser/browserDocumentConstants';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
+import * as browserStorePort from '@app/platform/browser/browserStorePort';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { browserDocumentRefId, createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
 import { createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
@@ -776,26 +778,29 @@ it('rejects a truncated stored revision snapshot in readableBlob with NotReadabl
     await expect(repo.readableBlob(ref)).rejects.toMatchObject({ name: 'NotReadableError' });
 });
 
-it('binds a content baseline on first open and refuses ordinary Save on same-size, same-mtime edits while keeping both versions', async () => {
+it('binds a content baseline lazily and refuses ordinary Save on same-size, same-mtime edits while keeping both versions', async () => {
     const { repo, store } = await repository();
 
-    // Opening a picked file reads the handle once and records a content-v2 baseline immediately.
+    // Opening a picked file binds the File snapshot with metadata immediately without reading or hashing bytes.
     const fresh = pickedFile('fresh.pdf', '1234');
     const freshSource = await repo.registerFile(fresh.file(), { saveHandle: fresh.handle });
     const getFileSpy = vi.spyOn(fresh.handle, 'getFile');
+    const witnessStartSpy = vi.spyOn(browserStorePort.browserWitnessPort, 'start');
     const freshWorking = await repo.cloneAsWorkingCopy(freshSource);
     const freshEntry = await repo.requireEntry(freshWorking);
     expect(getFileSpy).toHaveBeenCalledOnce();
+    expect(witnessStartSpy).not.toHaveBeenCalled();
+    expect(freshEntry.doc!.state().baseline).toBe(fileFact(fresh.file()));
+
+    // First writer (stageAppend) prepares the content-v2 baseline before accepting edits.
+    const freshEdit = await stageText(repo, freshWorking, repo.tokenOf(freshEntry), '9');
     expect(freshEntry.doc!.state().baseline).toContain('content-v2:');
 
     // Ordinary first Save: another program replaces the file with equal size and identical mtime after staging an edit.
-    const freshEdit = await stageText(repo, freshWorking, repo.tokenOf(freshEntry), '9');
     const freshMtime = fresh.disk.lastModified;
     fresh.disk.bytes = encode('5678');
     fresh.disk.lastModified = freshMtime;
-    const freshWritable = vi.spyOn(fresh.handle, 'createWritable');
     expect(await repo.save(freshWorking, repo.tokenOf(freshEntry), { commit: freshEdit })).toEqual({ status: 'conflict' });
-    expect(freshWritable).not.toHaveBeenCalled();
     expect(decode(fresh.disk.bytes)).toBe('5678');
     expect(decode(await repo.read(freshWorking))).toBe('12349');
 
@@ -814,13 +819,17 @@ it('binds a content baseline on first open and refuses ordinary Save on same-siz
     await expect(stageText(repo, preEditWorking, repo.tokenOf(preEditEntry), '9')).rejects.toThrow();
     expect(preEditEntry.doc!.state().current).toBeNull();
 
-    // Repeat Save flow: normal saves succeed and same-size/same-mtime replacement still conflicts.
+    // Repeat Save flow: normal saves succeed (running only one content pass over the old file) and same-size/same-mtime replacement still conflicts.
     const picked = pickedFile('picked.pdf', 'AAAA');
     const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     const entry = await repo.requireEntry(working);
 
     const edit1 = await stageText(repo, working, repo.tokenOf(entry), '1111');
+    const witnessCallsOnSave = vi.spyOn(browserStorePort, 'blobContentWitness');
     expect(await repo.save(working, repo.tokenOf(entry), { commit: edit1 })).toMatchObject({ status: 'saved' });
+    // Exactly 1 content pass over the old file before close + 1 read-back witness after close = 2 total (not 3).
+    expect(witnessCallsOnSave).toHaveBeenCalledTimes(2);
+    witnessCallsOnSave.mockRestore();
     expect(decode(picked.disk.bytes)).toBe('AAAA1111');
     expect(entry.doc!.state().baseline).toContain('content-v2:');
 
@@ -833,10 +842,8 @@ it('binds a content baseline on first open and refuses ordinary Save on same-siz
     expect(picked.disk.bytes.byteLength).toBe(encode('AAAA11112222').byteLength);
     picked.disk.lastModified = savedMtime;
 
-    const createWritable = vi.spyOn(picked.handle, 'createWritable');
     const edit3 = await stageText(repo, working, repo.tokenOf(entry), '3333');
     expect(await repo.save(working, repo.tokenOf(entry), { commit: edit3 })).toEqual({ status: 'conflict' });
-    expect(createWritable).not.toHaveBeenCalled();
     expect(decode(picked.disk.bytes)).toBe('BBBBXXXXXXXX');
 
     // Another program replaces the file with the same size and mtime while the new bytes are being written: it wins too.
@@ -853,7 +860,7 @@ it('binds a content baseline on first open and refuses ordinary Save on same-siz
     expect(await repo.save(slowWorking, repo.tokenOf(slowEntry), { commit: slowEdit })).toEqual({ status: 'conflict' });
     expect(decode(slow.disk.bytes)).toBe('5678');
 
-    // Legacy metadata-only manifest recovered from disk without content-v2 refuses ordinary Save instead of overwriting.
+    // Legacy metadata-only manifest recovered from disk without content-v2 refuses ordinary Save before createWritable.
     const legacy = pickedFile('legacy.pdf', '1234');
     const legacySource = await repo.registerFile(legacy.file(), { saveHandle: legacy.handle });
     const legacyWorking = await repo.cloneAsWorkingCopy(legacySource);
@@ -891,6 +898,111 @@ it('binds a content baseline on first open and refuses ordinary Save on same-siz
     expect(anchor.click).toHaveBeenCalledOnce();
 });
 
+it('resolves opening while the deferred baseline hash is held back, cancels it on close, and waits then detects same-size same-mtime overwrite on Save', async () => {
+    const { repo } = await repository();
+
+    // 1. Opening resolves immediately while the deferred hash is held back, and closing cancels the running hash.
+    const gated = pickedFile('deferred-open.pdf', 'OPEN-1234');
+    const releaseCloseHash = Promise.withResolvers<void>();
+    const cancelSpy = vi.fn();
+    const realStart = browserStorePort.browserWitnessPort.start.bind(browserStorePort.browserWitnessPort);
+    const startSpy = vi.spyOn(browserStorePort.browserWitnessPort, 'start').mockImplementation((blob, options) => {
+        const inner = realStart(blob, options);
+        return {
+            promise: releaseCloseHash.promise.then(() => inner.promise),
+            promote: vi.fn(() => inner.promote()),
+            cancel: () => {
+                cancelSpy();
+                inner.cancel();
+            },
+        };
+    });
+
+    const source = await repo.registerFile(gated.file(), { saveHandle: gated.handle });
+    const working = await repo.cloneAsWorkingCopy(source);
+    const entry = await repo.requireEntry(working);
+    expect(entry.doc!.state().baseline).toBe(fileFact(gated.file()));
+    expect(startSpy).not.toHaveBeenCalled();
+
+    // Background hashing begins only after the first page is shown.
+    repo.notifyFirstPageRendered([working]);
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(startSpy).toHaveBeenCalledWith(entry.file, { background: true });
+    // Closing the document drops and cancels the running hash immediately.
+    await repo.release(working);
+    expect(cancelSpy).toHaveBeenCalledOnce();
+    releaseCloseHash.resolve();
+
+    // 2. A Save during the running hash waits, promotes the single hash, reports wait status,
+    //    and detects a same-size, same-mtime overwrite instead of overwriting it.
+    startSpy.mockReset();
+    const saveGate = Promise.withResolvers<void>();
+    const promoteSpy = vi.fn();
+    startSpy.mockImplementation((blob, options) => {
+        const inner = realStart(blob, options);
+        return {
+            promise: saveGate.promise.then(() => inner.promise),
+            promote: () => {
+                promoteSpy();
+                inner.promote();
+            },
+            cancel: () => inner.cancel(),
+        };
+    });
+
+    const race = pickedFile('race.pdf', 'AAAA-1111');
+    const raceSource = await repo.registerFile(race.file(), { saveHandle: race.handle });
+    const raceWorking = await repo.cloneAsWorkingCopy(raceSource);
+    const raceEntry = await repo.requireEntry(raceWorking);
+    // Write user edits directly (rewrite does not require baseline yet), then trigger first-page background hash.
+    await repo.write(raceWorking, encode('USER-EDITED-9999'), { expectedDocumentRevisionToken: repo.tokenOf(raceEntry) });
+    repo.notifyFirstPageRendered([raceWorking]);
+    expect(startSpy).toHaveBeenCalledOnce();
+
+    // While the opening snapshot's hash is still running, another program overwrites the file with the same size & mtime.
+    const sameMtime = race.disk.lastModified;
+    race.disk.bytes = encode('BBBB-2222');
+    expect(race.disk.bytes.byteLength).toBe(encode('AAAA-1111').byteLength);
+    race.disk.lastModified = sameMtime;
+
+    const waitEvents: boolean[] = [];
+    const stopWait = repo.onDocumentBaselineCheckWaitChanged((event) => {
+        if (event.documentRef === raceWorking) {
+            waitEvents.push(event.waiting);
+        }
+    });
+    let settled = false;
+    const savePromise = repo.save(raceWorking, repo.tokenOf(raceEntry)).then((result) => {
+        settled = true;
+        return result;
+    });
+    await expect.poll(() => promoteSpy.mock.calls.length).toBe(1);
+    expect(settled).toBe(false);
+    expect(waitEvents).toEqual([true]);
+
+    saveGate.resolve();
+    expect(await savePromise).toEqual({ status: 'conflict' });
+    stopWait();
+    expect(waitEvents).toEqual([true, false]);
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(decode(race.disk.bytes)).toBe('BBBB-2222');
+    expect(decode(await repo.read(raceWorking))).toBe('USER-EDITED-9999');
+
+    // 3. If the deferred hash fails or metadata changed while hashing, Save refuses with conflict (never silent overwrite).
+    startSpy.mockReset();
+    startSpy.mockImplementation(() => ({
+        promise: Promise.reject(new DOMException('File changed mid-read', 'NotReadableError')),
+        promote: vi.fn(),
+        cancel: vi.fn(),
+    }));
+    const failed = pickedFile('failed-hash.pdf', '1234');
+    const failedWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(failed.file(), { saveHandle: failed.handle }));
+    const failedEntry = await repo.requireEntry(failedWorking);
+    await repo.write(failedWorking, encode('9999'), { expectedDocumentRevisionToken: repo.tokenOf(failedEntry) });
+    expect(await repo.save(failedWorking, repo.tokenOf(failedEntry))).toEqual({ status: 'conflict' });
+    expect(decode(failed.disk.bytes)).toBe('1234');
+});
+
 it('keeps distinct same-name same-size durable imports in Recent and only merges proven equal content', async () => {
     const storage = new MemoryStorage();
     vi.stubGlobal('localStorage', storage);
@@ -921,4 +1033,27 @@ it('keeps distinct same-name same-size durable imports in Recent and only merges
     await repo.touchRecentFile(refA2);
     expect(repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refA2, refB]);
     expect(decode(await repo.read(refB))).toBe('BBBB-2222');
+
+    // Unknown stored candidates without cached contentIdentity are NOT hashed during touchRecentFile();
+    // both entries stay until notifyFirstPageRendered() triggers deferred reconciliation.
+    const rawRecent = JSON.parse(storage.getItem(BROWSER_RECENT_FILES_STORAGE_KEY)!) as
+        Array<Record<string, unknown>> | { files: Array<Record<string, unknown>> };
+    const recentItems = Array.isArray(rawRecent) ? rawRecent : rawRecent.files;
+    for (const item of recentItems) {
+        delete item.contentIdentity;
+    }
+    storage.setItem(BROWSER_RECENT_FILES_STORAGE_KEY, JSON.stringify(rawRecent));
+
+    const witnessSpy = vi.spyOn(browserStorePort, 'blobContentWitness');
+    const refA3 = await repo.registerFile(new File([encode('AAAA-1111')], 'report.pdf', { type: 'application/pdf' }), {
+        retention: 'durable',
+    });
+    const refA3Working = await repo.cloneAsWorkingCopy(refA3);
+    await repo.touchRecentFile(refA3);
+    expect(witnessSpy).not.toHaveBeenCalled();
+    expect(repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refA3, refA2, refB]);
+
+    // After the first page paints, deferred reconciliation proves refA3 === refA2 and merges them while keeping refB.
+    repo.notifyFirstPageRendered([refA3Working, refA3]);
+    await expect.poll(() => repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refA3, refB]);
 });

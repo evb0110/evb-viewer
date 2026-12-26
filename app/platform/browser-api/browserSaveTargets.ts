@@ -458,6 +458,7 @@ export async function savePdfAsFromWorkingCopy(
     await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, expected.token, revisionCheckOptions);
     const saveTarget = await browserDocumentStore.getSaveTarget(workingCopyPath);
     const previousSourceRef = publication?.sourceRef ?? (await browserDocumentStore.getSourceRef(workingCopyPath));
+    browserDocumentStore.primeDeferredBaseline(workingCopyPath);
     const saveResult =
         publication?.target ??
         (await pickSaveTarget({
@@ -509,13 +510,13 @@ export async function savePdfAsFromWorkingCopy(
     let input: Blob = staged ? staged.blob : (appendedContent ?? workingCopyRevision!.blob);
     let expectedSameHandleWitness =
         overwritesBackingHandle && saveResult.handle
-            ? (workingEntry?.doc?.state().baseline ?? (input instanceof File ? fileFact(input) : null))
+            ? ((await browserDocumentStore.ensureBaselineReady(workingCopyPath)) ?? (input instanceof File ? fileFact(input) : null))
             : null;
     if (overwritesBackingHandle && saveResult.handle) {
         input = await ensureReadableBlobForSameHandleOverwrite(input, saveResult.handle, expectedSameHandleWitness, previousSourceRef);
-        // Freshly opened handle-backed documents may record only size + mtime in their
-        // baseline; bind a streaming content-v2 witness from the captured input bytes so
-        // the pre-publish conflict check catches same-size/same-mtime external edits.
+        // Freshly opened handle-backed documents without a document directory baseline
+        // may record only size + mtime; bind a streaming content-v2 witness from the
+        // captured input bytes so the pre-publish conflict check catches same-size/same-mtime edits.
         if (expectedSameHandleWitness && !contentOf(expectedSameHandleWitness)) {
             expectedSameHandleWitness = `${expectedSameHandleWitness} ${await blobContentWitness(input)}`;
         }

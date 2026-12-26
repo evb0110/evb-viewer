@@ -203,6 +203,11 @@ export type IPdfOptimizeProgress = v.InferOutput<typeof optimizeProgressSchema>;
 export type IOpenPdfDirectBatchProgress = v.InferOutput<typeof openBatchProgressSchema>;
 export type TOpenDocumentDirectBatchProgress = IOpenPdfDirectBatchProgress;
 
+export interface IDocumentBaselineCheckWaitEvent {
+    readonly documentRef: TDocumentRef;
+    readonly waiting: boolean;
+}
+
 export interface IDocumentsBatchProgress {
     readonly processed: number;
     readonly total: number;
@@ -828,6 +833,10 @@ export interface IDocumentsFileCapability {
     /** A one-page blank PDF this window may insert into a whiteboard. */
     createWhiteboardPage: () => Promise<TDocumentRef>;
     onDocumentRevisionChanged: (callback: (event: IDocumentRevisionChangedEvent) => void) => TMenuEventUnsubscribe;
+    /** Notifies browser storage that a document's first page is shown, so deferred background work may start. */
+    notifyDocumentFirstPageRendered?: (paths: readonly TDocumentRef[]) => void;
+    /** Subscribes to Save wait state while a writer waits for a deferred original-file content check to finish. */
+    onDocumentBaselineCheckWaitChanged?: (callback: (event: IDocumentBaselineCheckWaitEvent) => void) => TMenuEventUnsubscribe;
 
     recentFiles: {
         get: () => Promise<IRecentFile[]>;
@@ -908,6 +917,8 @@ export interface IDocumentsReadCapability extends Pick<
     | 'getPdfViewerData'
     | 'getDocumentRevision'
     | 'onDocumentRevisionChanged'
+    | 'notifyDocumentFirstPageRendered'
+    | 'onDocumentBaselineCheckWaitChanged'
 > {}
 
 export interface IDocumentsPdfValidationCapability extends Pick<IDocumentsFileCapability, 'analyzePdfConformance' | 'validatePdfPath'> {}

@@ -232,7 +232,7 @@ describe('BrowserRecentFilesStore', () => {
         const duplicateFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-2');
         const otherSizeRef = createBrowserDocumentRef('report.djvu', 'copy-other-size');
 
-        vi.spyOn(fileHandleStore, 'keys').mockResolvedValue(['copy-handle']);
+        const handleKeysSpy = vi.spyOn(fileHandleStore, 'keys').mockResolvedValue(['copy-handle']);
         await putBrowserDjvuComponentGroup('copy-handle', sampleGroup());
         await putBrowserDjvuComponentGroup('copy-fallback-1', sampleGroup());
         await putBrowserDjvuComponentGroup('copy-diff-index', {
@@ -246,12 +246,28 @@ describe('BrowserRecentFilesStore', () => {
         await putBrowserDjvuComponentGroup('copy-fallback-2', sampleGroup());
         await putBrowserDjvuComponentGroup('copy-other-size', sampleGroup());
 
-        await store.touch(handleBackedRef, 'report.djvu', 7200);
-        await store.touch(firstFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
-        await store.touch(otherSizeRef, 'report.djvu', 9100, { deduplicateByNameAndSize: true });
-        // Same name and size with a different index digest OR same index digest with different component bytes must keep both copies.
-        await store.touch(diffIndexRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
-        await store.touch(diffComponentRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
+        // Unique name/size touches do not query fileHandleStore or request deferred reconciliation.
+        expect(await store.touch(handleBackedRef, 'report.djvu', 7200)).toEqual({ needsReconcile: false });
+        expect(handleKeysSpy).not.toHaveBeenCalled();
+        expect(await store.touch(firstFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: false,
+        });
+        handleKeysSpy.mockClear();
+        expect(await store.touch(otherSizeRef, 'report.djvu', 9100, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: false,
+        });
+        expect(handleKeysSpy).not.toHaveBeenCalled();
+
+        // Same name and size with a different index digest OR same index digest with different component bytes keeps both copies
+        // during touch() without hashing, and keeps both even after deferred reconciliation runs.
+        expect(await store.touch(diffIndexRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(await store.reconcileSameNameSizeDuplicates(diffIndexRef)).toBe(false);
+        expect(await store.touch(diffComponentRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(await store.reconcileSameNameSizeDuplicates(diffComponentRef)).toBe(false);
 
         expect(store.list().map((entry) => entry.originalPath)).toEqual([
             diffComponentRef,
@@ -273,9 +289,23 @@ describe('BrowserRecentFilesStore', () => {
         );
         expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
 
-        // Successful write replaces only firstFallbackRef (proven identical full indirect DjVu group) and deletes its copy,
+        // touch() keeps both entries until deferred reconciliation proves equality after first page paint.
+        expect(await store.touch(duplicateFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([
+            duplicateFallbackRef,
+            diffComponentRef,
+            diffIndexRef,
+            otherSizeRef,
+            firstFallbackRef,
+            handleBackedRef,
+        ]);
+        expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
+
+        // Deferred reconciliation merges only firstFallbackRef (proven identical full indirect DjVu group) and deletes its copy,
         // keeping distinct same-name/same-size groups, handle-backed entry, and different-size entry intact.
-        await store.touch(duplicateFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
+        expect(await store.reconcileSameNameSizeDuplicates(duplicateFallbackRef)).toBe(true);
 
         expect(store.list().map((entry) => entry.originalPath)).toEqual([
             duplicateFallbackRef,

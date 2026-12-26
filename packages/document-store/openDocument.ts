@@ -310,10 +310,14 @@ export class OpenDocument {
                         committed = outcome.status === 'committed';
                         return outcome;
                     }
+                    if (!(await this.doc.prepareBaselineInQueue())) {
+                        return { status: 'conflict' };
+                    }
+                    const prepared = this.doc.snapshot();
                     if (
                         !sameWitness(
-                            await this.doc.store.publication.witness(afterWrite.destination!, contentOf(afterWrite.baseline) !== undefined),
-                            afterWrite.baseline,
+                            await this.doc.store.publication.witness(prepared.destination!, contentOf(prepared.baseline) !== undefined),
+                            prepared.baseline,
                         )
                     ) {
                         return { status: 'conflict' };
@@ -321,7 +325,7 @@ export class OpenDocument {
                     const file = await this.doc.store.port.open(output);
                     let revision: IRevision;
                     try {
-                        const openOnly = options.openOnly === true && hasNoUserEdits(afterWrite);
+                        const openOnly = options.openOnly === true && hasNoUserEdits(prepared);
                         revision = {
                             id: next + 1,
                             file: name,
@@ -333,7 +337,7 @@ export class OpenDocument {
                         await file.close().catch(() => undefined);
                         throw error;
                     }
-                    await this.doc.commit({ ...afterWrite, next: revision.id + 1, current: revision, drafts: undefined }, file);
+                    await this.doc.commit({ ...prepared, next: revision.id + 1, current: revision, drafts: undefined }, file);
                     committed = true;
                     return { status: 'committed', revision };
                 } finally {

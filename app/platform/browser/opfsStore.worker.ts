@@ -13,11 +13,19 @@ type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
     [K in keyof IStoreFile]: (id: number, ...args: Parameters<IStoreFile[K]>) => TSyncOrAsync<Awaited<ReturnType<IStoreFile[K]>>>;
 };
+export interface IOpfsWitnessBlobOptions {
+    jobId?: number;
+    background?: boolean;
+}
+
 type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
     TOpfsFileOperations & {
         probe(): Promise<boolean>;
         open(path: string): Promise<number>;
-        witnessBlob(blob: Blob): Promise<string>;
+        witnessBlob(blob: Blob, options?: IOpfsWitnessBlobOptions): Promise<string>;
+        cancelWitnessJob(jobId: number): Promise<void>;
+        promoteWitnessJob(jobId: number): Promise<void>;
+        notifyPageReadActivity(): Promise<void>;
         finishCombineScratch(path: string, output?: string, waitForRelease?: boolean): Promise<void>;
     };
 
@@ -33,10 +41,112 @@ export interface IOpfsResponse {
 }
 
 const COPY_BYTES = 4 * 1024 * 1024;
+const BACKGROUND_WITNESS_CHUNK_BYTES = 256 * 1024;
+const URGENT_WITNESS_CHUNK_BYTES = 4 * 1024 * 1024;
+const PAGE_READ_YIELD_MS = 300;
+const BACKGROUND_CHUNK_YIELD_MS = 25;
 const root = navigator.storage.getDirectory();
 const handles = new Map<number, FileSystemSyncAccessHandle>();
 const openPaths = new Map<string, number>();
 let nextFileId = 1;
+
+interface IActiveWitnessJob {
+    cancelled: boolean;
+    background: boolean;
+    wake: (() => void) | null;
+}
+
+const activeWitnessJobs = new Map<number, IActiveWitnessJob>();
+let pageReadQuietUntil = 0;
+
+function markPageReadActivity() {
+    pageReadQuietUntil = Math.max(pageReadQuietUntil, performance.now() + PAGE_READ_YIELD_MS);
+}
+
+function waitForWitnessYield(job: IActiveWitnessJob, delayMs: number): Promise<void> {
+    if (job.cancelled || !job.background || delayMs <= 0) {
+        return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+        const timer = self.setTimeout(() => {
+            if (job.wake === wake) {
+                job.wake = null;
+            }
+            resolve();
+        }, delayMs);
+        const wake = () => {
+            self.clearTimeout(timer);
+            if (job.wake === wake) {
+                job.wake = null;
+            }
+            resolve();
+        };
+        job.wake = wake;
+    });
+}
+
+async function witnessBlobWithOptions(blob: Blob, options?: IOpfsWitnessBlobOptions): Promise<string> {
+    const jobId = options?.jobId;
+    const isTracked = jobId !== undefined || options?.background === true;
+    if (!isTracked) {
+        if (typeof FileReaderSync === 'function') {
+            const reader = new FileReaderSync();
+            return contentWitness(blob.size, (offset, length) =>
+                Promise.resolve(new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length)))),
+            );
+        }
+        return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
+    }
+    const job: IActiveWitnessJob = {
+        cancelled: false,
+        background: options?.background === true,
+        wake: null,
+    };
+    if (jobId !== undefined) {
+        activeWitnessJobs.set(jobId, job);
+    }
+    const reader = typeof FileReaderSync === 'function' ? new FileReaderSync() : null;
+    const hasher = createContentHasher();
+    try {
+        let offset = 0;
+        while (offset < blob.size) {
+            if (job.cancelled) {
+                throw new DOMException('Content witness job was canceled', 'AbortError');
+            }
+            while (job.background && !job.cancelled) {
+                const remainingPauseMs = pageReadQuietUntil - performance.now();
+                if (remainingPauseMs <= 0) {
+                    break;
+                }
+                await waitForWitnessYield(job, Math.min(remainingPauseMs, PAGE_READ_YIELD_MS));
+            }
+            if (job.cancelled) {
+                throw new DOMException('Content witness job was canceled', 'AbortError');
+            }
+            const chunkSize = job.background ? BACKGROUND_WITNESS_CHUNK_BYTES : URGENT_WITNESS_CHUNK_BYTES;
+            const expected = Math.min(chunkSize, blob.size - offset);
+            const slice = blob.slice(offset, offset + expected);
+            const bytes = reader ? new Uint8Array(reader.readAsArrayBuffer(slice)) : new Uint8Array(await slice.arrayBuffer());
+            if (bytes.byteLength !== expected) {
+                throw new DOMException(`Content ended at ${offset + bytes.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+            }
+            await hasher.update(bytes);
+            offset += expected;
+            if (offset < blob.size && job.background && !job.cancelled) {
+                await waitForWitnessYield(job, BACKGROUND_CHUNK_YIELD_MS);
+            }
+        }
+        if (job.cancelled) {
+            throw new DOMException('Content witness job was canceled', 'AbortError');
+        }
+        return await hasher.finish();
+    } finally {
+        job.wake = null;
+        if (jobId !== undefined && activeWitnessJobs.get(jobId) === job) {
+            activeWitnessJobs.delete(jobId);
+        }
+    }
+}
 
 function split(path: string) {
     const segments = path.split('/');
@@ -129,6 +239,18 @@ async function* storeChunks(from: string, length?: number) {
 }
 
 async function* blobChunks(blob: Blob) {
+    if (typeof FileReaderSync === 'function') {
+        const reader = new FileReaderSync();
+        for (let offset = 0; offset < blob.size; offset += COPY_BYTES) {
+            const end = Math.min(blob.size, offset + COPY_BYTES);
+            const bytes = new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, end)));
+            if (bytes.byteLength !== end - offset) {
+                throw new DOMException(`Read ${bytes.byteLength} of ${end - offset} bytes at ${offset}`, 'NotReadableError');
+            }
+            yield bytes;
+        }
+        return;
+    }
     const reader = blob.stream().getReader();
     for (;;) {
         const { done, value } = await reader.read();
@@ -342,14 +464,27 @@ const operations = {
         });
     },
     /** The content witness of a Blob, such as the file a Save just wrote, read by range in this worker. */
-    witnessBlob(blob: Blob) {
-        if (typeof FileReaderSync === 'function') {
-            const reader = new FileReaderSync();
-            return contentWitness(blob.size, (offset, length) =>
-                Promise.resolve(new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length)))),
-            );
+    witnessBlob(blob: Blob, options?: IOpfsWitnessBlobOptions) {
+        return witnessBlobWithOptions(blob, options);
+    },
+    async cancelWitnessJob(jobId: number) {
+        const job = activeWitnessJobs.get(jobId);
+        if (!job) {
+            return;
         }
-        return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
+        job.cancelled = true;
+        job.wake?.();
+    },
+    async promoteWitnessJob(jobId: number) {
+        const job = activeWitnessJobs.get(jobId);
+        if (!job) {
+            return;
+        }
+        job.background = false;
+        job.wake?.();
+    },
+    async notifyPageReadActivity() {
+        markPageReadActivity();
     },
     async writeAt(id: number, offset: number, bytes: Uint8Array) {
         writeAll(file(id), bytes, offset);
@@ -407,19 +542,29 @@ function invokeOperation(request: TOpfsRequest): unknown {
         case 'list':
             return operations.list(...request.args);
         case 'read':
+            markPageReadActivity();
             return operations.read(...request.args);
         case 'writeAtomic':
             return operations.writeAtomic(...request.args);
         case 'open':
+            markPageReadActivity();
             return operations.open(...request.args);
         case 'size':
+            markPageReadActivity();
             return operations.size(...request.args);
         case 'readAt':
+            markPageReadActivity();
             return operations.readAt(...request.args);
         case 'witness':
             return operations.witness(...request.args);
         case 'witnessBlob':
             return operations.witnessBlob(...request.args);
+        case 'cancelWitnessJob':
+            return operations.cancelWitnessJob(...request.args);
+        case 'promoteWitnessJob':
+            return operations.promoteWitnessJob(...request.args);
+        case 'notifyPageReadActivity':
+            return operations.notifyPageReadActivity(...request.args);
         case 'writeAt':
             return operations.writeAt(...request.args);
         case 'truncate':

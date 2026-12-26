@@ -178,10 +178,31 @@ export function pruneRecentFiles(recentFiles: IRecentFile[]) {
 export interface ITouchRecentFileOptions {
     /** Deduplicate non-handle browser picks (e.g. Android/iOS input fallback) that allocate a fresh ref per pick. */
     deduplicateByNameAndSize?: boolean;
-    /** Proven content identity (`content-v2:...` or `djvu-group-v1:...`) for the touched document, when known. */
+    /** Already-known proven content identity (`content-v2:...` or `djvu-group-v1:...`) for the touched document. */
     contentIdentity?: string | null;
-    /** Lazy content identity resolver for an existing same-name/same-size candidate that lacks stored metadata. */
-    resolveCandidateContentIdentity?: (candidateRef: TDocumentRef) => Promise<string | null>;
+}
+
+export interface ITouchRecentFileResult {
+    /** True when a same-name, same-size non-handle candidate exists whose equality could not yet be proved without hashing. */
+    readonly needsReconcile: boolean;
+}
+
+const isDjvuFileName = (fileName: string) => /\.djvu?$/iu.test(fileName);
+
+function readCachedProvenIdentity(
+    ref: TDocumentRef,
+    fileName: string,
+    readingViews: TStoredReadingViews,
+    contentIdentities: TStoredContentIdentities,
+): string | null {
+    const existing = contentIdentities.get(ref);
+    if (existing && (!isDjvuFileName(fileName) || existing.startsWith('djvu-group-v1:'))) {
+        return existing;
+    }
+    if (isDjvuFileName(fileName)) {
+        return null;
+    }
+    return normalizeProvenContentIdentity(readingViews.get(ref)?.sourceWitness);
 }
 
 async function resolveStoredOrDjvuIdentity(
@@ -211,53 +232,69 @@ async function resolveStoredOrDjvuIdentity(
 
 /** Desktop's Recent for the browser: picked files reopen through their stored handles or stored copies. */
 export class BrowserRecentFilesStore {
-    public async touch(ref: TDocumentRef, fileName: string, fileSize: number, options?: ITouchRecentFileOptions) {
+    /**
+     * Records `ref` in Recent without hashing or holding up document opening.
+     * Merges a same-name, same-size non-handle duplicate immediately only when both entries already carry
+     * proven content identities in storage/memory; otherwise keeps both entries and reports `needsReconcile: true`
+     * so reconciliation runs after the first page is shown.
+     */
+    public async touch(
+        ref: TDocumentRef,
+        fileName: string,
+        fileSize: number,
+        options?: ITouchRecentFileOptions,
+    ): Promise<ITouchRecentFileResult> {
         const normalizedSize = normalizeRecentFileSize(fileSize);
         const deduplicate = options?.deduplicateByNameAndSize === true && normalizedSize > 0;
-        const evicted = await runSerializedRecentFilesStorageMutation(async (currentFiles) => {
+        const { evicted, needsReconcile } = await runSerializedRecentFilesStorageMutation(async (currentFiles) => {
             const { readingViews, contentIdentities } = readStoredRecentEntryMetadata();
-            const refId = tryBrowserDocumentRefId(ref);
-            const hasDjvuGroup = refId !== null && (await hasBrowserDjvuComponentGroupKey(refId).catch(() => false));
+            const djvu = isDjvuFileName(fileName);
             const explicitIdentity = normalizeProvenContentIdentity(options?.contentIdentity);
-            let incomingIdentity: string | null =
-                explicitIdentity && (!hasDjvuGroup || explicitIdentity.startsWith('djvu-group-v1:')) ? explicitIdentity : null;
-            if (!incomingIdentity && hasDjvuGroup && refId !== null) {
-                incomingIdentity = await computeDjvuComponentGroupContentIdentity(refId);
-            }
-            if (!incomingIdentity) {
-                incomingIdentity = await resolveStoredOrDjvuIdentity(ref, readingViews, contentIdentities);
-            }
+            const usableExplicit = explicitIdentity && (!djvu || explicitIdentity.startsWith('djvu-group-v1:')) ? explicitIdentity : null;
+            const incomingIdentity = usableExplicit ?? readCachedProvenIdentity(ref, fileName, readingViews, contentIdentities);
             if (incomingIdentity) {
                 contentIdentities.set(ref, incomingIdentity);
             }
 
-            const handleIds = deduplicate && incomingIdentity ? await fileHandleStore.keys().catch(() => null) : null;
+            const hasSameNameSizeCandidate =
+                deduplicate &&
+                currentFiles.some(
+                    (candidate) =>
+                        candidate.originalPath !== ref &&
+                        !managedPdfSource(candidate.originalPath) &&
+                        candidate.fileName === fileName &&
+                        normalizeRecentFileSize(candidate.fileSize) === normalizedSize,
+                );
+            const handleIds = hasSameNameSizeCandidate ? await fileHandleStore.keys().catch(() => null) : null;
             const replacedRefs: string[] = [];
             const nextFiles: IRecentFile[] = [];
+            let unresolvedDuplicateCandidate = false;
             for (const candidate of currentFiles) {
                 if (candidate.originalPath === ref) {
                     continue;
                 }
                 const candidateId = tryBrowserDocumentRefId(candidate.originalPath);
                 const eligibleForDedup =
-                    Boolean(handleIds && incomingIdentity) &&
+                    Boolean(handleIds) &&
                     !managedPdfSource(candidate.originalPath) &&
                     candidate.fileName === fileName &&
                     normalizeRecentFileSize(candidate.fileSize) === normalizedSize &&
                     !handleIds!.includes(candidateId ?? '');
                 if (eligibleForDedup) {
-                    const candidateIdentity = await resolveStoredOrDjvuIdentity(
+                    const candidateIdentity = readCachedProvenIdentity(
                         candidate.originalPath,
+                        candidate.fileName,
                         readingViews,
                         contentIdentities,
-                        options?.resolveCandidateContentIdentity,
                     );
-                    if (candidateIdentity) {
-                        contentIdentities.set(candidate.originalPath, candidateIdentity);
-                    }
-                    if (candidateIdentity !== null && candidateIdentity === incomingIdentity) {
-                        replacedRefs.push(candidate.originalPath);
-                        continue;
+                    if (incomingIdentity && candidateIdentity) {
+                        if (candidateIdentity === incomingIdentity) {
+                            replacedRefs.push(candidate.originalPath);
+                            continue;
+                        }
+                    } else {
+                        // Keep both entries until deferred post-first-page hashing proves them equal.
+                        unresolvedDuplicateCandidate = true;
                     }
                 }
                 nextFiles.push(candidate);
@@ -278,9 +315,131 @@ export class BrowserRecentFilesStore {
                 readingViews.set(ref, inherited);
             }
             const { recentFiles, evictedRefs } = pruneRecentFiles(nextFiles);
-            return { files: recentFiles, value: [...replacedRefs, ...evictedRefs], readingViews, contentIdentities };
+            return {
+                files: recentFiles,
+                value: {
+                    evicted: [...replacedRefs, ...evictedRefs],
+                    needsReconcile: unresolvedDuplicateCandidate,
+                },
+                readingViews,
+                contentIdentities,
+            };
         });
-        await forgetRecentCopies(evicted);
+        if (evicted.length > 0) {
+            await forgetRecentCopies(evicted);
+        }
+        return { needsReconcile };
+    }
+
+    /**
+     * Deferred duplicate reconciliation run only after the first page is shown.
+     * Hashes indirect DjVu groups or unknown candidates only when a same-name, same-size
+     * non-handle candidate really exists; until proven equal, both entries remain.
+     */
+    public async reconcileSameNameSizeDuplicates(
+        ref: TDocumentRef,
+        resolveCandidateContentIdentity?: (candidateRef: TDocumentRef) => Promise<string | null>,
+    ): Promise<boolean> {
+        const currentFiles = tryReadRecentFilesFromStorage() ?? [];
+        const target = currentFiles.find((file) => file.originalPath === ref);
+        if (!target || managedPdfSource(ref)) {
+            return false;
+        }
+        const normalizedSize = normalizeRecentFileSize(target.fileSize);
+        if (normalizedSize <= 0) {
+            return false;
+        }
+        const sameNameSizeCandidates = currentFiles.filter(
+            (candidate) =>
+                candidate.originalPath !== ref &&
+                !managedPdfSource(candidate.originalPath) &&
+                candidate.fileName === target.fileName &&
+                normalizeRecentFileSize(candidate.fileSize) === normalizedSize,
+        );
+        if (sameNameSizeCandidates.length === 0) {
+            return false;
+        }
+        const handleIds = await fileHandleStore.keys().catch(() => null);
+        if (!handleIds) {
+            return false;
+        }
+        const refId = tryBrowserDocumentRefId(ref);
+        if (handleIds.includes(refId ?? '')) {
+            return false;
+        }
+        const eligibleCandidates = sameNameSizeCandidates.filter(
+            (candidate) => !handleIds.includes(tryBrowserDocumentRefId(candidate.originalPath) ?? ''),
+        );
+        if (eligibleCandidates.length === 0) {
+            return false;
+        }
+
+        const { readingViews, contentIdentities } = readStoredRecentEntryMetadata();
+        const discoveredIdentities = new Map<string, string>();
+        const incomingIdentity = await resolveStoredOrDjvuIdentity(ref, readingViews, contentIdentities, resolveCandidateContentIdentity);
+        if (!incomingIdentity) {
+            return false;
+        }
+        discoveredIdentities.set(ref, incomingIdentity);
+
+        const equalRefs = new Set<string>();
+        for (const candidate of eligibleCandidates) {
+            const candidateIdentity = await resolveStoredOrDjvuIdentity(
+                candidate.originalPath,
+                readingViews,
+                contentIdentities,
+                resolveCandidateContentIdentity,
+            );
+            if (candidateIdentity) {
+                discoveredIdentities.set(candidate.originalPath, candidateIdentity);
+                if (candidateIdentity === incomingIdentity) {
+                    equalRefs.add(candidate.originalPath);
+                }
+            }
+        }
+
+        const replaced = await runSerializedRecentFilesStorageMutation((latestFiles) => {
+            const latestMeta = readStoredRecentEntryMetadata();
+            for (const [entryRef, identity] of discoveredIdentities) {
+                if (latestFiles.some((file) => file.originalPath === entryRef)) {
+                    latestMeta.contentIdentities.set(entryRef, identity);
+                }
+            }
+            if (!latestFiles.some((file) => file.originalPath === ref) || equalRefs.size === 0) {
+                return {
+                    files: latestFiles,
+                    value: [] as string[],
+                    readingViews: latestMeta.readingViews,
+                    contentIdentities: latestMeta.contentIdentities,
+                };
+            }
+            const replacedRefs: string[] = [];
+            const nextFiles: IRecentFile[] = [];
+            for (const file of latestFiles) {
+                if (equalRefs.has(file.originalPath)) {
+                    replacedRefs.push(file.originalPath);
+                    continue;
+                }
+                nextFiles.push(file);
+            }
+            const inherited = latestMeta.readingViews.has(ref)
+                ? undefined
+                : replacedRefs.map((replacedRef) => latestMeta.readingViews.get(replacedRef)).find(Boolean);
+            if (inherited) {
+                latestMeta.readingViews.set(ref, inherited);
+            }
+            return {
+                files: nextFiles,
+                value: replacedRefs,
+                readingViews: latestMeta.readingViews,
+                contentIdentities: latestMeta.contentIdentities,
+            };
+        });
+        if (replaced.length > 0) {
+            await forgetRecentCopies(replaced);
+            return true;
+        }
+        return false;
     }
 
     public list() {

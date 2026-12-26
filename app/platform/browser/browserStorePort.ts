@@ -1,8 +1,25 @@
-import { contentWitness } from '@document-store/contentWitness';
+import { contentWitness, createContentHasher } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
-import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, IOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
-type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
+import type {
+    IOpfsResponse,
+    IOpfsSerializedError,
+    IOpfsWitnessBlobOptions,
+    TOpfsOperations,
+    TOpfsRequest,
+} from '@app/platform/browser/opfsStore.worker';
+
+type TWorkerStorePort = IStorePort &
+    Pick<
+        TOpfsOperations,
+        'probe' | 'witnessBlob' | 'cancelWitnessJob' | 'promoteWitnessJob' | 'notifyPageReadActivity' | 'finishCombineScratch'
+    >;
+
+export interface IBlobWitnessTask {
+    readonly promise: Promise<string>;
+    promote(): void;
+    cancel(): void;
+}
 interface IMemoryFile {
     buffer: Uint8Array;
     length: number;
@@ -15,6 +32,11 @@ const opfsPorts = new WeakSet<IStorePort>();
 const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
 let storeWorkerPort: TWorkerStorePort | null = null;
+let nextWitnessJobId = 1;
+let lastPageReadNotifyAtMs = 0;
+const PAGE_READ_NOTIFY_MIN_INTERVAL_MS = 40;
+const FALLBACK_BACKGROUND_CHUNK_BYTES = 512 * 1024;
+const FALLBACK_URGENT_CHUNK_BYTES = 4 * 1024 * 1024;
 
 export const isOpfsStorePort = (port: IStorePort): port is TWorkerStorePort => opfsPorts.has(port);
 
@@ -66,6 +88,105 @@ export async function openStoreFileBlob(file: IStoreFile): Promise<Blob | null> 
     const read = openFileBlobs.get(file);
     return read ? read().catch(() => null) : null;
 }
+
+export function notifyBrowserStorePageRead() {
+    if (!storeWorkerPort) {
+        return;
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastPageReadNotifyAtMs < PAGE_READ_NOTIFY_MIN_INTERVAL_MS) {
+        return;
+    }
+    lastPageReadNotifyAtMs = now;
+    void storeWorkerPort.notifyPageReadActivity().catch(() => undefined);
+}
+
+function startFallbackBlobWitness(blob: Blob, background: boolean): IBlobWitnessTask {
+    let cancelled = false;
+    let isBackground = background;
+    let wake: (() => void) | null = null;
+    const yieldOnce = () =>
+        new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+                if (wake === resume) {
+                    wake = null;
+                }
+                resolve();
+            }, 0);
+            const resume = () => {
+                clearTimeout(timer);
+                if (wake === resume) {
+                    wake = null;
+                }
+                resolve();
+            };
+            wake = resume;
+        });
+    const promise = (async () => {
+        const hasher = createContentHasher();
+        let offset = 0;
+        while (offset < blob.size) {
+            if (cancelled) {
+                throw new DOMException('Content witness job was canceled', 'AbortError');
+            }
+            const chunkSize = isBackground ? FALLBACK_BACKGROUND_CHUNK_BYTES : FALLBACK_URGENT_CHUNK_BYTES;
+            const expected = Math.min(chunkSize, blob.size - offset);
+            const bytes = new Uint8Array(await blob.slice(offset, offset + expected).arrayBuffer());
+            if (bytes.byteLength !== expected) {
+                throw new DOMException(`Content ended at ${offset + bytes.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+            }
+            await hasher.update(bytes);
+            offset += expected;
+            if (offset < blob.size && isBackground && !cancelled) {
+                await yieldOnce();
+            }
+        }
+        if (cancelled) {
+            throw new DOMException('Content witness job was canceled', 'AbortError');
+        }
+        return hasher.finish();
+    })();
+    return {
+        promise,
+        promote() {
+            isBackground = false;
+            wake?.();
+        },
+        cancel() {
+            cancelled = true;
+            wake?.();
+        },
+    };
+}
+
+export const browserWitnessPort = {
+    start(blob: Blob, options: { background?: boolean } = {}): IBlobWitnessTask {
+        const port = storeWorkerPort;
+        if (!port) {
+            return startFallbackBlobWitness(blob, options.background === true);
+        }
+        const jobId = nextWitnessJobId++;
+        let ended = false;
+        const promise = port
+            .witnessBlob(blob, { jobId, background: options.background === true } satisfies IOpfsWitnessBlobOptions)
+            .finally(() => {
+                ended = true;
+            });
+        return {
+            promise,
+            promote() {
+                if (!ended) {
+                    void port.promoteWitnessJob(jobId).catch(() => undefined);
+                }
+            },
+            cancel() {
+                if (!ended) {
+                    void port.cancelWitnessJob(jobId).catch(() => undefined);
+                }
+            },
+        };
+    },
+};
 
 export function blobContentWitness(blob: Blob) {
     return (
@@ -124,7 +245,10 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
               });
     const port: TWorkerStorePort = {
         probe: () => call('probe'),
-        witnessBlob: (blob) => call('witnessBlob', blob),
+        witnessBlob: (blob, options) => call('witnessBlob', blob, options),
+        cancelWitnessJob: (jobId) => call('cancelWitnessJob', jobId),
+        promoteWitnessJob: (jobId) => call('promoteWitnessJob', jobId),
+        notifyPageReadActivity: () => call('notifyPageReadActivity'),
         list: (dir) => call('list', dir),
         read: (path) => call('read', path),
         writeAtomic: (path, bytes) => call('writeAtomic', path, bytes),

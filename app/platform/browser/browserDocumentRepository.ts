@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { contentOf } from '@document-store/contentWitness';
 import { markSearchablePdf } from '@app/utils/managedDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import {
@@ -7,6 +8,7 @@ import {
     forkDocument,
     type IDocumentStore,
     openDocument,
+    type TBaselinePreparationResult,
     type TDocumentInit,
     type TDocumentInitSource,
     type TMutation,
@@ -42,8 +44,11 @@ import { computeDjvuComponentGroupContentIdentity, hasBrowserDjvuComponentGroupK
 import { BrowserRecentFilesStore, normalizeProvenContentIdentity } from '@app/platform/browser/browserRecentFilesStore';
 import {
     blobContentWitness,
+    browserWitnessPort,
     createMemoryStorePort,
+    type IBlobWitnessTask,
     isOpfsStorePort,
+    notifyBrowserStorePageRead,
     openBrowserStorePort,
     storeFileBlob,
     writeWithCombineScratch,
@@ -52,6 +57,7 @@ import { holdBrowserLock, runBrowserLock } from '@app/platform/browser/runBrowse
 import { createMissingRevisionError, createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentBaselineCheckWaitEvent } from '@contracts/electronApiDocuments';
 import {
     requireDocumentRevisionToken,
     type IDocumentRevisionChangedEvent,
@@ -87,6 +93,17 @@ interface IRevisionOptions {
     allowStagedBase?: boolean;
 }
 
+interface IDeferredBaseline {
+    readonly file: File;
+    readonly metadataWitness: string;
+    readonly handle: FileSystemFileHandle;
+    cancelled: boolean;
+    settled: boolean;
+    task: IBlobWitnessTask | null;
+    promise: Promise<TBaselinePreparationResult> | null;
+    waitingCount: number;
+}
+
 export interface IBrowserDocumentEntry {
     ref: TDocumentRef;
     fileName: string;
@@ -111,6 +128,7 @@ export interface IBrowserDocumentEntry {
     closed?: boolean;
     cleanupDeferred?: boolean;
     endStream?: (reason: unknown) => Promise<void>;
+    deferredBaseline?: IDeferredBaseline | undefined;
 }
 
 type TEntryMeta = { [K in keyof IBrowserDocumentEntry]?: IBrowserDocumentEntry[K] | undefined };
@@ -178,6 +196,8 @@ export class BrowserDocumentStore {
     private readonly namedSources = new Map<string, TDocumentRef>();
     private readonly revisionListeners = new Set<(event: IDocumentRevisionChangedEvent) => void>();
     private readonly removalListeners = new Set<(ref: string) => void>();
+    private readonly baselineCheckWaitListeners = new Set<(event: IDocumentBaselineCheckWaitEvent) => void>();
+    private readonly pendingRecentReconciles = new Set<TDocumentRef>();
     private storesPromise: Promise<{ durable: IDocumentStore | null; memory: IDocumentStore }> | null = null;
     private memoryStore: IDocumentStore | null = null;
     private hadDurable = false;
@@ -357,6 +377,9 @@ export class BrowserDocumentStore {
             next.current?.length === prev.current?.length &&
             next.baseline === prev.baseline;
         Object.assign(entry, { doc, session, store, byteRevisionOffset: sameBytes ? prevEpoch : prevEpoch + 1 });
+        if (entry.deferredBaseline && !entry.deferredBaseline.cancelled && contentOf(doc.state().baseline) === undefined) {
+            doc.setBaselinePreparer(() => this.prepareDeferredBaseline(entry));
+        }
         this.commitEntry(entry, next.current?.length ?? 0, previous, sameBytes ? undefined : 'write');
     }
 
@@ -514,9 +537,10 @@ export class BrowserDocumentStore {
                 const key = browserDocumentRefId(source.ref);
                 await storeFileHandle(key, source.saveHandle);
                 const file = await readPickedFile(key, source.saveHandle);
-                const baseline = `${fileFact(file)} ${await blobContentWitness(file)}`;
-                entry = await this.createEntry(workingRef, { destination: handleDestination(key), baseline }, meta);
+                const metadataWitness = fileFact(file);
+                entry = await this.createEntry(workingRef, { destination: handleDestination(key), baseline: metadataWitness }, meta);
                 entry.file = file;
+                this.attachDeferredBaseline(entry, file, metadataWitness, source.saveHandle);
             } else if (source.doc && source.store) {
                 const id = browserDocumentRefId(workingRef);
                 const release = await this.lock(id, 0);
@@ -686,6 +710,190 @@ export class BrowserDocumentStore {
         return () => void this.removalListeners.delete(listener);
     }
 
+    public onDocumentBaselineCheckWaitChanged(listener: (event: IDocumentBaselineCheckWaitEvent) => void) {
+        this.baselineCheckWaitListeners.add(listener);
+        return () => void this.baselineCheckWaitListeners.delete(listener);
+    }
+
+    /**
+     * Called once the first page of a document has painted. Starts any deferred background baseline hash
+     * and any deferred Recent duplicate reconciliation so neither ever slows down document opening.
+     */
+    public notifyFirstPageRendered(refs: readonly string[]) {
+        const seen = new Set<string>();
+        const queue: string[] = [...refs];
+        for (const ref of queue) {
+            if (!ref || seen.has(ref)) {
+                continue;
+            }
+            seen.add(ref);
+            const entry = this.entries.get(ref);
+            if (entry) {
+                if (entry.sourceRef && !seen.has(entry.sourceRef)) {
+                    queue.push(entry.sourceRef);
+                }
+                if (entry.deferredBaseline && !entry.deferredBaseline.cancelled && !entry.closed) {
+                    void this.runBackgroundDeferredBaseline(entry);
+                }
+            }
+            const parsed = parseDocumentRef(ref);
+            if (parsed && this.pendingRecentReconciles.delete(parsed)) {
+                void this.recentFiles
+                    .reconcileSameNameSizeDuplicates(parsed, (candidateRef) => this.resolveRecentContentIdentityByRef(candidateRef))
+                    .catch((error: unknown) =>
+                        BrowserLogger.warn('documents', 'Deferred Recent Files duplicate reconciliation failed', { ref: parsed, error }),
+                    );
+            }
+        }
+    }
+
+    /** Starts or promotes deferred baseline hashing without awaiting it (e.g. before opening an OS Save As picker). */
+    public primeDeferredBaseline(ref: string) {
+        const entry = this.entries.get(ref);
+        if (entry?.deferredBaseline && !entry.deferredBaseline.cancelled && !entry.closed) {
+            void this.runBackgroundDeferredBaseline(entry, false);
+        }
+    }
+
+    /** Ensures any deferred baseline content witness for `ref` has settled and been committed before Save As overwrites it. */
+    public async ensureBaselineReady(ref: string): Promise<string | null> {
+        const entry = await this.requireEntry(ref);
+        if (!entry.doc || typeof entry.doc.run !== 'function') {
+            return entry.doc?.state().baseline ?? null;
+        }
+        const ok = await entry.doc.run(() => entry.doc!.prepareBaselineInQueue());
+        if (!ok) {
+            throw new BrowserDocumentSourceChangedError(entry.ref);
+        }
+        return entry.doc.state().baseline;
+    }
+
+    private emitBaselineCheckWait(ref: TDocumentRef, waiting: boolean) {
+        const event: IDocumentBaselineCheckWaitEvent = { documentRef: ref, waiting };
+        for (const listener of this.baselineCheckWaitListeners) {
+            try {
+                listener(event);
+            } catch (error) {
+                BrowserLogger.warn('documents', 'Failed to notify a baseline-check wait listener', { error });
+            }
+        }
+    }
+
+    private attachDeferredBaseline(entry: IBrowserDocumentEntry, file: File, metadataWitness: string, handle: FileSystemFileHandle) {
+        const deferred: IDeferredBaseline = {
+            file,
+            metadataWitness,
+            handle,
+            cancelled: false,
+            settled: false,
+            task: null,
+            promise: null,
+            waitingCount: 0,
+        };
+        entry.deferredBaseline = deferred;
+        entry.doc?.setBaselinePreparer(() => this.prepareDeferredBaseline(entry));
+    }
+
+    private cancelDeferredBaseline(entry: IBrowserDocumentEntry) {
+        const deferred = entry.deferredBaseline;
+        if (!deferred) {
+            return;
+        }
+        deferred.cancelled = true;
+        deferred.task?.cancel();
+        deferred.task = null;
+        if (deferred.waitingCount > 0) {
+            deferred.waitingCount = 0;
+            this.emitBaselineCheckWait(entry.ref, false);
+        }
+        entry.deferredBaseline = undefined;
+        entry.doc?.setBaselinePreparer(undefined);
+    }
+
+    private startDeferredBaseline(entry: IBrowserDocumentEntry, options: { background: boolean }): Promise<TBaselinePreparationResult> {
+        const deferred = entry.deferredBaseline;
+        if (!deferred || deferred.cancelled || entry.closed) {
+            return Promise.resolve({ status: 'conflict' });
+        }
+        if (deferred.promise) {
+            if (!options.background) {
+                deferred.task?.promote();
+            }
+            return deferred.promise;
+        }
+        const task = browserWitnessPort.start(deferred.file, { background: options.background });
+        deferred.task = task;
+        deferred.promise = (async (): Promise<TBaselinePreparationResult> => {
+            try {
+                const content = await task.promise;
+                if (deferred.cancelled || entry.closed) {
+                    return { status: 'conflict' };
+                }
+                const currentFile = await deferred.handle.getFile().catch(() => null);
+                if (!currentFile || fileFact(currentFile) !== deferred.metadataWitness) {
+                    return { status: 'conflict' };
+                }
+                return {
+                    status: 'ready',
+                    expectedMetadata: deferred.metadataWitness,
+                    baseline: `${deferred.metadataWitness} ${content}`,
+                };
+            } catch {
+                return { status: 'conflict' };
+            } finally {
+                deferred.settled = true;
+                deferred.task = null;
+            }
+        })();
+        return deferred.promise;
+    }
+
+    private async runBackgroundDeferredBaseline(entry: IBrowserDocumentEntry, background = true) {
+        const deferred = entry.deferredBaseline;
+        if (!deferred || deferred.cancelled || entry.closed) {
+            return;
+        }
+        const result = await this.startDeferredBaseline(entry, { background });
+        if (result.status !== 'ready' || deferred.cancelled || entry.closed || entry.deferredBaseline !== deferred) {
+            return;
+        }
+        await entry.doc?.enrichBaseline(result.expectedMetadata, result.baseline).catch(() => undefined);
+        if (entry.deferredBaseline === deferred && entry.doc && contentOf(entry.doc.state().baseline) !== undefined) {
+            entry.deferredBaseline = undefined;
+        }
+    }
+
+    private async prepareDeferredBaseline(entry: IBrowserDocumentEntry): Promise<TBaselinePreparationResult> {
+        const deferred = entry.deferredBaseline;
+        if (!deferred) {
+            return { status: 'noop' };
+        }
+        if (deferred.cancelled || entry.closed) {
+            return { status: 'conflict' };
+        }
+        const emitWait = !deferred.settled;
+        if (emitWait) {
+            deferred.waitingCount += 1;
+            if (deferred.waitingCount === 1) {
+                this.emitBaselineCheckWait(entry.ref, true);
+            }
+        }
+        try {
+            const result = await this.startDeferredBaseline(entry, { background: false });
+            if (result.status === 'ready' && entry.deferredBaseline === deferred) {
+                entry.deferredBaseline = undefined;
+            }
+            return result;
+        } finally {
+            if (emitWait && deferred.waitingCount > 0) {
+                deferred.waitingCount -= 1;
+                if (deferred.waitingCount === 0) {
+                    this.emitBaselineCheckWait(entry.ref, false);
+                }
+            }
+        }
+    }
+
     public async write(ref: string, data: Uint8Array | ArrayBuffer | Blob, options: IWriteOptions = {}) {
         const entry = await this.requireEntry(ref);
         await this.mutate(
@@ -760,6 +968,7 @@ export class BrowserDocumentStore {
 
     /** The document's present bytes as a range-readable Blob until it next changes. */
     public async readableBlob(ref: string): Promise<Blob> {
+        notifyBrowserStorePageRead();
         const entry = await this.requireEntry(ref);
         const current = entry.doc?.state().current;
         if (!entry.doc || !current) {
@@ -1092,24 +1301,24 @@ export class BrowserDocumentStore {
     public async touchRecentFile(ref: string) {
         const entry = await this.requireEntry(ref);
         if (entry.retention === 'transient' || entry.memoryOnly) {
+            this.pendingRecentReconciles.delete(entry.ref);
             await this.recentFiles.remove(ref);
+            return;
+        }
+        const fileName = entry.saveName || entry.fileName;
+        const deduplicateByNameAndSize = !entry.saveHandle && !managedPdfSource(entry.ref);
+        const state = entry.doc?.state();
+        const isDjvu = /\.djvu?$/iu.test(fileName);
+        const knownIdentity =
+            deduplicateByNameAndSize && !isDjvu ? normalizeProvenContentIdentity(state?.baseline ?? state?.current?.witness ?? null) : null;
+        const { needsReconcile } = await this.recentFiles.touch(entry.ref, fileName, await this.sizeOf(entry).catch(() => entry.fileSize), {
+            deduplicateByNameAndSize,
+            contentIdentity: knownIdentity,
+        });
+        if (needsReconcile) {
+            this.pendingRecentReconciles.add(entry.ref);
         } else {
-            const deduplicateByNameAndSize = !entry.saveHandle && !managedPdfSource(entry.ref);
-            const contentIdentity = deduplicateByNameAndSize
-                ? await this.resolveRecentContentIdentityForEntry(entry).catch(() => null)
-                : null;
-            await this.recentFiles.touch(
-                entry.ref,
-                entry.saveName || entry.fileName,
-                await this.sizeOf(entry).catch(() => entry.fileSize),
-                {
-                    deduplicateByNameAndSize,
-                    contentIdentity,
-                    ...(deduplicateByNameAndSize
-                        ? { resolveCandidateContentIdentity: (candidateRef) => this.resolveRecentContentIdentityByRef(candidateRef) }
-                        : {}),
-                },
-            );
+            this.pendingRecentReconciles.delete(entry.ref);
         }
     }
 
@@ -1364,6 +1573,8 @@ export class BrowserDocumentStore {
             this.entries.delete(entry.ref);
         }
         entry.closed = true;
+        this.pendingRecentReconciles.delete(entry.ref);
+        this.cancelDeferredBaseline(entry);
         markSearchablePdf(entry.ref, false);
         try {
             await entry.endStream?.(canceledWrite());
@@ -1417,6 +1628,7 @@ export class BrowserDocumentStore {
     }
 
     private async readEntryRange(entry: IBrowserDocumentEntry, offset: number, length: number) {
+        notifyBrowserStorePageRead();
         if (entry.doc?.state().current) {
             return entry.doc.read(offset, length);
         }

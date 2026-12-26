@@ -2319,6 +2319,7 @@ export default {
         saveOriginal: 'Salvar em {name}',
         saveChanges: 'Salvar alterações',
         savingChanges: 'Salvando alterações',
+        checkingOriginalFile: 'Verificando o arquivo original…',
         fileSizeUnknown: 'Tamanho: -',
         fileSizeValue: 'Tamanho: {size}',
         zoomValue: 'Zoom: {zoom}%',

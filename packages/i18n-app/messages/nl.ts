@@ -2328,6 +2328,7 @@ export default {
         saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
+        checkingOriginalFile: 'Origineel bestand controleren…',
         fileSizeUnknown: 'Grootte: -',
         fileSizeValue: 'Grootte: {size}',
         zoomValue: 'Zoom: {zoom}%',
