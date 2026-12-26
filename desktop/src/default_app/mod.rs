@@ -7,13 +7,20 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+use windows as platform;
 
 use crate::{
-    shell::settings::{DefaultViewerPromptState, PreferenceEdit, Settings},
+    shell::settings::{DefaultFileTypes, DefaultViewerPromptState, PreferenceEdit, Settings},
+    version::Identity,
     workspace::session,
 };
 use gpui::{App, Global};
@@ -38,6 +45,16 @@ pub enum Status {
     /// Development build without installed identity, or OS status could not be determined.
     #[default]
     Unknown,
+}
+
+fn status_from_types(types: Option<DefaultFileTypes>) -> Status {
+    match types {
+        Some(t) if t.pdf && t.djvu && (!cfg!(target_os = "linux") || t.djvu_multipage) => {
+            Status::Default
+        }
+        Some(_) => Status::NotDefault,
+        None => Status::Unknown,
+    }
 }
 
 /// User response to the default-app offer toast.
@@ -260,9 +277,9 @@ pub fn refresh_status(cx: &mut App) {
     let spawn_result = std::thread::Builder::new()
         .name("evb-default-app-status".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(platform_status).unwrap_or_else(|_| {
+            let result = std::panic::catch_unwind(platform_status_types).unwrap_or_else(|_| {
                 crate::app_log::error("default-app status check panicked");
-                Status::Unknown
+                None
             });
             let _ = tx.send(result);
         });
@@ -275,7 +292,8 @@ pub fn refresh_status(cx: &mut App) {
     }
 
     cx.spawn(async move |cx| {
-        let new_status = rx.await.unwrap_or(Status::Unknown);
+        let observed = rx.await.ok().flatten();
+        let new_status = status_from_types(observed);
         cx.update(|cx| {
             let (changed, recheck) = {
                 if !cx.has_global::<DefaultApp>() {
@@ -288,6 +306,16 @@ pub fn refresh_status(cx: &mut App) {
                 let recheck = std::mem::take(&mut state.pending_recheck);
                 (changed, recheck)
             };
+            if Identity::THIS_BUILD == Identity::Next
+                && let Some(types) = observed
+                && let Some(settings) = cx.try_global::<Settings>()
+                && settings.can_persist()
+                && settings.active.default_app_transfer.observed_default_types != types
+            {
+                let mut transfer = settings.active.default_app_transfer;
+                transfer.observed_default_types = types;
+                Settings::set_preference(PreferenceEdit::DefaultAppTransfer(transfer), cx);
+            }
             if new_status == Status::Default {
                 session::remove_default_app_offer(cx);
             }
@@ -465,23 +493,14 @@ fn show_set_failed(detail: String, cx: &mut App) {
     session::add_error_notice(title, Some(detail), cx);
 }
 
-/// Platform query for combined PDF + DjVu default status.
-pub fn platform_status() -> Status {
-    #[cfg(target_os = "macos")]
+fn platform_status_types() -> Option<DefaultFileTypes> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
-        macos::status()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::status()
-    }
-    #[cfg(windows)]
-    {
-        windows::status()
+        platform::status()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        Status::Unknown
+        None
     }
 }
 

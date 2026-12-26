@@ -1,7 +1,7 @@
 //! Windows default-app queries via `AssocQueryStringW` and opening Windows Default Apps settings.
 
-use super::{MakeDefaultOutcome, Status};
-use crate::version::Identity;
+use super::MakeDefaultOutcome;
+use crate::{shell::settings::DefaultFileTypes, version::Identity};
 use std::{
     env,
     path::Path,
@@ -207,21 +207,23 @@ fn assoc_query_string(assoc_str: ASSOCSTR, ext: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-pub(super) fn status() -> Status {
-    let Ok(current_exe) = env::current_exe() else {
-        return Status::Unknown;
+pub(super) fn status() -> Option<DefaultFileTypes> {
+    let current_exe = env::current_exe().ok()?;
+    registered_scope(SCOPES, &current_exe)?;
+    let owns = |ext| {
+        assoc_query_string(ASSOCSTR_EXECUTABLE, ext)
+            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), &current_exe))
     };
-    if registered_scope(SCOPES, &current_exe).is_none() {
-        return Status::Unknown;
-    }
-    if is_default(&current_exe, assoc_query_string) {
-        Status::Default
-    } else {
-        Status::NotDefault
-    }
+    Some(DefaultFileTypes {
+        pdf: owns(".pdf"),
+        djvu: owns(".djvu"),
+        djvu_multipage: false,
+        djv: owns(".djv"),
+    })
 }
 
 /// Whether a double click on every file type starts `current_exe`, by what `query` finds for it.
+#[cfg(test)]
 fn is_default(current_exe: &Path, query: impl Fn(ASSOCSTR, &str) -> Option<String>) -> bool {
     FILE_TYPES.iter().all(|&(ext, _)| {
         query(ASSOCSTR_EXECUTABLE, ext)

@@ -3338,7 +3338,15 @@
     WriteRegNone SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
     WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "EVBViewerNext.${EXT}"
   !else
-    DeleteRegKey SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}"
+    ; Keep a ProgID that EVB Viewer already redirected to itself after the join.
+    StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    StrLen $R2 $R1
+    ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" ""
+    StrCpy $R0 $R0 $R2
+    ${if} $R0 == ""
+    ${orIf} $R0 == $R1
+      DeleteRegKey SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}"
+    ${endIf}
     DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
   !endif
 !macroend

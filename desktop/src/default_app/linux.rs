@@ -1,8 +1,9 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
-use super::{MakeDefaultOutcome, Status};
+use super::MakeDefaultOutcome;
 use crate::assistant::providers::executable;
 use crate::bounded_command;
+use crate::shell::settings::DefaultFileTypes;
 use crate::version::Identity;
 use std::{
     env,
@@ -181,22 +182,25 @@ fn query_mime_is_default(mime: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-pub(super) fn status() -> Status {
+pub(super) fn status() -> Option<DefaultFileTypes> {
     let current_exe = env::current_exe().ok();
-    if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
-        return Status::Unknown;
-    }
-    for &mime in MIME_TYPES {
+    find_installed_desktop_entry(current_exe.as_deref())?;
+    let mut results = [false; 3];
+    for (idx, &mime) in MIME_TYPES.iter().enumerate() {
         match query_mime_is_default(mime) {
-            Ok(true) => {}
-            Ok(false) => return Status::NotDefault,
+            Ok(is_default) => results[idx] = is_default,
             Err(error) => {
                 crate::app_log::warn(&format!("cannot query default app for {mime}: {error}"));
-                return Status::Unknown;
+                return None;
             }
         }
     }
-    Status::Default
+    Some(DefaultFileTypes {
+        pdf: results[0],
+        djvu: results[1],
+        djvu_multipage: results[2],
+        djv: false,
+    })
 }
 
 pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {

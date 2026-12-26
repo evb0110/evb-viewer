@@ -530,6 +530,83 @@ pub struct DefaultViewerPromptState {
     pub last_dismissed_at_ms: Option<i64>,
 }
 
+/// Per-file-type default-app flags persisted inside `defaultViewerPrompt`.
+/// Keeps Linux's two DjVu MIME types (`djvu`, `djvuMultipage`) and Windows' `.djv`
+/// (`djv`) as separate entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultFileTypes {
+    pub pdf: bool,
+    pub djvu: bool,
+    pub djvu_multipage: bool,
+    pub djv: bool,
+}
+
+impl DefaultFileTypes {
+    pub const fn any(self) -> bool {
+        self.pdf || self.djvu || self.djvu_multipage || self.djv
+    }
+
+    pub fn from_json(value: &Value) -> Self {
+        let mut out = Self::default();
+        for item in value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            out.pdf |= item == "pdf";
+            out.djvu |= item == "djvu";
+            out.djvu_multipage |= item == "djvuMultipage";
+            out.djv |= item == "djv";
+        }
+        out
+    }
+
+    pub fn to_json(self) -> Value {
+        Value::Array(
+            [
+                ("pdf", self.pdf),
+                ("djvu", self.djvu),
+                ("djvuMultipage", self.djvu_multipage),
+                ("djv", self.djv),
+            ]
+            .into_iter()
+            .filter(|&(_, on)| on)
+            .map(|(k, _)| Value::String(k.to_owned()))
+            .collect(),
+        )
+    }
+}
+
+/// Transfer state stored alongside `DefaultViewerPromptState` in `defaultViewerPrompt`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultAppTransferState {
+    pub observed_default_types: DefaultFileTypes,
+}
+
+impl DefaultAppTransferState {
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        Self {
+            observed_default_types: obj
+                .get("observedDefaultTypes")
+                .map(DefaultFileTypes::from_json)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn write_into(self, obj: &mut serde_json::Map<String, Value>) {
+        if self.observed_default_types.any() {
+            obj.insert(
+                "observedDefaultTypes".to_owned(),
+                self.observed_default_types.to_json(),
+            );
+        }
+    }
+}
+
 impl DefaultViewerPromptState {
     fn from_json(value: &Value) -> Self {
         let Some(obj) = value.as_object() else {
@@ -553,13 +630,14 @@ impl DefaultViewerPromptState {
         }
     }
 
-    fn to_json(self) -> Value {
+    fn to_json(self, transfer: DefaultAppTransferState) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("starts".to_owned(), self.starts.into());
         obj.insert("dismissals".to_owned(), self.dismissals.into());
         if let Some(ts) = self.last_dismissed_at_ms {
             obj.insert("lastDismissedAtMs".to_owned(), ts.into());
         }
+        transfer.write_into(&mut obj);
         Value::Object(obj)
     }
 }
@@ -608,6 +686,8 @@ pub struct Preferences {
     pub suppress_default_viewer_prompt: bool,
     /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
     pub default_viewer_prompt: DefaultViewerPromptState,
+    /// Transfer fields stored inside `defaultViewerPrompt`.
+    pub default_app_transfer: DefaultAppTransferState,
     /// `penTabletMode`: pen draws while mouse selects (A7).
     pub pen_tablet_mode: bool,
     /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
@@ -719,6 +799,7 @@ impl Preferences {
             default_viewer_prompt: DefaultViewerPromptState::from_json(
                 &data["defaultViewerPrompt"],
             ),
+            default_app_transfer: DefaultAppTransferState::from_json(&data["defaultViewerPrompt"]),
             pen_tablet_mode: data["penTabletMode"] == true,
             annotation_keep_active: data["annotationKeepActive"] == true,
             pen_pressure: data["penPressure"]
@@ -897,6 +978,7 @@ pub enum PreferenceEdit {
     ErrorReports(Consent),
     SuppressDefaultViewerPrompt(bool),
     DefaultViewerPrompt(DefaultViewerPromptState),
+    DefaultAppTransfer(DefaultAppTransferState),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
     SidebarWidth(f64),
@@ -1529,7 +1611,13 @@ impl Settings {
             }
             PreferenceEdit::DefaultViewerPrompt(state) => {
                 store.active.default_viewer_prompt = state;
-                store.data["defaultViewerPrompt"] = state.to_json();
+                store.data["defaultViewerPrompt"] =
+                    state.to_json(store.active.default_app_transfer);
+            }
+            PreferenceEdit::DefaultAppTransfer(state) => {
+                store.active.default_app_transfer = state;
+                store.data["defaultViewerPrompt"] =
+                    store.active.default_viewer_prompt.to_json(state);
             }
             PreferenceEdit::PenTabletMode(enabled) => {
                 store.active.pen_tablet_mode = enabled;

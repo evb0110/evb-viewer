@@ -1,8 +1,9 @@
 //! macOS default-app queries, registration via NSWorkspace / UniformTypeIdentifiers,
 //! and LaunchServices cleanup of stale copies of the app.
 
-use super::{MakeDefaultOutcome, Status};
+use super::MakeDefaultOutcome;
 use crate::bounded_command;
+use crate::shell::settings::DefaultFileTypes;
 use crate::version::{Identity, product_name};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -120,21 +121,21 @@ fn is_own_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> bo
     false
 }
 
-pub(super) fn status() -> Status {
+pub(super) fn status() -> Option<DefaultFileTypes> {
     autoreleasepool(|_| {
-        let Some(bundle_url) = running_bundle() else {
-            return Status::Unknown;
-        };
+        let bundle_url = running_bundle()?;
         let running_path = url_to_path(&bundle_url);
-        for &uti in CONTENT_TYPES {
-            let Some(handler_url) = handler_url_for_content_type(uti) else {
-                return Status::NotDefault;
-            };
-            if !is_own_handler(&handler_url, running_path.as_deref()) {
-                return Status::NotDefault;
-            }
-        }
-        Status::Default
+        let owns = |uti: &str| {
+            handler_url_for_content_type(uti)
+                .as_deref()
+                .is_some_and(|url| is_own_handler(url, running_path.as_deref()))
+        };
+        Some(DefaultFileTypes {
+            pdf: owns("com.adobe.pdf"),
+            djvu: owns("com.lizardtech.djvu"),
+            djvu_multipage: false,
+            djv: false,
+        })
     })
 }
 
@@ -312,7 +313,7 @@ mod tests {
     #[test]
     fn unbundled_test_binary_reports_unknown_and_can_read_pdf_handler() {
         // Read-only: never changes user defaults or shows any UI.
-        assert_eq!(status(), Status::Unknown);
+        assert_eq!(status(), None);
         // Verify NSWorkspace + UTType query works on macOS for PDF.
         autoreleasepool(|_| {
             let handler = handler_url_for_content_type("com.adobe.pdf");
