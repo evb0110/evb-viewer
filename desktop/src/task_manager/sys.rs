@@ -66,6 +66,11 @@ impl SystemSnapshot {
     }
 }
 
+/// The memory of one process, when it can be read.
+pub fn memory(pid: u32) -> Option<u64> {
+    os::read_pid(pid).map(|reading| reading.memory_bytes)
+}
+
 #[cfg(target_os = "macos")]
 mod os {
     use super::PidReading;

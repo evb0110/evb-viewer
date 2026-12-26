@@ -15,6 +15,7 @@ fn fixture(name: &str) -> Basis {
         input,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     }
 }
 
@@ -64,6 +65,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         input: dir.path().join("blank.pdf"),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let options = Options {
@@ -295,8 +297,6 @@ fn cleanup_writes_a_checked_output_and_leaves_the_source() {
     let read = crate::engine::read_page_sizes(&cleaned.output.path).unwrap();
     assert_eq!(read.page_count, summary.output_pages);
     assert!(summary.output_pages >= 2, "{summary:?}");
-    let keep = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap()).join("cleaned.pdf");
-    std::fs::copy(&cleaned.output.path, &keep).unwrap();
     let one = cleanup(&basis, &options, &records, Some(&[2]), &Stop::default()).unwrap();
     assert_eq!(one.summary.input_pages, 1);
     assert_eq!(
@@ -353,11 +353,12 @@ fn a_stopped_cleanup_leaves_nothing() {
 fn the_output_is_an_unsaved_store_document() {
     use crate::{pilot_edit::PilotEdit, store::Store};
     let root = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap());
-    let cleaned = root.join("cleaned.pdf");
-    assert!(
-        cleaned.exists(),
-        "run cleanup_writes_a_checked_output_and_leaves_the_source first"
-    );
+    let basis = fixture("two-pages.pdf");
+    let options = Options::default();
+    let records = detect(&basis, &options);
+    let written = cleanup(&basis, &options, &records, None, &Stop::default())
+        .unwrap_or_else(|error| panic!("cleanup failed: {error:?}"));
+    let cleaned = written.output.path.clone();
     let stores = root.join("store-output");
     let _ = std::fs::remove_dir_all(&stores);
     let store = Store::open(&stores).unwrap();
@@ -434,6 +435,7 @@ fn hex_fixture(name: &str, out: &str) -> Basis {
         input: path,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     }
 }
 
@@ -708,6 +710,7 @@ fn auto_keeps_the_midtones_of_a_tonal_plate() {
         input,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let options = Options::default();
     let records = detect(&basis, &options);
@@ -1183,6 +1186,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
         input: source,
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let options = Options {
         output_mode: OutputMode::Bw,
@@ -1199,6 +1203,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
         input: cleaned.output.path.clone(),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     let supervisor = jobs::app().unwrap();
     let raw_opts = Options::default();
@@ -1257,6 +1262,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
         input: dir.path().join("scan.pdf"),
         generation: 0,
         file_revision: None,
+        copy_of: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let page = PageBox {
@@ -1270,7 +1276,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     edit.accept_sticky(note).unwrap();
     let (_scratch, seeded) = edit
         .output_edits([page].into())
-        .apply(&basis.input)
+        .apply(&basis.input, &crate::jobs::Stop::default())
         .unwrap();
     let original = std::fs::read(seeded).unwrap();
     std::fs::write(&basis.input, &original).unwrap();

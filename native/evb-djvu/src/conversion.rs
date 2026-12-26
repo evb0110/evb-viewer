@@ -2,6 +2,9 @@
 //! streams are live at once. A file destination never buffers the complete PDF.
 mod layers;
 mod pdf;
+mod text;
+
+pub use text::{DrawText, DrawnFont, DrawnText, SourceLine, SourceText, SourceWord};
 
 use crate::{Document, Error, Result};
 use evb_native_support::{
@@ -65,9 +68,13 @@ pub struct ConversionResult<T = Vec<u8>> {
     pub pdf: T,
     pub page_count: u32,
     pub strategy: PdfStrategy,
+    /// Set when `source_text_lost_pages` names a page.
     pub source_text_not_preserved: bool,
+    /// The DjVu's own numbers of the selected pages whose text the PDF does not hold in full.
+    pub source_text_lost_pages: Vec<u32>,
 }
 
+/// The PDF holds no text: `convert_job` and `convert_part` take what draws it.
 /// The progress callback receives (completed, total). Return false to cancel.
 /// A compact export retries as direct only on the configured size ceiling.
 pub fn convert(
@@ -103,6 +110,7 @@ pub fn convert_with_resolver(
             Ok(())
         },
         None,
+        None,
         1,
         decoded_batch_budget(None),
     )?;
@@ -111,6 +119,7 @@ pub fn convert_with_resolver(
         page_count: result.page_count,
         strategy: result.strategy,
         source_text_not_preserved: result.source_text_not_preserved,
+        source_text_lost_pages: result.source_text_lost_pages,
     })
 }
 
@@ -135,19 +144,21 @@ pub fn convert_to_file(
             Ok(())
         },
         None,
+        None,
         1,
         decoded_batch_budget(None),
     )
 }
 
 /// `convert` of a job's single-file input `index` into its scratch file `name`, written page by
-/// page so the PDF is never held in memory.
+/// page so the PDF is never held in memory. Gives the pages whose text was lost.
 pub fn convert_part(
     host: &impl Host,
     index: usize,
     name: &str,
+    draw: DrawText,
     progress: impl FnMut(u32, u32) -> bool,
-) -> Result<bool> {
+) -> Result<Vec<u32>> {
     let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
     let result = run(
         &host.input(index)?,
@@ -159,11 +170,12 @@ pub fn convert_part(
             *writer = host.create(name)?;
             Ok(())
         },
+        Some(draw),
         None,
         host.workers(),
         decoded_batch_budget(host.memory_mb()),
     )?;
-    Ok(result.source_text_not_preserved)
+    Ok(result.source_text_lost_pages)
 }
 
 /// Components are the DIRM IDs of already authorized snapshots, never paths.
@@ -171,6 +183,7 @@ pub fn convert_job(
     host: &impl Host,
     options: &ConversionOptions,
     components: &[String],
+    draw: DrawText,
 ) -> Result<ConversionResult<()>> {
     let mut inputs = HashMap::new();
     for (index, id) in components.iter().enumerate() {
@@ -192,6 +205,7 @@ pub fn convert_job(
             *writer = host.create("output")?;
             Ok(())
         },
+        Some(draw),
         options.resumable.then_some(host as &dyn Host),
         host.workers(),
         decoded_batch_budget(host.memory_mb()),
@@ -206,6 +220,7 @@ fn run<W: Write>(
     mut progress: impl FnMut(u32, u32) -> bool,
     output: &mut W,
     reset: impl Fn(&mut W) -> Result<()>,
+    draw: Option<DrawText>,
     scratch: Option<&dyn Host>,
     workers: usize,
     budget_bytes: u64,
@@ -239,35 +254,29 @@ fn run<W: Write>(
         pdf::check_outline_size(&doc.outline)?;
     }
     let metadata = doc.metadata(&mut read)?;
-    let mut source_text_not_preserved = false;
     let mut attempt = |strategy| {
         if strategy == PdfStrategy::Direct && options.pdf_strategy == PdfStrategy::CompactDjvuAware
         {
             checkpoint(0)?;
         }
         reset(output)?;
+        let mut source_text_lost_pages = Vec::new();
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
         let subsample = options.subsample.max(1);
-        let report_source_text = options.report_source_text;
         let sub = u64::from(subsample);
         run_ordered_batch(
             pages.iter().copied().enumerate(),
             workers,
             budget_bytes,
             |(index, number)| -> Result<_> {
-                let key = format!("djvu-{strategy:?}-{number}");
+                let key = format!("djvu-text-{strategy:?}-{number}");
                 if let Some(data) = scratch
                     .map(|host| host.scratch(&key))
                     .transpose()?
                     .flatten()
                 {
-                    let (encoded, had_text) = layers::Page::restore(&data)?;
-                    return Ok(BatchStep::Ready((
-                        index,
-                        number,
-                        Box::new(encoded),
-                        had_text,
-                    )));
+                    let encoded = layers::Page::restore(&data)?;
+                    return Ok(BatchStep::Ready((index, number, Box::new(encoded))));
                 }
                 let page = Box::new(doc.page(number, &mut read)?.clone());
                 let (w, h, _) = crate::dimensions(&page);
@@ -281,28 +290,28 @@ fn run<W: Write>(
                 })
             },
             |(index, number, key, page), _| -> Result<_> {
-                // Damaged text does not prevent a visual export, but still warrants a warning.
-                let had_text = report_source_text
-                    && page.text_layer_shared().map_or(true, |layer| {
-                        layer.is_some_and(|l| !l.text.trim().is_empty())
-                    });
-                let encoded = layers::encode(&page, strategy, subsample)?;
-                Ok((index, number, key, Box::new(encoded), had_text))
+                let mut encoded = layers::encode(&page, strategy, subsample)?;
+                encoded.text = text::read(&page);
+                Ok((index, number, key, Box::new(encoded)))
             },
             |out| {
-                let (index, number, key, encoded, had_text) = match out {
-                    BatchOutput::Ready((index, number, encoded, had_text)) => {
-                        (index, number, None, encoded, had_text)
-                    }
-                    BatchOutput::Worked((index, number, key, encoded, had_text)) => {
-                        (index, number, Some(key), encoded, had_text)
+                let (index, number, key, encoded) = match out {
+                    BatchOutput::Ready((index, number, encoded)) => (index, number, None, encoded),
+                    BatchOutput::Worked((index, number, key, encoded)) => {
+                        (index, number, Some(key), encoded)
                     }
                 };
                 if let (Some(host), Some(key)) = (scratch, key) {
-                    host.checkpoint(&key, &encoded.checkpoint(had_text)?)?;
+                    host.checkpoint(&key, &encoded.checkpoint()?)?;
                 }
-                source_text_not_preserved |= had_text;
-                pdf.page(number, *encoded)?;
+                let source = &encoded.text;
+                let drawn = draw
+                    .filter(|_| !source.lines.is_empty())
+                    .and_then(|draw| draw(source, encoded.points));
+                if source.damaged || (!source.lines.is_empty() && drawn.is_none()) {
+                    source_text_lost_pages.push(number as u32);
+                }
+                pdf.page(number, *encoded, drawn)?;
                 if index + 1 < pages.len() {
                     checkpoint(index as u32 + 1)?;
                 }
@@ -311,11 +320,16 @@ fn run<W: Write>(
         )?;
         pdf.finish(&doc, &metadata, options.preserve_bookmarks)?;
         checkpoint(total)?;
+        if !options.report_source_text {
+            source_text_lost_pages.clear();
+        }
+        source_text_lost_pages.sort_unstable();
         Ok(ConversionResult {
             pdf: (),
             page_count: total,
             strategy,
-            source_text_not_preserved,
+            source_text_not_preserved: !source_text_lost_pages.is_empty(),
+            source_text_lost_pages,
         })
     };
     if options.pdf_strategy == PdfStrategy::CompactDjvuAware {
