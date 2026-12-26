@@ -2256,7 +2256,7 @@ fn split_pages_full_preserves_unread_annotation_appearances_without_content_tran
 
     let mut checked = 0usize;
     for entry in annots {
-        let annot = out_doc.resolved(&entry).unwrap().as_dict().unwrap();
+        let annot = out_doc.resolved(entry).unwrap().as_dict().unwrap();
         let subtype = out_doc
             .resolved(annot.get(b"Subtype").unwrap())
             .unwrap()
