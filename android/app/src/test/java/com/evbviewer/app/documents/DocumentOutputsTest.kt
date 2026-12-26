@@ -28,6 +28,9 @@ class DocumentOutputsTest {
         var failWriteAfterBytes: Int? = null
         var onBeforePublish: (() -> Unit)? = null
         var unreadable: String? = null
+        var failDeleteUri: String? = null
+        var zeroRowDeleteUri: String? = null
+        var renameCalls = 0
 
         private fun uniquePublishedName(requested: String, ignoreUri: String? = null): String {
             val taken = rows.values.filter { !it.pending && it.uri != ignoreUri }.map { it.displayName }.toSet()
@@ -110,12 +113,15 @@ class DocumentOutputsTest {
         }
 
         override fun rename(uri: String, displayName: String) {
+            renameCalls += 1
             val row = requireNotNull(rows[uri])
             row.displayName = uniquePublishedName(displayName, ignoreUri = uri)
         }
 
-        override fun delete(uri: String) {
-            rows.remove(uri)?.file?.delete()
+        override fun delete(uri: String): Boolean {
+            if (uri == failDeleteUri) throw IOException("Delete refused")
+            if (uri == zeroRowDeleteUri) return false
+            return rows.remove(uri)?.file?.delete() != null
         }
     }
 
@@ -286,5 +292,59 @@ class DocumentOutputsTest {
         assertEquals(1, store.visibleRows().size)
         assertEquals(witness(v3) to "Report.pdf", pub.stat(uri3))
         assertArrayEquals(v3, store.bytesOf(uri3))
+    }
+
+    @Test fun beginReturnsConflictWhenTargetUriDisappearedExternally() {
+        val store = FakeDownloadsMediaStore(tmp.newFolder("vanished"))
+        val pub = DownloadsPublication(store)
+        val v1 = "%PDF-1.7\nversion-1\n%%EOF\n".toByteArray()
+        val v2 = "%PDF-1.7\nversion-2\n%%EOF\n".toByteArray()
+        val (uri1, _) = saveFull(pub, "Report.pdf", v1)
+
+        // User or another app deleted the file outside EVB before repeat Save.
+        store.delete(uri1)
+        assertEquals(
+            BeginDownloadsResult.Conflict,
+            pub.begin("document.pdf", "application/pdf", v2.size.toLong(), uri1, witness(v1)),
+        )
+        assertTrue(store.rows.isEmpty())
+    }
+
+    @Test fun failedDeleteOfOldRowSkipsRenameAndReportsUnreplaced() {
+        val store = FakeDownloadsMediaStore(tmp.newFolder("delete-fail"))
+        val pub = DownloadsPublication(store)
+        val v1 = "%PDF-1.7\nversion-1\n%%EOF\n".toByteArray()
+        val v2 = "%PDF-1.7\nversion-2\n%%EOF\n".toByteArray()
+        val (uri1, _) = saveFull(pub, "doc.pdf", v1)
+
+        val begun = pub.begin("document.pdf", "application/pdf", v2.size.toLong(), uri1, witness(v1)) as BeginDownloadsResult.Started
+        begun.pending.writer.append(0, v2, 0)
+        store.failDeleteUri = uri1
+        val (uri2, name2) = pub.finish(begun.pending)
+
+        assertFalse(begun.pending.replaced)
+        assertEquals(0, store.renameCalls)
+        assertEquals("doc (1).pdf", name2)
+        assertArrayEquals(v1, store.bytesOf(uri1))
+        assertArrayEquals(v2, store.bytesOf(uri2))
+    }
+
+    @Test fun zeroRowDeleteOfOldRowSkipsRenameAndReportsUnreplaced() {
+        val store = FakeDownloadsMediaStore(tmp.newFolder("delete-zero"))
+        val pub = DownloadsPublication(store)
+        val v1 = "%PDF-1.7\nversion-1\n%%EOF\n".toByteArray()
+        val v2 = "%PDF-1.7\nversion-2\n%%EOF\n".toByteArray()
+        val (uri1, _) = saveFull(pub, "doc.pdf", v1)
+
+        val begun = pub.begin("document.pdf", "application/pdf", v2.size.toLong(), uri1, witness(v1)) as BeginDownloadsResult.Started
+        begun.pending.writer.append(0, v2, 0)
+        store.zeroRowDeleteUri = uri1
+        val (uri2, name2) = pub.finish(begun.pending)
+
+        assertFalse(begun.pending.replaced)
+        assertEquals(0, store.renameCalls)
+        assertEquals("doc (1).pdf", name2)
+        assertArrayEquals(v1, store.bytesOf(uri1))
+        assertArrayEquals(v2, store.bytesOf(uri2))
     }
 }

@@ -391,10 +391,12 @@ pub fn focus_tooltip_overlay(
     )
 }
 
-/// Renders Stable's `PdfNoteTooltip` anchored 8 px below `marker_bounds`,
+/// Renders Stable's `PdfNoteTooltip`, for a note's marker or a link on the page,
+/// under the name `id`, anchored 8 px below `marker_bounds`,
 /// wrapped and clamped inside the window, respecting per-App tooltip dismissal
 /// and open menus.
 pub fn note_tooltip_overlay(
+    id: &'static str,
     label: SharedString,
     marker_bounds: Bounds<Pixels>,
     window_width: Pixels,
@@ -414,8 +416,8 @@ pub fn note_tooltip_overlay(
                 let margin = gap + window.client_inset().unwrap_or_default();
                 let height = window.viewport_size().height;
                 let mut card = div()
-                    .id("note-marker-tooltip")
-                    .debug_selector(|| "note-marker-tooltip".into())
+                    .id(id)
+                    .debug_selector(move || id.into())
                     .role(gpui::Role::Tooltip)
                     .aria_label(label.clone())
                     .max_w((window_width - margin * 2.).clamp(px(0.), px(MAX_WIDTH)))
@@ -478,6 +480,7 @@ mod tests {
         impl Render for NoteProbe {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().children(note_tooltip_overlay(
+                    "note-marker-tooltip",
                     "Synthetic sticky note".into(),
                     self.0,
                     window.viewport_size().width,
