@@ -1954,8 +1954,8 @@ impl Viewer {
         let name = {
             let shared = shared.read(cx);
             shared.save_as_name().or_else(|| {
-                let name = shared.destination().file_name()?.to_string_lossy();
-                Some(name.into_owned())
+                let file = shared.destination();
+                Some(file.file_name()?.to_string_lossy().into_owned())
             })
         };
         let name = name.unwrap_or_else(|| "document.pdf".into());

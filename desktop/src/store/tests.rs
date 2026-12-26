@@ -3675,7 +3675,7 @@ fn a_claim_that_cannot_be_written_stops_no_save_and_no_start() {
 fn hide_claims(folder: &Path, left: &Path, by_rights: bool) {
     use std::os::unix::fs::PermissionsExt as _;
     if by_rights {
-        fs::set_permissions(folder, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o0)).unwrap();
     } else {
         fs::write(left, b"cut off").unwrap();
     }
@@ -3719,7 +3719,7 @@ fn while_a_claim_cannot_be_read_only_a_new_name_is_written() {
         }
 
         let other = fixture.files.join("Other.pdf");
-        let mut copies = Vec::new();
+        let mut copies: Vec<PathBuf> = Vec::new();
         for edits in [&[ORIGINAL, EDIT_A][..], &[ORIGINAL, EDIT_A, EDIT_B]] {
             // Each time as another start.
             claims::begin(&state);
@@ -3736,7 +3736,8 @@ fn while_a_claim_cannot_be_read_only_a_new_name_is_written() {
 
             let copy = lease::new_name(&fixture.files, "Book.pdf").unwrap();
             assert_saved(&save_as(&mut doc, &copy).unwrap());
-            assert!(!doc.state().dirty);
+            // How the cut Save ended is still unknown.
+            assert!(doc.state().dirty);
             assert_eq!(fs::read(&copy).unwrap(), concat(edits));
             copies.push(copy);
         }
@@ -3749,7 +3750,7 @@ fn while_a_claim_cannot_be_read_only_a_new_name_is_written() {
         }
         fs::write(&list, whole).unwrap();
         assert!(lease::lock_destination(&fixture.files.join("Else.pdf")).is_err());
-        drop(fixture.reopen());
+        assert!(!fixture.reopen().state().dirty);
         assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
         drop(left);
         assert!(super::fsio::list(&folder).unwrap().is_empty());

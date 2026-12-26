@@ -3065,7 +3065,7 @@ fn a_save_that_may_meet_an_unknown_one_offers_a_copy(cx: &mut gpui::TestAppConte
     let key = cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             let reason = crate::engine::UserReason::SaveUnknown(folder.clone());
-            let error = Error::new("save-unknown", "").with_reason(reason);
+            let error = crate::engine::Error::new("save-unknown", "").with_reason(reason);
             viewer.save_refused(error, cx);
             viewer.editor.notice.as_ref().unwrap().key()
         })

@@ -2681,7 +2681,7 @@ export default {
             appDiskFull:
                 'O disco com os dados do aplicativo está cheio, por isso não é possível salvar nem proteger suas alterações. Mantenha o documento aberto, libere espaço no disco em que está esta pasta e tente novamente: {path}',
             otherUnknown:
-                'Não salvo: não é possível identificar outro salvamento ainda não concluído, que pode alterar este arquivo. Suas alterações continuam abertas. Tente novamente, reinicie o aplicativo ou salve uma cópia com um novo nome em uma pasta à sua escolha. Se isso continuar, verifique seus direitos de acesso a esta pasta: {path}',
+                'Não salvo: não é possível identificar outro salvamento ainda não concluído, que pode alterar este arquivo. Suas alterações continuam abertas. Tente novamente, reinicie o aplicativo ou salve uma cópia com um novo nome em uma pasta à sua escolha. Depois disso, o documento ainda pode aparecer como não salvo. Se isso continuar, verifique seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os arquivos temporários do aplicativo está cheio, por isso não foi possível concluir o salvamento. Seu arquivo não foi alterado e suas alterações continuam abertas. Libere espaço no disco em que está esta pasta e salve novamente: {path}',
             writeFailed:

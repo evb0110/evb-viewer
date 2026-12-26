@@ -2685,7 +2685,7 @@ export default {
             appDiskFull:
                 'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
             otherUnknown:
-                'Não guardado: não é possível identificar outra gravação por terminar, que ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente, reinicie a aplicação ou guarde uma cópia com um novo nome numa pasta à sua escolha. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
+                'Não guardado: não é possível identificar outra gravação por terminar, que ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente, reinicie a aplicação ou guarde uma cópia com um novo nome numa pasta à sua escolha. Depois disso, o documento pode continuar a aparecer como não guardado. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
