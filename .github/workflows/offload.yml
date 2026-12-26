@@ -618,6 +618,7 @@ jobs:
           - all-cut
           - all-open-folder
           - both-scopes
+          - records
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
