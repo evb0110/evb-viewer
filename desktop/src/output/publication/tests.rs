@@ -558,6 +558,13 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     (batch, files, folder)
 }
 
+/// After `abandoned` is settled: what is at the visible name stays, and what it replaced is beside it.
+fn assert_original_beside(batch: &Batch) {
+    assert_eq!(fs::read(batch.path("one.png")).unwrap(), b"first");
+    let copy = batch.path("one (original).png");
+    assert_eq!(fs::read(copy).unwrap(), b"old one.png");
+}
+
 /// What the reader is told when a new export to `path` is refused, or `None` when it is not.
 fn refusal(batch: &Batch, path: &Path) -> Option<String> {
     let strings = crate::shell::catalog::Strings::default();
@@ -574,7 +581,7 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     let drive = reach::drills::Dead::new(target);
     let recovered = recover([silent.store.as_path(), good.store.as_path()]);
     // The record on the other drive is settled all the same.
-    assert_eq!(fs::read(good.path("one.png")).unwrap(), b"old one.png");
+    assert_original_beside(&good);
     assert!(!settled_record.exists());
     let [problem] = &recovered.problems[..] else {
         panic!("{:?}", recovered.problems)
@@ -597,8 +604,9 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
 
     reach::drills::next_start(target);
     let recovered = recover([silent.store.as_path()]);
-    assert!(recovered.problems.is_empty() && recovered.is_wait_over);
-    assert_eq!(fs::read(target).unwrap(), b"old one.png");
+    assert!(recovered.problems.is_empty());
+    assert_eq!(recovered.kept.len(), 1);
+    assert_original_beside(&silent);
     assert!(!record.exists());
     assert_eq!(refusal(&silent, target), None);
 }
@@ -637,7 +645,7 @@ fn a_drive_that_stops_while_its_record_is_settled_keeps_it_from_everyone_until_i
 
     reach::drills::next_start(target);
     settled(&batch.store);
-    assert_eq!(fs::read(target).unwrap(), b"old one.png");
+    assert_original_beside(&batch);
     assert!(!record.exists());
 }
 
@@ -677,10 +685,46 @@ fn a_record_waits_while_an_earlier_process_can_still_change_one_of_its_files() {
     });
     settled(&batch.store);
     testing::clear();
-    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    assert_original_beside(&batch);
     assert!(!record.exists());
     assert!(fsio::list(&claims_folder).unwrap().is_empty());
     assert_eq!(refusal(&batch, &files[0].target), None);
+}
+
+/// Another profile exported the same bytes to the same name after the cut, and was told that they are there. The
+/// record of the first one proves nothing about that file.
+#[test]
+fn a_later_export_of_the_same_bytes_survives_the_recovery_of_an_earlier_one() {
+    let (batch, files, record) = abandoned();
+    let target = &files[0].target;
+    let other = batch.dir.path().join("other-store");
+    let earlier = witness::path_fact(target).unwrap();
+    Destination::select(target, &[&batch.output], &other)
+        .unwrap()
+        .write(&other, &|| Ok(()), |file| file.write_all(b"first"))
+        .unwrap();
+    let later = witness::path_fact(target).unwrap();
+    assert_ne!(
+        witness::file_id(&earlier.unwrap()),
+        witness::file_id(later.as_ref().unwrap())
+    );
+
+    // The record stays as long as the replaced file has no visible name.
+    testing::on("export-restore", || Err(io::Error::other(drill::Forced)));
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    testing::clear();
+    assert!(files[0].backup.exists() && record.join(PLAN).exists());
+    assert_eq!(witness::path_fact(target).unwrap(), later);
+
+    let kept = settled(&batch.store);
+    assert_eq!(witness::path_fact(target).unwrap(), later);
+    assert_original_beside(&batch);
+    let strings = crate::shell::catalog::Strings::default();
+    let [kept] = &kept[..] else {
+        panic!("{kept:?}")
+    };
+    assert!(kept.notice(&strings).contains("one (original).png"));
+    assert!(!record.exists());
 }
 
 #[test]
@@ -701,7 +745,7 @@ fn nothing_new_goes_where_a_record_still_has_to_put_a_file_back() {
     let mut problems = 0;
     left.settle(|recovered| problems += recovered.problems.len());
     assert_eq!(problems, 0);
-    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    assert_original_beside(&batch);
     batch
         .select("one.png")
         .publish(&batch.store, &batch.output, &[part()], &|| Ok(()))
@@ -758,8 +802,8 @@ fn forget_contents(path: &Path) {
     fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
 }
 
-/// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
-/// old bytes and removes `record`.
+/// An interrupted write under `root`, for the tests of start-up. Settling it gives the old bytes to `target`,
+/// or to a copy beside it while something is there, and removes `record`.
 pub(crate) struct Interrupted {
     pub root: PathBuf,
     pub target: PathBuf,
@@ -779,7 +823,9 @@ impl Interrupted {
     }
 
     pub fn settled(&self) -> bool {
-        let old = fs::read(&self.target).unwrap() == b"old one.png";
+        let beside = self.target.with_file_name("one (original).png");
+        let is_old = |path: &Path| fs::read(path).is_ok_and(|bytes| bytes == b"old one.png");
+        let old = is_old(&self.target) || is_old(&beside);
         assert_eq!(old, !self.record.exists());
         old
     }
@@ -822,8 +868,8 @@ fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
         let store = store.as_ref().map(|batch| batch.store.as_path());
         let recovered = recover(store.into_iter().chain([profile.store.as_path()]));
         assert_eq!(recovered.problems.len(), problems);
-        assert!(recovered.kept.is_empty());
-        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"old one.png");
+        assert_eq!(recovered.kept.len(), 1);
+        assert_original_beside(&profile);
         assert!(!files[0].backup.exists() && !folder.exists());
     }
 }
@@ -865,7 +911,7 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
 }
 
 #[test]
-fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
+fn recovery_finishes_only_committed_batches_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
         let b = Batch::new();
         let (journal, files) = b.prepare();
@@ -896,10 +942,8 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         drop(journal);
         settled(&b.store);
         settled(&b.store);
-        assert_eq!(
-            fs::read(b.path("one.png")).unwrap(),
-            if committed { "first" } else { "old one.png" }.as_bytes()
-        );
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
+        assert_eq!(b.path("one (original).png").exists(), !committed);
         assert_eq!(
             fs::read(b.path("two.png")).unwrap(),
             if committed { "second" } else { "old two.png" }.as_bytes()
@@ -987,7 +1031,7 @@ fn recovery_removes_the_commit_mark_only_after_the_disk_has_lost_the_plan() {
 
 #[test]
 fn a_plan_that_cannot_be_read_stays_with_the_original_it_hides() {
-    // The first file is installed and nothing is committed, so the plan has to bring the old one back.
+    // The first file is installed and nothing is committed, so the plan has to bring the old one to light.
     let (b, _files, folder) = abandoned();
     testing::on("export-plan", || Err(io::Error::other(drill::Forced)));
     let recovered = recover([b.store.as_path()]);
@@ -1005,8 +1049,8 @@ fn a_plan_that_cannot_be_read_stays_with_the_original_it_hides() {
     fs::remove_dir(folder.join(PLAN)).unwrap();
     fs::rename(&aside, folder.join(PLAN)).unwrap();
 
-    assert!(settled(&b.store).is_empty());
-    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"old one.png");
+    assert_eq!(settled(&b.store).len(), 1);
+    assert_original_beside(&b);
     assert!(!folder.exists());
 }
 
@@ -1112,18 +1156,18 @@ impl Cut {
         forget_contents(&Self::record(store).unwrap());
     }
 
-    /// `settled` for such a record. What is under a visible name stays there, and the replaced file beside it.
+    /// `settled` for such a record: nothing proves that the replaced file is the approved one.
     pub fn settled_without_contents(&self) -> BTreeMap<String, String> {
         let mut files = self.settled();
-        let mut add = |name: &str, text: &str| files.insert(name.to_owned(), text.to_owned());
-        if self.at != "s4-displaced" {
-            add("old.tif", "first");
-            add("old (original).tif", "old");
-        }
-        if self.at == "export-installed#2" {
-            add("new.tif", "second");
+        if self.at == "export-committed" {
+            files.insert("old (original).tif".into(), "old".into());
         }
         files
+    }
+
+    /// How many replaced files are beside an export once the record is settled.
+    pub fn kept(&self) -> usize {
+        usize::from(self.settled().contains_key("old (original).tif"))
     }
 
     /// The record of the only unsettled export under `store`.
@@ -1181,16 +1225,20 @@ impl Cut {
         }
     }
 
-    /// The files once the record is settled: both exports after the commit, none before it.
+    /// The files once the record is settled. An export that has its name keeps it. The file it replaced is gone
+    /// after the commit, and before that it is beside it.
     pub fn settled(&self) -> BTreeMap<String, String> {
-        let is_committed = self.at == "export-committed";
-        let old = if is_committed { "first" } else { "old" };
+        let is_installed = self.at != "s4-displaced";
+        let has_both = matches!(self.at, "export-installed#2" | "export-committed");
+        let is_beside = is_installed && self.at != "export-committed";
+        let old = if is_installed { "first" } else { "old" };
         let mut files = vec![
             ("old.tif", old),
             ("spool", "firstsecond"),
             (".0123456789abcdef.tmp", "unrelated"),
         ];
-        files.extend(is_committed.then_some(("new.tif", "second")));
+        files.extend(has_both.then_some(("new.tif", "second")));
+        files.extend(is_beside.then_some(("old (original).tif", "old")));
         files
             .into_iter()
             .map(|(name, text)| (name.to_owned(), text.to_owned()))
@@ -1237,8 +1285,8 @@ fn interrupted_batch() {
     for at in Cut::POINTS {
         let b = Batch::new();
         let cut = Cut::new(b.dir.path().to_owned(), &b.store, at);
-        for _ in 0..2 {
-            assert!(settled(&b.store).is_empty());
+        for kept in [cut.kept(), 0] {
+            assert_eq!(settled(&b.store).len(), kept, "{at}");
             assert_eq!(cut.files(), cut.settled(), "{at}");
             assert_eq!(Cut::record(&b.store), None);
         }
@@ -1264,7 +1312,7 @@ fn a_record_waits_for_the_drive_of_its_files() {
         }
         fs::remove_dir(b.path("out")).unwrap();
         cut.plug();
-        assert!(settled(&b.store).is_empty());
+        assert_eq!(settled(&b.store).len(), cut.kept(), "{at}");
         assert_eq!(cut.files(), cut.settled(), "{at}");
         assert_eq!(Cut::record(&b.store), None);
     }
@@ -1676,16 +1724,18 @@ fn an_export_whose_drive_goes_away_keeps_its_record() {
             }
             // The drive is back.
             fs::rename(&away, &folder).unwrap();
-            assert!(settled(&next).is_empty(), "{case}");
+            let is_beside = !is_committed && replaces;
+            assert_eq!(settled(&next).len(), usize::from(is_beside), "{case}");
             assert!(!record.exists(), "{case}");
-            let left: Vec<_> = fs::read_dir(&folder)
+            let mut left: Vec<_> = fs::read_dir(&folder)
                 .unwrap()
                 .map(|entry| fs::read(entry.unwrap().path()).unwrap())
                 .collect();
-            let expected: &[&[u8]] = match (is_committed, replaces) {
-                (true, _) => &[b"complete"],
-                (false, true) => &[b"approved"],
-                (false, false) => &[],
+            left.sort();
+            let expected: &[&[u8]] = if is_beside {
+                &[b"approved", b"complete"]
+            } else {
+                &[b"complete"]
             };
             assert_eq!(left, expected, "{case}");
         }
@@ -1720,7 +1770,9 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             let read: Vec<Entry> =
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
-            read[0].settle(&Looks::default(), true, &mut kept).unwrap();
+            read[0]
+                .settle(&Looks::default(), Reached::Commit, &mut kept)
+                .unwrap();
             assert_eq!(kept[0].copy, copy);
         } else {
             let result = chosen.write(&b.store, &|| Ok(()), |out| {
@@ -1913,16 +1965,17 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
             assert!(plan.contains("\"device\":77,") && plan.contains(":77:"));
             fs::write(abandoned.join(PLAN), plan).unwrap();
         }
-        assert!(settled(&b.store).is_empty(), "{stop}");
+        let kept = settled(&b.store);
         assert!(!abandoned.exists());
-        let expected: &[u8] = if stop == "export-committed" {
-            b"complete"
-        } else {
-            b"approved"
-        };
-        assert_eq!(fs::read(&path).unwrap(), expected, "{stop}");
+        assert_eq!(fs::read(&path).unwrap(), b"complete", "{stop}");
+        let is_beside = stop == "export-installed";
+        assert_eq!(kept.len(), usize::from(is_beside), "{stop}");
+        for kept in &kept {
+            assert_eq!(fs::read(&kept.copy).unwrap(), b"approved");
+        }
         // The file, the store and the spool.
-        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3, "{stop}");
+        let count = fs::read_dir(b.dir.path()).unwrap().count();
+        assert_eq!(count, 3 + kept.len(), "{stop}");
     }
 }
 
@@ -2129,7 +2182,7 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     testing::on("content-read", move || fs::write(&temp, b"another length"));
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
+            .settle(&Looks::default(), Reached::Failure, &mut Vec::new())
             .is_err()
     );
     testing::clear();
@@ -2216,7 +2269,7 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     change_unseen(&files[0].temp, b"other").unwrap();
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
+            .settle(&Looks::default(), Reached::Failure, &mut Vec::new())
             .is_err()
     );
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");

@@ -1,6 +1,8 @@
 //! A batch is recoverable, not atomic across files. Before the first promotion, record the
-//! identities of all staged files and any originals. An interrupted batch rolls back in reverse
-//! order. After the commit record, only cleanup remains. Never claim a later writer's bytes: a file is
+//! identities of all staged files and any originals. A batch that fails rolls back in reverse
+//! order, as long as it holds its targets. After the commit record, only cleanup remains. A later start
+//! settles what a dead owner left. Anybody can have written there since, also the same bytes, so a file that
+//! the reader can see stays then, and the replaced one goes beside it. Never claim a later writer's bytes: a file is
 //! removed only when it holds the recorded content. Size and time can survive a change, and a move can give
 //! a file another id on FAT and some shares.
 use crate::{
@@ -29,6 +31,16 @@ pub struct Destination {
     path: PathBuf,
     /// The `witness::choice` of the file the export may replace.
     before: Option<String>,
+}
+
+/// How far an export came that is settled now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    Commit,
+    /// It failed, and its owner has held its targets since before the first of its changes.
+    Failure,
+    /// Its owner ended before the commit, and the targets were free for others since.
+    Cut,
 }
 
 enum CancelUntil {
@@ -581,8 +593,9 @@ impl Entry {
         Some((self.target.clone(), hidden.clone()))
     }
 
-    /// Answers whether the export is at its target.
-    fn settle(&self, looks: &Looks, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
+    /// Answers whether the export is at its target. After a cut nothing can tell that, and nobody asks.
+    fn settle(&self, looks: &Looks, reached: Reached, kept: &mut Vec<Kept>) -> io::Result<bool> {
+        let committed = reached == Reached::Commit;
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
@@ -615,7 +628,8 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = !never_left && self.is_export_after(looks, &self.target)?;
+        let installed =
+            reached != Reached::Cut && !never_left && self.is_export_after(looks, &self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
@@ -777,11 +791,16 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
                 && files.iter().any(|file| {
                     file.staged.is_some() && file.is_export(&file.target).unwrap_or(true)
                 })));
+    let reached = if committed {
+        Reached::Commit
+    } else {
+        Reached::Failure
+    };
     if !is_foreign {
         for group in groups(files) {
             let looks = Looks::at(&group);
             for file in group {
-                match file.settle(&looks, committed, &mut kept) {
+                match file.settle(&looks, reached, &mut kept) {
                     Ok(installed) => is_replaced |= committed && !installed,
                     Err(_) => pending.push(file.target.clone()),
                 }
@@ -1196,7 +1215,11 @@ fn settle_record(
     })?;
     #[cfg(test)]
     reach::drills::copy(&files[0].target);
-    let committed = is_committed(folder)?;
+    let reached = if is_committed(folder)? {
+        Reached::Commit
+    } else {
+        Reached::Cut
+    };
     let waits = |error: io::Error| Problem {
         is_told,
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
@@ -1219,7 +1242,7 @@ fn settle_record(
         let looks = Looks::at(&group);
         for file in group {
             let result =
-                drill::point("export-settle").and_then(|()| file.settle(&looks, committed, kept));
+                drill::point("export-settle").and_then(|()| file.settle(&looks, reached, kept));
             settled = settled.and(result.map(drop));
         }
     }
