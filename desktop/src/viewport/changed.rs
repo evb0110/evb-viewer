@@ -39,6 +39,10 @@ impl Viewer {
             return;
         };
         let page = place.page as usize + 1;
+        // Back skips the entire row of the live anchor, including the other half of a spread.
+        if self.navigation_rows().same(self.live_anchor().page, page) {
+            return;
+        }
         if let Some(part) = self.turned(place) {
             self.reveal_at(page, part.top, cx);
             let geometry = self.layout(self.viewport, self.scale_factor);
@@ -124,7 +128,7 @@ mod tests {
             commands::{Action, Origin},
         },
         store::Store,
-        workspace::session::Session,
+        workspace::{navigation, session::Session},
     };
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -160,6 +164,86 @@ mod tests {
             cx.notify();
         });
         place(view, cx)
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_keep_the_pan_within_a_zoomed_page_or_spread(cx: &mut TestAppContext) {
+        use crate::layout::ViewMode;
+        for mode in [ViewMode::Single, ViewMode::Facing] {
+            let (dir, view, cx) = editable_tab("undo-within-row", cx);
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages
+                    .truncate(if mode == ViewMode::Single { 1 } else { 2 });
+                doc.pages_generation += 1;
+                viewer.view_mode = mode;
+                viewer.zoom = super::super::Zoom::Manual(3.0);
+                viewer.jump(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[270., 740., 340., 740., 270., 726., 340., 726.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+            place(&view, cx);
+            view.update(cx, |viewer, cx| {
+                let before = viewer.scroll;
+                if mode == ViewMode::Single {
+                    viewer.scroll_by(0., 2000.);
+                    assert!(viewer.scroll.top > before.top);
+                } else {
+                    viewer.scroll_by(2000., 0.);
+                    assert!(viewer.scroll.left > before.left);
+                }
+                cx.notify();
+            });
+            place(&view, cx);
+            let start = cx.read(|cx| view.read(cx).scroll);
+            for redo in [false, true] {
+                step(&view, redo, Origin::Keyboard, cx);
+                place(&view, cx);
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    assert_eq!(
+                        viewer.edit_snapshot().unwrap().1.live().count(),
+                        usize::from(redo)
+                    );
+                    assert_eq!(viewer.scroll, start, "{mode:?}, redo={redo}");
+                });
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
+    fn back_returns_from_the_next_row_immediately_and_after_settling(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("undo-back", cx);
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(3.0);
+            highlight(viewer, 1, cx);
+            viewer.jump(1);
+            viewer.scroll_by(0., 360.);
+            cx.notify();
+        });
+        let start = place(&view, cx);
+        assert_eq!(start.0, 1);
+        assert!(start.1 > 0.);
+        for redo in [false, true] {
+            step(&view, redo, Origin::Keyboard, cx);
+            assert_eq!(place(&view, cx).0, 2);
+            if redo {
+                cx.executor().advance_clock(navigation::SETTLE);
+                cx.run_until_parked();
+            }
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.can_navigate(navigation::Step::Back, cx));
+                viewer.navigate(navigation::Step::Back, cx);
+            });
+            let back = place(&view, cx);
+            assert_eq!(back.0, start.0);
+            assert!((back.1 - start.1).abs() < 0.5, "{back:?} vs {start:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
