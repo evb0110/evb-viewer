@@ -9,9 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME,
-};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_SZ, RegCloseKey,
     RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
@@ -61,27 +59,16 @@ pub(super) fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<O
 
 /// How many values `key` has, none if there is no such key.
 fn registry_values(root: HKEY, key: &str) -> io::Result<u32> {
-    Ok(registry_key(root, key)?.0)
-}
-
-/// When a value of `key` was last written or deleted, in the time of Windows.
-pub(super) fn registry_written(root: HKEY, key: &str) -> io::Result<u64> {
-    Ok(registry_key(root, key)?.1)
-}
-
-/// The number of values and the last change. Both are 0 if there is no such key.
-fn registry_key(root: HKEY, key: &str) -> io::Result<(u32, u64)> {
     let key: Vec<u16> = OsStr::new(key).encode_wide().chain([0]).collect();
     let mut opened = std::ptr::null_mut();
     // SAFETY: a NUL-terminated name and a writable handle.
     match unsafe { RegOpenKeyExW(root, key.as_ptr(), 0, KEY_QUERY_VALUE, &mut opened) } {
         ERROR_SUCCESS => {}
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok((0, 0)),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(0),
         error => return Err(io::Error::from_raw_os_error(error as i32)),
     }
     let mut values = 0;
-    let mut written = FILETIME::default();
-    // SAFETY: the open key, which is closed once, a writable count and time. All
+    // SAFETY: the open key, which is closed once, and a writable count. All
     // that is not asked for is null.
     let status = unsafe {
         let status = RegQueryInfoKeyW(
@@ -96,16 +83,13 @@ fn registry_key(root: HKEY, key: &str) -> io::Result<(u32, u64)> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut written,
+            std::ptr::null_mut(),
         );
         RegCloseKey(opened);
         status
     };
     match status {
-        ERROR_SUCCESS => Ok((
-            values,
-            (u64::from(written.dwHighDateTime) << 32) | u64::from(written.dwLowDateTime),
-        )),
+        ERROR_SUCCESS => Ok(values),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
@@ -157,11 +141,11 @@ pub fn setup_unfinished() -> bool {
 /// or its entry for the next sign-in.
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
-    // A setup that succeeded can leave these three. Two name an old version that the
-    // next one removes. The third is its proof, if the record of the other scope
-    // was not its to delete.
+    // A setup that succeeded can leave these. Two name an old version that the next
+    // one removes. The others are its proof, if the record of the other scope was
+    // not its to delete.
     let mut harmless = 0;
-    for left in ["User", "Other", "Whole"] {
+    for left in ["User", "Other", "Whole", "WholeAt"] {
         harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
@@ -594,6 +578,7 @@ mod tests {
         set(HKEY_LOCAL_MACHINE, &record, "User", "S-1-5-21-1");
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Whole", "proven");
+        set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Folder", "proven");
         assert!(setup_unfinished());
@@ -650,6 +635,10 @@ mod tests {
         fs::write(ours.join(ENGINE_EXECUTABLE), "engine").unwrap();
         assert_eq!(judged(), "whole");
         let (folder, other) = (ours.to_str().unwrap(), shared.to_str().unwrap());
+        let whole = |root, folder: &str, at: &str| {
+            set(root, &own, "Whole", folder);
+            set(root, &own, "WholeAt", at);
+        };
         for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
             set(root, &own, "Folder", folder);
             assert_eq!(judged(), "incomplete");
@@ -657,11 +646,19 @@ mod tests {
             set_number(second, &own, "Folder");
             assert_eq!(judged(), "incomplete");
             delete(second, &own);
-            // Setup has proven every file, and only its record is left.
-            set(root, &own, "Whole", folder);
-            assert_eq!(judged(), "whole");
-            set(root, &own, "Whole", other);
+            // Without the time of its start nothing can come after it.
+            whole(root, folder, "3");
             assert_eq!(judged(), "incomplete");
+            set(root, &own, "Since", "2");
+            // Setup has proven every file, and only its record is left.
+            assert_eq!(judged(), "whole");
+            // As numbers, not as text.
+            whole(root, folder, "10");
+            assert_eq!(judged(), "whole");
+            for (folder, at) in [(other, "3"), (folder, "2"), (folder, "1"), (folder, "")] {
+                whole(root, folder, at);
+                assert_eq!(judged(), "incomplete", "{folder} {at}");
+            }
             set_number(root, &own, "Whole");
             assert_eq!(judged(), "unknown");
             set(root, &own, "Folder", other);
@@ -669,26 +666,27 @@ mod tests {
             set_number(root, &own, "Folder");
             assert_eq!(judged(), "unknown");
 
-            // Cut here once, and a setup for the other scope has installed here.
+            // Cut here once, and a setup for the other scope has installed here since.
             set(root, &own, "Folder", folder);
-            set(root, &own, "Whole", other);
-            set(second, &registered, "InstallLocation", folder);
-            assert_eq!(judged(), "unknown");
-            // Its proof counts if it is the later one of the two.
-            let later = || std::thread::sleep(std::time::Duration::from_millis(100));
-            later();
-            set(second, &own, "Whole", other);
-            assert_eq!(judged(), "unknown");
-            set(second, &own, "Whole", folder);
+            whole(root, folder, "1");
+            whole(second, folder, "3");
             assert_eq!(judged(), "whole");
-            later();
-            set(root, &own, "OldApp", "fingerprint");
+            // What cannot be read beside a proof does not matter.
+            set_number(root, &own, "Whole");
+            assert_eq!(judged(), "whole");
+            whole(root, folder, "1");
+            // Its proof is older, so nobody can say which of the two is there.
+            set(second, &registered, "InstallLocation", folder);
+            whole(second, folder, "2");
             assert_eq!(judged(), "unknown");
-            set(second, &registered, "InstallLocation", "nowhere");
-            assert_eq!(judged(), "incomplete");
+            // The other one was cut here too, and later.
+            whole(second, folder, "3");
             set(second, &own, "Folder", folder);
+            set(second, &own, "Since", "4");
             assert_eq!(judged(), "incomplete");
+            set(second, &registered, "InstallLocation", "nowhere");
             delete(second, &own);
+            assert_eq!(judged(), "incomplete");
 
             // Setup holds this name as long as it runs, and its record can go.
             // SAFETY: a NUL-terminated name, and a handle that is closed once.
@@ -696,9 +694,9 @@ mod tests {
                 let mutex = CreateMutexW(std::ptr::null(), 1, wide(name).as_ptr());
                 assert!(!mutex.is_null());
                 assert_eq!(judged(), "at work");
-                set(root, &own, "Whole", folder);
+                whole(root, folder, "3");
                 assert_eq!(judged(), "whole");
-                set(root, &own, "Whole", other);
+                whole(root, folder, "1");
                 CloseHandle(mutex);
             }
             assert_eq!(judged(), "incomplete");

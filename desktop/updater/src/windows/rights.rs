@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
-use super::successor::{registry_value, registry_written};
+use super::successor::registry_value;
 use super::{ENGINE_EXECUTABLE, Installation, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
@@ -48,7 +48,7 @@ pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
 
 /// Whether the app in `install_dir` is all there. The version it shows proves
 /// nothing, because the program alone can be the new one. Setup keeps a folder in
-/// its record while it works on it, and adds `Whole` once every file is proven
+/// its record while it works on it, and writes `Whole` once every file is proven
 /// (`build/installer.nsh`), however the app came to be started.
 pub fn installation(install_dir: &Path) -> Installation {
     // Asked first: what is left once setup has ended is final.
@@ -94,9 +94,10 @@ fn judge(install_dir: &Path) -> Installation {
     unclear.map_or(Installation::Whole, Installation::Unknown)
 }
 
-/// Whether setup has started on this folder and not proven it whole since. A setup
-/// for the other scope proves it too, but only an administrator may then delete a
-/// record for all users.
+/// Whether setup has started on this folder and not proven it whole since. Setup of
+/// either scope writes its proof into its own record, because only an administrator
+/// may change the one for all users. `Since` and `WholeAt` are times of Windows, and
+/// without them there is no proof.
 fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io::Result<bool> {
     let Some(folder) = registry_value(root, record, "Folder")? else {
         return Ok(false);
@@ -107,17 +108,23 @@ fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io:
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
-    let proven = |root| {
-        registry_value(root, record, "Whole").map(|whole| whole.as_deref() == Some(folder.as_str()))
+    let time = |root, name| -> io::Result<Option<u64>> {
+        Ok(registry_value(root, record, name)?.and_then(|time| time.parse().ok()))
     };
-    if proven(root)? {
-        return Ok(false);
+    let since = time(root, "Since")?;
+    let proven = |root| -> io::Result<bool> {
+        Ok(
+            registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str())
+                && time(root, "WholeAt")?
+                    .zip(since)
+                    .is_some_and(|(proof, since)| proof > since),
+        )
+    };
+    // One proof is enough, whatever cannot be read in the other record.
+    match (proven(root), proven(other)) {
+        (Ok(true), _) | (_, Ok(true)) => Ok(false),
+        (own, other) => Ok(!(own? || other?)),
     }
-    // An older proof says nothing about what was cut after it. One that cannot be
-    // read excuses nothing.
-    let later =
-        || Ok::<_, io::Error>(registry_written(other, record)? > registry_written(root, record)?);
-    Ok(!(proven(other).unwrap_or(false) && later()?))
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the
