@@ -2644,9 +2644,30 @@
   ${endIf}
 !macroend
 
+; The launcher starts setup as \\?\C:\... or \\?\UNC\server\... At sign-in Windows
+; uses up an entry with such a path and starts nothing. From here on the path is the
+; plain one, which holds fewer than 260 characters.
+!macro evbPlainPath
+  StrCpy $R0 $EXEPATH 4
+  ${if} $R0 == "\\?\"
+    StrLen $R0 $EXEPATH
+    ${if} $R0 >= 264
+      GetFullPathName /SHORT $EXEPATH $EXEPATH
+    ${endIf}
+    StrCpy $R0 $EXEPATH 8
+    ${if} $R0 == "\\?\UNC\"
+      StrCpy $EXEPATH $EXEPATH "" 8
+      StrCpy $EXEPATH "\\$EXEPATH"
+    ${else}
+      StrCpy $EXEPATH $EXEPATH "" 4
+    ${endIf}
+  ${endIf}
+!macroend
+
 ; Runs before setup decides on a scope or waits for another setup.
 !macro preInit
   !ifndef BUILD_UNINSTALLER
+    !insertmacro evbPlainPath
     ${GetParameters} $R0
     ClearErrors
     ${GetOptions} $R0 "--evb-unfinished" $R1

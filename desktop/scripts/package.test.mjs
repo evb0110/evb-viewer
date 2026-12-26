@@ -782,6 +782,21 @@ test('where the first repair command has room, the second has too', () => {
     }
 });
 
+// At a sign-in Windows uses up an entry with such a path and starts nothing.
+test('setup takes the prefix of the launcher off its own path before it does anything else', () => {
+    for (const { evbPlainPath, preInit } of setupMacros()) {
+        assert.match(preInit, /^\s*!ifndef BUILD_UNINSTALLER\n\s*!insertmacro evbPlainPath\n/u);
+        inOrder(evbPlainPath, [
+            '${if} $R0 == "\\\\?\\"',
+            '${if} $R0 >= 264\n      GetFullPathName /SHORT $EXEPATH $EXEPATH',
+            '${if} $R0 == "\\\\?\\UNC\\"',
+            'StrCpy $EXEPATH $EXEPATH "" 8',
+            'StrCpy $EXEPATH "\\\\$EXEPATH"',
+            'StrCpy $EXEPATH $EXEPATH "" 4',
+        ]);
+    }
+});
+
 test('setup ends only an MCP proxy of its own app, and only when nothing else runs', () => {
     const languages = setupLanguages();
     // The two starts that the app itself takes for a proxy.
