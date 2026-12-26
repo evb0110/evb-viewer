@@ -430,12 +430,8 @@ fn valid_traineddata(path: &Path) -> io::Result<bool> {
     Ok(readable > 0)
 }
 
-/// A file's SHA-256 in hex; `None` when it cannot be read or `cancel` stops it.
-pub fn hash(path: &Path, cancel: &dyn Fn() -> bool) -> Option<String> {
-    hash_file(path, cancel).ok().flatten()
-}
-
-fn hash_file(path: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Option<String>> {
+/// A file's SHA-256 in hex; `Ok(None)` when `cancel` stops it.
+pub(crate) fn hash_file(path: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; CHUNK];
