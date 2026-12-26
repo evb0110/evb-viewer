@@ -1281,3 +1281,122 @@ fn a_page_of_many_curves_opens() {
         replies[1].header
     );
 }
+
+#[test]
+fn a_highlight_over_a_64mp_scan_renders_and_prints() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("marked-64mp-scan");
+    let pdf_path = scratch.0.join("marked-scan.pdf");
+    let (width, height) = (8100usize, 8000usize);
+    let mut row = vec![0u8; width];
+    row[3500..].fill(255);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..height {
+        encoder.write_all(&row).unwrap();
+    }
+    let scan_data = encoder.finish().unwrap();
+
+    let stream = |dict: &str, data: &[u8]| {
+        let mut obj = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let page_ops = b"q 100 0 0 100 0 0 cm /Scan Do Q";
+    let mark_ops = b"/GS gs 1 1 0 rg 40 40 20 20 re f";
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", page_ops),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+        b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [40 40 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [40 40 60 60] /Resources << /ExtGState << /GS << /BM /Multiply /ca 1 >> >> >>",
+            mark_ops,
+        ),
+    ];
+    fs::write(&pdf_path, test_pdf(&objects)).unwrap();
+
+    let pixel = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let at = (y * 100 + x) * 4;
+        rgba[at..at + 4].try_into().unwrap()
+    };
+
+    // Display path: two adjacent view tiles across the highlight.
+    let render_half = |generation: u64, ty: f64| {
+        format!(
+            r#"{{"render":{{"generation":{generation},"page":1,"matrix":[1,0,0,-1,0,{ty}],"width":100,"height":50,"opaque":true,"slice":{{"intent":"display"}}}}}}"#
+        )
+    };
+    let replies = view(&[
+        open(&pdf_path, "marked-scan"),
+        render_half(1, 100.0),
+        render_half(2, 50.0),
+    ]);
+    assert_eq!(replies[0].header["type"], "opened", "{}", replies[0].header);
+    for (idx, row) in [(1usize, 45usize), (2, 5)] {
+        assert_eq!(
+            replies[idx].header["type"], "tile",
+            "{}",
+            replies[idx].header
+        );
+        assert_eq!(pixel(&replies[idx].payload, 25, row), [0, 0, 0, 255]);
+        assert_eq!(pixel(&replies[idx].payload, 50, row), [255, 255, 0, 255]);
+        assert_eq!(pixel(&replies[idx].payload, 80, row), [255, 255, 255, 255]);
+    }
+
+    // Print tile path (`renderPageTile` with print intent).
+    let (_, print_tile) = run_job(
+        &scratch.0,
+        &[&pdf_path],
+        json!({
+            "operation": "renderPageTile", "pages": [1],
+            "payload": {
+                "width": 100, "height": 100, "opaque": true,
+                "matrix": [1, 0, 0, -1, 0, 100],
+                "slice": {"intent": "print"}, "revision": "print-tile"
+            }
+        }),
+    );
+    let print_tile = print_tile.unwrap();
+    assert_eq!(pixel(&print_tile, 25, 50), [0, 0, 0, 255]);
+    assert_eq!(pixel(&print_tile, 50, 50), [255, 255, 0, 255]);
+    assert_eq!(pixel(&print_tile, 80, 50), [255, 255, 255, 255]);
+
+    // Print raster path (`image-export` print job using `ImageBudget::for_job`).
+    let print_scratch = scratch.0.join("print");
+    fs::create_dir_all(&print_scratch).unwrap();
+    let request = json!({
+        "inputs": [pdf_path], "scratch": print_scratch,
+        "job": {"kind": "image-export", "options": {
+            "source": "pdf", "format": "png", "print": true, "desktop": true,
+            "pageNumbers": [1], "printDpi": 72,
+        }}
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let out = fs::read(print_scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(out));
+    let mut reader = decoder.read_info().unwrap();
+    let mut rgb = vec![0u8; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (100, 100));
+    let rgb_at = |x: usize, y: usize| -> [u8; 3] {
+        let at = (y * 100 + x) * 3;
+        rgb[at..at + 3].try_into().unwrap()
+    };
+    assert_eq!(rgb_at(25, 50), [0, 0, 0]);
+    assert_eq!(rgb_at(50, 50), [255, 255, 0]);
+    assert_eq!(rgb_at(80, 50), [255, 255, 255]);
+}
