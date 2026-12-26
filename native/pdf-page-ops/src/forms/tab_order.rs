@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 pub(super) struct PageInfo {
-    pub(super) page_id: ObjectId,
     pub(super) page_index: u32,
     pub(super) tab_order: PageTabOrder,
     pub(super) view: Option<PdfRect>,

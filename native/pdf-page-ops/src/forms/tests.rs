@@ -1,3 +1,7 @@
+use super::model::{
+    FF_COMB, FF_COMBO, FF_FILE_SELECT, FF_MULTI_SELECT, FF_NO_TOGGLE_TO_OFF, FF_PASSWORD,
+    FF_PUSHBUTTON, FF_RADIO, FF_RADIOS_IN_UNISON, FF_REQUIRED, FF_RICH_TEXT, MAX_FORM_TEXT_BYTES,
+};
 use super::*;
 use crate::pdf_source::SourcePdf;
 use flate2::{write::ZlibEncoder, Compression};

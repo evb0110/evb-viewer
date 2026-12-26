@@ -12,6 +12,12 @@ mod tab_order;
 mod tests;
 
 pub use model::*;
+use model::{
+    SignatureLock, SignatureLockAction, AF_HIDDEN, AF_NO_VIEW, AF_READ_ONLY, FF_READ_ONLY,
+    FF_REQUIRED, MAX_ACTIVE_LOCKS, MAX_DEFAULT_APPEARANCE_BYTES, MAX_FIELD_NAME_BYTES,
+    MAX_FORM_DEPTH, MAX_FORM_NODES, MAX_FORM_WIDGETS, MAX_PAGE_WIDGET_ANNOTS,
+    SIG_FLAG_SIGNATURES_EXIST,
+};
 
 use crate::load_policy::MAX_PATH_INPUT_PDF_PAGES;
 use crate::page_geometry::{read_normalized_rect, resolve_page_rotation, resolve_page_view};
@@ -67,7 +73,7 @@ struct FieldCollector<'a> {
 /// in-memory `lopdf::Document`. Refuses encrypted documents and fails closed on
 /// unread lazy base streams.
 pub fn read_form_document(document: &Document) -> Result<FormDocument> {
-    read_form_document_with_reader(document, &|_, stream, _| {
+    read_form_document_with_reader(document, |_, stream, _| {
         if is_unread_base_stream(document, stream) {
             Err(lopdf::Error::ObjectNotFound((0, 0)))
         } else {
@@ -82,14 +88,14 @@ pub fn read_form_document(document: &Document) -> Result<FormDocument> {
 pub(crate) fn read_form_document_from_source<S: ByteSource>(
     source: &SourcePdf<S>,
 ) -> Result<FormDocument> {
-    read_form_document_with_reader(&source.document, &|id, stream, max_bytes| {
+    read_form_document_with_reader(&source.document, |id, stream, max_bytes| {
         source.with_bytes(id, stream, max_bytes)
     })
 }
 
 fn read_form_document_with_reader<'d>(
     doc: &'d Document,
-    read_stream: &(dyn Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>> + '_),
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<FormDocument> {
     let encrypted = doc.is_encrypted()
         || doc.trailer.get(b"Encrypt").is_ok_and(|v| {
@@ -164,7 +170,7 @@ fn read_form_document_with_reader<'d>(
     collector.collect_orphans(&ordered_indirect, &root_attrs);
     collector.collect_inline(&inline_widgets, &root_attrs);
 
-    let mut streams = StreamTextReader::new(doc, read_stream);
+    let mut streams = StreamTextReader::new(doc, &read_stream);
     Ok(collector.finish(
         catalog,
         acro,
@@ -210,7 +216,6 @@ fn scan_pages(
             _ => PageTabOrder::Unspecified,
         };
         pages.push(PageInfo {
-            page_id,
             page_index,
             tab_order,
             view: resolve_page_view(doc, page_id).ok(),
@@ -579,8 +584,9 @@ impl<'a> FieldCollector<'a> {
         match dict_val(self.doc, d, b"DA") {
             Some(Object::Null) => next.raw_da = None,
             Some(o) => {
-                if let Ok(b) = o
+                if let Some(b) = o
                     .as_str()
+                    .ok()
                     .filter(|b| b.len() <= MAX_DEFAULT_APPEARANCE_BYTES)
                 {
                     next.raw_da = Some(b);
