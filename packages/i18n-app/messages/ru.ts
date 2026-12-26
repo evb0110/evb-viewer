@@ -2999,7 +2999,7 @@ export default {
             noteDraftRetained: 'Черновик заметки сохранён. {reason}',
         },
         djvu: {
-            open: 'Не удалось открыть документ DjVu',
+            open: 'Документ DjVu не удалось открыть',
             convert: 'Не удалось выполнить конвертацию',
         },
         workspace: {

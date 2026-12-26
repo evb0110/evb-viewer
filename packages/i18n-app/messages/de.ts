@@ -2975,7 +2975,7 @@ export default {
             noteDraftRetained: 'Ihr Notizentwurf bleibt erhalten. {reason}',
         },
         djvu: {
-            open: 'DjVu-Dokument konnte nicht geöffnet werden',
+            open: 'Das DjVu-Dokument konnte nicht geöffnet werden',
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {

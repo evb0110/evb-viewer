@@ -2416,7 +2416,10 @@ mod tests {
             else {
                 panic!("DjVu dialog open")
             };
-            assert_eq!(out.djvu_info_error(), Some("Unable to open DjVu document"));
+            assert_eq!(
+                out.djvu_info_error(),
+                Some("The DjVu document could not be opened")
+            );
             assert_eq!(
                 cx.global::<Settings>()
                     .active

@@ -2924,7 +2924,7 @@ export default {
             noteDraftRetained: 'O rascunho da nota é mantido. {reason}',
         },
         djvu: {
-            open: 'Não foi possível abrir o documento DjVu',
+            open: 'Não foi possível abrir este documento DjVu',
             convert: 'Falha na conversão',
         },
         workspace: {
