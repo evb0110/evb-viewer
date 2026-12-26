@@ -70,6 +70,29 @@ impl Estimate {
         }
     }
 
+    fn finished(&self) -> bool {
+        self.recent
+            .back()
+            .is_some_and(|(_, done)| *done >= self.total)
+    }
+
+    /// Goes on at `at` after a pause that does not count.
+    fn resume(&mut self, at: Instant) {
+        let Some(pause) = self
+            .recent
+            .back()
+            .map(|(last, _)| at.saturating_duration_since(*last))
+        else {
+            return;
+        };
+        if let Some((started, _)) = &mut self.started {
+            *started += pause;
+        }
+        for (at, _) in &mut self.recent {
+            *at += pause;
+        }
+    }
+
     /// Seconds left as they are shown: whole minutes, or steps of ten seconds under a minute.
     pub fn left(&self) -> Option<u64> {
         let done = self.recent.back()?.1;
@@ -79,6 +102,44 @@ impl Estimate {
     /// `text` with the time left after it, once that is known.
     pub fn after(&self, text: String, strings: &Strings) -> String {
         with_time(text, self.left(), strings)
+    }
+}
+
+/// A job of two steps that take turns, each with counts for the whole job. Their pages do not take
+/// the same time, so each step has its own speed, without the time the other one took.
+#[derive(Default)]
+pub struct Turns {
+    steps: [Estimate; 2],
+    step: usize,
+}
+
+impl Turns {
+    /// Notes that `step` (0 or 1) has finished `done` of `total` pages.
+    pub fn observe(&mut self, step: usize, done: u32, total: u32) {
+        self.observe_at(step, done, total, Instant::now());
+    }
+
+    fn observe_at(&mut self, step: usize, done: u32, total: u32, now: Instant) {
+        if self.step != step {
+            let since = self.steps[self.step].recent.back().map(|(at, _)| *at);
+            if let Some(since) = since {
+                self.steps[step].resume(since);
+            }
+            self.step = step;
+        }
+        self.steps[step].observe_at(done, total, now);
+    }
+
+    /// Seconds left of both steps, once the speed of each one that has pages left is known. The
+    /// first step may not take part at all.
+    pub fn left(&self) -> Option<u64> {
+        let [first, second] = &self.steps;
+        let first = if first.total == 0 || first.finished() {
+            0
+        } else {
+            first.left()?
+        };
+        Some(first + second.left()?)
     }
 }
 
@@ -181,6 +242,55 @@ mod tests {
         assert!(estimate.left().is_some());
         estimate.observe_at(21, 80, now);
         assert_eq!(estimate.left(), None);
+    }
+
+    #[test]
+    fn steps_that_take_turns_keep_their_own_speed() {
+        const PAGES: u32 = 10_000;
+        const WINDOW: u32 = 1024;
+        let mut now = Instant::now();
+        let mut turns = Turns::default();
+        turns.observe_at(0, 0, PAGES, now);
+        for from in (0..PAGES).step_by(WINDOW as usize) {
+            let to = (from + WINDOW).min(PAGES);
+            for (step, page) in [(0, 0.5), (1, 2.0)] {
+                if (from, step) == (0, 1) {
+                    turns.observe_at(1, 0, PAGES, now);
+                }
+                for done in from + 1..=to {
+                    now += Duration::from_secs_f64(page);
+                    turns.observe_at(step, done, PAGES, now);
+                    if from == 0 && (step == 0 || done < MIN_PAGES) {
+                        assert_eq!(turns.left(), None, "cleaning has no speed yet");
+                        continue;
+                    }
+                    let (measured, converted) = if step == 0 { (done, from) } else { (to, done) };
+                    if converted == PAGES {
+                        assert_eq!(turns.left(), None, "nothing is left");
+                        continue;
+                    }
+                    let real =
+                        f64::from(PAGES - measured) * 0.5 + f64::from(PAGES - converted) * 2.0;
+                    let left = turns.left().unwrap() as f64;
+                    assert!(
+                        (left - real).abs() <= real * 0.12 + 120.0,
+                        "{measured} measured, {converted} converted: {left} s, not {real} s"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_without_the_first_step_has_the_time_of_the_second() {
+        let mut now = Instant::now();
+        let mut turns = Turns::default();
+        turns.observe_at(1, 0, 100, now);
+        for done in 1..=40 {
+            now += Duration::from_secs(6);
+            turns.observe_at(1, done, 100, now);
+        }
+        assert_eq!(turns.left(), Some(360));
     }
 
     #[test]

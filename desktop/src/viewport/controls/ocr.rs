@@ -208,6 +208,15 @@ impl Viewer {
             return;
         };
         let (settings, cached_states) = document.update(cx, |doc, cx| {
+            // The notice told a clean result already: the choices for the next run come first.
+            if let Status::Finished(
+                outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
+            ) = &doc.ocr.status
+                && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
+            {
+                doc.ocr.status = Status::Idle;
+                doc.ocr.unseen = false;
+            }
             doc.ocr.offer_languages(cx);
             (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
         });
@@ -437,14 +446,16 @@ impl Viewer {
             return;
         };
         let session = &document.read(cx).ocr;
-        let Status::Finished(outcome) = &session.status else {
+        let Some((run, outcome)) = session
+            .run
+            .as_ref()
+            .and_then(|run| Some((run, run.outcome()?)))
+        else {
             return;
         };
         let report = format!(
-            "EVB Viewer OCR diagnostics\ncurrentPage={}\ntotalPages={}\nsettings={:?}\noutcome={outcome:?}",
-            self.page,
-            self.pages().len(),
-            session.settings,
+            "EVB Viewer OCR diagnostics\npages={:?}\nsettings={:?}\noutcome={outcome:?}",
+            run.pages, run.settings,
         );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(report));
         if let Some(dialog) = self.ocr_dialog_mut() {
@@ -483,10 +494,11 @@ impl Viewer {
         let mut targets = Vec::new();
         match (&session.status, dialog.page) {
             (Status::Running(_), _) => {
+                // The first one is what Enter does in a window that was only opened to look.
+                targets.push(Act::Hide);
                 if !session.stopping {
                     targets.push(Act::Stop);
                 }
-                targets.push(Act::Hide);
             }
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
@@ -969,11 +981,7 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let palette = if cx.global::<Settings>().active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
         let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
@@ -1180,11 +1188,7 @@ impl Viewer {
         let scale = active.scale();
         let pad = |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let session = &document.ocr;
         let form = ocr.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();
@@ -1309,18 +1313,28 @@ impl Viewer {
                     )
                     .child(progress_caption),
                 );
+                footer_buttons.push(FooterAction::new(
+                    Act::Hide,
+                    ButtonKind::Ghost,
+                    t("common.hide"),
+                ));
                 if matches!(session.status, Status::Running(_)) {
+                    body = body.child(
+                        div()
+                            .id("ocr-keep-reading")
+                            .debug_selector(|| "ocr-keep-reading".into())
+                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .text_center()
+                            .whitespace_normal()
+                            .child(t("ocr.keepReading")),
+                    );
                     footer_buttons.push(
                         FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
                             .icon("ph:x")
                             .enabled(!session.stopping),
                     );
                 }
-                footer_buttons.push(FooterAction::new(
-                    Act::Hide,
-                    ButtonKind::Ghost,
-                    t("common.hide"),
-                ));
             }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
@@ -1628,6 +1642,11 @@ impl Viewer {
                             &downloads.to_string(),
                             &strings.format_uint(downloads as u64),
                         );
+                    let packs = format!(
+                        "{packs} ({} {})",
+                        session::megabytes(form.download_bytes(&state), &strings),
+                        strings.text("common.unitMegabyte"),
+                    );
                     footer_leading = Some(
                         div()
                             .id("ocr-download-status")
@@ -2187,7 +2206,7 @@ impl Viewer {
                             ToastTone::Success
                         };
                         let mut item = ToastItem::new(id, tone, title);
-                        if warn && let Some(first) = first_line {
+                        if let Some(first) = first_line {
                             item = item.description(first);
                         }
                         item
@@ -2246,6 +2265,77 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_next_ocr_starts_with_the_choices_and_the_notice_names_kept_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-next-run", cx);
+        cx.executor().allow_parking();
+        let finish = |errors: Vec<String>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let document = view.read(cx).ocr_document().unwrap();
+                document.update(cx, |document, _| {
+                    document.ocr.status = Status::Finished(Outcome::Applied {
+                        outline: Outline {
+                            errors,
+                            diagnostics: vec![crate::ocr::run::Diagnostic {
+                                code: "OCR_EXISTING_TEXT_SKIPPED".into(),
+                                info: true,
+                                page: Some(2),
+                            }],
+                            omitted: 0,
+                        },
+                    });
+                    document.ocr.unseen = true;
+                });
+            });
+        };
+        finish(Vec::new(), cx);
+        let notice = cx.update(|_, cx| view.read(cx).ocr_toast(|_, _| {}, cx).unwrap());
+        assert_eq!(notice.tone, ui::ToastTone::Success);
+        assert!(notice.description.is_some(), "which pages kept their text");
+        open(&view, cx);
+        let start = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).ocr_targets(cx).contains(&Act::Start))
+        };
+        assert!(start(cx), "the old result stands before the choices");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+
+        // What went wrong is still told first.
+        finish(vec!["Page 3 failed".into()], cx);
+        open(&view, cx);
+        assert!(!start(cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_running_ocr_says_that_reading_goes_on(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-keep-reading", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ocr-keep-reading").is_none());
+        cx.update(|_, cx| {
+            let document = view.read(cx).ocr_document().unwrap();
+            document.update(cx, |document, cx| {
+                document.ocr.status = Status::Running(Phase::Processing { done: 2, total: 9 });
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ocr-keep-reading").is_some());
+        // Enter in a window that was only opened to look must not throw the finished pages away.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!view.read(cx).ocr_dialog_open());
+            assert!(!view.read(cx).ocr_document().unwrap().read(cx).ocr.stopping);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2652,6 +2742,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A11.03: the report describes the run that failed, not what the dialog says since.
+    #[gpui::test]
+    fn copied_logs_name_the_settings_and_pages_of_the_run(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::{chooser::Pages, run::Handle, session::Run};
+        let (dir, view, cx) = editable_tab("ocr-logs-of-the-run", cx);
+        cx.update(|_, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| {
+                doc.ocr.settings.languages = vec!["deu"];
+                let pages = Pages::Ranges(vec![(2, 3)]);
+                let run = Run::new(doc.ocr.settings.clone(), pages, Handle::default());
+                doc.ocr.begin(run.clone());
+                let outcome = Outcome::Failed {
+                    code: "engine".into(),
+                    outline: Outline::default(),
+                };
+                doc.ocr.end(&run, outcome);
+                doc.ocr.settings.languages = vec!["fra"];
+            });
+            view.update(cx, |viewer, cx| viewer.copy_ocr_logs(cx));
+        });
+        let report = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(
+            report.contains("deu") && !report.contains("fra"),
+            "{report}"
+        );
+        assert!(report.contains("[(2, 3)]"), "{report}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn ocr_language_picker_stays_stable_across_every_frame_on_inventory_refresh(
         cx: &mut gpui::TestAppContext,
@@ -2864,6 +2987,8 @@ mod tests {
                 rows.insert("syr", State::Downloading);
                 states.set_ready(key, rows);
             });
+            // Without an engine the run could fail before the cancel.
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
             other.update(cx, |doc, cx| {
                 doc.start_ocr(chooser::Pages::All { count: 1 }, cx).unwrap();
                 doc.cancel_ocr(cx);
@@ -2871,12 +2996,16 @@ mod tests {
         });
         let start = std::time::Instant::now();
         while cx.read(|cx| other.read(cx).ocr.active())
-            && start.elapsed() < std::time::Duration::from_secs(4)
+            && start.elapsed() < std::time::Duration::from_secs(30)
         {
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         cx.run_until_parked();
+        assert!(
+            !cx.read(|cx| other.read(cx).ocr.active()),
+            "cancelled OCR run did not settle within 30 s"
+        );
         assert_eq!(
             cx.read(|cx| other.read(cx).ocr.status.clone()),
             Status::Finished(Outcome::Cancelled)

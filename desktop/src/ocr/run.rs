@@ -106,10 +106,18 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
+        self.kept().count()
+    }
+
+    /// The pages that were read and seen to have text of their own.
+    pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
+        self.kept().filter_map(|d| d.page)
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-            .count()
     }
 
     /// Warnings worth showing after a run that wrote text: a page read without words is not one.
@@ -157,7 +165,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
@@ -221,28 +229,57 @@ pub fn engine_options(
     json!({"kind": "ocr", "options": options})
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next run started on this thread waits for its cancel before it does anything.
+    pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static RECOVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The process hook runs before unwinding. Only this worker has a catcher
+/// that can turn a panic into a terminal OCR result.
+pub(crate) fn can_unwind() -> bool {
+    RECOVERING.try_with(|flag| flag.get()).unwrap_or(false)
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
     models: Models,
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
-) -> Handle {
+) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
-    thread::spawn(move || {
-        let finish = recognize(&request, &models, &supervisor, &run, &events);
-        let finish = if run.cancelled() {
-            Finish::Cancelled
-        } else {
-            finish
-        };
-        events(Event::Finished(finish));
-    });
-    handle
+    #[cfg(test)]
+    let held = HOLD_UNTIL_CANCELLED.take();
+    thread::Builder::new()
+        .name("evb-ocr".into())
+        .spawn(move || {
+            #[cfg(test)]
+            while held && !run.cancelled() {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            RECOVERING.set(true);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                recognize(&request, &models, &supervisor, &run, &events)
+            }));
+            RECOVERING.set(false);
+            let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
+            let finish = if run.cancelled() {
+                Finish::Cancelled
+            } else {
+                finish
+            };
+            events(Event::Finished(finish));
+        })?;
+    Ok(handle)
 }
 
 /// An engine refusal or crash, as the reader sees it: its code and message, never a path.
@@ -530,7 +567,6 @@ mod tests {
     fn ocr_p10_stopping_during_geometry_does_not_read_the_candidate() {
         use std::{
             env, fs,
-            os::unix::fs::PermissionsExt,
             process::Command,
             time::{Duration, Instant},
         };
@@ -585,11 +621,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = dir.path().join("ocr-check-test");
         let me = env::current_exe().unwrap();
-        if fs::hard_link(&me, &runner).is_err() {
-            fs::copy(me, &runner).unwrap();
-        }
+        crate::test_exec::copy_executable(&me, &runner);
         let helper = dir.path().join("evb-engine");
-        fs::write(&helper,r#"#!/usr/bin/env python3
+        crate::test_exec::write_script(
+            &helper,
+            r#"#!/usr/bin/env python3
 import json, sys, time
 from pathlib import Path
 json.load(sys.stdin)
@@ -600,12 +636,14 @@ for i in range(2500):
     if (d/"release").exists(): break
     time.sleep(.002)
 print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pages":[{"pageNumber":1,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1}]}}}}))
-"#).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+        );
         let out = Command::new(runner)
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())

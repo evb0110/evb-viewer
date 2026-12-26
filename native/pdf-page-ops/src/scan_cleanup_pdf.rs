@@ -9762,6 +9762,33 @@ impl ByteSource for ScanInput<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScratchSource<'a> {
+    host: &'a dyn evb_native_support::job::Host,
+    name: &'a str,
+}
+impl ByteSource for ScratchSource<'_> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        self.host.read_scratch_at(self.name, offset, buffer)
+    }
+    fn copy_range(
+        &self,
+        mut offset: u64,
+        mut len: u64,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
+        let mut chunk = vec![0; len.min(1 << 20) as usize];
+        while len > 0 {
+            let size = len.min(chunk.len() as u64) as usize;
+            self.read_at(offset, &mut chunk[..size])?;
+            output.write_all(&chunk[..size])?;
+            offset += size as u64;
+            len -= size as u64;
+        }
+        Ok(())
+    }
+}
+
 /// A scan job owns one range-backed index across inspection, analysis and export.
 pub struct ScanSource<'a> {
     data: ScanInput<'a>,
@@ -9959,6 +9986,168 @@ impl<'a> ScanSource<'a> {
         )?;
         crate::edit_page_structure(crate::PageStructureEdit::Merge, &sources)?
             .write(&sources, Vec::new())
+    }
+    /// Counts pages of a scratch PDF without reading its streams into RAM.
+    pub fn scratch_page_count(host: &dyn evb_native_support::job::Host, name: &str) -> Result<u32> {
+        let len = host.scratch_len(name)?.ok_or_else(|| {
+            domain_error(NativeErrorCode::Io, format!("Missing scratch file {name}"))
+        })?;
+        let pdf = crate::SourcePdf::open_plaintext(ScratchSource { host, name }, len)?;
+        Ok(crate::page_tree_ops::page_count(&pdf.document))
+    }
+    /// Streams `split-pages` directly into scratch file `output_name`.
+    pub fn split_to_scratch(
+        &self,
+        host: &dyn evb_native_support::job::Host,
+        plan: &[u8],
+        output_name: &str,
+    ) -> Result<Vec<u8>> {
+        let mut sink = std::io::BufWriter::with_capacity(1 << 20, host.create(output_name)?);
+        let (_, report) = crate::split_pages::split_pages_to_sink(
+            self.data,
+            self.len,
+            plan,
+            &mut sink,
+            |revision| {
+                self.data.copy_range(0, self.len, &mut sink)?;
+                sink.write_all(revision)?;
+                sink.flush()?;
+                Ok(revision.to_vec())
+            },
+        )?;
+        sink.flush()?;
+        Ok(report)
+    }
+    /// Streams `merge_sources` across scratch files directly into `output_name`.
+    pub fn join_scratch(
+        host: &dyn evb_native_support::job::Host,
+        names: &[String],
+        output_name: &str,
+    ) -> Result<u32> {
+        let mut inputs = Vec::with_capacity(names.len());
+        for name in names {
+            let len = host.scratch_len(name)?.ok_or_else(|| {
+                domain_error(NativeErrorCode::Io, format!("Missing scratch file {name}"))
+            })?;
+            inputs.push((ScratchSource { host, name }, len));
+        }
+        let mut output = host.create(output_name)?;
+        let count = crate::merge_sources(&inputs, &mut output)?;
+        output.flush()?;
+        Ok(count)
+    }
+    /// Streams `overlay-text` from scratch `target_name` into `output_name`
+    /// without loading whole-book image streams into RAM.
+    pub fn overlay_scratch(
+        &self,
+        host: &dyn evb_native_support::job::Host,
+        target_name: &str,
+        plan: &[u8],
+        output_name: &str,
+    ) -> Result<Vec<u8>> {
+        let target_len = host.scratch_len(target_name)?.ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::Io,
+                format!("Missing scratch file {target_name}"),
+            )
+        })?;
+        let target = ScratchSource {
+            host,
+            name: target_name,
+        };
+        let base_name = format!("{output_name}.overlay-base");
+        let streamed = crate::overlay_sources::overlay_text_streaming(
+            || target,
+            target_len,
+            || self.data,
+            self.len,
+            plan,
+            || {
+                let writer = host.create(&base_name)?;
+                Ok(std::io::BufWriter::with_capacity(1 << 20, writer))
+            },
+            || {
+                let len = host.scratch_len(&base_name)?.ok_or_else(|| {
+                    domain_error(NativeErrorCode::Io, "Missing overlay base scratch file")
+                })?;
+                Ok((
+                    ScratchSource {
+                        host,
+                        name: &base_name,
+                    },
+                    len,
+                ))
+            },
+            |revision| match revision {
+                None => {
+                    host.rename(&base_name, output_name)?;
+                    Ok(())
+                }
+                Some(revision) => {
+                    let base_len = host.scratch_len(&base_name)?.ok_or_else(|| {
+                        domain_error(NativeErrorCode::Io, "Missing overlay base scratch file")
+                    })?;
+                    let base = ScratchSource {
+                        host,
+                        name: &base_name,
+                    };
+                    {
+                        let mut out =
+                            std::io::BufWriter::with_capacity(1 << 20, host.create(output_name)?);
+                        base.copy_range(0, base_len, &mut out)?;
+                        out.write_all(revision)?;
+                        out.flush()?;
+                    }
+                    let _ = host.remove(&base_name);
+                    Ok(())
+                }
+            },
+        );
+        match streamed {
+            Ok(Some((_, report))) => Ok(report),
+            Err(error) => {
+                let _ = host.remove(&base_name);
+                Err(error)
+            }
+            Ok(None) => {
+                let _ = host.remove(&base_name);
+                let mut staged: Option<(Box<dyn Write + '_>, u64)> = None;
+                let mut unused_sink = std::io::sink();
+                let (_, report) = crate::overlay_sources::overlay_text_to_sink_with_limit(
+                    || target,
+                    target_len,
+                    || self.data,
+                    self.len,
+                    || target,
+                    plan,
+                    &mut unused_sink,
+                    |at, revision| {
+                        let (writer, written) = match &mut staged {
+                            Some(pair) => pair,
+                            slot => {
+                                let mut out = host.create(output_name)?;
+                                target.copy_range(0, target_len, &mut out)?;
+                                slot.insert((out, target_len))
+                            }
+                        };
+                        if *written != at {
+                            return Err("Scan overlay append offset mismatch".into());
+                        }
+                        writer.write_all(revision)?;
+                        writer.flush()?;
+                        *written = written
+                            .checked_add(revision.len() as u64)
+                            .ok_or("Scan overlay output size overflow")?;
+                        Ok(revision.to_vec())
+                    },
+                    0,
+                )?;
+                if let Some((mut writer, _)) = staged {
+                    writer.flush()?;
+                }
+                Ok(report)
+            }
+        }
     }
 }
 

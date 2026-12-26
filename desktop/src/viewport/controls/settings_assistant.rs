@@ -27,12 +27,11 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
+    ui::{self, Heading as _, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba,
-    svg,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba, svg,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -187,7 +186,7 @@ pub(super) fn provider_status(
         return ProviderStatus {
             tone: ProviderTone::Warning,
             headline: strings.text("assistant.statusNotAuthenticated").to_owned(),
-            message: Some(sign_in_message(instance, checked.home.as_deref(), strings)),
+            message: Some(checked.sign_in_message(instance, strings)),
         };
     }
     if let Some(Catalog::Failed(why)) = catalog {
@@ -231,29 +230,6 @@ pub(super) fn provider_status(
         },
         message: None,
     }
-}
-
-/// How to sign in: with the CLI and the account directory this instance uses.
-fn sign_in_message(instance: &Instance, home: Option<&str>, strings: &Strings) -> String {
-    let key = match (instance.driver, home.is_some()) {
-        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
-        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
-        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
-        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
-        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
-        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
-    };
-    let command = match &instance.binary_path {
-        None => instance.driver.id().to_owned(),
-        Some(path) if cfg!(windows) => {
-            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
-        }
-        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
-    };
-    strings
-        .text(key)
-        .replace("{command}", &command)
-        .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
 }
 
 /// The version beside a provider's name (`formatSettingsAssistantVersion`).
@@ -365,7 +341,7 @@ pub(super) fn filter_models(items: &[SettingsModelItem], query: &str) -> Vec<Set
 }
 
 fn tone_dot_color(tone: ProviderTone, theme: Theme, dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     match tone {
         ProviderTone::Ready => theme.success,
         ProviderTone::Warning => rgba(palette.warning).into(),
@@ -452,7 +428,7 @@ struct McpPresentation {
 
 fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPresentation {
     let strings = &cx.global::<Settings>().active.strings;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let warning_color: Hsla = rgba(palette.warning).into();
     let assistant = cx.try_global::<Assistant>();
     let running = assistant.is_some_and(|a| a.external.is_some());
@@ -463,7 +439,9 @@ fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPre
     let registration = guide.and_then(|g| g.registration.clone());
     let codex_installed = codex.is_some();
 
-    let kind = if busy {
+    let kind = if !enabled && guide.is_some_and(|g| g.off) {
+        McpStatusKind::Disabled
+    } else if busy {
         McpStatusKind::Starting
     } else if error.is_some() {
         McpStatusKind::Error
@@ -646,11 +624,7 @@ fn action_button(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = layout.theme;
     let scale = layout.scale;
-    let palette = if spec.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(spec.dark);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let primary_hover: Hsla = rgba(palette.primary_hover).into();
     let primary = spec.primary;
@@ -802,7 +776,7 @@ pub(super) fn render_sections(
         sections.push(render_assistant_band(state, layout, cx));
     }
     if matches_mcp_query(query, cx) {
-        sections.push(render_mcp_band(&state.read(cx).guide_focus, layout, cx));
+        sections.push(render_mcp_band(state, !query.trim().is_empty(), layout, cx));
     }
     sections
 }
@@ -932,7 +906,7 @@ fn render_assistant_band(
                 .child(
                     div()
                         .id("settings-assistant-providers-heading")
-                        .role(Role::Heading)
+                        .heading(3)
                         .aria_label(strings.text("assistant.providers").to_owned())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1121,7 +1095,7 @@ fn render_assistant_band(
         .child(
             div()
                 .id("settings-section-assistant-heading")
-                .role(Role::Heading)
+                .heading(2)
                 .aria_label(title.clone())
                 .font_family(layout.display_font)
                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -2371,11 +2345,7 @@ fn render_model_row(
     let element =
         |action: &str| SharedString::from(format!("settings-model-{action}-{}", model.id));
     let (instance_id, model_id) = (instance.id.clone(), model.id.clone());
-    let palette = if active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(active.dark);
     let star = ghost_icon(
         element("favorite"),
         if model.is_favorite {
@@ -2557,7 +2527,7 @@ pub(super) fn render_modal(
             );
         }
     };
-    let submit = act(state, |s, window, cx| s.submit_add(window, cx));
+    let submit = act(state, |s, _, cx| s.submit_add(cx));
     let dialog = ui::Dialog::new(
         &modal.focus,
         strings.text("assistant.addProvider").to_owned(),
@@ -2565,10 +2535,13 @@ pub(super) fn render_modal(
     .keyboard(false)
     .on_dismiss(close_label, close.clone())
     .button(cancel)
-    .button(ui::DialogButton::primary(
-        strings.text("assistant.addProvider").to_owned(),
-        submit.clone(),
-    ))
+    .button(
+        ui::DialogButton::primary(
+            strings.text("assistant.addProvider").to_owned(),
+            submit.clone(),
+        )
+        .disabled(state.read(cx).storing),
+    )
     .child(render_add_form(state, form, layout, cx))
     .children(
         state
@@ -2625,11 +2598,7 @@ fn render_add_form(
     let scale = layout.scale;
     let active = &cx.global::<Settings>().active;
     let strings = &active.strings;
-    let palette = if active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(active.dark);
     let label = |text: &str| {
         row_title(text.to_owned(), layout).text_size(px(tokens::TEXT_SIZE_BODY * scale))
     };
@@ -2848,8 +2817,10 @@ fn render_add_form(
         .into_any_element()
 }
 
+/// `found`: a search brought the section up, so it shows what matched.
 fn render_mcp_band(
-    guide_focus: &FocusHandle,
+    state: &Entity<AssistantSettingsState>,
+    found: bool,
     layout: AssistantSectionLayout,
     cx: &App,
 ) -> AnyElement {
@@ -2861,6 +2832,8 @@ fn render_mcp_band(
     let mcp = mcp_presentation(active.agent_mcp, theme, dark, cx);
     let mono_font_name = mono_font(cx);
     let title = strings.text("settings.agentMcp").to_owned();
+    let guide_focus = &state.read(cx).guide_focus;
+    let open = found || state.read(cx).mcp_open;
 
     let (primary_label, primary_icon, primary_solid) = if mcp.needs_repair {
         (
@@ -2883,7 +2856,9 @@ fn render_mcp_band(
     };
 
     let needs_repair = mcp.needs_repair;
-    let currently_enabled = active.agent_mcp;
+    // Switching off always works: also with a settings file that cannot be written, and while Codex
+    // is still busy.
+    let ends = active.agent_mcp && !needs_repair;
     let primary_btn = action_button(
         "settings-mcp-primary",
         ActionButtonSpec {
@@ -2891,24 +2866,45 @@ fn render_mcp_band(
             icon: primary_icon,
             label: primary_label,
             primary: primary_solid,
-            disabled: !layout.editable || mcp.busy,
+            disabled: if ends {
+                !crate::application::update::accepting(cx)
+            } else {
+                !layout.editable || mcp.busy
+            },
             dark,
         },
         layout,
         move |window, cx| {
+            if ends {
+                return runtime::end_external(cx);
+            }
             if !can_edit_settings(cx) {
                 return;
             }
-            if needs_repair {
-                if cx.has_global::<Assistant>() {
-                    runtime::repair(cx);
-                    assistant::panel::open_guide(window, cx);
-                }
-            } else {
-                Settings::set_agent_mcp(!currently_enabled, cx);
+            if !needs_repair {
+                runtime::ask_external(window, cx);
+            } else if cx.has_global::<Assistant>() {
+                runtime::repair(window, cx);
+                assistant::panel::open_guide(window, cx);
             }
         },
     );
+    // What needs repair can be switched off instead.
+    let disable_btn = needs_repair.then(|| {
+        action_button(
+            "settings-mcp-disable",
+            ActionButtonSpec {
+                debug_name: "settings-mcp-disable".into(),
+                icon: "ph:warning-circle",
+                label: strings.text("settings.agentMcpDisable").to_owned(),
+                primary: false,
+                disabled: !crate::application::update::accepting(cx),
+                dark,
+            },
+            layout,
+            |_, cx| runtime::end_external(cx),
+        )
+    });
 
     let opener = guide_focus.clone();
     let guide_btn = action_button(
@@ -3004,6 +3000,7 @@ fn render_mcp_band(
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale))
                 .child(primary_btn)
+                .children(disable_btn)
                 .child(guide_btn)
                 .child(refresh_btn),
         );
@@ -3127,19 +3124,28 @@ fn render_mcp_band(
         .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
         .py(px(tokens::SPACE_15XL * scale))
         .child(
-            div()
-                .id("settings-section-mcp-heading")
-                .role(Role::Heading)
-                .aria_label(title.clone())
-                .font_family(layout.display_font)
-                .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(theme.strong)
-                .child(title),
+            ui::Disclosure::new("settings-mcp-disclosure", title, open, {
+                let state = state.clone();
+                move |next, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.mcp_open = next;
+                        cx.notify();
+                    })
+                }
+            })
+            .full_width(false)
+            .heading_font(layout.display_font)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    .w_full()
+                    .child(status_card)
+                    .child(details_dl)
+                    .children(install_callout),
+            ),
         )
-        .child(status_card)
-        .child(details_dl)
-        .children(install_callout)
         .into_any_element()
 }
 
@@ -3491,8 +3497,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn other_ai_apps_stay_folded_until_opened(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        cx.simulate_resize(size(px(900.), px(2400.)));
+        draw(&mut cx);
+        assert!(cx.debug_bounds("settings-mcp-primary").is_none());
+        let heading = cx.debug_bounds("settings-mcp-disclosure-trigger").unwrap();
+        cx.simulate_click(heading.center(), Modifiers::none());
+        draw(&mut cx);
+        assert!(cx.debug_bounds("settings-mcp-primary").is_some());
+
+        // Someone who already uses it sees it at once.
+        cx.update(|window, cx| {
+            Settings::set_agent_mcp(true, cx);
+            let state = AssistantSettingsState::new(ScrollHandle::new(), window, cx);
+            assert!(state.read(cx).mcp_open);
+        });
+        drop(rig);
+    }
+
+    #[gpui::test]
     fn external_mcp_guide_opens_from_settings_and_restores_focus(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
+        rig.open_mcp(&mut cx);
         cx.simulate_resize(size(px(900.), px(1600.)));
         cx.update(|window, cx| {
             window.activate_window();
@@ -3522,6 +3549,24 @@ mod tests {
         assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
     }
 
+    /// The app ends while the question is open: the next start finds no yes.
+    #[gpui::test]
+    fn an_open_external_mcp_question_is_no_yes_for_the_next_start(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let profile = rig.profile.path().to_owned();
+        cx.update(|_, cx| cx.set_global(Settings::load(Some(&profile))));
+        rig.open_mcp(&mut cx);
+        cx.simulate_resize(size(px(900.), px(1600.)));
+        scroll_to_end(&rig, &mut cx);
+        click("settings-mcp-primary", &mut cx);
+        cx.read(|cx| {
+            let assistant = cx.global::<Assistant>();
+            assert!(assistant.pending.is_some(), "it asks");
+            assert!(assistant.external.is_none(), "nothing listens");
+        });
+        assert!(!Settings::load(Some(&profile)).active.agent_mcp);
+    }
+
     const FILE: &str = r#"{
       "version": 1,
       "instances": [
@@ -3542,6 +3587,14 @@ mod tests {
     impl Rig {
         fn state(&self, cx: &VisualTestContext) -> Entity<AssistantSettingsState> {
             self.host.read_with(cx, |host, _| host.state.clone())
+        }
+
+        fn open_mcp(&self, cx: &mut VisualTestContext) {
+            self.state(cx).update(cx, |state, cx| {
+                state.mcp_open = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
         }
 
         fn saved(&self) -> serde_json::Value {
@@ -3727,7 +3780,8 @@ mod tests {
 
     #[gpui::test]
     fn assistant_settings_focus_ring_does_not_shift_control_bounds(cx: &mut TestAppContext) {
-        let (_rig, mut cx) = setup_host(cx);
+        let (rig, mut cx) = setup_host(cx);
+        rig.open_mcp(&mut cx);
         let selectors = [
             "settings-assistant-refresh-all",
             "settings-provider-row-codex",
@@ -3958,6 +4012,10 @@ mod tests {
     fn the_list_stays_in_view_beside_a_long_form(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
+        // A low window with the section below unfolded leaves room to scroll.
+        cx.simulate_resize(size(px(900.), px(600.)));
+        rig.open_mcp(cx);
+        draw(cx);
         let before = cx.debug_bounds("settings-provider-row-codex").unwrap();
         let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
         page.set_offset(gpui::point(px(0.), px(-500.)));
@@ -4050,7 +4108,7 @@ mod tests {
         second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.environment.push(EnvEntry {
                 name: "KEY".into(),
                 secret: true,
@@ -4117,7 +4175,7 @@ mod tests {
         let cx = &mut cx;
         let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
         let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
-        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
             i.enabled = false;
             i.launch_args_secret = true;
         })
@@ -4158,6 +4216,7 @@ mod tests {
         for (case, read) in reads.into_iter().enumerate() {
             forget(cx);
             cx.update(|_, cx| read(cx));
+            draw(cx);
             assert!(shown(cx), "case {case}");
             toggle(cx);
             kept(&rig);

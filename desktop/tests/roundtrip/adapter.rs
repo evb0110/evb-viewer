@@ -1,5 +1,5 @@
 //! A child of scripts/release/roundtrip. No production entry point or profile override.
-use crate::store::{Store, fsio};
+use crate::store::{Store, drill, fsio};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -90,6 +90,10 @@ fn adapter() {
     let operation = env::var("RT_OPERATION").expect("use the round-trip controller");
     let case = env::var("RT_CASE").unwrap();
     let sandbox = Sandbox::from_parent(&operation);
+    // No call sets the change time of a file, so the clock moves on instead.
+    if sandbox.root.join("late").is_file() {
+        drill::testing::let_time_pass();
+    }
     match operation.as_str() {
         "write" => writer::write(&sandbox, &case),
         "read" => emit(reader::observe(&sandbox, &case)),

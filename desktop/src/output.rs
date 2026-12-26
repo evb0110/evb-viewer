@@ -4,16 +4,22 @@ pub mod capture;
 pub mod djvu_convert;
 pub mod docx;
 mod extract;
+pub mod log_file;
 pub mod pdf_copy;
 mod printing;
 mod publication;
 #[cfg(test)]
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
-pub(crate) use publication::recover;
+#[cfg(test)]
+pub(crate) use publication::tests::{Cut, Interrupted};
+pub(crate) use publication::{Recovered, recover};
 
-use publication::Part;
-use std::{io, path::Path};
+use publication::{Destination, Part};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -22,6 +28,19 @@ pub enum Format {
     Tiff,
     MultipageTiff,
     Pdf,
+}
+
+/// The folder a dialog proposes for something made from `document`: its own one, or the reader's documents while
+/// it has none. The current folder of an app the system started is the top of the disk on macOS.
+pub fn folder(document: &Path) -> PathBuf {
+    folder_or(document, || dirs::document_dir().or_else(dirs::home_dir))
+}
+
+fn folder_or(document: &Path, reader: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    let own = document.parent().filter(|own| !own.as_os_str().is_empty());
+    own.map(Path::to_owned)
+        .or_else(reader)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn extension(path: &Path) -> Option<Format> {
@@ -119,7 +138,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 pub use snapshot::Source;
-use std::{fs, path::PathBuf};
+use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
 /// - Compact presets use `compact-djvu-aware` at subsample 4 (small), 2 (balanced/default), 1 (archival).
@@ -194,6 +213,12 @@ pub struct Export {
     pub pages: Vec<u32>,
     pub conversion: Conversion,
     pub bookmarks: bool,
+}
+
+/// The file an `Export` may write, and the format its extension names.
+pub struct Chosen {
+    destination: Destination,
+    format: Format,
 }
 
 pub enum Outcome {
@@ -348,38 +373,72 @@ impl Export {
         job
     }
 
-    pub fn run(
+    /// Approves `path` with the file that is there now. Call it when the chooser closes.
+    pub fn choose(
         &self,
         source: &Source,
         path: &Path,
+        strings: &Strings,
+    ) -> Result<Chosen, OutputNotice> {
+        let format = self.format.resolve(path).map_err(|_| {
+            OutputNotice::plain(
+                strings
+                    .text("errors.browser.imageExtensionMismatch")
+                    .replace(
+                        "{extensions}",
+                        match self.format {
+                            Format::Pdf => ".pdf",
+                            Format::MultipageTiff => ".tif, .tiff",
+                            _ => ".png, .jpg, .jpeg, .tif, .tiff",
+                        },
+                    ),
+            )
+        })?;
+        Destination::select(path, &source.protected(), source.store.root())
+            .map(|destination| Chosen {
+                destination,
+                format,
+            })
+            .map_err(|error| {
+                if crate::store::guard::is_whiteboard_refusal(&error) {
+                    return publication::Failure::Failed(error).report(strings);
+                }
+                self.failed(error.into(), strings)
+            })
+    }
+
+    fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
+        let title = strings.text(match self.format {
+            Format::Pdf => "errors.djvu.convert",
+            Format::MultipageTiff => "errors.export.multiPageTiff",
+            _ => "errors.export.images",
+        });
+        let line = match error.code.as_str() {
+            "pages" => strings.text("export.invalidRange"),
+            "revision" => strings.text("errors.export.documentChanged"),
+            _ => title,
+        };
+        let receipt = format!("{title} · {}", error.message);
+        OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
+    }
+
+    pub fn run(
+        &self,
+        source: &Source,
+        chosen: Chosen,
         stop: &Stop,
         strings: &Strings,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Outcome {
-        let format = match self.format.resolve(path) {
-            Ok(format) => format,
-            Err(_) => {
-                return Outcome::Warning(OutputNotice::plain(
-                    strings
-                        .text("errors.browser.imageExtensionMismatch")
-                        .replace(
-                            "{extensions}",
-                            match self.format {
-                                Format::Pdf => ".pdf",
-                                Format::MultipageTiff => ".tif, .tiff",
-                                _ => ".png, .jpg, .jpeg, .tif, .tiff",
-                            },
-                        ),
-                ));
-            }
-        };
+        let Chosen {
+            destination,
+            format,
+        } = chosen;
         let prepared = (|| -> Result<_, Error> {
             let djvu = source.components.is_some();
             if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {
                 return Err(Error::new("pages", strings.text("export.invalidRange")));
             }
-            let destination =
-                publication::Destination::select(path, &source.protected(), source.store.root())?;
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
             let display_name = if format == Format::Pdf {
@@ -420,27 +479,12 @@ impl Export {
             });
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((destination, output, parts, text_lost, dpi_clamped))
+            Ok((output, parts, text_lost, dpi_clamped))
         })();
-        let (destination, output, parts, text_lost, dpi_clamped) = match prepared {
+        let (output, parts, text_lost, dpi_clamped) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
-            Err(error) => {
-                let title = strings.text(match self.format {
-                    Format::Pdf => "errors.djvu.convert",
-                    Format::MultipageTiff => "errors.export.multiPageTiff",
-                    _ => "errors.export.images",
-                });
-                let line = match error.code.as_str() {
-                    "pages" => strings.text("export.invalidRange"),
-                    "revision" => strings.text("errors.export.documentChanged"),
-                    _ => title,
-                };
-                let receipt = format!("{title} · {}", error.message);
-                return Outcome::Warning(
-                    OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt),
-                );
-            }
+            Err(error) => return Outcome::Warning(self.failed(error, strings)),
         };
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
@@ -490,6 +534,11 @@ impl publication::Failure {
         use publication::Failure::*;
         let (reason, detail) = match self {
             Failed(error) => (error, String::new()),
+            // Every file was exported, and a version another program wrote meanwhile is beside it.
+            Kept(error, copies) if copies.iter().all(|copy| copy.exported) => {
+                let lines: Vec<_> = copies.iter().map(|copy| copy.notice(strings)).collect();
+                return OutputNotice::diagnostic(lines.join(" "), error);
+            }
             Kept(error, copies) => (
                 error,
                 copies
@@ -512,9 +561,13 @@ impl publication::Failure {
             ),
         };
         let key = match reason.kind() {
+            _ if crate::store::guard::is_whiteboard_refusal(&reason) => {
+                "errors.export.whiteboardName"
+            }
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            io::ErrorKind::WouldBlock => "errors.export.alreadyRunning",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

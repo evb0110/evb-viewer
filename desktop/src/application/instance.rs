@@ -16,6 +16,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -57,9 +58,35 @@ fn socket_path(base: &Path, id: &str) -> PathBuf {
     path
 }
 
+fn listen(endpoint: &Path) -> io::Result<UnixListener> {
+    let directory = endpoint.parent().ok_or_else(|| fsio::invalid("endpoint"))?;
+    if let Some(base) = directory.parent() {
+        fs::create_dir_all(base)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.recursive(false).create(directory)?;
+    UnixListener::bind(endpoint)
+}
+
 fn deadline(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))
+}
+
+/// `UnixStream::connect` waits without a limit while the queue of the other process is full. A thread
+/// that connects after `timeout` has sent nothing, and closes the connection again.
+fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let (tx, rx) = mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    thread::Builder::new()
+        .name("evb-connect".into())
+        .spawn(move || {
+            let _ = tx.send(UnixStream::connect(endpoint));
+        })?;
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
@@ -124,7 +151,10 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
-            UnixStream::connect(activation_path(&id))
+            connect(
+                &activation_path(&id),
+                timeout.saturating_sub(start.elapsed()),
+            )
         });
         match opened {
             Ok(stream) => break stream,
@@ -193,15 +223,17 @@ impl Instance {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return forward(&ready, paths, combine).map(|()| None);
+                return forward(&ready, paths, combine)
+                    .map(|()| None)
+                    .map_err(|error| {
+                        stderr_line!("evb-viewer-next: the open app does not answer: {error}");
+                        predecessor::busy()
+                    });
             }
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         let id = fsio::random_hex(16);
         let endpoint = activation_path(&id);
-        builder
-            .recursive(false)
-            .create(endpoint.parent().unwrap())?;
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
             predecessor: None,
@@ -210,7 +242,21 @@ impl Instance {
             ready,
             stopping: stopping.clone(),
         };
-        let listener = UnixListener::bind(&owner.endpoint)?;
+        let listener = listen(&owner.endpoint);
+        // Only the files of a second start need the endpoint on Windows. A long
+        // or unusable temporary folder must not stop every start.
+        #[cfg(windows)]
+        let listener = listener
+            .inspect_err(|error| {
+                stderr_line!("evb-viewer-next: a second start cannot reach this one: {error}")
+            })
+            .ok();
+        // Electron looks for the endpoint before it respects the profile claim.
+        #[cfg(unix)]
+        let listener = Some(listener.map_err(|error| {
+            let temporary = owner.endpoint.ancestors().nth(2);
+            fsio::at(temporary.expect("the endpoint has a folder"), error)
+        })?);
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
         if installed {
@@ -220,6 +266,9 @@ impl Instance {
             }
             owner.predecessor = claim;
         }
+        let Some(listener) = listener else {
+            return Ok(Some(owner));
+        };
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()
             .name("evb-activation".into())
@@ -245,7 +294,8 @@ impl Drop for Instance {
         drop(self.predecessor.take());
         self.stopping.store(true, Ordering::Release);
         let _ = fs::remove_file(&self.ready);
-        let _ = UnixStream::connect(&self.endpoint);
+        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
+        let _ = connect(&self.endpoint, Duration::from_millis(250));
         let _ = fs::remove_file(&self.endpoint);
         let _ = fs::remove_dir(self.endpoint.parent().unwrap());
         // A fork in another thread can keep the file open until exec. Release
@@ -362,6 +412,112 @@ mod tests {
         }
         drop(first);
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    /// A process that hangs: the next connection to `endpoint` waits until these are gone. macOS
+    /// refuses it instead.
+    #[cfg(target_os = "linux")]
+    pub(super) fn full_queue(endpoint: &Path) -> (UnixListener, UnixStream) {
+        use std::os::fd::AsRawFd;
+        let listener = listen(endpoint).unwrap();
+        // SAFETY: the listener owns this socket. A second call only changes the length of the queue.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let first = UnixStream::connect(endpoint).unwrap();
+        (listener, first)
+    }
+
+    /// The answer of `work`, which must not wait for good.
+    #[cfg(target_os = "linux")]
+    pub(super) fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(work()));
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("it waits for a process that hangs")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_beside_an_app_that_hangs_says_that_it_is_open() {
+        let profile = crate::store::testing::scratch("instance-hangs");
+        let lock = File::create(profile.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let id = fsio::random_hex(16);
+        fs::write(profile.join("native-instance"), &id).unwrap();
+        let endpoint = activation_path(&id);
+        let hung = full_queue(&endpoint);
+        let start = profile.clone();
+        let error = soon(move || {
+            let (tx, _) = mpsc::unbounded();
+            Instance::claim(&start, &[], false, tx).err().unwrap()
+        });
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(hung);
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_ends_while_its_own_queue_is_full() {
+        let profile = crate::store::testing::scratch("instance-end");
+        let endpoint = activation_path(&fsio::random_hex(16));
+        let hung = full_queue(&endpoint);
+        let owner = Instance {
+            predecessor: None,
+            lock: File::create(profile.join("native-instance.lock")).unwrap(),
+            stopping: Arc::default(),
+            ready: profile.join("native-instance"),
+            endpoint: endpoint.clone(),
+        };
+        soon(move || drop(owner));
+        assert!(!endpoint.exists());
+        drop(hung);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a_missing_temporary_folder_is_made_again() {
+        let base = crate::store::testing::scratch("temp");
+        drop(listen(&base.join("gone").join("e").join("o")).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Runs with the environment `an_unusable_temporary_folder_does_not_stop_a_start` gives it.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "started by the test of an unusable temporary folder"]
+    fn start_with_an_unusable_temporary_folder() {
+        let profile = PathBuf::from(std::env::var_os("EVB_TEST_PROFILE").unwrap());
+        assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
+        let (tx, _rx) = mpsc::unbounded();
+        let owner = Instance::claim_as(&profile, &[], false, tx, true, &|_| false).unwrap();
+        assert!(owner.is_some());
+        let (tx, _rx) = mpsc::unbounded();
+        let second = Instance::claim_as(&profile, &[], false, tx, true, &|_| false)
+            .err()
+            .unwrap();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unusable_temporary_folder_does_not_stop_a_start() {
+        let profile = crate::store::testing::scratch("instance-temp");
+        let long = profile.join("t".repeat(110));
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("application::instance::tests::start_with_an_unusable_temporary_folder")
+            .env("EVB_TEST_PROFILE", &profile)
+            .env("TMP", &long)
+            .env("TEMP", &long)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(profile).unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
     }
 
     #[test]
