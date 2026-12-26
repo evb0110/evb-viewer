@@ -1129,7 +1129,7 @@ fn healthy_pdf_with_long_comment_before_endobj_saves_incrementally() {
     pdf.extend_from_slice(
         format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
     );
-    for off in offsets {
+    for off in &offsets {
         pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
     pdf.extend_from_slice(
