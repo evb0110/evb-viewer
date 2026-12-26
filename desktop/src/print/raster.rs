@@ -237,14 +237,22 @@ pub(super) struct Area {
     /// Its device pixels in the printable area.
     pub(super) down: Range<i32>,
     pub(super) across: Range<i32>,
-    /// Without colour, so it is sent as grey even where the page has colour elsewhere.
-    pub(super) grey: bool,
+    pub(super) ink: Ink,
+}
+
+/// Lossless DIB formats. The printer gets a palette for both indexed formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub(super) enum Ink {
+    BlackAndWhite = 1,
+    Grey = 8,
+    Colour = 24,
 }
 
 impl Area {
     /// The bytes of one row as they are sent, filled up to four.
     fn stride(&self) -> usize {
-        (self.columns.len() * if self.grey { 1 } else { 3 }).next_multiple_of(4)
+        (self.columns.len() * self.ink as usize).div_ceil(32) * 4
     }
 }
 
@@ -282,12 +290,24 @@ impl Bitmap {
                             .iter()
                             .all(|[blue, green, red]| blue == green && green == red)
                     });
+                let ink = if !grey {
+                    Ink::Colour
+                } else if strip.chunks_exact(stride).all(|row| {
+                    row[bytes.clone()]
+                        .iter()
+                        .step_by(depth)
+                        .all(|&v| v == 0 || v == 255)
+                }) {
+                    Ink::BlackAndWhite
+                } else {
+                    Ink::Grey
+                };
                 areas.push(Area {
                     rows,
                     columns,
                     down,
                     across,
-                    grey,
+                    ink,
                 });
             }
         }
@@ -303,12 +323,19 @@ impl Bitmap {
         for (row, to) in area.rows.clone().zip(bytes.chunks_exact_mut(area.stride())) {
             let from = row * stride + area.columns.start * depth;
             let from = &self.rows[from..from + line];
-            if area.grey && !self.grey {
-                for (&[level, ..], to) in from.as_chunks::<3>().0.iter().zip(to) {
-                    *to = level;
+            match area.ink {
+                Ink::BlackAndWhite => {
+                    // DIB rows start at the high bit. Palette index 1 is white.
+                    for (x, &level) in from.iter().step_by(depth).enumerate() {
+                        to[x / 8] |= level & (0x80 >> (x % 8));
+                    }
                 }
-            } else {
-                to[..line].copy_from_slice(from);
+                Ink::Grey if !self.grey => {
+                    for (&[level, ..], to) in from.as_chunks::<3>().0.iter().zip(to) {
+                        *to = level;
+                    }
+                }
+                Ink::Grey | Ink::Colour => to[..line].copy_from_slice(from),
             }
         }
         bytes
@@ -530,14 +557,14 @@ mod tests {
                     columns: 4..7,
                     down: STRIP as i32..STRIP as i32 * 2,
                     across: 4..7,
-                    grey: true,
+                    ink: Ink::Grey,
                 },
                 Area {
                     rows: STRIP * 3..STRIP * 3 + 7,
                     columns: 0..1,
                     down: STRIP as i32 * 3..STRIP as i32 * 3 + 7,
                     across: 0..1,
-                    grey: false,
+                    ink: Ink::Colour,
                 },
             ]
         );
@@ -547,6 +574,75 @@ mod tests {
         assert_eq!(bytes.len(), STRIP * 4);
         assert_eq!(bytes[..8], [0, 255, 255, 0, 255, 255, 5, 0]);
         assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
+    }
+
+    // Decode the indexed DIB as the printer would, so geometry comparisons
+    // still see every pixel, independently of bit packing and row padding.
+    fn levels(page: &Bitmap, area: &Area) -> Vec<u8> {
+        let mut pixels = Vec::new();
+        for row in page.cut(area).chunks_exact(area.stride()) {
+            match area.ink {
+                Ink::BlackAndWhite => {
+                    for x in 0..area.columns.len() {
+                        pixels.push(((row[x / 8] >> (7 - x % 8)) & 1) * 255);
+                    }
+                }
+                Ink::Grey => pixels.extend_from_slice(&row[..area.columns.len()]),
+                Ink::Colour => panic!("expected an indexed strip"),
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn a_dense_black_and_white_scan_fits_the_queue_at_600_dpi() {
+        let (width, height) = (4960, 7016);
+        let mut rows = vec![0; width * height];
+        // Both outer edges carry ink, so no blank margins can save this page.
+        for row in rows.chunks_exact_mut(width) {
+            for x in (1..width - 1).step_by(2) {
+                row[x] = 255;
+            }
+        }
+        let page = Bitmap {
+            width: width as u32,
+            height: height as u32,
+            grey: true,
+            rows,
+        };
+        let areas = page.areas(&unscaled(&page));
+        assert!(page.rows.len() > QUEUE);
+        assert_eq!(Bitmap::queued(&areas), 620 * height);
+        assert!(Bitmap::queued(&areas) < QUEUE);
+        for area in &areas {
+            assert_eq!(
+                levels(&page, area),
+                &page.rows[area.rows.start * width..area.rows.end * width]
+            );
+        }
+    }
+
+    #[test]
+    fn packed_strips_keep_partial_bytes_and_leave_grey_and_colour_intact() {
+        let mut image = image::RgbImage::from_pixel(13, 3 * STRIP as u32, image::Rgb([255; 3]));
+        for x in [1, 3, 10] {
+            image.put_pixel(x, 0, image::Rgb([0; 3]));
+        }
+        image.put_pixel(5, STRIP as u32, image::Rgb([1; 3]));
+        image.put_pixel(6, 2 * STRIP as u32, image::Rgb([255, 0, 0]));
+        let page = bitmap(&encoded(&image), false).unwrap();
+        let areas = page.areas(&unscaled(&page));
+        assert_eq!(areas.len(), 3);
+        assert_eq!(areas[0].columns, 1..11);
+        assert_eq!(areas[0].ink, Ink::BlackAndWhite);
+        assert_eq!(
+            &page.cut(&areas[0])[..8],
+            &[0x5f, 0x80, 0, 0, 0xff, 0xc0, 0, 0]
+        );
+        assert_eq!(areas[1].ink, Ink::Grey);
+        assert_eq!(&page.cut(&areas[1])[..4], &[1, 0, 0, 0]);
+        assert_eq!(areas[2].ink, Ink::Colour);
+        assert_eq!(&page.cut(&areas[2])[..4], &[0, 0, 255, 0]);
     }
 
     /// The same black mark, printed from a page of 600 and of 300 dpi, upright and turned: it stands
@@ -588,10 +684,9 @@ mod tests {
                 };
                 for area in &areas {
                     // Where the ink of this strip starts and ends, on the paper.
-                    let bytes = page.cut(area);
+                    let bytes = levels(&page, area);
                     let row = bytes
-                        .chunks(area.stride())
-                        .map(|row| &row[..area.columns.len()])
+                        .chunks(area.columns.len())
                         .find(|row| row.contains(&0))
                         .unwrap();
 
@@ -609,10 +704,10 @@ mod tests {
                 }
                 // The first row with ink in the first strip.
                 let first = &areas[0];
-                let bytes = page.cut(first);
+                let bytes = levels(&page, first);
                 let ink = bytes
-                    .chunks(first.stride())
-                    .position(|row| row[..first.columns.len()].contains(&0))
+                    .chunks(first.columns.len())
+                    .position(|row| row.contains(&0))
                     .unwrap();
                 let ink = ink * first.down.len() / first.rows.len();
                 near(first.down.start + ink as i32, place.origin.1, mark[1].0);
@@ -630,7 +725,7 @@ mod tests {
             (end - (to as f64 * scale).max(from as f64)).max(0.) / scale
         };
         for area in areas {
-            let bytes = page.cut(area);
+            let bytes = levels(page, area);
             let (rows, columns) = (area.rows.len(), area.columns.len());
             let (down, across) = (area.down.len(), area.across.len());
             for y in 0..down {
@@ -642,8 +737,7 @@ mod tests {
                             for column in x * columns / across..((x + 1) * columns).div_ceil(across)
                             {
                                 let wide = covers(column, columns, x, across);
-                                level +=
-                                    high * wide * f64::from(bytes[row * area.stride() + column]);
+                                level += high * wide * f64::from(bytes[row * columns + column]);
                             }
                         }
                     }
@@ -698,7 +792,7 @@ mod tests {
                     columns: 0..width,
                     down: 1..1 + down as i32,
                     across: 2..2 + across as i32,
-                    grey: true,
+                    ink: Ink::Grey,
                 };
                 let case = format!("{columns:?} {lines:?} on {across} x {down}");
                 let wanted = printed(&page, &[whole], paper);
@@ -790,7 +884,10 @@ mod tests {
         let page = bitmap(&encoded(&page), false).unwrap();
         assert!(!page.grey);
         let areas = page.areas(&unscaled(&page));
-        let coloured: Vec<_> = areas.iter().filter(|area| !area.grey).collect();
+        let coloured: Vec<_> = areas
+            .iter()
+            .filter(|area| area.ink == Ink::Colour)
+            .collect();
         let strips = 3000 / STRIP..3059 / STRIP + 1;
         assert_eq!(coloured.len(), strips.len());
         assert_eq!(coloured[0].rows.start, strips.start * STRIP);
@@ -800,7 +897,7 @@ mod tests {
             columns: area.columns.clone(),
             down: area.down.clone(),
             across: area.across.clone(),
-            grey: false,
+            ink: Ink::Colour,
         };
         assert!(Bitmap::queued(&areas.iter().map(whole).collect::<Vec<_>>()) > QUEUE);
 
@@ -816,7 +913,7 @@ mod tests {
         for pair in page.areas(&place).windows(2) {
             if pair[0].rows.end == pair[1].rows.start {
                 assert_eq!(pair[0].down.end, pair[1].down.start, "no gap, no overlap");
-                seams += usize::from(pair[0].grey != pair[1].grey);
+                seams += usize::from(pair[0].ink != pair[1].ink);
             }
             if pair[0].columns == pair[1].columns {
                 assert_eq!(pair[0].across, pair[1].across, "no shift");
@@ -827,7 +924,7 @@ mod tests {
         // The grey ink has one value on both sides.
         for area in &areas {
             let bytes = page.cut(area);
-            let depth = if area.grey { 1 } else { 3 };
+            let depth = if area.ink == Ink::Colour { 3 } else { 1 };
             let row = (area.rows.clone())
                 .position(|row| row >= 500 && row % 100 < 60)
                 .unwrap();

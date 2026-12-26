@@ -701,14 +701,15 @@ mod platform {
                 ..Default::default()
             };
             // The colours that the bytes of a grey strip stand for.
+            let grey = |level: usize| RGBQUAD {
+                rgbBlue: level as u8,
+                rgbGreen: level as u8,
+                rgbRed: level as u8,
+                rgbReserved: 0,
+            };
             let mut bitmap = Greys {
                 header,
-                colors: std::array::from_fn(|level| RGBQUAD {
-                    rgbBlue: level as u8,
-                    rgbGreen: level as u8,
-                    rgbRed: level as u8,
-                    rgbReserved: 0,
-                }),
+                colors: std::array::from_fn(grey),
             };
             unsafe {
                 if StartPage(self.0) <= 0 {
@@ -719,7 +720,14 @@ mod platform {
                 for area in &areas {
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
                     let bytes = page.cut(area);
-                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
+                    bitmap.header.biBitCount = area.ink as u16;
+                    // Both indexed formats use black at zero. Restore the
+                    // second grey after any one-bit strip on a mixed page.
+                    bitmap.colors[1] = grey(if area.ink == raster::Ink::BlackAndWhite {
+                        255
+                    } else {
+                        1
+                    });
                     bitmap.header.biWidth = across;
                     // Negative: rows run top-down, as the engine writes them.
                     bitmap.header.biHeight = -count;
