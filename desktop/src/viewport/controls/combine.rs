@@ -2172,7 +2172,10 @@ fn combine_failure_notice(
     strings: &crate::shell::catalog::Strings,
 ) -> (String, Option<String>, Option<String>) {
     let detail = format!("[{}] {}", error.code, error.message);
-    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+    // Combine classified the engine error before replacing the message with a filename.
+    if !matches!(error.code.as_str(), "input" | "online-only")
+        && let Some(key) = crate::shell::catalog::disk_full_key(error)
+    {
         return (strings.text(key).to_owned(), Some(detail), None);
     }
     if error.code == "online-only-part" {
@@ -3330,6 +3333,22 @@ mod tests {
             line,
             "Part of this document could not be downloaded. Check your connection and try again."
         );
+    }
+
+    #[test]
+    fn combine_filenames_are_not_os_diagnostics() {
+        let strings = Strings::default();
+        let name = if cfg!(windows) {
+            "sample (os error 112).pdf"
+        } else {
+            "sample (os error 28).pdf"
+        };
+        for code in ["input", "online-only"] {
+            let (line, _, file) = combine_failure_notice(&Error::new(code, name), &strings);
+            assert_eq!(file.as_deref(), Some(name));
+            assert!(line.contains(name));
+            assert!(!line.contains(strings.text("errors.disk.full")));
+        }
     }
 
     #[test]

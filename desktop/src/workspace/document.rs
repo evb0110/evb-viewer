@@ -55,6 +55,24 @@ pub enum SaveKind {
     Repair,
 }
 
+/// Two refusals of the same command still belong to different attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveFailure {
+    pub kind: SaveKind,
+    pub owner: Option<(gpui::EntityId, u64)>,
+    attempt: u64,
+}
+
+impl SaveFailure {
+    pub fn new(kind: SaveKind, owner: Option<(gpui::EntityId, u64)>, cx: &mut App) -> Self {
+        Self {
+            kind,
+            owner,
+            attempt: session::next_key(cx),
+        }
+    }
+}
+
 /// The target and approval belong only to the publication currently being requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
@@ -105,7 +123,7 @@ pub struct SharedDocument {
     /// was told so.
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub failed_save: Option<SaveKind>,
+    pub failed_save: Option<SaveFailure>,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -1407,7 +1425,7 @@ impl SharedDocument {
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         self.failed_save = if result.is_err() {
-            intent.or(Some(SaveKind::Save))
+            intent.map(|kind| SaveFailure::new(kind, None, cx))
         } else {
             None
         };

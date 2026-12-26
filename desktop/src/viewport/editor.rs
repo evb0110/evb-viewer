@@ -18,7 +18,7 @@ use crate::{
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{FailedSave, SaveKind},
+        document::{FailedSave, SaveFailure, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1769,7 +1769,9 @@ impl Viewer {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save == Some(SaveKind::Repair),
+                shared
+                    .failed_save
+                    .is_some_and(|failure| failure.kind == SaveKind::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
@@ -1795,8 +1797,9 @@ impl Viewer {
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
+            let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
             shared.update(cx, |shared, cx| {
-                shared.failed_save = Some(intent);
+                shared.failed_save = Some(SaveFailure::new(intent, owner, cx));
                 cx.notify();
             });
         }
