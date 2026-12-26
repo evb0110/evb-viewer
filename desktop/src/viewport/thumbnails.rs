@@ -900,7 +900,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.motion().moving {
+            } else if !self.wheel.motion(cx.background_executor().now()).moving {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -2838,8 +2838,8 @@ mod tests {
             assert!(viewer.rail.follow_settle_task.is_none());
 
             // Simulate active wheel motion during a fast viewport fling to page 20.
-            viewer.wheel.zoom(Instant::now());
-            assert!(viewer.motion().moving);
+            viewer.wheel.zoom(cx.background_executor().now());
+            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.page = 20;
             viewer.rested = true;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
@@ -2854,7 +2854,7 @@ mod tests {
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
             viewer.wheel.fence();
-            assert!(!viewer.motion().moving);
+            assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
             assert!(viewer.rail.follow_settle_task.is_none());

@@ -69,12 +69,6 @@ pub(super) struct Motion {
     pub coasting: bool,
 }
 
-impl super::Viewer {
-    pub(super) fn motion(&self) -> Motion {
-        self.wheel.motion(Instant::now())
-    }
-}
-
 /// One stream for the viewport. Command ownership lasts for the rest of the
 /// gesture, even if AppKit delivers momentum long after the last contact.
 #[derive(Default)]
@@ -103,7 +97,7 @@ impl Stream {
         self.notch = 0.;
     }
 
-    fn motion(&self, now: Instant) -> Motion {
+    pub(super) fn motion(&self, now: Instant) -> Motion {
         let moving = !self.fenced && self.last.is_some_and(|t| now.duration_since(t) < QUIET);
         Motion {
             moving,
