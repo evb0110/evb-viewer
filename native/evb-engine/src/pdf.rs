@@ -1,9 +1,9 @@
 use crate::{
-    protocol::{ImageOptions, ImageReport},
+    protocol::{ImageOptions, ImageReport, LostText},
     Result,
 };
-use evb_native_support::job::Host;
-use evb_pdf_image_combine::job::write_images;
+use evb_native_support::job::{Host, InputProgress};
+use evb_pdf_image_combine::job::{report_tiff_pages, write_images};
 use evb_pdf_page_ops::structure::{self, Operation, Report};
 use evb_pdf_reader::pdf_source::ByteSource;
 use std::{
@@ -95,6 +95,7 @@ fn is_document(name: &str) -> bool {
 pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
     let names = &options.names;
     let width = options.image_page_width_points;
+    report_tiff_pages(host, names)?;
     if !names.iter().any(|name| is_document(name)) {
         let output = LazyOutput { host, file: None };
         let result = write_images(host, output, names, 0, names.len(), width);
@@ -103,14 +104,14 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         }
         return result.map(|page_count| ImageReport {
             page_count,
-            source_text_not_preserved: None,
+            source_text_lost: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
-    let mut source_text_not_preserved = false;
+    let mut source_text_lost = Vec::new();
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
@@ -120,9 +121,22 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             continue;
         }
         if is_djvu(&names[at]) {
-            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
-                host.progress(at as u32, names.len() as u32).is_ok()
-            })?;
+            let lost =
+                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |page, pages| {
+                    let place = InputProgress {
+                        input: at as u32,
+                        page: Some(page),
+                        pages: Some(pages),
+                    };
+                    host.progress_input(at as u32, names.len() as u32, "pages", place)
+                        .is_ok()
+                })?;
+            if !lost.is_empty() {
+                source_text_lost.push(LostText {
+                    input: at as u32,
+                    pages: lost,
+                });
+            }
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
@@ -146,13 +160,15 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         parts.push((CombinePart::Scratch { host, name }, len));
     }
+    let files = names.len() as u32;
+    host.progress_detail(files, files, Some("writing"), None)?;
     let mut output = LazyOutput { host, file: None };
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
     Ok(ImageReport {
         page_count: page_count as usize,
-        source_text_not_preserved: (options.report_source_text == Some(true)
-            && source_text_not_preserved)
-            .then_some(true),
+        source_text_lost: (options.report_source_text == Some(true)
+            && !source_text_lost.is_empty())
+        .then_some(source_text_lost),
     })
 }

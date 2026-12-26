@@ -185,7 +185,7 @@ class EngineServiceTest {
             val report = result.getJSONObject("report")
             assertEquals(2, report.getInt("pageCount"))
             assertEquals("direct", report.getString("strategy"))
-            assertTrue(report.getBoolean("sourceTextNotPreserved"))
+            assertFalse(report.getBoolean("sourceTextNotPreserved"))
             openPdf(file) { renderer ->
                 assertEquals(2, renderer.pageCount)
                 renderer.openPage(0).use { first ->

@@ -179,3 +179,118 @@ fn missing_only_preserves_alphanumeric_identifiers_and_replaces_unreadable_text(
         }
     }
 }
+
+#[test]
+fn text_read_only_in_part_is_recognized_where_that_can_help() {
+    let good = "Readable harvest notes of this year";
+    let painted = json!({"paintedText": true});
+    let doubt = json!({"uncertain": "a page content stream could not be parsed"});
+    let hidden = json!({"hiddenText": true});
+    let evb = json!({"evbOcrLayer": true, "paintedText": true});
+    let some_box = json!([[0.1, 0.1, 0.2, 0.2]]);
+    // Text, unreadable characters, visibility, boxes, and what each policy does.
+    let cases = [
+        (
+            "good text",
+            good,
+            3,
+            &painted,
+            Some(&some_box),
+            [false, false, true],
+        ),
+        (
+            "damaged content",
+            good,
+            0,
+            &doubt,
+            Some(&some_box),
+            [false, false, true],
+        ),
+        (
+            "mostly lost",
+            good,
+            60,
+            &painted,
+            Some(&some_box),
+            [true, true, true],
+        ),
+        (
+            "broken words",
+            "a b c",
+            1,
+            &painted,
+            Some(&some_box),
+            [true, true, true],
+        ),
+        (
+            "no readable text",
+            "",
+            60,
+            &painted,
+            Some(&json!([])),
+            [true, true, true],
+        ),
+        (
+            "only a comma",
+            ",",
+            60,
+            &painted,
+            Some(&json!([])),
+            [true, true, true],
+        ),
+        // Without the places of the words that stay, a word could appear twice.
+        ("no places", good, 60, &painted, None, [false; 3]),
+        ("no places after damage", good, 60, &doubt, None, [false; 3]),
+        (
+            "good hidden text",
+            good,
+            3,
+            &hidden,
+            None,
+            [false, false, true],
+        ),
+        (
+            "mostly lost hidden text",
+            good,
+            60,
+            &hidden,
+            None,
+            [true, false, true],
+        ),
+        // A page OCR has worked on is not done again and again.
+        (
+            "own layer",
+            good,
+            60,
+            &evb,
+            Some(&some_box),
+            [false, true, true],
+        ),
+    ];
+    for (case, text, unreadable, visibility, boxes, expected) in cases {
+        let policies = [Policy::MissingOnly, Policy::ReplaceEvb, Policy::ReplaceAll];
+        for (policy, recognized) in policies.into_iter().zip(expected) {
+            let input: SelectionInput = serde_json::from_value(json!({
+                "pages": [{"pageNumber": 7, "languages": ["eng"]}],
+                "supersessionPolicy": policy,
+                "visibility": {"7": visibility},
+                "texts": {"7": text},
+                "unreadable": {"7": unreadable},
+                "textBoxes": boxes.map_or(json!({}), |boxes| json!({"7": boxes})),
+            }))
+            .unwrap();
+            let selection = select(input);
+            assert_eq!(
+                !selection.pages.is_empty(),
+                recognized,
+                "{case}, {policy:?}"
+            );
+            if !recognized && case != "own layer" {
+                assert!(
+                    selection.warnings[0].starts_with("Skipped page 7: "),
+                    "{case}"
+                );
+            }
+        }
+    }
+}

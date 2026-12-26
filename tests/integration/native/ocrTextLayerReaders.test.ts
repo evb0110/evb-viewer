@@ -9,11 +9,11 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
 import { decodePdfOcrTextVisibilityReport } from '@contracts/pdfOcrTextVisibility';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
+import { runEngine } from '@scripts/lib/runEngine';
+import { extractPdfDocumentText } from '@tests/helpers/enginePdf';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/e2e/electron/helpers/timingBudget';
+import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/helpers/timingBudget';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,7 +40,6 @@ function ocrPageLayerText(layer: IOcrStructuredPageLayer) {
 }
 
 afterAll(async () => {
-    await shutdownDesktopEngine();
 });
 
 interface IWordSpec {
@@ -212,7 +211,7 @@ async function applyOcrLayers(
             return source;
         }),
     );
-    await runDesktopEngine(
+    await runEngine(
         {
             kind: 'pdf-operation',
             options: {
@@ -233,7 +232,7 @@ async function applyOcrLayers(
 }
 
 async function readOcrTextVisibility(pdfPath: string, pageCount: number) {
-    const { report } = await runDesktopEngine(
+    const { report } = await runEngine(
         {
             kind: 'pdf-operation',
             options: {

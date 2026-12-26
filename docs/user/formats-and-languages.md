@@ -5,15 +5,15 @@ capabilities need the desktop app.
 
 ## Runtime Matrix
 
-| Capability                 | Desktop (`/electron`)                                 | Browser (`/`)                                          |
-| -------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
-| PDF viewing/editing        | Yes                                                   | Yes                                                    |
-| PDF + image combine        | Yes                                                   | Yes                                                    |
-| DjVu viewing/conversion    | Yes                                                   | Yes                                                    |
-| Scan cleanup               | Yes                                                   | Yes                                                    |
-| OCR + searchable PDF       | Yes                                                   | Yes, with the limits under [Browser OCR](#browser-ocr) |
-| Auto-updates               | Packaged macOS arm64 and standalone Windows x64/ARM64 | No                                                     |
-| Tabs, splits, recent files | Yes                                                   | Yes                                                    |
+| Capability                 | Desktop                                                                                                    | Browser (`/`)                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| PDF viewing/editing        | Yes                                                                                                        | Yes                                                    |
+| PDF + image combine        | Yes                                                                                                        | Yes                                                    |
+| DjVu viewing/conversion    | Yes                                                                                                        | Yes                                                    |
+| Scan cleanup               | Yes                                                                                                        | Yes                                                    |
+| OCR + searchable PDF       | Yes                                                                                                        | Yes, with the limits under [Browser OCR](#browser-ocr) |
+| Auto-updates               | macOS (Apple Silicon), Windows 10 1803+ / 11 (x64/ARM64), and Linux `.deb` (polkit + systemd; manual fallback) | No                                                     |
+| Tabs, splits, recent files | Yes                                                                                                        | Yes                                                    |
 
 The Android app packages the same browser workspace for interactive viewing and
 edits while running long document jobs (images to PDF, Optimize PDF, scan
@@ -48,8 +48,9 @@ Save As or Optimize PDF.
 
 DjVu-to-PDF conversion maps DjVu bookmarks to output pages and falls back from
 compact layered encoding to direct JPEG when a page's compact output exceeds the
-size limit. Conversion does not copy a DjVu source text layer into the PDF; run
-OCR on the resulting PDF when searchable text is needed.
+size limit. Conversion keeps the DjVu's text as an invisible layer in the same places,
+so the PDF can be searched and its text copied. When the text of some pages could
+not be kept, a message says so; run OCR on those pages.
 
 ### OCR Languages
 

@@ -282,7 +282,7 @@ if ! wait_for_canary; then
   exit 1
 fi
 
-ready_marker="$(pnpm exec tsx scripts/release/printPackagedStartupReadyMarker.ts)"
+ready_marker="$(node --import tsx scripts/release/printPackagedStartupReadyMarker.ts)"
 if ! wait_for_ready_marker "$ready_marker"; then
   echo "Error: packaged canary did not reach its ready marker"
   exit 1

@@ -1606,7 +1606,7 @@ fn one_undo_removes_a_label_finished_with_escape(cx: &mut gpui::TestAppContext) 
 fn a_right_click_on_one_of_several_selected_annotations_is_about_all_of_them(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::viewport::context_menu::CanvasChoice;
+    use crate::viewport::{context_menu::CanvasChoice, controls::Choice};
     let (dir, view, cx) = editable_tab("menu-selection", cx);
     let [p, q] = group(&view, cx);
     let shift = Modifiers {
@@ -1631,30 +1631,42 @@ fn a_right_click_on_one_of_several_selected_annotations_is_about_all_of_them(
             let names = viewer.controls.choices(cx);
             assert!(!names.contains(&"open-popup-note"));
             assert!(!names.contains(&"copy-annotation-text"));
-            let generation = viewer.shown_generation();
-            viewer.run_canvas_choice(
-                CanvasChoice::SetAnnotationColor {
-                    id: ID.into(),
-                    color: "#22c55e",
-                    generation,
-                },
-                window,
-                cx,
-            );
+            let green = viewer
+                .controls
+                .menu_choice_matching(
+                    |choice| {
+                        matches!(
+                            choice,
+                            Choice::Canvas(CanvasChoice::SetAnnotationColor {
+                                color: "#22c55e",
+                                ..
+                            })
+                        )
+                    },
+                    cx,
+                )
+                .unwrap();
+            viewer.chosen(green, window, cx);
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
             assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
             assert_eq!(edits.get("pin").unwrap().fields["color"], "#22c55e");
             assert!(edits.undo() && !edits.dirty());
             viewer.commit_edits(edits, cx);
-            viewer.run_canvas_choice(
-                CanvasChoice::DeleteAnnotation {
-                    id: ID.into(),
-                    generation,
-                },
-                window,
-                cx,
-            );
-            viewer.close_menu(window, cx);
+            let delete = viewer
+                .controls
+                .menu_choice_matching(
+                    |choice| {
+                        matches!(
+                            choice,
+                            Choice::Canvas(CanvasChoice::DeleteAnnotation { .. })
+                        )
+                    },
+                    cx,
+                )
+                .unwrap();
+            // A changed selection cannot redirect the open menu to another mark.
+            viewer.editor.select(Some("marked".into()));
+            viewer.chosen(delete, window, cx);
             let (_, edits) = viewer.edit_snapshot().unwrap();
             assert!(edits.get(ID).is_none() && edits.get("pin").is_none());
             assert!(edits.get("marked").is_some());
@@ -1667,6 +1679,55 @@ fn a_right_click_on_one_of_several_selected_annotations_is_about_all_of_them(
     // An annotation outside the selection is still taken alone.
     open(cx);
     cx.read(|cx| assert_eq!(view.read(cx).editor.selected, [ID]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_menu_colour_is_for_the_annotation_while_a_tool_is_armed(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        shell::settings::Settings,
+        viewport::{context_menu::CanvasChoice, controls::Choice},
+    };
+    let (dir, view, cx) = editable_tab("menu-colour-armed", cx);
+    let [p, _] = group(&view, cx);
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
+    cx.simulate_mouse_down(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let tool_color = |cx: &gpui::App| {
+                let settings = &cx.global::<Settings>().active;
+                (
+                    settings.annotation_styles.highlight_color.clone(),
+                    settings.default_annotation_color.clone(),
+                )
+            };
+            let before = tool_color(cx);
+            let green = viewer
+                .controls
+                .menu_choice_matching(
+                    |choice| {
+                        matches!(
+                            choice,
+                            Choice::Canvas(CanvasChoice::SetAnnotationColor {
+                                color: "#22c55e",
+                                ..
+                            })
+                        )
+                    },
+                    cx,
+                )
+                .unwrap();
+            viewer.chosen(green, window, cx);
+            assert!(tool_color(cx) == before, "the tool keeps its colour");
+            assert!(viewer.editor.tool == Some(Tool::Highlight));
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
+            assert_eq!(edits.get("pin").unwrap().fields["color"], "#00aa00");
+            assert!(edits.undo() && !edits.dirty());
+        })
+    });
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -1937,6 +1998,53 @@ fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::Te
         assert_eq!(ink.fields["strokeColor"], "#123456");
         assert_eq!(ink.fields["strokeWidth"], 4.);
         assert_eq!(ink.fields["opacity"], 0.61);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Stable gives every tool the new default as the next document opens. Here it counts at once.
+#[gpui::test]
+fn a_new_default_colour_reaches_tools_that_had_their_own(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
+    let (dir, view, cx) = editable_tab("default-colour", cx);
+    let tools = [
+        Tool::Highlight,
+        Tool::Underline,
+        Tool::StrikeOut,
+        Tool::Squiggly,
+        Tool::Draw,
+        Tool::Shape(Figure::Rectangle),
+    ];
+    cx.update(|_, cx| {
+        cx.set_global(Settings::load(Some(&dir)));
+        view.update(cx, |viewer, cx| {
+            for tool in tools.into_iter().chain([Tool::Note, Tool::Text]) {
+                viewer.arm(tool, cx);
+                viewer.pick_color("#ef4444", cx);
+            }
+        });
+        Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx);
+    });
+    cx.run_until_parked();
+    // The choice holds after a restart as well.
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        for tool in tools {
+            assert_eq!(
+                viewer.tool_style(tool.action(), cx).0,
+                "#3b82f6",
+                "{tool:?}"
+            );
+        }
+        // Notes and text boxes have colours of their own in Stable too.
+        for tool in [Tool::Note, Tool::Text] {
+            assert_eq!(
+                viewer.tool_style(tool.action(), cx).0,
+                "#ef4444",
+                "{tool:?}"
+            );
+        }
     });
     let _ = fs::remove_dir_all(dir);
 }

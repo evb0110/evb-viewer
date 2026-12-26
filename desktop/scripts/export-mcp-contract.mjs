@@ -1,15 +1,16 @@
-// M23. Captures the client-visible EVB MCP contract from the TypeScript
-// server core, so the native server answers with the same names, schemas,
-// prompts and instructions. Run from the repository root with dependencies
-// installed: node desktop/scripts/export-mcp-contract.mjs
+// M23. Captures the client-visible EVB MCP contract from packages/contracts/mcp,
+// so the native server answers with the same names, schemas, prompts and
+// instructions. Run from the repository root with dependencies installed:
+//   node desktop/scripts/export-mcp-contract.mjs [--check]
 // It writes desktop/src/assistant/mcp/contract.json; the commit hook formats it.
+// With --check it writes nothing and fails when that file is out of date.
 import { registerHooks } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 
 const root = new URL('../../', import.meta.url);
 const aliases = {
     '@contracts/': 'packages/contracts/',
-    '@electron/': 'electron/',
     '@i18n-core': 'packages/i18n-core/index',
     '@i18n-app/': 'packages/i18n-app/',
 };
@@ -25,12 +26,12 @@ registerHooks({
     },
 });
 
-const core = await import('../../electron/features/agent/mcp/mcpServerCore.ts');
-const { AGENT_CAPABILITY_TEMPLATES } = await import('../../electron/features/agent/mcp/agentCapabilityTemplates.ts');
-const { ASSISTANT_MCP_TOOLS } = await import('../../electron/features/agent/mcp/mcpToolPolicy.ts');
-const { MCP_PROMPTS } = await import('../../electron/features/agent/mcp/mcpToolDefinitions.ts');
-const { ASSISTANT_ROLE_PROMPT } = await import('../../electron/features/agent/codexAssistantConfig.ts');
-const descriptors = await import('../../electron/features/agent/mcp/mcpCapabilityDescriptors.ts');
+const core = await import('../../packages/contracts/mcp/mcpServerCore.ts');
+const { AGENT_CAPABILITY_TEMPLATES } = await import('../../packages/contracts/mcp/agentCapabilityTemplates.ts');
+const { ASSISTANT_MCP_TOOLS } = await import('../../packages/contracts/mcp/mcpToolPolicy.ts');
+const { MCP_PROMPTS } = await import('../../packages/contracts/mcp/mcpToolDefinitions.ts');
+const { ASSISTANT_ROLE_PROMPT } = await import('../../packages/contracts/mcp/assistantRolePrompt.ts');
+const descriptors = await import('../../packages/contracts/mcp/mcpCapabilityDescriptors.ts');
 
 const identity = {
     name: '{name}',
@@ -94,7 +95,7 @@ internalTools.forEach((tool, index) => {
     }
 });
 const contract = {
-    source: 'electron/features/agent/mcp at 0d75f5d0235c (unchanged on main)',
+    source: 'packages/contracts/mcp',
     protocolVersion: (await call('initialize', {})).protocolVersion,
     capabilitiesAdvertised: external.capabilities,
     instructions: external.instructions,
@@ -112,5 +113,14 @@ const contract = {
     piExtension: readFileSync(new URL('../../scripts/evb-pi-mcp-extension.mjs', import.meta.url), 'utf8'),
 };
 const output = new URL('../src/assistant/mcp/contract.json', import.meta.url);
-writeFileSync(output, `${JSON.stringify(contract)}\n`);
-console.log(`wrote ${capabilities.length} capabilities, ${contract.tools.length} tools`);
+const summary = `${capabilities.length} capabilities, ${contract.tools.length} tools`;
+if (process.argv.includes('--check')) {
+    // Through JSON, as the native server reads it: undefined members do not count.
+    if (!isDeepStrictEqual(JSON.parse(JSON.stringify(contract)), JSON.parse(readFileSync(output, 'utf8')))) {
+        throw new Error('desktop/src/assistant/mcp/contract.json is out of date. Run node desktop/scripts/export-mcp-contract.mjs.');
+    }
+    console.log(`up to date: ${summary}`);
+} else {
+    writeFileSync(output, `${JSON.stringify(contract)}\n`);
+    console.log(`wrote ${summary}`);
+}

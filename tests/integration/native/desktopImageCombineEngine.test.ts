@@ -9,9 +9,8 @@ import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { shutdownDesktopEngine, runDesktopEngine } from '@electron/engine';
-import { createPdfFileFromInputPaths, type ICreatePdfFromInputPathsProgress } from '@electron/image/pdfConversion';
-import { resolveNativeExecutable } from '@electron/native-tools/resolveNativeToolsBase';
+import { runEngine } from '@scripts/lib/runEngine';
+import { combineToPdf, convertIndirectDjvu } from '@tests/helpers/enginePdf';
 import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import golden from '../../../native/protocol-fixtures/images-to-pdf.json';
@@ -286,57 +285,14 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
     });
 
     afterAll(async () => {
-        await shutdownDesktopEngine();
         if (workDir) {
             rmSync(workDir, { recursive: true, force: true });
         }
     });
 
-    it('resolves the desktop evb-engine executable in unpackaged and packaged resource layouts', () => {
-        const binaryName = process.platform === 'win32' ? 'evb-engine.exe' : 'evb-engine';
-        const platformArch = `${process.platform}-${process.arch}`;
-
-        const devRoot = join(workDir, 'dev-resolution');
-        const devResourcesMarker = join(devRoot, 'resources', 'pdf-page-ops');
-        const devStageBin = join(devRoot, '.tmp', 'evb-engine', platformArch, 'bin', binaryName);
-        const devExisting = new Set([devResourcesMarker, devStageBin]);
-        expect(
-            resolveNativeExecutable(join(devRoot, 'electron'), 'evb-engine', {
-                exists: (candidate) => devExisting.has(candidate),
-            }),
-        ).toBe(devStageBin);
-
-        const packagedRoot = join(workDir, 'packaged-app');
-        const packagedResources = join(packagedRoot, 'Resources');
-        const packagedBinDir =
-            process.platform === 'darwin'
-                ? join(packagedRoot, 'MacOS', 'native-tools', 'evb-engine', platformArch, 'bin')
-                : join(packagedResources, 'evb-engine', platformArch, 'bin');
-        const packagedBin = join(packagedBinDir, binaryName);
-        const packagedExisting = new Set([packagedBin]);
-        const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
-        Object.defineProperty(process, 'resourcesPath', {
-            configurable: true,
-            value: packagedResources,
-        });
-        try {
-            expect(
-                resolveNativeExecutable(join(packagedResources, 'app.asar', 'dist-electron'), 'evb-engine', {
-                    exists: (candidate) => packagedExisting.has(candidate),
-                }),
-            ).toBe(packagedBin);
-        } finally {
-            if (originalResourcesPath) {
-                Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
-            } else {
-                Reflect.deleteProperty(process, 'resourcesPath');
-            }
-        }
-    });
-
-    it('reproduces the images-to-pdf golden fixture byte-for-byte through runDesktopEngine', async () => {
+    it('reproduces the images-to-pdf golden fixture byte-for-byte through runEngine', async () => {
         const goldenOut = join(workDir, 'golden-images.pdf');
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             {
                 kind: 'images-to-pdf',
                 options: {
@@ -378,12 +334,12 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         const inputs = [pngPath, exifJpegPath, twoFrameTiffPath, ppmPath, pgmPath, bmpPath];
         const outA = join(workDir, 'multi-format-a.pdf');
         const outB = join(workDir, 'multi-format-b.pdf');
-        const progressEvents: ICreatePdfFromInputPathsProgress[] = [];
+        const progress: Array<{ completed: number; total: number }> = [];
 
-        const producedA = await createPdfFileFromInputPaths(inputs, outA, {
-            onProgress: (event) => progressEvents.push(event),
+        const producedA = await combineToPdf(inputs, outA, {
+            onProgress: (completed, total) => progress.push({ completed, total }),
         });
-        const producedB = await createPdfFileFromInputPaths(inputs, outB);
+        const producedB = await combineToPdf(inputs, outB);
 
         expect(producedA).toBe(outA);
         expect(producedB).toBe(outB);
@@ -411,14 +367,9 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         expect(tiffPage1.width).toBeGreaterThan(tiffPage1.height);
         expect(tiffPage2.width).toBeCloseTo(tiffPage2.height, 1);
 
-        expect(progressEvents.length).toBeGreaterThan(0);
-        expect(progressEvents.at(-1)).toMatchObject({
-            processed: inputs.length,
-            total: inputs.length,
-            percent: 100,
-        });
-        for (let i = 1; i < progressEvents.length; i += 1) {
-            expect(progressEvents[i]!.processed).toBeGreaterThanOrEqual(progressEvents[i - 1]!.processed);
+        expect(progress.at(-1)).toEqual({ completed: inputs.length, total: inputs.length });
+        for (let i = 1; i < progress.length; i += 1) {
+            expect(progress[i]!.completed).toBeGreaterThanOrEqual(progress[i - 1]!.completed);
         }
     });
 
@@ -434,7 +385,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
 
         // Case 1: PDF (1) -> PNG (1) -> DjVu (2) -> 2-frame TIFF (2) = 6 pages in strict order.
         const pdfFirstOut = join(workDir, 'mixed-pdf-first.pdf');
-        await createPdfFileFromInputPaths([primaryPdf, pngPath, djvuFixture, tiffPath], pdfFirstOut);
+        await combineToPdf([primaryPdf, pngPath, djvuFixture, tiffPath], pdfFirstOut);
         checkWithExternalQpdf(pdfFirstOut);
 
         const pdfFirstBytes = readFileSync(pdfFirstOut);
@@ -448,7 +399,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         const page1Geom = v.parse(
             PAGE_GEOMETRY_SCHEMA,
             (
-                await runDesktopEngine(
+                await runEngine(
                     { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
                     [pdfFirstOut],
                 )
@@ -503,7 +454,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
 
         // Case 2: Image (1) -> PDF (1) -> DjVu (2) -> TIFF (2) = 6 pages with the annotated/cropped PDF strictly at page 2.
         const imageFirstOut = join(workDir, 'mixed-image-first.pdf');
-        await createPdfFileFromInputPaths([pngPath, primaryPdf, djvuFixture, tiffPath], imageFirstOut);
+        await combineToPdf([pngPath, primaryPdf, djvuFixture, tiffPath], imageFirstOut);
         checkWithExternalQpdf(imageFirstOut);
 
         const imageFirstDoc = await openDocument({
@@ -555,10 +506,10 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         const abortReason = new Error('Aborted at final progress');
         let sawFinalProgress = false;
         await expect(
-            createPdfFileFromInputPaths([input1, input2], abortDest, {
+            combineToPdf([input1, input2], abortDest, {
                 signal: abortController.signal,
-                onProgress: (event) => {
-                    if (event.processed === event.total) {
+                onProgress: (completed, total) => {
+                    if (completed === total) {
                         sawFinalProgress = true;
                         abortController.abort(abortReason);
                     }
@@ -571,14 +522,14 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         // 2. Corrupt input must fail cleanly and leave an existing destination untouched.
         const corruptDest = join(pubDir, 'corrupt-destination.pdf');
         writeFileSync(corruptDest, sentinel);
-        await expect(createPdfFileFromInputPaths([input1, corruptInput], corruptDest)).rejects.toThrow();
+        await expect(combineToPdf([input1, corruptInput], corruptDest)).rejects.toThrow();
         expect(readFileSync(corruptDest).equals(sentinel)).toBe(true);
 
         // 3. Publication over an existing directory fails without touching directory contents.
         const blockedDir = join(pubDir, 'blocked-target.pdf');
         mkdirSync(blockedDir, { recursive: true });
         writeFileSync(join(blockedDir, 'retained.txt'), 'keep-me');
-        await expect(createPdfFileFromInputPaths([input1, input2], blockedDir)).rejects.toThrow();
+        await expect(combineToPdf([input1, input2], blockedDir)).rejects.toThrow();
         expect(readFileSync(join(blockedDir, 'retained.txt'), 'utf8')).toBe('keep-me');
 
         // No stray sibling temp files left behind in the publication directory.
@@ -601,7 +552,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
 
         // 1. Untagged PDF + default-OFF layered/tagged PDF keeps OCProperties, StructTreeRoot, MarkInfo, and pixel parity.
         const layeredOut = join(workDir, 'catalog-layers.pdf');
-        await createPdfFileFromInputPaths([genText, layersTags], layeredOut);
+        await combineToPdf([genText, layersTags], layeredOut);
         checkWithExternalQpdf(layeredOut);
         const layeredDoc = await PDFDocument.load(readFileSync(layeredOut));
         expect(layeredDoc.getPageCount()).toBe(2);
@@ -614,7 +565,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
 
         // 2. Two tagged PDFs keep disjoint StructParents keys and a matching ParentTree.
         const taggedOut = join(workDir, 'catalog-tags.pdf');
-        await createPdfFileFromInputPaths([taggedA, taggedB], taggedOut);
+        await combineToPdf([taggedA, taggedB], taggedOut);
         checkWithExternalQpdf(taggedOut);
         const taggedDoc = await PDFDocument.load(readFileSync(taggedOut));
         const structParents = taggedDoc.getPages().map((page) => {
@@ -660,7 +611,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         };
 
         const pairOut = join(workDir, 'catalog-pair.pdf');
-        await createPdfFileFromInputPaths([bookA, bookB], pairOut);
+        await combineToPdf([bookA, bookB], pairOut);
         checkWithExternalQpdf(pairOut);
         expect(await readBookmarks(pairOut)).toEqual([
             { title: 'Chapter A', pageNumber: 1 },
@@ -671,7 +622,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         expect(pairDoc.getForm().getTextField('TextB').getText()).toBe('Beta');
 
         const coverOut = join(workDir, 'catalog-cover-book.pdf');
-        await createPdfFileFromInputPaths([coverPng, bookB], coverOut);
+        await combineToPdf([coverPng, bookB], coverOut);
         checkWithExternalQpdf(coverOut);
         expect(await readBookmarks(coverOut)).toEqual([{ title: 'Chapter B', pageNumber: 2 }]);
         const coverDoc = await PDFDocument.load(readFileSync(coverOut));
@@ -686,8 +637,9 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
 
         const djvuFirstOut = join(outDir, 'djvu-first.pdf');
         const pdfFirstOut = join(outDir, 'pdf-first.pdf');
-        await createPdfFileFromInputPaths([indirectDjvu, genText], djvuFirstOut);
-        await createPdfFileFromInputPaths([genText, indirectDjvu], pdfFirstOut);
+        const convertedDjvu = await convertIndirectDjvu(indirectDjvu, ['low-dpi.djvu', 'high-dpi.djvu'], join(workDir, 'indirect.pdf'));
+        await combineToPdf([convertedDjvu, genText], djvuFirstOut);
+        await combineToPdf([genText, convertedDjvu], pdfFirstOut);
 
         for (const [pdfPath, pdfPageNumber] of [
             [djvuFirstOut, 3],
@@ -722,7 +674,7 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
         }
 
         const outPdf = join(workDir, 'exif-quadrants-all8.pdf');
-        await createPdfFileFromInputPaths(jpegPaths, outPdf);
+        await combineToPdf(jpegPaths, outPdf);
         checkWithExternalQpdf(outPdf);
 
         const expected = [

@@ -1,7 +1,11 @@
 import type { BrowserWindow } from 'electron';
-import type { ISearchMatchOptions } from '@pdf-core';
 import { validateSearchQuery } from '@pdf-core';
 import type { IAgentTabSnapshot } from '@contracts/agent';
+import type {
+    IAgentDocumentPageReadOptions,
+    IAgentDocumentSearchOptions,
+    IAgentDocumentTextOperationInput,
+} from '@contracts/mcp/mcpServerCoreTypes';
 import { normalizeOptionalSearchPageCount } from '@contracts/search';
 import type { ISearchIndexCoverage } from '@contracts/searchIndexWire';
 import {
@@ -15,22 +19,6 @@ import {
     type IPageText,
 } from '@electron/features/search/public';
 import { assertWorkingCopyRevisionCurrent, getWorkingCopyRevision } from '@electron/file-access/documentStore';
-
-export interface IAgentDocumentSearchOptions extends ISearchMatchOptions {
-    query: string;
-    maxResults?: number;
-    pages?: number[];
-}
-
-export interface IAgentDocumentPageReadOptions {
-    pages: number[];
-    maxCharsPerPage?: number;
-}
-
-export interface IAgentDocumentTextOperationInput<TOptions> {
-    tab: IAgentTabSnapshot;
-    options: TOptions;
-}
 
 const DEFAULT_SEARCH_RESULT_LIMIT = 25;
 const MAX_SEARCH_RESULT_LIMIT = 100;

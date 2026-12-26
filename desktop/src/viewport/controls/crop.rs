@@ -5,6 +5,7 @@ mod selection;
 
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -97,23 +98,24 @@ fn margin_field_config(unit: Unit) -> NumberFieldConfig {
 }
 
 impl CropDialog {
+    /// `targets` holds only the pages the reader named; with none, the crop is for the page it is
+    /// drawn on.
     pub(in crate::viewport) fn new(targets: Targets, current: usize, pages: &[PageBox]) -> Self {
-        let (current, scope) = match targets.pages.as_slice() {
-            [] => (current.max(1), Scope::Current),
-            [page] => (*page as usize + 1, Scope::Current),
-            _ => (current.max(1), Scope::Selected),
+        let current = match targets.pages.as_slice() {
+            [page] => *page as usize + 1,
+            _ => current.max(1),
         };
         let geometry = pages
             .get(current.saturating_sub(1))
             .map(|page| Box::new(Geometry::from_page_box(page)));
-        Self {
+        let mut crop = Self {
             stage: Stage::start(),
             margins_pt: [0.0; 4],
             unit: Unit::Pt,
             geometry,
             geometry_read: Kept::new(),
             targets,
-            scope,
+            scope: Scope::Current,
             range: String::new(),
             range_touched: false,
             current,
@@ -129,6 +131,17 @@ impl CropDialog {
                 .collect(),
             error: false,
             fields: None,
+        };
+        crop.scope = crop.first_scope();
+        crop
+    }
+
+    /// The pages the reader named stay the pages to crop, whichever page the crop is drawn on.
+    fn first_scope(&self) -> Scope {
+        if self.has_selected_scope() {
+            Scope::Selected
+        } else {
+            Scope::Current
         }
     }
 
@@ -235,10 +248,14 @@ impl CropDialog {
                 .replace("{page}", &strings.format_uint(self.current as u64)),
             Scope::Even => strings.text("crop.scopeEven").to_owned(),
             Scope::Odd => strings.text("crop.scopeOdd").to_owned(),
-            Scope::Selected => strings.text("crop.scopeSelected").replace(
-                "{count}",
-                &strings.format_uint(self.targets.pages.len() as u64),
-            ),
+            Scope::Selected => match self.targets.pages.as_slice() {
+                [page] => strings
+                    .text("crop.scopeSelectedPage")
+                    .replace("{page}", &strings.format_uint(u64::from(*page) + 1)),
+                pages => strings
+                    .text("crop.scopeSelected")
+                    .replace("{count}", &strings.format_uint(pages.len() as u64)),
+            },
             Scope::Range => strings.text("crop.scopeRange").to_owned(),
         }
     }
@@ -421,8 +438,7 @@ impl Viewer {
         }
     }
 
-    /// Transitions the open Crop dialog from drag selection into the review dialog. The scope stays:
-    /// pages ticked before the drag are still the pages to crop.
+    /// Transitions the open Crop dialog from drag selection into the review dialog.
     fn enter_crop_edit(
         &mut self,
         page: usize,
@@ -441,6 +457,7 @@ impl Viewer {
             );
         }
         crop.current = page;
+        crop.scope = crop.first_scope();
         crop.geometry = Some(Box::new(geometry));
         crop.margins_pt = margins_pt;
         crop.range_touched = false;
@@ -581,7 +598,7 @@ impl Viewer {
             return;
         };
         self.dismiss(window, cx);
-        self.crop_pages(pages, Some(margins), generation, cx);
+        self.crop_pages(pages, Some(margins), generation, None, cx);
     }
 
     fn crop_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -599,7 +616,7 @@ impl Viewer {
             return;
         }
         self.dismiss(window, cx);
-        self.crop_pages(pages, None, generation, cx);
+        self.crop_pages(pages, None, generation, None, cx);
     }
 
     /// Enter, Space or a programmatic activation on stop `index`.
@@ -836,11 +853,7 @@ impl Viewer {
             return self.crop_selection(dialog, crop, theme, cx);
         }
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
@@ -1111,8 +1124,7 @@ impl Viewer {
                 div()
                     .id("crop-range-error")
                     .debug_selector(|| "crop-range-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))
@@ -1141,8 +1153,7 @@ impl Viewer {
                 div()
                     .id("crop-margins-error")
                     .debug_selector(|| "crop-margins-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))
@@ -1431,11 +1442,12 @@ mod tests {
             user_unit: 1.0,
         };
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
-            for (ticked, drawn_on, cropped) in [
-                (vec![1, 3], 2, vec![1, 3]),
-                (vec![1, 3], 1, vec![1, 3]),
-                (vec![2], 1, vec![0]),
-                (vec![], 4, vec![3]),
+            for (ticked, drawn_on, cropped, label) in [
+                (vec![1, 3], 2, vec![1, 3], "Selected pages (2)"),
+                (vec![1, 3], 1, vec![1, 3], "Selected pages (2)"),
+                (vec![2], 1, vec![2], "Selected page (3)"),
+                (vec![2], 3, vec![2], "Current page (3)"),
+                (vec![], 4, vec![3], "Current page (4)"),
             ] {
                 let targets = Targets {
                     pages: ticked,
@@ -1444,9 +1456,55 @@ mod tests {
                 let crop = CropDialog::new(targets, 1, viewer.pages());
                 viewer.show_panel(Panel::Crop(crop), window, cx);
                 viewer.enter_crop_edit(drawn_on, geometry(), [10.; 4], window, cx);
-                assert_eq!(viewer.crop_dialog().unwrap().1.pages(), cropped);
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let (_, crop) = viewer.crop_dialog().unwrap();
+                assert_eq!(crop.pages(), cropped);
+                assert!(crop.scope_choices().contains(&crop.scope));
+                assert_eq!(crop.scope_option_label(crop.scope, &strings), label);
             }
         });
+    }
+
+    #[gpui::test]
+    fn the_crop_command_tells_a_ticked_page_from_the_page_in_view(cx: &mut gpui::TestAppContext) {
+        use self::selection::PdfBox;
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-ticked", cx);
+        for (ticked, cropped) in [(vec![3], 2), (vec![], 0)] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.page = 2;
+                    viewer.rail.selection.pages = ticked.into_iter().collect();
+                    let target = viewer.document.as_ref().map(|doc| doc.id);
+                    viewer.dispatch(
+                        Action::Reader(Command::Crop),
+                        Origin::Keyboard,
+                        target,
+                        window,
+                        cx,
+                    );
+                    let geometry = Geometry {
+                        media_box: PdfBox {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 612.0,
+                            height: 792.0,
+                        },
+                        crop_box: None,
+                        rotation: 0,
+                        user_unit: 1.0,
+                    };
+                    viewer.enter_crop_edit(1, geometry, [10.; 4], window, cx);
+                    assert_eq!(viewer.crop_dialog().unwrap().1.pages(), [cropped]);
+                    viewer.dismiss(window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

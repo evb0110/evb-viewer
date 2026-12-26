@@ -41,7 +41,7 @@ import type {
     IAgentDocumentPageReadOptions,
     IAgentDocumentSearchOptions,
     IAgentDocumentTextOperationInput,
-} from '@electron/features/agent/documentText';
+} from '@contracts/mcp/mcpServerCoreTypes';
 
 const userDataPath = mkdtempSync(join(tmpdir(), 'evb-unit-mcp-userData-'));
 

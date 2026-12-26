@@ -266,11 +266,7 @@ impl Viewer {
         field.update(cx, |f, _| f.set_label_layout(content, em, ink));
         let view = cx.entity();
         let settings = &cx.global::<Settings>().active;
-        let palette = if settings.dark {
-            &tokens::DARK
-        } else {
-            &tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(settings.dark);
         let border = gpui::rgba(palette.toolbar_focus_ring);
         let editor = div()
             .on_children_prepainted(move |bounds, _, cx| {
@@ -611,6 +607,51 @@ mod tests {
         let longer = cx.debug_bounds("label-editor").unwrap();
         assert!(longer.size.width > frame.size.width, "it stopped growing");
         assert_eq!(longer.size.height, frame.size.height);
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_text_tool_takes_up_the_box_under_the_click() {
+        use crate::history::annotations::Kind;
+        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
+        let mut app = gpui::TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            crate::field::test_text_system(),
+        );
+        let (dir, view, cx) = editable_tab("label-on-label", &mut app);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let first = json!({
+                    "text": "First",
+                    "rect": {"left": 0.15, "top": 0.1, "width": 0.3, "height": 0.1},
+                    "rotation": 0,
+                    "fontSize": 14.0,
+                    "color": "#111827",
+                });
+                edits.create(Kind::TextBox, 0, first).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.arm(Tool::Text, cx);
+            })
+        });
+        cx.run_until_parked();
+        // On the box, then on the free page beside it.
+        for (across, new) in [(0.2, false), (0.7, true)] {
+            let at = cx.read(|cx| {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                let page = doc.text.placement(1).unwrap().bounds;
+                page.origin + point(page.size.width * across, page.size.height * 0.15)
+            });
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let editor = &view.read(cx).editor;
+                assert_eq!(editor.label_draft().is_some(), new, "a new box at {across}");
+                assert!(new || !editor.selected.is_empty(), "the box is taken up");
+            });
+        }
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
     }
