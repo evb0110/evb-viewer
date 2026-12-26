@@ -292,6 +292,17 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
+pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let Some(viewer) = workspace(root.read(cx)).read(cx).active_viewer().cloned() else {
+        return false;
+    };
+    viewer.update(cx, |viewer, cx| viewer.drop_page_entry(cx))
+}
+
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,

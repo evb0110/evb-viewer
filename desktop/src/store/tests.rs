@@ -1255,6 +1255,97 @@ fn a_staging_name_that_stays_after_the_save_is_removed_later() {
     }
 }
 
+fn interrupted_cleanup(fixture: &Fixture) -> (PathBuf, PathBuf, Vec<manifest::PendingPublish>) {
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(fixture, &suggested);
+    for point in ["create-linked", "staged-removal"] {
+        hooks::on(point, || Err(io::Error::other(drill::Forced)));
+    }
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    hooks::clear();
+    let left = doc.snapshot().unsettled.clone().unwrap();
+    let staged = PathBuf::from(left[0].temp.as_deref().unwrap());
+    drop(doc);
+    fs::rename(fixture.file("Other.pdf", EXTERNAL), &suggested).unwrap();
+    (suggested, staged, left)
+}
+
+#[test]
+fn a_directory_at_either_save_name_stays_in_place_with_the_record() {
+    for at_staging in [true, false] {
+        let fixture = Fixture::new("staging-directory");
+        let (target, staged, left) = interrupted_cleanup(&fixture);
+        let occupied = if at_staging { &staged } else { &target };
+        fs::remove_file(occupied).unwrap();
+        fs::create_dir(occupied).unwrap();
+        let child = occupied.join("unrelated");
+        fs::write(&child, EXTERNAL).unwrap();
+        let doc = fixture.reopen();
+        assert_eq!(fs::read(child).unwrap(), EXTERNAL);
+        assert_eq!(doc.snapshot().unsettled.as_ref(), Some(&left));
+        assert!(!fixture.files.join("Scan (original).pdf").exists());
+        if !at_staging {
+            assert_eq!(fs::read(staged).unwrap(), ORIGINAL);
+        }
+    }
+}
+
+#[test]
+fn a_drive_refusing_the_staging_name_keeps_the_record() {
+    let fixture = Fixture::new("staging-refused");
+    let (target, staged, left) = interrupted_cleanup(&fixture);
+    let refused = staged.clone();
+    hooks::on("settle-apart", move || {
+        hooks::hide_entry(&refused, io::ErrorKind::InvalidFilename);
+        Ok(())
+    });
+    let doc = fixture.reopen();
+    hooks::clear();
+    assert_eq!(doc.snapshot().unsettled.as_ref(), Some(&left));
+    assert_eq!(fs::read(staged).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(target).unwrap(), EXTERNAL);
+}
+
+/// Another program's file is at the destination, and the staging name is the last one of the saved bytes. While
+/// the names are looked at, the drive stops to show the staging name, or a link to it takes the destination.
+#[test]
+fn a_staging_name_that_is_not_proved_gone_keeps_its_record() {
+    for linked in [false, true] {
+        let fixture = Fixture::new("staging-unread");
+        let (suggested, staged, left) = interrupted_cleanup(&fixture);
+        let (from, to) = (suggested.clone(), staged.clone());
+        hooks::on("settle-apart", move || {
+            if linked {
+                fs::remove_file(&from)?;
+                assert!(make_link(&to, &from));
+            } else {
+                hooks::hide_entry(&to, io::ErrorKind::Other);
+            }
+            Ok(())
+        });
+        if linked && !make_link(&staged, &fixture.files.join("probe")) {
+            hooks::clear();
+            return;
+        }
+        let _ = fs::remove_file(fixture.files.join("probe"));
+        let doc = fixture.reopen();
+        hooks::clear();
+        assert_eq!(doc.snapshot().unsettled.as_ref(), Some(&left), "{linked}");
+        assert_eq!(fs::read(&staged).unwrap(), ORIGINAL);
+        drop(doc);
+        if linked {
+            fs::remove_file(&suggested).unwrap();
+            fs::write(&suggested, EXTERNAL).unwrap();
+        }
+        let doc = fixture.reopen();
+        assert!(doc.snapshot().unsettled.is_none());
+        assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+        let kept = fixture.files.join("Scan (original).pdf");
+        assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&suggested).unwrap(), EXTERNAL);
+    }
+}
+
 /// The user's file is then the one at the staging name, so it stays with its record.
 #[test]
 fn a_staging_name_a_link_leads_to_stays() {

@@ -524,6 +524,34 @@ impl SharedDocument {
         }
     }
 
+    /// A workspace of `view` shows the review from now on.
+    pub fn enter_scan(
+        &mut self,
+        view: gpui::WeakEntity<crate::viewport::Viewer>,
+        pages: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan_views.retain(|shown| *shown != view);
+        self.scan_views.push(view);
+        self.scan.enter();
+        self.open_scan(pages, cx);
+    }
+
+    /// The workspace of `view` closed, or the view let the document go. After the last one the
+    /// detection stops, unless a cleanup waits for it.
+    pub fn leave_scan(
+        &mut self,
+        view: &gpui::WeakEntity<crate::viewport::Viewer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan_views
+            .retain(|shown| shown != view && shown.upgrade().is_some());
+        if self.scan_views.is_empty() && self.scan.leave() {
+            session::log(json!({"event": "scan-detect-left"}), cx);
+            cx.notify();
+        }
+    }
+
     /// Reads the saved preferences and what the old app saved for these exact bytes once
     /// (`scan-cleanup-settings.json`), then starts detection: a workspace opened for the first time
     /// does not measure under defaults it is about to replace. Edits made while loading are merged
@@ -3486,9 +3514,7 @@ mod tests {
 
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
-    fn hand_edits_during_or_after_detection_keep_same_cleaned_pdf_without_redetecting(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn hand_edits_and_the_moment_of_the_press_keep_same_cleaned_pdf(cx: &mut gpui::TestAppContext) {
         use crate::{
             layout::PageBox,
             scan::settings::{OutputMode, Rect},
@@ -3572,6 +3598,16 @@ mod tests {
 
         type RenderedPage = ((f64, f64), Vec<u8>);
 
+        /// When "Clean up" is pressed.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Press {
+            AtOnce,
+            Halfway,
+            Checked,
+            /// The workspace closed while pages were checked and opened again.
+            Reopened,
+        }
+
         let render_output = |output_path: &std::path::Path| -> Vec<RenderedPage> {
             let sizes = crate::engine::read_page_sizes(output_path).unwrap();
             let basis = Basis {
@@ -3627,7 +3663,9 @@ mod tests {
         let run_scenario = |label: &str,
                             before_detect: &dyn Fn(&mut Options),
                             during_detect: Option<&dyn Fn(&mut Options)>,
-                            after_detect: Option<&dyn Fn(&mut Options)>|
+                            after_detect: Option<&dyn Fn(&mut Options)>,
+                            press: Press,
+                            chosen: Option<Vec<u32>>|
          -> (job::Summary, Vec<RenderedPage>) {
             let store_dir = dir.path().join(format!("store-{label}"));
             let profile_dir = dir.path().join(format!("profile-{label}"));
@@ -3669,10 +3707,32 @@ mod tests {
                     serial
                 })
             });
+            if press == Press::Reopened {
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        let view = gpui::WeakEntity::new_invalid();
+                        doc.leave_scan(&view, cx);
+                        assert!(
+                            doc.scan.detecting.is_none(),
+                            "{label}: leaving stops checking"
+                        );
+                        doc.enter_scan(view, 2, cx);
+                        let again = doc.scan.detecting.as_ref().expect("checking starts again");
+                        assert_ne!(again.serial, detect_serial);
+                    });
+                });
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 cx.run_until_parked();
-                let done = cx.read(|cx| document.read(cx).scan.detecting.is_none());
+                let done = cx.read(|cx| {
+                    let detecting = document.read(cx).scan.detecting.as_ref();
+                    match press {
+                        Press::AtOnce => true,
+                        Press::Halfway => detecting.is_none_or(|d| d.done > 0),
+                        Press::Checked | Press::Reopened => detecting.is_none(),
+                    }
+                });
                 if done {
                     break;
                 }
@@ -3685,7 +3745,8 @@ mod tests {
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     assert!(
-                        doc.scan.current(doc.generation).is_some(),
+                        doc.scan.current(doc.generation).is_some()
+                            || matches!(press, Press::AtOnce | Press::Halfway),
                         "{label}: detection settled (serial {detect_serial})"
                     );
                     if let Some(edit) = after_detect {
@@ -3697,7 +3758,7 @@ mod tests {
                         assert!(doc.scan.current(doc.generation).is_some());
                     }
                     doc.start_scan_run(
-                        None,
+                        chosen.clone(),
                         page_boxes.clone(),
                         gpui::WeakEntity::new_invalid(),
                         Some(&revision),
@@ -3749,27 +3810,79 @@ mod tests {
             o.edit_page(2, |p| p.excluded = false);
         };
 
-        let (plain_sum, plain_pdf) = run_scenario("plain", &noop, None, None);
+        let (plain_sum, plain_pdf) = run_scenario("plain", &noop, None, None, Press::Checked, None);
         assert_eq!(plain_sum.output_pages, 3);
 
         // Settled edits: crop -> detect -> clear, and exclude -> detect -> include.
-        let (_, crop_settled) = run_scenario("crop-settled", &set_crop, None, Some(&clear_crop));
+        let (_, crop_settled) = run_scenario(
+            "crop-settled",
+            &set_crop,
+            None,
+            Some(&clear_crop),
+            Press::Checked,
+            None,
+        );
         assert_same_pdf("crop-settled", &crop_settled, &plain_pdf);
-        let (_, excl_settled) = run_scenario("excl-settled", &set_excl, None, Some(&clear_excl));
+        let (_, excl_settled) = run_scenario(
+            "excl-settled",
+            &set_excl,
+            None,
+            Some(&clear_excl),
+            Press::Checked,
+            None,
+        );
         assert_same_pdf("excl-settled", &excl_settled, &plain_pdf);
 
         // In-flight edits while detection runs.
-        let (_, crop_inflight) = run_scenario("crop-inflight", &set_crop, Some(&clear_crop), None);
+        let (_, crop_inflight) = run_scenario(
+            "crop-inflight",
+            &set_crop,
+            Some(&clear_crop),
+            None,
+            Press::Checked,
+            None,
+        );
         assert_same_pdf("crop-inflight", &crop_inflight, &plain_pdf);
-        let (_, excl_inflight) = run_scenario("excl-inflight", &set_excl, Some(&clear_excl), None);
+        let (_, excl_inflight) = run_scenario(
+            "excl-inflight",
+            &set_excl,
+            Some(&clear_excl),
+            None,
+            Press::Checked,
+            None,
+        );
         assert_same_pdf("excl-inflight", &excl_inflight, &plain_pdf);
 
+        // The output is the same whenever the button is pressed, for the document and for a part.
+        for (label, press) in [
+            ("at-once", Press::AtOnce),
+            ("halfway", Press::Halfway),
+            ("reopened", Press::Reopened),
+        ] {
+            let (_, pressed) = run_scenario(label, &noop, None, None, press, None);
+            assert_same_pdf(label, &pressed, &plain_pdf);
+        }
+        let (part_sum, part_pdf) =
+            run_scenario("part", &noop, None, None, Press::Checked, Some(vec![2]));
+        assert_eq!(part_sum.output_pages, 2);
+        let (_, part_at_once) = run_scenario(
+            "part-at-once",
+            &noop,
+            None,
+            None,
+            Press::AtOnce,
+            Some(vec![2]),
+        );
+        assert_same_pdf("part-at-once", &part_at_once, &part_pdf);
+
         // Controls where manual crop and exclusion stay.
-        let (crop_stays_sum, crop_stays_pdf) = run_scenario("crop-stays", &set_crop, None, None);
+        let (crop_stays_sum, crop_stays_pdf) =
+            run_scenario("crop-stays", &set_crop, None, None, Press::Checked, None);
         assert_eq!(crop_stays_sum.output_pages, 3);
         assert_ne!(crop_stays_pdf[0].1, plain_pdf[0].1);
 
-        let (excl_stays_sum, excl_stays_pdf) = run_scenario("excl-stays", &set_excl, None, None);
+        let (excl_stays_sum, excl_stays_pdf) =
+            run_scenario("excl-stays", &set_excl, None, None, Press::Checked, None);
         assert_eq!(excl_stays_sum.output_pages, 1);
         assert_eq!(excl_stays_sum.excluded_pages, 1);
         assert_eq!(excl_stays_pdf.len(), 1);

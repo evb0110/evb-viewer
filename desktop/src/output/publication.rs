@@ -540,7 +540,11 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
-            never_left = is_staged && stat.nlink == 1;
+            // A move that a crash cut short leaves both names on one file. Without the staged name nothing
+            // tells that file from a copy of another program, so in doubt the target stays.
+            never_left = is_staged
+                && !(stat.nlink > 1
+                    && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
             if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {

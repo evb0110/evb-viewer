@@ -2309,6 +2309,40 @@ fn only_the_fields_that_hold_a_path_a_fact_or_an_id_change() {
     }
 }
 
+/// Next stopped during Save and this profile already uses the same document id.
+#[test]
+fn both_revisions_of_a_save_move_to_the_new_document_id() {
+    let pair = Pair::new();
+    let file = pair.base.join("shared.pdf");
+    write(&file, b"%PDF-1.7 shared");
+    working_copy(&pair.root, "book", &pair.base.join("other.pdf"));
+    let from = pair.next.join("document-store");
+    draft(&from, "book", &file);
+    window(&from, "next", &[("book", &text(&file))]);
+    let dir = from.join("documents/book");
+    let mut first = json(&dir.join("drafts-abc.json"));
+    first["metadata"]["openingPage"]["page"] = json!(2);
+    let mut second = first.clone();
+    second["annotationRecovery"]["workingByteRevision"] = json!("17");
+    second["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("17");
+    second["annotationRecovery"]["payload"]["drafts"] = json!([{"text":"book"}]);
+    let side = "drafts-meanwhile-1.json";
+    let mut record = json!({"1":first,"17":second});
+    fs::write(dir.join(side), record.to_string()).unwrap();
+
+    assert!(pair.run().unwrap());
+    let window = json(&pair.root.join("workspaces/next.json"));
+    let id = window["tabs"]["tab-book"]["directory"].as_str().unwrap();
+    assert_ne!(id, "book");
+    let store = Store::open(&pair.root).unwrap();
+    let document = DocumentDirectory::open(&store, id).unwrap();
+    for revision in ["1", "17"] {
+        record[revision]["annotationRecovery"]["documentInstanceId"] = json!(id);
+    }
+    assert_eq!(json(&document.path(side)), record);
+    assert_eq!(document.drafts().unwrap().unwrap(), record["1"]);
+}
+
 /// A user can write anything into a note, also the path of the drawing it is on.
 #[test]
 fn text_of_the_user_that_looks_like_a_path_or_an_id_stays() {

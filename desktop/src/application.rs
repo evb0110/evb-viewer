@@ -302,8 +302,68 @@ struct Workspace {
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
+    #[cfg(test)]
+    probe_tracker: std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>,
 }
 impl Global for Workspace {}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ProbeState {
+    in_flight: usize,
+    completed: u64,
+}
+
+#[cfg(test)]
+struct ProbeGuard(std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>);
+
+#[cfg(test)]
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.0;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.completed += 1;
+        cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn probe_seq_for_test(cx: &App) -> u64 {
+    cx.global::<Workspace>()
+        .probe_tracker
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .completed
+}
+
+#[cfg(test)]
+pub(crate) fn wait_probe_for_test(cx: &App, seen: &mut u64, deadline: std::time::Instant) -> bool {
+    let tracker = cx.global::<Workspace>().probe_tracker.clone();
+    let (lock, cv) = &*tracker;
+    let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.completed > *seen {
+        *seen = state.completed;
+        return true;
+    }
+    if state.in_flight == 0 {
+        drop(state);
+        std::thread::yield_now();
+        return std::time::Instant::now() < deadline;
+    }
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        return false;
+    };
+    let (state, _) = cv
+        .wait_timeout_while(state, remaining, |s| {
+            s.completed == *seen && s.in_flight > 0
+        })
+        .unwrap_or_else(|e| e.into_inner());
+    let progressed = state.completed > *seen || state.in_flight == 0;
+    *seen = state.completed;
+    progressed
+}
 
 #[cfg(test)]
 pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
@@ -336,6 +396,8 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         initial_frame: None,
         presenting: true,
         ahead: Default::default(),
+        #[cfg(test)]
+        probe_tracker: Default::default(),
     });
 }
 
@@ -606,14 +668,24 @@ fn pump(cx: &mut App) {
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
         let written = cx.global::<Workspace>().queue.written(id);
-        let task = files::run(
-            path.clone(),
-            cx.background_executor(),
-            move || match written {
+        #[cfg(test)]
+        let probe_guard = {
+            let tracker = cx.global::<Workspace>().probe_tracker.clone();
+            tracker
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .in_flight += 1;
+            ProbeGuard(tracker)
+        };
+        let task = files::run(path.clone(), cx.background_executor(), move || {
+            #[cfg(test)]
+            let _probe_guard = probe_guard;
+            match written {
                 Some(written) => probe_written(path, &written),
                 None => probe(path),
-            },
-        );
+            }
+        });
         cx.spawn(async move |cx| {
             let mut task = task.fuse();
             let mut long = cx.background_executor().timer(LONG_OPEN).fuse();
@@ -976,6 +1048,8 @@ pub fn run(
             initial_frame: wait.then_some(ready),
             presenting: true,
             ahead: Default::default(),
+            #[cfg(test)]
+            probe_tracker: Default::default(),
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {

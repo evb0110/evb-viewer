@@ -335,6 +335,11 @@ impl PilotEdit {
     }
 
     #[cfg(test)]
+    pub fn page_map_for_test(&mut self, map: PageMap) {
+        Arc::make_mut(&mut self.history).page_map_for_test(map);
+    }
+
+    #[cfg(test)]
     pub fn apply_pages_for_test(&mut self, map: PageMap, parsed: Vec<Entity>) {
         let map = Arc::new(map);
         let after = self.bytes + 2;

@@ -628,7 +628,10 @@ impl Checkpoints {
                             let _ = document.clean_up();
                             return Some((kept, None));
                         }
-                        Some((kept, Some(document.snapshot().clone())))
+                        // A combined draft still awaits its pages. The on-disk manifest names the previous one.
+                        let mut settled = document.snapshot().clone();
+                        settled.drafts = document.draft_files().next().map(str::to_owned);
+                        Some((kept, Some(settled)))
                     })
                 };
                 match settled {

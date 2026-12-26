@@ -1476,6 +1476,94 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A long Save runs while the reader writes, and the disk of the profile is full. The reader is told at once,
+/// not when the Save ends, and the notice goes when the words are on the disk.
+#[gpui::test]
+fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
+    use crate::store::drill::testing;
+    let root = crate::store::testing::scratch("draft-during-save");
+    let disk = Disk::open(&root, cx);
+    let write = |text: &str| {
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = text.into();
+        Some(note)
+    };
+    let seed = cx.update(|cx| disk.seed("Book.pdf", write("Before the Save"), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    let tab = seed.tab.tab_id.clone().unwrap();
+    cx.run_until_parked();
+    let is_refused =
+        |cx: &mut TestAppContext| cx.read(|cx| shared.read(cx).recovery_failure().is_some());
+    let ticket = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            let choice = document::FailedSave::SaveAs {
+                path: root.join("Copy.pdf"),
+                fact: None,
+            };
+            let revision = crate::engine::file_revision(&root.join("Book.pdf")).unwrap();
+            let pages = std::sync::Arc::from([PAGE]);
+            let ticket = document.begin_save(choice, &revision, pages, cx);
+            ticket.unwrap().unwrap()
+        })
+    });
+    // The document hears of the end only below, as when the last step takes long.
+    let during = ticket.during();
+    let done = ticket.run();
+    cx.run_until_parked();
+    assert!(!is_refused(cx));
+
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Later"), cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(is_refused(cx), "the later words are only in memory");
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(is_refused(cx), "still full");
+
+    testing::clear();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(!is_refused(cx), "the words are on the disk");
+
+    // A write fails, but the reader has typed on, and those words arrive.
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Typed on"), cx);
+            assert!(!during.write());
+            testing::clear();
+            document.set_note(&tab, write("And on"), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!is_refused(cx), "the newest words are on the disk");
+
+    assert!(cx.read(|cx| shared.read(cx).saving));
+
+    // The reader discards the note: nothing is open when the Save ends, so its record is over too.
+    cx.update(|cx| shared.update(cx, |document, cx| document.set_note(&tab, None, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| shared.update(cx, |document, cx| document.finish_save(done, cx).unwrap()));
+    cx.run_until_parked();
+    assert!(!is_refused(cx));
+    let records: Vec<_> = std::fs::read_dir(root.join("store/documents"))
+        .unwrap()
+        .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("drafts-"))
+        .collect();
+    assert!(records.is_empty(), "{records:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Prints how long the first window waits for a document of 2 GB after a crash.
 #[gpui::test]
 #[ignore = "a measurement that needs 5 GB of disk"]
@@ -1598,7 +1686,7 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
         let (during, _) = doc.begin_meanwhile();
         if typed {
             let revision = state.current.as_ref().unwrap().id;
-            during.write(revision, &json!({"version": 1})).unwrap();
+            during.write(&[(revision, json!({"version": 1}))]).unwrap();
         }
         let saved = doc.save(SaveOptions {
             expected: state.current.as_ref().map(|current| current.id),

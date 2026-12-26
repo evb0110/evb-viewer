@@ -96,7 +96,7 @@ pub(in crate::viewport) struct UnprotectedDialog {
     /// The save writes another file, so there is no original to spare.
     copy: bool,
     dont_show: bool,
-    receipt: Option<super::super::editor::SaveAsReceipt>,
+    receipt: Option<super::super::editor::SaveReceipt>,
 }
 
 /// What the reader can choose in the unprotected-save question.
@@ -652,7 +652,7 @@ impl Viewer {
     pub(super) fn save_guarded_with_receipt(
         &mut self,
         saving: Saving,
-        receipt: Option<super::super::editor::SaveAsReceipt>,
+        receipt: Option<super::super::editor::SaveReceipt>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -709,13 +709,16 @@ impl Viewer {
     fn run_save(
         &mut self,
         saving: Saving,
-        receipt: Option<super::super::editor::SaveAsReceipt>,
+        receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         match saving {
-            Saving::Save => self.save(cx),
+            Saving::Save => self.save_with_receipt(receipt, cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
-            Saving::Repair => self.repair_and_save(cx),
+            // Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
+            // validated, then published to its destination like a Save. A copy that fails validation
+            // writes nothing and says so.
+            Saving::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
             Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
     }
@@ -725,7 +728,7 @@ impl Viewer {
     pub(in crate::viewport) fn ask_unprotected(
         &mut self,
         intent: FailedSave,
-        mut receipt: Option<super::super::editor::SaveAsReceipt>,
+        mut receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         let viewer = cx.entity();

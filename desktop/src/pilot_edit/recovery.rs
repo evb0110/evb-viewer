@@ -1347,28 +1347,20 @@ impl Reader<'_> {
 /// Electron allocates a session id independently of the directory. Its
 /// absolute working ref binds the two. Native omits the transient ref and
 /// uses the directory id, which Electron can rebind on claim.
-pub(crate) fn decode(
+fn checked_record(
     value: &Value,
     directory: &Path,
-    manifest: &Manifest,
-    tab: &str,
-    page: impl Fn(u32) -> Option<PageBox>,
-) -> Result<Recovered, String> {
-    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
-    // move into another profile.
-    if value["annotationRecovery"]["payload"]["native"] == 1 {
-        return legacy(value, tab, page);
-    }
+    electron_ext: Option<&str>,
+    revision: &str,
+) -> Result<Record, String> {
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
-    let envelope = record.annotation_recovery;
-    let payload = envelope.payload;
-    let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
+    let envelope = &record.annotation_recovery;
+    let payload = &envelope.payload;
     let instance = &envelope.document_instance_id;
-    let native = envelope.working_copy_ref.is_none();
-    let bound = match envelope.working_copy_ref {
-        Some(path) => {
-            path.is_absolute() && path == directory.join(format!("document.{}", manifest.ext))
-        }
+    let bound = match &envelope.working_copy_ref {
+        Some(path) => electron_ext.is_some_and(|ext| {
+            path.is_absolute() && path.as_path() == directory.join(format!("document.{ext}"))
+        }),
         None => directory.file_name().and_then(|n| n.to_str()) == Some(instance),
     };
     if !bound
@@ -1386,6 +1378,39 @@ pub(crate) fn decode(
     {
         return Err(UNSUPPORTED.into());
     }
+    Ok(record)
+}
+
+/// The record of a Save can hold drafts for a revision that never committed. Its envelope must
+/// still belong to this directory and to the revision under which it was written.
+pub(crate) fn check_save_state(
+    value: &Value,
+    directory: &Path,
+    revision: &str,
+) -> Result<(), String> {
+    // Only native v3 drafts have ever been written in a combined record.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return Err(UNSUPPORTED.into());
+    }
+    checked_record(value, directory, None, revision).map(drop)
+}
+
+pub(crate) fn decode(
+    value: &Value,
+    directory: &Path,
+    manifest: &Manifest,
+    tab: &str,
+    page: impl Fn(u32) -> Option<PageBox>,
+) -> Result<Recovered, String> {
+    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
+    // move into another profile.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return legacy(value, tab, page);
+    }
+    let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
+    let record = checked_record(value, directory, Some(&manifest.ext), &revision)?;
+    let native = record.annotation_recovery.working_copy_ref.is_none();
+    let payload = record.annotation_recovery.payload;
     // A document whose pages cannot be read now can have them at the next start.
     if !payload.entities.is_empty() && page(0).is_none() {
         return Err("Cannot locate an annotation in the recovered document".into());
