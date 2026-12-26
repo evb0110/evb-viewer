@@ -668,8 +668,10 @@ impl Viewer {
                     Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
                     Tool::Squiggly => styles.squiggly_color = Some(color.into()),
                     Tool::Text => styles.text_color = color.into(),
-                    Tool::Draw => styles.ink_color = Some(color.into()),
-                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
+                    Tool::Draw | Tool::Shape(_) => {
+                        styles.ink_color = Some(color.into());
+                        styles.shape_color = Some(color.into());
+                    }
                 }
                 Settings::set_annotation_styles(styles, cx);
             }

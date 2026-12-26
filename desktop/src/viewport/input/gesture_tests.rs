@@ -2600,7 +2600,7 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
     clean(&view, cx);
     let settings = Settings::load(Some(&dir));
     let styles = &settings.active.annotation_styles;
-    assert_eq!(styles.ink_color.as_deref(), Some("#ef4444"));
+    assert_eq!(styles.ink_color.as_deref(), Some("#3b82f6"));
     assert_eq!((styles.ink_thickness, styles.ink_opacity), (6., 0.42));
     assert_eq!(styles.shape_color.as_deref(), Some("#3b82f6"));
     assert_eq!(styles.shape_fill_color.as_deref(), Some("#22c55e"));
@@ -3139,5 +3139,309 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     cx.simulate_click(fc_center, Modifiers::none());
     cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![filled_circle.clone()]));
 
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_marks_stay_separate(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("one-line-colour", cx);
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    open_annotations_panel(&view, cx);
+    let square_pt = saved_square(&view, cx);
+
+    // Give highlight its own yellow colour before touching the line colour.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Highlight, cx);
+            viewer.pick_color("#ffd400", cx);
+            viewer.arm(Tool::Draw, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Pick green on the pen (and switch pen type): rectangle and arrow draw green too.
+    style_button(&view, cx, "style-marker");
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx.run_until_parked();
+
+    let p = at(&view, cx, 0.45, 0.15);
+    let q = p + point(px(70.), px(20.));
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.run_until_parked();
+
+    for (figure, y_frac) in [(Figure::Rectangle, 0.30), (Figure::Arrow, 0.48)] {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Shape(figure), cx);
+                assert_eq!(viewer.current_color(cx), Some("#22c55e"), "{figure:?}");
+            });
+        });
+        cx.run_until_parked();
+        let start = at(&view, cx, 0.45, y_frac);
+        let end = start + point(px(80.), px(35.));
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Left, Modifiers::none());
+        cx.simulate_mouse_up(end, Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let draw = edits
+            .live()
+            .find(|e| e.fields["tool"] == "draw")
+            .expect("drawn ink stroke");
+        let rect = edits
+            .live()
+            .find(|e| e.identity.id != ID && e.fields["tool"] == "rectangle")
+            .expect("drawn rectangle");
+        let arrow = edits
+            .live()
+            .find(|e| e.fields["tool"] == "arrow")
+            .expect("drawn arrow");
+        assert_eq!(draw.fields["strokeColor"], "#22c55e");
+        assert_eq!(rect.fields["strokeColor"], "#22c55e");
+        assert_eq!(arrow.fields["strokeColor"], "#22c55e");
+        // Every shape type shares the green colour; markup, text and note keep their own.
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Circle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+        assert_eq!(
+            viewer.tool_style(Tool::Shape(Figure::Line).action(), cx).0,
+            "#22c55e"
+        );
+        assert_eq!(viewer.tool_style(Tool::Highlight.action(), cx).0, "#ffd400");
+        assert_ne!(viewer.tool_style(Tool::Underline.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::StrikeOut.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Squiggly.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Text.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Note.action(), cx).0, "#22c55e");
+    });
+
+    // Picking yellow on highlight must not turn rectangle or pen yellow.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Highlight, cx);
+            viewer.pick_color("#f59e0b", cx);
+        });
+    });
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Highlight.action(), cx).0, "#f59e0b");
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+    });
+
+    // Choosing a custom colour on ellipse sets the colour for pen and every shape too,
+    // while keeping thickness, opacity and fill per tool.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Shape(Figure::Circle), cx);
+        });
+    });
+    cx.run_until_parked();
+    style_button(&view, cx, "style-color-custom");
+    cx.simulate_input("#06b6d4");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let styles = &cx.global::<Settings>().active.annotation_styles;
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#06b6d4");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#06b6d4"
+        );
+        assert_eq!((styles.ink_thickness, styles.ink_opacity), (6., 0.42));
+        assert_eq!((styles.shape_stroke_width, styles.shape_opacity), (2., 1.));
+        assert_eq!(styles.shape_fill_color, None);
+    });
+
+    // Recolouring an existing annotation changes only that one, leaving the tool colour untouched.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, _| viewer.editor.disarm());
+    });
+    cx.simulate_click(square_pt, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.editor.selected, vec![ID.to_owned()]);
+            assert!(viewer.pick_color("#8b5cf6", cx));
+        });
+    });
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#8b5cf6");
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#06b6d4");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#06b6d4"
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn shared_line_colour_updates_second_window_and_survives_restart(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::grant::Grant,
+        pilot_edit::PilotEdit,
+        shell::settings::Settings,
+        viewport::tab::tests::{install, test_tab},
+        workspace::document::SharedDocument,
+    };
+    use gpui::AppContext;
+    let dir = crate::store::testing::scratch("one-line-colour-two-windows");
+    let path = dir.join("sample.pdf");
+    fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    install(cx, Some(dir.clone()), None);
+    cx.update(|cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.update(crate::field::install);
+
+    let open_window = |tab_id: &'static str, cx: &mut gpui::TestAppContext| {
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], "rev-1").unwrap();
+        let handle = cx.add_window(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), Some(edits), cx));
+            let viewer = cx.new(|cx| test_tab(tab_id, shared, &grant, window, cx));
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+        });
+        let view = cx.read(|cx| handle.read(cx).unwrap().viewer());
+        (handle, view)
+    };
+
+    let (h1, win1) = open_window("win-1", cx);
+    let (h2, win2) = open_window("win-2", cx);
+    let mut cx1 = VisualTestContext::from_window(h1.into(), cx);
+    let mut cx2 = VisualTestContext::from_window(h2.into(), cx);
+    cx1.refresh().unwrap();
+    cx2.refresh().unwrap();
+    cx1.run_until_parked();
+    cx2.run_until_parked();
+
+    // Arm pen in window 1 and rectangle in window 2; choose green in window 1.
+    cx1.update(|_, cx| {
+        win1.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Draw, cx);
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx1.run_until_parked();
+    cx2.update(|_, cx| {
+        win2.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Shape(Figure::Rectangle), cx);
+            assert_eq!(viewer.current_color(cx), Some("#22c55e"));
+        });
+    });
+    cx2.run_until_parked();
+
+    let start = at(&win2, &cx2, 0.25, 0.25);
+    let end = start + point(px(90.), px(40.));
+    cx2.simulate_mouse_down(start, Left, Modifiers::none());
+    cx2.simulate_mouse_move(end, Left, Modifiers::none());
+    cx2.simulate_mouse_up(end, Left, Modifiers::none());
+    cx2.run_until_parked();
+    cx2.read(|cx| {
+        let (_, edits) = win2.read(cx).edit_snapshot().unwrap();
+        let rect = edits.live().next().expect("rectangle drawn in window 2");
+        assert_eq!(rect.fields["strokeColor"], "#22c55e");
+    });
+
+    // Restart: reload settings from disk and verify both keys were written together.
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(raw["annotationStyles"]["inkColor"], "#22c55e");
+    assert_eq!(raw["annotationStyles"]["shapeColor"], "#22c55e");
+
+    cx1.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx1.read(|cx| {
+        let viewer = win1.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer.tool_style(Tool::Shape(Figure::Arrow).action(), cx).0,
+            "#22c55e"
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn old_settings_with_distinct_ink_and_shape_colours_open_without_jump_then_join_on_first_pick(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("old-line-colours", cx);
+    fs::write(
+        dir.join("settings.json"),
+        br##"{"annotationStyles":{"inkColor":"#ef4444","shapeColor":"#3b82f6"}}"##,
+    )
+    .unwrap();
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.run_until_parked();
+
+    // Opening an old settings file keeps both distinct values without a jump.
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#ef4444");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#3b82f6"
+        );
+    });
+
+    // First new colour choice joins them together and persists both keys.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Draw, cx);
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+    });
+    let reloaded = Settings::load(Some(&dir));
+    assert_eq!(
+        reloaded.active.annotation_styles.ink_color.as_deref(),
+        Some("#22c55e")
+    );
+    assert_eq!(
+        reloaded.active.annotation_styles.shape_color.as_deref(),
+        Some("#22c55e")
+    );
     let _ = fs::remove_dir_all(dir);
 }
