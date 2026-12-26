@@ -122,7 +122,7 @@ export default {
             mixedNote: 'Afbeeldingszones worden toegepast in de uitvoermodus ‘Tekst + afbeeldingen’.',
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
-            resizeHandle: 'Zone vanaf {direction} groter of kleiner maken',
+            resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
@@ -358,8 +358,8 @@ export default {
             originalAlt: 'Voorbeeld van de oorspronkelijke scan, pagina {page}',
             cleanedAlt: 'Voorbeeld van de opgeschoonde scan, pagina {page}, {half}',
             outputHalf: {
-                left: 'linker helft',
-                right: 'rechter helft',
+                left: 'linkerhelft',
+                right: 'rechterhelft',
                 full: 'volledige pagina',
             },
             excluded: 'Deze pagina is uitgesloten van de uitvoer.',
@@ -390,8 +390,8 @@ export default {
             cutterHint:
                 'Sleep om de lijn te verplaatsen; dubbelklik om deze te herstellen. Gebruik de pijltoetsen voor kleine aanpassingen.',
             contentBoxFor: 'Bewerkbare inhoudsbox voor {half}',
-            placement: 'Plaatsing van {half}; sleep of gebruik de pijltoetsen om op een anker uit te lijnen',
-            resizeContent: 'Wijzig het formaat van het inhoudsvak voor {half} vanaf {direction}',
+            placement: 'Plaatsing van de {half}; sleep of gebruik de pijltoetsen om op een anker uit te lijnen',
+            resizeContent: 'Wijzig het formaat van het inhoudsvak voor de {half} vanaf de {direction}',
             resizeDirections: {
                 n: 'bovenrand',
                 ne: 'rechterbovenhoek',
@@ -399,7 +399,7 @@ export default {
                 se: 'rechterbenedenhoek',
                 s: 'onderste rand',
                 sw: 'linkerbenedenhoek',
-                w: 'linker rand',
+                w: 'linkerrand',
                 nw: 'linkerbovenhoek',
             },
         },
@@ -469,7 +469,7 @@ export default {
             cancelLabel: 'Opschoning van {document} annuleren',
         },
         completedTitle: 'Scanopschoning voltooid',
-        completedPartialTitle: "Geselecteerde pagina's opgeschoond",
+        completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         choicesNotStored: {
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
@@ -1427,7 +1427,7 @@ export default {
         scopeLabel: 'Pagina’s',
         scopeAll: 'Alle pagina’s ({count})',
         scopeCurrent: 'Huidige pagina ({page})',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
@@ -1443,8 +1443,8 @@ export default {
         orientationPortrait: 'Staand',
         orientationLandscape: 'Liggend',
         summary: plural({
-            one: '{count} pagina afdrukken met {layout} en {orientation} oriëntatie.',
-            other: '{count} pagina’s afdrukken met {layout} en {orientation} oriëntatie.',
+            one: '{count} pagina afdrukken met {layout} en oriëntatie {orientation}.',
+            other: '{count} pagina’s afdrukken met {layout} en oriëntatie {orientation}.',
         }),
         systemDialogHint: 'Printer, papierformaat, aantal exemplaren, dubbelzijdig, marges en bestemming volgen in het systeemvenster.',
         preparing: 'Afdruk voorbereiden...',
@@ -1682,8 +1682,8 @@ export default {
             argsUnreadable:
                 '{label}: de startargumenten konden op deze computer niet worden ontsleuteld. Voer ze opnieuw in bij Instellingen.',
             unmatchedQuote: 'De startargumenten bevatten een aanhalingsteken zonder tegenhanger.',
-            shadowSameAsBase: 'Een Codex-schaduwmap moet verschillen van de basismap.',
-            shadowCodexOnly: '{label}: een schaduwmap geldt alleen voor Codex-instanties.',
+            shadowSameAsBase: 'Een alternatieve homemap van Codex moet verschillen van de basismap.',
+            shadowCodexOnly: '{label}: een alternatieve homemap geldt alleen voor Codex-instanties.',
             instanceNotConfigured: 'Assistentprovider-instantie ‘{id}’ is niet ingesteld.',
             storeUnsupported: 'Het bestand met assistentprovider-instanties heeft geen ondersteunde indeling.',
             launchArgUnsupported:
@@ -1881,7 +1881,7 @@ export default {
         pageEyebrow: 'PDF-hulpmiddelen',
         dropTitle: 'Sleep bestanden hierheen om ze samen te voegen',
         dropDescription:
-            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
+            'Gebruik PDF’s, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.',
         chooseFiles: 'Bestanden kiezen',
         addMore: 'Meer toevoegen',
         listTitle: 'Volgorde in de PDF',
@@ -2111,9 +2111,9 @@ export default {
         prefixOnly: 'Alleen voorvoegsel',
         rangeError: 'Voer één pagina (7) of een bereik (7-14) in.',
         targetUnavailableRange: 'Voer één pagina (7) of een bereik (7-14) in.',
-        targetPages: "Doel: pagina's {range}.",
-        targetSelectedPages: "Doel: geselecteerde pagina's {range}.",
-        targetAllPages: "Doel: alle pagina's ({count}).",
+        targetPages: 'Doel: pagina’s {range}.',
+        targetSelectedPages: 'Doel: geselecteerde pagina’s {range}.',
+        targetAllPages: 'Doel: alle pagina’s ({count}).',
         targetUnavailableNonContiguous: 'Selecteer pagina’s die op elkaar volgen, zonder gaten.',
         targetNone: 'Doel: geen. Voer een bereik in of selecteer aaneengesloten miniaturen.',
         pageWord: plural({
@@ -2171,7 +2171,7 @@ export default {
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
         saveChanges: 'Wijzigingen opslaan',
-        savingChanges: 'Wijzigingen opslaan',
+        savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',
         fileSizeValue: 'Grootte: {size}',
         zoomValue: 'Zoom: {zoom}%',
@@ -2444,7 +2444,7 @@ export default {
         stillInstalling:
             'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         installIncomplete:
-            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer ‘sudo dpkg --configure -a’ uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
         setupIncomplete:
             'De laatste update is niet voltooid. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de update te voltooien.',
         packagesBusy:
@@ -2571,7 +2571,7 @@ export default {
             renderEngineSilent: 'Het duurt erg lang voordat deze pagina verschijnt. Wacht even en probeer het opnieuw.',
             renderIncomplete: 'Deze pagina is niet volledig weergegeven. Probeer het opnieuw.',
             open: 'Kan bestand niet openen',
-            openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
+            openDescription: 'Het bestand kon niet worden geopend. ‘Details kopiëren’ bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
 
             // DjVu content validation.
@@ -2686,7 +2686,7 @@ export default {
                 'De identificatie van een geïmporteerde annotatie overschrijdt de UTF-8-limiet van {limit} bytes. Verwijder de annotatie of maak deze opnieuw in een andere PDF-editor en open de PDF daarna opnieuw. Uw wijzigingen blijven hier geopend.',
             nativeFailure: 'Uw wijzigingen konden niet in de PDF worden geschreven. Ze blijven hier geopend.',
             tooLargeForEdit:
-                "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
+                'Deze PDF is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar ‘Opslaan als’ en ‘PDF repareren en opslaan’ lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.',
             unencryptedTitle: 'Opslaan zonder het wachtwoord?',
             unencryptedDescription:
                 'Deze PDF is beveiligd. De app kan die beveiliging niet behouden. Iedereen kan het opgeslagen bestand openen, afdrukken en kopiëren.',
@@ -2777,8 +2777,8 @@ export default {
             uncertain:
                 'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Naar nieuwe PDF extraheren’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
-            deleteAll: "Kan niet alle pagina's uit het document verwijderen",
-            changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",
+            deleteAll: 'Kan niet alle pagina’s uit het document verwijderen',
+            changed: 'De pagina’s zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina’s opnieuw.',
             delete: 'Kan pagina’s niet verwijderen',
             extract: 'Kan pagina’s niet extraheren',
             rotate: 'Kan pagina’s niet draaien',
@@ -2950,7 +2950,7 @@ export default {
         scopeAll: 'Alle pagina’s ({count})',
         scopeCurrent: 'Huidige pagina ({page})',
         scopeRange: 'Paginabereik',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
         selectionTooLarge: 'Deze gedeeltelijke selectie is te groot. Verklein het paginabereik en probeer opnieuw.',
@@ -3000,7 +3000,7 @@ export default {
         scopeOdd: 'Alleen oneven pagina’s',
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 3-12',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
     },

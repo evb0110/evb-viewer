@@ -300,7 +300,7 @@ export default {
         removeImageAttachment: 'Удалить {name}',
         imageUnsupported: '{name} не является изображением.',
         imageTooLarge: '{name} превышает лимит {size}.',
-        imageDimensionsTooLarge: '{name} ({width}×{height}) превышает лимит размера изображения {maxPixels} МП / {maxEdge} пикс.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) превышает лимит размера изображения {maxPixels} Мп / {maxEdge} пикс.',
         imageAttachmentLimit: 'Можно прикрепить до {count} изображений в одном сообщении.',
         imageReadFailed: 'Не удалось прочитать {name}.',
         previewImage: 'Просмотреть {name}',
@@ -811,7 +811,7 @@ export default {
                 crop: 'Обрезка: {value}',
                 matchPageSize: 'Подгонка размера: {value}',
                 pageAlignment: 'Выравнивание: {value}',
-                marginsMm: 'Поля: сл. {left} / св. {right} / сверху {top} / снизу {bottom} мм',
+                marginsMm: 'Поля: слева {left} / сверху {top} / справа {right} / снизу {bottom} мм',
                 despeckleLevel: 'Удаление пятен: {value}',
                 autoDewarp: 'Исправление изгиба: {value}',
                 skipBlankPages: 'Пустые страницы: {value}',
@@ -1498,7 +1498,7 @@ export default {
     menu: {
         noRecentFiles: 'Нет недавних файлов',
         clearRecentFiles: 'Очистить список недавних файлов',
-        removeUnavailableRecentFiles: 'Удалить недоступные файлы',
+        removeUnavailableRecentFiles: 'Убрать недоступные файлы',
         file: 'Файл',
         openFile: 'Открыть файл...',
         openRecent: 'Открыть недавние',
@@ -1702,8 +1702,8 @@ export default {
             secretUnreadable: '{label}: не удалось расшифровать секрет {name} на этом компьютере. Введите его снова в настройках.',
             argsUnreadable: '{label}: не удалось расшифровать аргументы запуска на этом компьютере. Введите их снова в настройках.',
             unmatchedQuote: 'В аргументах запуска есть незакрытая кавычка.',
-            shadowSameAsBase: 'Теневая папка Codex должна отличаться от базовой.',
-            shadowCodexOnly: '{label}: теневая папка применяется только к экземплярам Codex.',
+            shadowSameAsBase: 'Теневой домашний каталог Codex должен отличаться от базового.',
+            shadowCodexOnly: '{label}: теневой домашний каталог применяется только к экземплярам Codex.',
             instanceNotConfigured: 'Экземпляр провайдера ассистента «{id}» не настроен.',
             storeUnsupported: 'Файл экземпляров провайдеров ассистента имеет неподдерживаемый формат.',
             launchArgUnsupported:
@@ -1815,7 +1815,7 @@ export default {
             colorBlackAndWhite: 'Чёрно-белый (1 бит)',
             quality: 'Качество изображений',
             scope: 'Применять к',
-            scopeAll: 'Отсканированным страницам и встроенным изображениям',
+            scopeAll: 'Сканам и встроенным изображениям',
             scopeEmbeddedImagesOnly: 'Только встроенным изображениям',
             advanced: 'Дополнительно',
             recompressFlateImages: 'Преобразовывать несжатые и Flate-фотографии в JPEG',
@@ -2223,7 +2223,7 @@ export default {
         noFileOpen: 'Файл не открыт',
         unsavedChanges: 'Есть несохранённые изменения. Нажмите, чтобы сохранить',
         allSaved: 'Все изменения сохранены',
-        saveFailed: 'В последний раз сохранить не удалось',
+        saveFailed: 'Сохранение не удалось',
         saveChanges: 'Сохранить изменения',
         savingChanges: 'Сохранение изменений',
         fileSizeUnknown: 'Размер: -',
@@ -2248,7 +2248,7 @@ export default {
             many: '{count} часов назад',
             other: '{count} часа назад',
         }),
-        oneMinuteAgo: '1 мин. назад',
+        oneMinuteAgo: '1 минуту назад',
         minutesAgo: plural({
             one: '{count} минуту назад',
             few: '{count} минуты назад',
@@ -2632,11 +2632,11 @@ export default {
 
             // DjVu content validation.
             notDjvuHtml:
-                'Это не документ DjVu, а, вероятно, веб-страница (HTML), сохранённая при неудачном скачивании. Скачайте документ заново из исходного источника.',
+                'Это не документ DjVu, а, вероятно, веб-страница (HTML), сохранённая при неудачном скачивании. Скачайте документ заново из источника.',
             notDjvuPdf: 'Это документ PDF с расширением .djvu. Переименуйте копию файла, заменив расширение на .pdf, и откройте её снова.',
             notDjvuZip: 'Это ZIP-архив с расширением .djvu. Распакуйте архив и откройте документ внутри.',
             notDjvuEmpty: 'Файл пуст, поэтому его нельзя открыть как документ DjVu. Скачайте или скопируйте документ заново.',
-            notDjvu: 'Это не документ DjVu. Проверьте тип файла или скачайте документ заново из исходного источника.',
+            notDjvu: 'Это не документ DjVu. Проверьте тип файла или скачайте документ заново из источника.',
             invalidDjvu: 'Этот документ DjVu неполный или повреждён. Скачайте или скопируйте полный документ заново.',
 
             openPermissionDenied: 'Система отказала в доступе к файлу «{name}».',

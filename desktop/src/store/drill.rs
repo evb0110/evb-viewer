@@ -87,6 +87,7 @@ pub mod testing {
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
         static FILE_ID: Cell<Option<u64>> = const { Cell::new(None) };
+        static HIDDEN: RefCell<Option<(std::path::PathBuf, io::ErrorKind)>> = const { RefCell::new(None) };
         static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
         static RECORD_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
@@ -178,7 +179,16 @@ pub mod testing {
         RECORD_LIMIT.get()
     }
 
+    /// The disk refuses to tell what stands at `path`, until `clear`.
+    pub fn hide_entry(path: &std::path::Path, kind: io::ErrorKind) {
+        HIDDEN.with(|hidden| *hidden.borrow_mut() = Some((path.to_owned(), kind)));
+    }
+
     pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
+        HIDDEN.with_borrow(|hidden| match hidden {
+            Some((name, kind)) if name == path => Err(io::Error::from(*kind)),
+            _ => Ok(()),
+        })?;
         let name = path.file_name().unwrap_or_default();
         if name.len() > NAME_LIMIT.get() {
             return Err(io::ErrorKind::InvalidFilename.into());
@@ -236,6 +246,7 @@ pub mod testing {
         RECORD_LIMIT.set(None);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);
+        HIDDEN.take();
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }
