@@ -54,7 +54,7 @@ pub fn install(cx: &mut App) {
         session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::show_about(cx);
+        session::show_acknowledgements(cx);
     });
     cx.on_action(|_: &commands::Guide, cx| {
         let language = catalog::LANGUAGES[cx.global::<Settings>().active.strings.language].0;

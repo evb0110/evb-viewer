@@ -63,6 +63,15 @@ struct TooltipSpec {
     label: SharedString,
     shortcut: SharedString,
     detail: SharedString,
+    /// Belongs to a control inside a menu, so an open menu does not hide it.
+    in_menu: bool,
+}
+
+impl TooltipSpec {
+    /// Whether an open menu covers this tooltip's control.
+    fn behind_menu(&self, cx: &App) -> bool {
+        !self.in_menu && super::menu::any_open(cx)
+    }
 }
 
 #[derive(Default)]
@@ -91,7 +100,7 @@ struct AppTooltipView {
 
 impl Render for AppTooltipView {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        if super::menu::any_open(cx) || is_dismissed(cx) {
+        if self.spec.behind_menu(cx) || is_dismissed(cx) {
             return div().into_any_element();
         }
         let Some(live) = self.live.upgrade() else {
@@ -179,6 +188,17 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         self.app_tooltip_when(label, shortcut, detail, delay, || true)
     }
 
+    /// Attaches a hover tooltip to an icon or a colour inside an open menu.
+    fn menu_tooltip(self, label: impl Into<SharedString>) -> Self {
+        let spec = TooltipSpec {
+            label: label.into(),
+            shortcut: "".into(),
+            detail: "".into(),
+            in_menu: true,
+        };
+        attach(self, spec, TOOLTIP_DELAY, || true)
+    }
+
     fn app_tooltip_when(
         self,
         label: impl Into<SharedString>,
@@ -191,17 +211,28 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
             label: label.into(),
             shortcut: shortcut.into(),
             detail: detail.into(),
+            in_menu: false,
         };
-        let live_slot: Rc<RefCell<Option<Weak<RefCell<TooltipLive>>>>> =
-            Rc::new(RefCell::new(None));
+        attach(self, spec, delay, visible)
+    }
+}
 
-        let prepaint_slot = live_slot.clone();
-        let prepaint_spec = spec.clone();
-        let press_slot = live_slot.clone();
-        let build_slot = live_slot;
-        let build_spec = spec;
+fn attach<E: TooltipExt>(
+    element: E,
+    spec: TooltipSpec,
+    delay: Duration,
+    visible: impl Fn() -> bool + 'static,
+) -> E {
+    let live_slot: Rc<RefCell<Option<Weak<RefCell<TooltipLive>>>>> = Rc::new(RefCell::new(None));
 
-        self.child(
+    let prepaint_slot = live_slot.clone();
+    let prepaint_spec = spec.clone();
+    let press_slot = live_slot.clone();
+    let build_slot = live_slot;
+    let build_spec = spec;
+
+    element
+        .child(
             canvas(
                 move |_, window, _| {
                     let spec = visible().then(|| prepaint_spec.clone());
@@ -280,7 +311,7 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         })
         .tooltip_show_delay(delay)
         .tooltip(move |window, cx| {
-            if super::menu::any_open(cx) || is_dismissed(cx) {
+            if build_spec.behind_menu(cx) || is_dismissed(cx) {
                 return cx.new(|_| Hidden).into();
             }
             let Some(weak) = build_slot.borrow().clone() else {
@@ -316,7 +347,6 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
             })
             .into()
         })
-    }
 }
 
 impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}

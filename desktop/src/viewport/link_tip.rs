@@ -191,14 +191,23 @@ mod tests {
         let check = |cx: &mut VisualTestContext, expected: &str| {
             draw(cx);
             assert_eq!(said(cx).as_deref(), Some(expected));
-            cx.update(|window, _| {
+            cx.update(|window, cx| {
                 let raw = window.debug_a11y_tree_json().unwrap();
                 assert!(!raw.contains("reader:secret"));
                 let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
-                let active = tree["active_descendant_focus"]
-                    .as_str()
-                    .expect("focused link");
-                let node = &tree["nodes"][active]["aria"];
+                let document =
+                    &tree["nodes"][tree["gpui_focus"].as_str().expect("focused document")];
+                assert_eq!(document["aria"]["role"], "Document");
+                let doc = view.read(cx).document.as_ref().unwrap();
+                let active = doc.text.active_descendant.take().expect("focused link");
+                let node = document["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| &tree["nodes"][id.as_str().unwrap()])
+                    .find(|node| node["accesskit_id"] == active.0.to_string())
+                    .expect("active child of the focused document");
+                let node = &node["aria"];
                 assert_eq!(node["role"], "Link");
                 assert_eq!(node["label"], expected);
                 assert!(

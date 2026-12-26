@@ -7,6 +7,7 @@
 mod display;
 mod display_link;
 mod events;
+pub mod frame_log;
 mod keyboard;
 mod pasteboard;
 mod quick_look;

@@ -333,6 +333,10 @@ pub(crate) struct Layer {
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
+    // GPUI's debug tree omits the AccessKit node's active descendant. Share
+    // the emitted id with tests across the prepaint snapshot.
+    #[cfg(test)]
+    pub(crate) active_descendant: std::rc::Rc<std::cell::Cell<Option<accesskit::NodeId>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1632,6 +1636,9 @@ impl Layer {
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);
         }
+        #[cfg(test)]
+        self.active_descendant
+            .set(builder.parent_node().active_descendant());
         actions
     }
 }
