@@ -44,11 +44,41 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
 # The launcher starts setup without the shell, by a path as Windows itself resolves it.
+# It names the program apart from the command line, which .NET does not: only so can
+# Windows start a program in a folder that ends in a dot.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Launcher {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup { public int Size; public IntPtr A, B, C; public int D, E, F, G, H, I, J, K; public short L, M; public IntPtr N, O, P, Q; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Started { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessW(string file, StringBuilder line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static Process Start(string file, string arguments) {
+        var startup = new Startup { Size = Marshal.SizeOf<Startup>() };
+        if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref startup, out var started))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows did not start " + file);
+        try {
+            var process = Process.GetProcessById(started.ProcessId);
+            // Holds the process, so its exit code can be read later.
+            _ = process.Handle;
+            return process;
+        } finally {
+            CloseHandle(started.Thread);
+            CloseHandle(started.Process);
+        }
+    }
+}
+'@
 function Start-Launched($file, $arguments) {
     if (-not $file.StartsWith('\\?\')) { $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file" }
-    $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
-    $start.UseShellExecute = $false
-    [Diagnostics.Process]::Start($start)
+    [Launcher]::Start($file, $arguments)
 }
 function Invoke-Setup($file, $arguments, $expected = 0) {
     $process = Start-Setup $file $arguments
@@ -544,9 +574,13 @@ switch ($Part) {
 
         # Killed when the new folder, the repair entry and the moved old folder appear.
         # The first and the last start from the old version. The setup lies on a drive, in
-        # a share, or so deep that Windows can start it at a sign-in only by its short name.
+        # a share, or so deep that Windows can start it at a sign-in only by its short name:
+        # the path has 240 characters, and the entry with its arguments has no room for it.
+        # Any deeper, a setup ends at once on Windows Server, whatever it is asked to do.
         fsutil.exe 8dot3name set $root.Substring(0, 2) 0 | Out-Null
-        $deep = Join-Path $root ((@('deep' * 20) * 3 + 'setup.exe') -join '\')
+        $deep = "$root\$('deep' * 25)\"
+        $deep += "$('d' * (240 - $deep.Length - '\setup.exe'.Length))\setup.exe"
+        Assert ($deep.Length -eq 240) "the deep path has $($deep.Length) characters"
         New-Item -ItemType Directory -Force (Split-Path $deep) | Out-Null
         Copy-Item -LiteralPath $Setup $deep
         $share = "\\localhost\$($Setup.Replace(':', '$'))"
@@ -583,6 +617,7 @@ switch ($Part) {
             if ($entry) {
                 Write-Host "entry: $entry"
                 Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair ') "unexpected repair entry $entry"
+                Assert ($path -ne $deep -or $entry -match '~\d') "the entry for a deep setup has no short name: $entry"
                 Invoke-Entry $entry
             } else {
                 Assert ($moment -eq 'new folder') "no repair entry at '$moment'"
@@ -1634,11 +1669,9 @@ switch ($Part) {
         $mine = "HKCU:\$record"
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
-        # Windows could not start the entry of either path at a sign-in: a volume by its
-        # number, and a folder that ends in a dot. Setup leaves the old version alone.
-        $drive = $root.Substring(0, 3)
-        $volume = "$(mountvol.exe $drive /L)".Trim()
-        Assert ($volume -match '^\\\\\?\\Volume\{.+\}\\$') "the drive has no volume path: $volume"
+        # Windows could not start the entry of this path at a sign-in: a folder that ends in
+        # a dot. Setup leaves the old version alone. The path of a volume by its number is
+        # no case: Windows starts no program from it, so no setup can run there.
         $dot = "\\?\$root\dot."
         New-Item -ItemType Directory -Force "$root\dot." | Out-Null
         [IO.Directory]::CreateDirectory($dot) | Out-Null
@@ -1646,16 +1679,13 @@ switch ($Part) {
         # Without the dot there is another setup.
         [IO.File]::Copy($old, "$root\dot\setup.exe")
         $whole = Get-Whole $app
-        foreach ($path in "$volume$($Setup.Substring(3))", "$dot\setup.exe") {
-            $process = Start-Launched $path '--updated /S /currentuser'
-            $null = $process.Handle
-            Assert ($process.WaitForExit(180000)) "setup did not end: $path"
-            Assert ($process.ExitCode -eq 2) "setup ended with $($process.ExitCode): $path"
-            Assert-OneWhole $whole $app "a setup started as $path"
-            Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") "the old version is not in place: $path"
-            Assert ((Get-Leftovers $app).Count -eq 0) "a folder is left: $path"
-            Assert-NoEntry "A setup started as $path"
-        }
+        $process = Start-Launched "$dot\setup.exe" '--updated /S /currentuser'
+        Assert ($process.WaitForExit(180000)) 'setup in a dot folder did not end'
+        Assert ($process.ExitCode -eq 2) "setup in a dot folder ended with $($process.ExitCode)"
+        Assert-OneWhole $whole $app 'a setup in a dot folder'
+        Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") 'the old version is not in place'
+        Assert ((Get-Leftovers $app).Count -eq 0) 'a setup in a dot folder left a folder'
+        Assert-NoEntry 'A setup in a dot folder'
         [IO.Directory]::Delete($dot, $true)
         Write-Host 'ok: no repair that Windows cannot start'
 
