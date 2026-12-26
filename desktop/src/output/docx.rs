@@ -70,7 +70,7 @@ impl Request {
             ));
         }
         Destination::select(path, &self.source.protected(), self.source.store.root())
-            .map_err(|error| Failure::from(error).report(strings))
+            .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
     pub fn run(
