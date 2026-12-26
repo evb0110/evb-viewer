@@ -354,7 +354,11 @@ pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
         .global_mut::<Assistant>()
         .guides
         .entry(id)
-        .or_insert(OpenGuide { focus, opener });
+        .or_insert(OpenGuide {
+            focus,
+            opener,
+            choice: 0,
+        });
     let focus = guide.focus.clone();
     window.focus(&focus, cx);
     cx.refresh_windows();

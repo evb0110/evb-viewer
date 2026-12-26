@@ -86,7 +86,7 @@ pub mod testing {
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
-        static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
+        static FILE_ID: Cell<Option<u64>> = const { Cell::new(None) };
         static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
@@ -155,7 +155,12 @@ pub mod testing {
 
     /// The volume gives its files no id, until `clear`.
     pub fn no_file_ids() {
-        HAS_NO_IDS.set(true);
+        FILE_ID.set(Some(0));
+    }
+
+    /// The volume gives all its files one id, until `clear`.
+    pub fn repeat_file_ids() {
+        FILE_ID.set(Some(7));
     }
 
     /// The volume takes no name of more bytes, as an encrypted home folder, until `clear`.
@@ -172,7 +177,7 @@ pub mod testing {
     }
 
     pub fn file_id(told: u64) -> u64 {
-        if HAS_NO_IDS.get() { 0 } else { told }
+        FILE_ID.get().unwrap_or(told)
     }
 
     /// Every file of this test was last changed at least a minute ago, until `clear`.
@@ -216,7 +221,7 @@ pub mod testing {
 
     pub fn clear() {
         CLOCK_STANDS.set(false);
-        HAS_NO_IDS.set(false);
+        FILE_ID.set(None);
         NAME_LIMIT.set(usize::MAX);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);

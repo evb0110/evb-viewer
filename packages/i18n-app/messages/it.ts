@@ -23,7 +23,7 @@ export default {
                 matchPageSize: 'Adatta pagina: {value}',
                 pageAlignment: 'Allineamento: {value}',
                 marginsMm: 'Margini: S {left} / A {top} / D {right} / B {bottom} mm',
-                despeckleLevel: 'Rimozione macchie: {value}',
+                despeckleLevel: 'Rimozione puntini: {value}',
                 autoDewarp: 'Curvatura: {value}',
                 skipBlankPages: 'Pagine vuote: {value}',
                 outputMode: 'Output: {value}',
@@ -1560,12 +1560,12 @@ export default {
         taskManager: 'Gestione attività',
         showLog: 'Mostra registro',
         saveLog: 'Salva registro…',
-        logFileName: 'Registro di EVB Viewer Next',
+        logFileName: 'Registro di {app}',
         guide: 'Guida di EVB Viewer',
         reportProblem: 'Segnala un problema…',
         troubleshooting: 'Risoluzione dei problemi',
         services: 'Servizi',
-        hideApp: 'Nascondi EVB Viewer Next',
+        hideApp: 'Nascondi {app}',
         hideOthers: 'Nascondi altre',
         showAll: 'Mostra tutte',
         zoomWindow: 'Ridimensiona',
@@ -1593,11 +1593,11 @@ export default {
         defaultViewer: {
             title: 'Visualizzatore predefinito',
             message: 'Vuoi impostare EVB Viewer come applicazione predefinita per i file PDF e DjVu?',
-            messageNext: 'Vuoi impostare EVB Viewer Next come applicazione predefinita per i file PDF e DjVu?',
+            messageNext: 'Vuoi impostare {app} come applicazione predefinita per i file PDF e DjVu?',
             setDefault: 'Imposta',
             notNow: 'Non ora',
             dontAskAgain: 'Non chiedere più',
-            setFailed: 'Impossibile impostare EVB Viewer Next come app predefinita.',
+            setFailed: 'Impossibile impostare {app} come app predefinita.',
             instructionsTitle: 'Come impostare come predefinito',
             instructionsMac:
                 '1. Fai clic destro su un file PDF nel Finder\n2. Seleziona «Ottieni informazioni»\n3. In «Apri con», seleziona EVB Viewer\n4. Fai clic su «Modifica tutti»\n\nRipeti per i file .djvu se necessario.',
@@ -2292,8 +2292,8 @@ export default {
         language: 'Lingua',
         systemTitleBar: 'Usa la barra del titolo di sistema per le nuove finestre',
         defaultViewer: 'App predefinita',
-        defaultViewerDescription: 'Apri i file PDF e DjVu in EVB Viewer Next per impostazione predefinita.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next è la tua app predefinita per PDF e DjVu.',
+        defaultViewerDescription: 'Apri i file PDF e DjVu in {app} per impostazione predefinita.',
+        defaultViewerAlreadyDefault: '{app} è la tua app predefinita per PDF e DjVu.',
         uiScale: 'Dimensione dell’interfaccia',
         uiScaleDescription: 'Auto si adatta sui display Windows con scala superiore al 100%. Scegli un preset per sovrascrivere.',
         uiScaleAuto: 'Auto',
@@ -2325,7 +2325,7 @@ export default {
         checkForUpdates: 'Controlla aggiornamenti',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel fornitore. Tutto il resto in EVB Viewer funziona senza.',
+            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel provider. Tutto il resto in EVB Viewer funziona senza.',
         assistantPanelToggle: 'Mostra l’assistente',
         assistantPanelStatusEnabled: 'Il pannello dell’assistente è disponibile',
         assistantPanelStatusDisabled: 'Il pannello dell’assistente è nascosto',
@@ -2363,6 +2363,9 @@ export default {
         agentMcpStatusServerStopped: 'Il server MCP locale non è in esecuzione.',
         agentMcpStatusStarting: 'Verifica stato',
         agentMcpStatusError: 'Stato non disponibile',
+        agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
+        agentMcpEntryKept:
+            'L’MCP esterno è disattivato, ma la voce «{name}» nelle impostazioni di Codex non è più come l’ha creata EVB Viewer, quindi è ancora lì.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configurazione automatica di Codex',
@@ -2412,7 +2415,7 @@ export default {
         noNewerVersionDescription: 'Nessuna versione più recente disponibile.',
         noNewerVersionWithLatestDescription: 'Nessuna versione più recente disponibile. Ultima versione pubblicata: {version}.',
         errorTitle: 'Aggiornamento non riuscito',
-        errorDescription: 'Impossibile controllare gli aggiornamenti: {message}',
+        errorDescription: 'Impossibile completare l’aggiornamento: {message}',
         checkFailed:
             'La ricerca degli aggiornamenti non è riuscita, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         checkTimedOut: 'Il tempo per la ricerca degli aggiornamenti è scaduto. Riprova più tardi.',
@@ -2423,7 +2426,8 @@ export default {
             'Non è stato possibile scaricare l’aggiornamento, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         downloadStorageFailed:
             'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
-        installFailed: 'Non è stato possibile installare l’aggiornamento. Scarica la versione manualmente.',
+        installFailed:
+            'Non è stato possibile installare l’aggiornamento, ma la versione attuale continua a funzionare. Cerca gli aggiornamenti e riprova. Se non riesce di nuovo, installa tu stesso la versione dal sito web.',
         installNotConfirmed:
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
@@ -2433,12 +2437,38 @@ export default {
             'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
         noPasswordDialog:
             'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        stillInstalling:
+            'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
+        installIncomplete:
+            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
+        setupIncomplete:
+            'L’ultimo aggiornamento non è stato completato. I tuoi documenti sono al sicuro. Scarica il programma di installazione dal sito web ed eseguilo per completare l’aggiornamento.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installNeedsAdministrator:
             'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installForMeDescription:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia.',
+        installForEveryoneDescription: 'Con il nome e la password di un amministratore puoi invece sostituire l’app per tutti.',
+        installInFolderDescription:
+            'Per aggiornare l’app per tutti, un amministratore deve mettere la nuova versione in questa cartella: {folder}',
+        imageNotOpened:
+            'L’immagine disco con la nuova versione non si è aperta, quindi non è stato installato nulla e la versione attuale continua a funzionare: cerca gli aggiornamenti e riprova. Se non basta, apri tu l’immagine. I dettagli indicano dove si trova.',
+        installForMeAction: 'Installa solo per me',
+        installWithAdministratorAction: 'Installa con un amministratore',
+        administratorReadyDescription:
+            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli “Sostituisci”. Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
+        quitAndOpenAction: 'Esci e apri',
+        newerCopyTitle: 'Una versione più recente è installata per te',
+        newerCopyDescription:
+            'La versione {version} è nella cartella Applicazioni all’interno della tua cartella Inizio. I documenti aperti e le modifiche non salvate passano con te.',
+        openNewerCopyAction: 'Aprila',
+        copyNotStartedTitle: 'La versione più recente non si è avviata',
+        copyNotStartedDescription:
+            'La tua versione più recente {version} è stata aperta, ma non è arrivata a mostrare una pagina. La versione attuale continua a funzionare: apri di nuovo la più recente, oppure scarica una versione e installala manualmente. La più recente è in questa cartella: {folder}',
+        openAgainAction: 'Aprila di nuovo',
         installNeedsAdministratorWindows:
             'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
         installMisplaced:
@@ -2446,7 +2476,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
         installStillRunning:
-            'L’app non si era chiusa del tutto, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: riprova, e riavvia il computer se succede di nuovo.',
+            'Un altro programma stava ancora usando i file dell’app, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: chiudi i programmi che lavorano con EVB Viewer, come un assistente IA, e riprova.',
         installUnverified:
             'Non è stato possibile verificare l’aggiornamento, quindi non è stato installato, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
         installChanged:
@@ -2600,6 +2630,7 @@ export default {
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
             signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome.',
             incompleteOriginal: 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome.',
+            nameTaken: 'Esiste già un file con questo nome. Scegli un altro nome.',
             reservedTarget: 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
@@ -2634,6 +2665,10 @@ export default {
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
+            appDiskFull:
+                'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
+            temporaryDiskFull:
+                'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
             tooLarge: 'Questo PDF è troppo grande perché EVB Viewer possa scriverlo.',
             fileChanged: 'Il file sul disco è cambiato da quando lo hai aperto. Usa «Salva con nome» per mantenere entrambe le versioni.',
@@ -2650,6 +2685,11 @@ export default {
             unencryptedDontShowAgain: 'Non chiedere più',
             unencryptedContinue: 'Salva senza password',
             unencryptedSaveCopy: 'Salva una copia…',
+            assistantRemovedTitle: 'Salvare senza le pagine rimosse?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistente ha rimosso {count} pagina da questo documento dopo l’ultimo salvataggio. Se salvi ora, la pagina sparirà anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+                other: 'L’assistente ha rimosso {count} pagine da questo documento dopo l’ultimo salvataggio. Se salvi ora, le pagine spariranno anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+            }),
         },
         export: {
             documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
@@ -2658,6 +2698,7 @@ export default {
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
+            whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
@@ -2743,6 +2784,7 @@ export default {
         },
         annotation: {
             gone: 'Questa annotazione non è più presente.',
+            lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
             enterText: 'Inserisci il testo per questa casella di testo.',
@@ -2766,11 +2808,11 @@ export default {
                 'L’immagine ripristinata a pagina {page} non è più nel file e non ne resta alcuna copia. Eliminala per salvare le altre modifiche.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
             historyBusy: 'Il documento è occupato. Riprova tra un momento.',
-            historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
+            historyAfterSave: 'Questa modifica non può essere annullata o ripristinata dopo il salvataggio.',
             historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'I segnalibri non possono avere più di {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
-            history: 'Impossibile annullare o ripetere questa modifica.',
+            history: 'Impossibile annullare o ripristinare questa modifica.',
             draftKept: 'Impossibile salvare la nota. La tua bozza è stata conservata.',
             bookmarks: 'Impossibile modificare i segnalibri.',
             pageLabels: 'Impossibile modificare le etichette delle pagine.',
@@ -2788,6 +2830,11 @@ export default {
             convert: 'Conversione non riuscita',
         },
         workspace: {
+            openTabsTitle: 'Non è stato possibile registrare le schede aperte',
+            openTabsDiskFull:
+                'I documenti e le loro modifiche sono al sicuro. L’app non ha potuto registrare le schede aperte o le ultime impostazioni perché il disco con i suoi dati è pieno. Libera spazio sul disco che contiene questa cartella ed esci di nuovo. Se esci ora, le schede potrebbero non riaprirsi la prossima volta: {path}',
+            openTabsNotWritten:
+                'I documenti e le loro modifiche sono al sicuro. L’app non ha potuto registrare le schede aperte o le ultime impostazioni. Prova a uscire di nuovo. Se esci ora, le schede potrebbero non riaprirsi la prossima volta.',
             recoveryNoteTooLong: 'La nota aperta è troppo lunga per essere recuperata.',
             recoveryProtectionHint:
                 'Salva {fileName} per proteggere le modifiche più recenti. Non è stato possibile creare una copia di ripristino.',
@@ -2808,6 +2855,8 @@ export default {
             hearNoMore: 'Non avvisare più',
             documentLeftOut:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            documentExposed:
+                'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file si trovano in {path}. Non avviare una versione precedente di EVB Viewer finché questi file non sono stati spostati in un’altra cartella, perché li eliminerebbe.',
             changesLeftOut:
                 'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
             windowLeftOut:
@@ -2829,7 +2878,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
-                '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
+                'Il visualizzatore si è arrestato durante l’apertura di {fileName}, quindi il file non è stato riaperto. Puoi riaprirlo da File recenti.',
             unsavedWorkKeptDescription:
                 'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
             openedAsLastSaved: 'Il documento è stato aperto com’era all’ultimo salvataggio.',
@@ -2846,6 +2895,10 @@ export default {
         settings: {
             load: 'Impossibile caricare le impostazioni',
             save: 'Non è stato possibile salvare le impostazioni. Riprova.',
+            refusalNotKeptTitle: 'Una scelta sulla privacy non è stata salvata',
+            refusalNotKept:
+                'Hai disattivato le segnalazioni di errore, il conteggio di utilizzo o l’MCP esterno, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
+            quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',
             recovered:

@@ -68,7 +68,7 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
 impl SharedDocument {
     fn names(&self, path: &Path) -> bool {
         self.published_path()
-            .is_some_and(|source| fsio::same_file(source, path))
+            .is_some_and(|source| fsio::leads_to_one_file(source, path))
     }
 
     /// Whether the file at `path` is this document's and still the version it was opened from or
@@ -123,7 +123,7 @@ impl SharedDocument {
         self.protected
             && !self.unprotected_ok
             && !(copy && self.unprotected_copy_ok)
-            && !cx.global::<Settings>().suppresses_unencrypted_notice()
+            && !cx.global::<Settings>().suppresses_unencrypted_notice(copy)
     }
 
     /// The reader accepted that this session's saves remove the protection.
@@ -134,6 +134,12 @@ impl SharedDocument {
     /// The reader accepted an unprotected copy. Writing over the protected file still asks.
     pub fn allow_unprotected_copy(&mut self) {
         self.unprotected_copy_ok = true;
+    }
+
+    #[cfg(test)]
+    pub fn forget_unprotected_answers(&mut self) {
+        self.unprotected_ok = false;
+        self.unprotected_copy_ok = false;
     }
 }
 

@@ -440,7 +440,9 @@ fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPre
     let registration = guide.and_then(|g| g.registration.clone());
     let codex_installed = codex.is_some();
 
-    let kind = if busy {
+    let kind = if !enabled && guide.is_some_and(|g| g.off) {
+        McpStatusKind::Disabled
+    } else if busy {
         McpStatusKind::Starting
     } else if error.is_some() {
         McpStatusKind::Error
@@ -2850,7 +2852,9 @@ fn render_mcp_band(
     };
 
     let needs_repair = mcp.needs_repair;
-    let currently_enabled = active.agent_mcp;
+    // Switching off always works: also with a settings file that cannot be written, and while Codex
+    // is still busy.
+    let ends = active.agent_mcp && !needs_repair;
     let primary_btn = action_button(
         "settings-mcp-primary",
         ActionButtonSpec {
@@ -2858,24 +2862,45 @@ fn render_mcp_band(
             icon: primary_icon,
             label: primary_label,
             primary: primary_solid,
-            disabled: !layout.editable || mcp.busy,
+            disabled: if ends {
+                !crate::application::update::accepting(cx)
+            } else {
+                !layout.editable || mcp.busy
+            },
             dark,
         },
         layout,
         move |window, cx| {
+            if ends {
+                return runtime::end_external(cx);
+            }
             if !can_edit_settings(cx) {
                 return;
             }
-            if needs_repair {
-                if cx.has_global::<Assistant>() {
-                    runtime::repair(cx);
-                    assistant::panel::open_guide(window, cx);
-                }
-            } else {
-                Settings::set_agent_mcp(!currently_enabled, cx);
+            if !needs_repair {
+                runtime::ask_external(window, cx);
+            } else if cx.has_global::<Assistant>() {
+                runtime::repair(window, cx);
+                assistant::panel::open_guide(window, cx);
             }
         },
     );
+    // What needs repair can be switched off instead.
+    let disable_btn = needs_repair.then(|| {
+        action_button(
+            "settings-mcp-disable",
+            ActionButtonSpec {
+                debug_name: "settings-mcp-disable".into(),
+                icon: "ph:warning-circle",
+                label: strings.text("settings.agentMcpDisable").to_owned(),
+                primary: false,
+                disabled: !crate::application::update::accepting(cx),
+                dark,
+            },
+            layout,
+            |_, cx| runtime::end_external(cx),
+        )
+    });
 
     let opener = guide_focus.clone();
     let guide_btn = action_button(
@@ -2971,6 +2996,7 @@ fn render_mcp_band(
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale))
                 .child(primary_btn)
+                .children(disable_btn)
                 .child(guide_btn)
                 .child(refresh_btn),
         );
@@ -3517,6 +3543,24 @@ mod tests {
         cx.simulate_click(gpui::point(px(5.), px(5.)), Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
+    }
+
+    /// The app ends while the question is open: the next start finds no yes.
+    #[gpui::test]
+    fn an_open_external_mcp_question_is_no_yes_for_the_next_start(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let profile = rig.profile.path().to_owned();
+        cx.update(|_, cx| cx.set_global(Settings::load(Some(&profile))));
+        rig.open_mcp(&mut cx);
+        cx.simulate_resize(size(px(900.), px(1600.)));
+        scroll_to_end(&rig, &mut cx);
+        click("settings-mcp-primary", &mut cx);
+        cx.read(|cx| {
+            let assistant = cx.global::<Assistant>();
+            assert!(assistant.pending.is_some(), "it asks");
+            assert!(assistant.external.is_none(), "nothing listens");
+        });
+        assert!(!Settings::load(Some(&profile)).active.agent_mcp);
     }
 
     const FILE: &str = r#"{

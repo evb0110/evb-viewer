@@ -684,3 +684,42 @@ fn the_writer_checks_what_stables_does() {
     second.display_name = "Work".into();
     assert_eq!(second.label(), "Work");
 }
+
+#[test]
+fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
+    // 1. No journal and no file -> default slots.
+    let empty = tempfile::tempdir().unwrap();
+    let Load::Ok(defaults) = load(empty.path()) else {
+        panic!("missing providers.json should load default slots");
+    };
+    assert_eq!(
+        defaults.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        ["codex", "claude"]
+    );
+
+    // 2. Cut 0.1.637 replace -> custom instance restored and journal gone.
+    let recovered = tempfile::tempdir().unwrap();
+    let file = store_path(recovered.path());
+    let old = br#"{"version":1,"instances":[{"id":"pi_work","driver":"pi","displayName":"Work Pi","enabled":true}]}"#;
+    let staged = br#"{"version":1,"instances":[]}"#;
+    let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+    let Load::Ok(instances) = load(recovered.path()) else {
+        panic!("recovered providers.json should load");
+    };
+    assert!(instances.iter().any(|i| i.id == "pi_work"));
+    assert_eq!(std::fs::read(&file).unwrap(), old);
+    assert!(!journal.exists());
+    assert!(!backup.exists());
+
+    // 3. Unsettleable journal -> Load::Unsupported, writes refused, files untouched.
+    let blocked = tempfile::tempdir().unwrap();
+    let blocked_file = store_path(blocked.path());
+    let (backup, journal) =
+        crate::store::replace::write_cut_01637_replace(&blocked_file, old, staged);
+    std::fs::remove_file(&backup).unwrap();
+    let journal_before = std::fs::read(&journal).unwrap();
+    assert!(matches!(load(blocked.path()), Load::Unsupported(_)));
+    assert!(store::put_add(blocked.path(), Instance::slot(Driver::Pi, "pi_new")).is_err());
+    assert!(!blocked_file.exists());
+    assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
+}

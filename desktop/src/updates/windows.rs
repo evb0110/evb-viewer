@@ -1,10 +1,12 @@
 use super::*;
 use evb_updater::windows::{
-    HANDOFF_FILE, HANDOFF_SCHEMA, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
+    HANDOFF_FILE, HANDOFF_SCHEMA, Installation, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
+    plain_form, plain_path,
 };
 use serde::Deserialize as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 pub(super) struct Windows {
     pub(super) dir: PathBuf,
@@ -13,7 +15,22 @@ pub(super) struct Windows {
     pub(super) store: HealthStore,
     /// What stands in the way of a setup that replaces this folder.
     pub(super) rights: fn(&Path) -> Option<Blocked>,
+    /// Whether every file of this folder is in place.
+    pub(super) installation: fn(&Path) -> Installation,
+    /// Whether a setup of this app is at work, whatever it has done so far.
+    pub(super) setup_runs: fn() -> bool,
+    /// Why no setup can be started here. The checks go on, and the user installs by
+    /// hand.
+    pub(super) by_hand: Option<String>,
+    /// How long an incomplete installation is only a doubt.
+    pub(super) patience: Duration,
+    pub(super) doubted: OnceLock<Instant>,
 }
+
+/// The app can be opened while setup proves the last files. In this session its
+/// mutex shows that. For one in another session, time has to do.
+#[cfg(windows)]
+const PATIENCE: Duration = Duration::from_secs(60);
 
 impl Windows {
     /// Older launchers do not say which version they were to install. It is the
@@ -26,6 +43,13 @@ impl Windows {
             return None;
         }
         ReleaseTag::parse_version(&asked.pending_version)
+    }
+
+    fn beside_setup(&self) -> Result<(), Blocked> {
+        if (self.setup_runs)() {
+            return Err(Blocked::new(Problem::Busy, "a setup is at work"));
+        }
+        Ok(())
     }
 }
 
@@ -49,12 +73,22 @@ pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, S
     if dir.starts_with(&install) || install.starts_with(&dir) {
         return Err("staging and installation directories overlap".into());
     }
+    // The launcher is started from there, and gets the other one to work with.
+    let (dir, install, by_hand) = match (plain_path(&dir), plain_path(&install)) {
+        (Ok(dir), Ok(install)) => (dir, install, None),
+        (Err(reason), _) | (_, Err(reason)) => (dir, install, Some(reason)),
+    };
     let store = HealthStore::new(profile);
     Ok(Arc::new(Windows {
         dir,
         install,
         store,
         rights: evb_updater::windows::obstacle,
+        installation: evb_updater::windows::installation,
+        setup_runs: evb_updater::windows::setup_runs,
+        by_hand,
+        patience: PATIENCE,
+        doubted: OnceLock::new(),
     }))
 }
 
@@ -88,39 +122,91 @@ impl Installer for Windows {
         self
     }
 
-    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
-        (self.rights)(&self.install)
+    fn obstacle(&self, tag: &ReleaseTag) -> Option<Blocked> {
+        // The longest name that a setup has. `prepare` looks at the real one.
+        let setup = format!("EVB-Viewer-Next-{}-arm64-setup.exe", tag.version());
+        (self.by_hand.clone())
+            .or_else(|| plain_form(&self.dir.join(setup)).err())
+            .map(|reason| Blocked::new(Problem::ByHand, reason))
+            .or_else(|| (self.rights)(&self.install))
+            .or_else(|| self.beside_setup().err())
     }
 
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+    fn setup_runs(&self) -> bool {
+        (self.setup_runs)()
+    }
+
+    fn ends_by_itself(&self) -> bool {
+        true
+    }
+
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
         let path = self.dir.join(RESULT_FILE);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        };
         const LIMIT: u64 = 16 * 1024;
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        fs::remove_file(path).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > LIMIT {
-            return Ok(None);
+        let left = match File::open(&path) {
+            Ok(file) => {
+                file.take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.to_string()),
+        };
+        let result = (bytes.len() as u64 <= LIMIT)
+            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .flatten();
+        let version = |value: &serde_json::Value| {
+            (value.get("version").and_then(serde_json::Value::as_str))
+                .and_then(ReleaseTag::parse_version)
+                .or_else(|| self.asked_for(value))
+        };
+        let value = |name| result.as_ref().and_then(|value| value.get(name));
+        let gave_up = value("outcome").is_some_and(|outcome| outcome == GAVE_UP);
+        // That this version runs is not enough: setup can have put only the
+        // program in place. The result stays, so every start says so until the app
+        // is whole.
+        let unfinished = |problem, reason: String| {
+            let previous = PreviousHandoff::Windows {
+                outcome: GAVE_UP.into(),
+                problem: Some(problem),
+                relaunched: value("relaunched").and_then(serde_json::Value::as_bool),
+                raw: result
+                    .as_ref()
+                    .map_or_else(|| reason.clone(), |result| format!("{reason}: {result}")),
+            };
+            Ok(Settled::kept(previous, result.as_ref().and_then(version)))
+        };
+        match (self.installation)(&self.install) {
+            Installation::Whole => {}
+            Installation::AtWork => return Ok(Settled::kept(PreviousHandoff::Finalizing, None)),
+            Installation::Incomplete(reason) => {
+                let doubted = self.doubted.get_or_init(Instant::now).elapsed();
+                if !gave_up && doubted < self.patience {
+                    return Ok(Settled::kept(PreviousHandoff::Finalizing, None));
+                }
+                return unfinished(Problem::Incomplete, reason);
+            }
+            // The launcher knows only that its setup failed, and says that.
+            Installation::Unknown(reason) if gave_up => {
+                let problem = value("problem").and_then(|it| Problem::deserialize(it).ok());
+                return unfinished(problem.unwrap_or(Problem::Other), reason);
+            }
+            Installation::Unknown(reason) => {
+                log::warn!("cannot tell whether the installation is complete: {reason}");
+            }
         }
-        let result = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-        Ok(result.and_then(|value| {
+        let receipt = result.and_then(|value| {
             let text = |name| value.get(name).and_then(serde_json::Value::as_str);
             let outcome = text("outcome")?.to_owned();
             // It is in place whatever became of its first start, or a newer one
             // came another way since.
-            let attempted = text("version")
-                .and_then(ReleaseTag::parse_version)
-                .or_else(|| self.asked_for(&value));
+            let attempted = version(&value);
             let installed = outcome == "installed"
                 || attempted.as_ref().is_some_and(|version| version <= running);
             // Launchers up to 0.1.637 name no problem.
@@ -141,7 +227,19 @@ impl Installer for Windows {
                 raw: value.to_string(),
             };
             Some((previous, attempted))
-        }))
+        });
+        Ok(Settled {
+            receipt,
+            told: left,
+        })
+    }
+
+    fn acknowledge(&self) -> Result<(), String> {
+        fs::remove_file(self.dir.join(RESULT_FILE)).map_err(|e| e.to_string())
+    }
+
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok(self.read(running)?.receipt)
     }
 
     fn prepare(
@@ -154,6 +252,10 @@ impl Installer for Windows {
         if self.running() {
             return Err(Blocked::new(Problem::Busy, "another launcher is active"));
         }
+        self.beside_setup()?;
+        // The launcher would find this out only after the app has closed.
+        plain_path(stage.artifact_path())
+            .map_err(|reason| Blocked::new(Problem::ByHand, reason))?;
         let source = self.install.join(LAUNCHER_EXECUTABLE);
         let launcher = self.dir.join(LAUNCHER_EXECUTABLE);
         let handoff = self.dir.join(HANDOFF_FILE).with_extension("partial");
