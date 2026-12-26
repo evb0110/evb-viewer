@@ -858,20 +858,8 @@ fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
 /// An entry's colour as `#rrggbb`, as Stable's `normalizeBookmarkColor` reads it. Black is
 /// the PDF default for outline entries, so it means none and the row follows the theme.
 fn shown_color(item: &Value) -> Option<String> {
-    let value = item["color"].as_str()?.trim().to_ascii_lowercase();
-    let digits = value.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let color = match digits.len() {
-        3 => digits.chars().fold("#".to_owned(), |mut out, digit| {
-            out.extend([digit, digit]);
-            out
-        }),
-        6 => value,
-        _ => return None,
-    };
-    (color != "#000000").then_some(color)
+    crate::shell::settings::normalize_hex_rgb_opt(item["color"].as_str()?)
+        .filter(|color| color != "#000000")
 }
 
 /// The visible rows of `items`: an entry's children show unless it is collapsed.
