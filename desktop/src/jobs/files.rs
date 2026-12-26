@@ -494,7 +494,7 @@ mod tests {
         begins.recv_timeout(SOON).unwrap();
         assert_eq!(lock(lanes).running.len(), MOST - RESERVE + 1);
         // A file that waits is still taken back, and a place that is free again still goes to the next one.
-        drop(held.remove(0));
+        drop(held.drain(..2));
         begins.recv_timeout(SOON).unwrap();
         drop((near, held));
     }
