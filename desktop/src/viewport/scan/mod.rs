@@ -5104,6 +5104,7 @@ mod tests {
                         input: "scan.pdf".into(),
                         generation: document.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let serial = document.scan.begin(basis, 116).serial;
                     // The counter has long left page 1, which still has no record.
