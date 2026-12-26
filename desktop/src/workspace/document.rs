@@ -164,6 +164,8 @@ struct Drafts {
     retry: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
+    /// The last write left out a picture being placed that no page can take. The rest is in `stored`.
+    partial: bool,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -1002,6 +1004,27 @@ impl SharedDocument {
         self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
+        let kept = self.edits.as_ref().is_some_and(|edits| {
+            edits.dirty() && !answers.covers_document(self.key, edits.generation())
+        }) || self
+            .notes
+            .iter()
+            .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self.placed_pictures().next().is_some();
+        // A write that runs can still replace `stored` on the disk. So can the change of the pages. A Save
+        // counts work as stored before its own record of it is written.
+        let settled = !self.saving && !self.paging && !self.drafts.writing;
+        let is_stored = settled
+            && !self.drafts.partial
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
+        kept && !is_stored
+    }
+
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
     /// edits and notes: true when they were written, false when the write failed (W42).
     pub fn flush_drafts(
@@ -1115,6 +1138,7 @@ impl SharedDocument {
         self.drafts.writing = true;
         let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
+        self.drafts.partial = !complete;
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1146,10 +1170,9 @@ impl SharedDocument {
         if self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let needs_writer = during.update(
-            with_pictures(edits, &wanted.pictures, cx).0,
-            wanted.notes.clone(),
-        );
+        let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let needs_writer = during.update(edits, wanted.notes.clone());
+        self.drafts.partial = !complete;
         self.drafts.stored = Some(wanted);
         if needs_writer {
             cx.background_executor()
@@ -1311,10 +1334,9 @@ impl SharedDocument {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let _ = during.update(
-                    with_pictures(edits, &wanted.pictures, cx).0,
-                    wanted.notes.clone(),
-                );
+                let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+                let _ = during.update(edits, wanted.notes.clone());
+                self.drafts.partial = !complete;
                 if stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
                 }

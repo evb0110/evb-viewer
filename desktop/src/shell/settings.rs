@@ -1,6 +1,9 @@
 //! A single settings writer for every window. The reader projects only the
 //! preferences it implements, retaining the rest of the Electron object intact.
-use super::catalog::{LANGUAGES, Strings, language};
+use super::{
+    catalog::{LANGUAGES, Strings, language},
+    unprotected_notice::{self, Silenced},
+};
 use crate::{
     assistant::consent,
     crash_report::{self, Consent},
@@ -562,10 +565,8 @@ pub struct Preferences {
     pub assistant: bool,
     /// `agentMcpEnabled`: the external MCP server (M23).
     pub agent_mcp: bool,
-    /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
-    pub suppress_unencrypted_save_notice: bool,
-    /// `suppressUnencryptedCopyNotice`: the same for a save that leaves the protected PDF alone.
-    pub suppress_unencrypted_copy_notice: bool,
+    /// The saves of a protected PDF that do not ask first (M18).
+    pub unprotected_silenced: Silenced,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
     /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
@@ -678,8 +679,7 @@ impl Preferences {
             optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: consent::given(data),
-            suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
-            suppress_unencrypted_copy_notice: data["suppressUnencryptedCopyNotice"] == true,
+            unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
@@ -928,22 +928,20 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    let meta = match path.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !meta.is_file() || meta.len() > MAX_SETTINGS {
-        return Err(io::Error::other("invalid settings file"));
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_SETTINGS + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SETTINGS {
-        return Err(io::Error::other("settings file grew"));
-    }
-    Ok(Some(bytes))
+    crate::store::replace::read_recovered(path, || {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > MAX_SETTINGS {
+            return Err(io::Error::other("invalid settings file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_SETTINGS + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SETTINGS {
+            return Err(io::Error::other("settings file grew"));
+        }
+        Ok(bytes)
+    })
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
@@ -1322,8 +1320,8 @@ impl Settings {
     /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
     /// leaves the protected one alone.
     pub fn suppresses_unencrypted_notice(&self, copy: bool) -> bool {
-        self.active.suppress_unencrypted_save_notice
-            || copy && self.active.suppress_unencrypted_copy_notice
+        let silenced = self.active.unprotected_silenced;
+        silenced.original || copy && silenced.copy
     }
 
     /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
@@ -1335,15 +1333,17 @@ impl Settings {
             return;
         }
         Preferences::migrate(&mut store.data);
-        if copy {
-            store.active.suppress_unencrypted_copy_notice = true;
-            store.data["suppressUnencryptedCopyNotice"] = true.into();
-        } else {
-            store.active.suppress_unencrypted_save_notice = true;
-            store.data["suppressUnencryptedSaveNotice"] = true.into();
-        }
+        store.silence_unprotected(Silenced {
+            original: !copy,
+            copy: copy || store.active.unprotected_silenced.copy,
+        });
         store.pending = true;
         Self::flush(cx);
+    }
+
+    fn silence_unprotected(&mut self, silenced: Silenced) {
+        self.active.unprotected_silenced = silenced;
+        unprotected_notice::write(&mut self.data, silenced, consent::is_next());
     }
 
     /// The languages of an OCR that started: the next file starts with them.
@@ -1462,11 +1462,11 @@ impl Settings {
                 store.data["assistantPanelEnabled"] = enabled.into();
             }
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
-                store.active.suppress_unencrypted_save_notice = suppress;
-                store.data["suppressUnencryptedSaveNotice"] = suppress.into();
                 // The switch speaks for every save, so an answer for copies alone ends here.
-                store.active.suppress_unencrypted_copy_notice = false;
-                store.data["suppressUnencryptedCopyNotice"] = false.into();
+                store.silence_unprotected(Silenced {
+                    original: suppress,
+                    copy: false,
+                });
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
@@ -2211,7 +2211,7 @@ mod tests {
                 Preferences::from_json(&json!({})).pen_pressure,
                 PenPressure::Normal
             );
-            assert!(!defaults.suppress_unencrypted_save_notice);
+            assert!(!defaults.unprotected_silenced.original);
             assert!(!defaults.usage_count, "a choice made in Electron stays");
             assert!(Preferences::from_json(&json!({})).usage_count);
 
@@ -2251,7 +2251,7 @@ mod tests {
         assert!(active.pen_tablet_mode);
         assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
-        assert!(active.suppress_unencrypted_save_notice);
+        assert!(active.unprotected_silenced.original);
 
         // Verify exact Stable JSON key names and preservation of excluded/foreign keys.
         assert_eq!(reloaded.data["defaultViewMode"], "facing-first-single");
@@ -2530,5 +2530,80 @@ mod tests {
             // Nothing was sent while the file could not be read. That was not the user's answer.
             assert_eq!(store.active.error_reports, Consent::Unknown);
         });
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_settings_and_refuses_unsettleable_journal() {
+        // 1. No journal and no file -> defaults, writable, no notice.
+        let empty = tempfile::tempdir().unwrap();
+        let fresh = Settings::load(Some(empty.path()));
+        assert!(fresh.writable);
+        assert!(!fresh.active.dark);
+        assert_eq!(fresh.error, None);
+        assert_eq!(fresh.startup_notice, None);
+
+        // 2. Cut 0.1.637 replace with exact v1 journal and moved backup -> old content restored,
+        // journal and backup gone.
+        let recovered_dir = tempfile::tempdir().unwrap();
+        let file = recovered_dir.path().join("settings.json");
+        let old = br#"{"version":2,"theme":"dark","authorName":"Recovered User","usageCountEnabled":false}"#;
+        let staged = br#"{"version":2,"theme":"light","authorName":"New User"}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+        assert!(!file.exists());
+        let loaded = Settings::load(Some(recovered_dir.path()));
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
+        assert_eq!(loaded.startup_notice, None);
+        assert!(loaded.active.dark);
+        assert_eq!(loaded.active.author_name, "Recovered User");
+        assert!(!loaded.active.usage_count);
+        assert_eq!(fs::read(&file).unwrap(), old);
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journals (missing backup, tampered backup, malformed journal) ->
+        // unreadable, nothing written, existing storage notice, journal/backup kept intact.
+        for case in ["missing-backup", "tampered-backup", "malformed-journal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            let (backup, journal) =
+                crate::store::replace::write_cut_01637_replace(&file, old, staged);
+            match case {
+                "missing-backup" => fs::remove_file(&backup).unwrap(),
+                "tampered-backup" => fs::write(&backup, b"tampered").unwrap(),
+                "malformed-journal" => fs::write(&journal, b"{broken").unwrap(),
+                _ => unreachable!(),
+            }
+            let journal_before = fs::read(&journal).unwrap();
+            let backup_before = fs::read(&backup).ok();
+            let unreadable = Settings::load(Some(dir.path()));
+            assert!(!unreadable.writable, "{case}");
+            assert!(!unreadable.active.usage_count, "{case}");
+            assert_eq!(unreadable.active.error_reports, Consent::Denied, "{case}");
+            assert_eq!(
+                unreadable.error,
+                Some("errors.settings.storageUnavailable"),
+                "{case}"
+            );
+            assert_eq!(
+                unreadable.startup_notice,
+                Some(StartupNotice::StorageUnavailable),
+                "{case}"
+            );
+            assert!(!file.exists(), "{case}");
+            assert_eq!(fs::read(&journal).unwrap(), journal_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+        }
+
+        // 4. Non-missing settings.json with a stray journal beside it -> file read as-is, journal untouched.
+        let present_dir = tempfile::tempdir().unwrap();
+        let present_file = present_dir.path().join("settings.json");
+        let stray_journal = crate::store::replace::journal_path(&present_file);
+        fs::write(&present_file, old).unwrap();
+        fs::write(&stray_journal, b"{stray").unwrap();
+        let present = Settings::load(Some(present_dir.path()));
+        assert!(present.writable);
+        assert!(present.active.dark);
+        assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
     }
 }

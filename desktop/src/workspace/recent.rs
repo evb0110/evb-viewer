@@ -249,9 +249,8 @@ fn decode_entries(data: &Value) -> Vec<Entry> {
 /// one counts as missing once it is moved aside, which only `set_aside` allows; any other one that cannot be
 /// read stays, and nothing is saved over it (W09/W10).
 fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
-    let error = match read(path) {
-        Ok(list) => return (Some(list), true),
-        Err(error) if fsio::is_missing(&error) => return (None, true),
+    let error = match crate::store::replace::read_recovered(path, || read(path)) {
+        Ok(list) => return (list, true),
         Err(error) => error,
     };
     stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
@@ -1863,5 +1862,80 @@ pub(super) mod tests {
         assert_eq!(half(&recent), Some(stored));
         assert_eq!(recent.entries().len(), 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_recent_list_and_refuses_unsettleable_journal() {
+        // 1. No journal and no file -> empty list, writable.
+        let empty = tempfile::tempdir().unwrap();
+        let fresh = Recent::load(Some(empty.path()), true).unwrap();
+        assert!(fresh.entries().is_empty());
+        assert!(!fresh.load_failed());
+
+        // 2. Cut 0.1.637 replace -> old recent list restored and journal gone.
+        let recovered_dir = tempfile::tempdir().unwrap();
+        let pdf = recovered_dir.path().join("recovered.pdf");
+        fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let file = recovered_dir.path().join(FILE);
+        let old = serde_json::json!({
+            "version": 1,
+            "files": [{
+                "originalPath": pdf.to_string_lossy(),
+                "fileName": "recovered.pdf",
+                "timestamp": 123,
+                "fileSize": 9,
+            }]
+        })
+        .to_string();
+        let staged = r#"{"version":1,"files":[]}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(
+            &file,
+            old.as_bytes(),
+            staged.as_bytes(),
+        );
+        assert!(!file.exists());
+        let recent = Recent::load(Some(recovered_dir.path()), true).unwrap();
+        assert!(!recent.load_failed());
+        assert_eq!(file_names(&recent), ["recovered.pdf"]);
+        assert_eq!(fs::read(&file).unwrap(), old.as_bytes());
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journals -> load_failed, writes refused, files untouched.
+        for case in ["missing-backup", "tampered-backup", "malformed-journal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(FILE);
+            let (backup, journal) = crate::store::replace::write_cut_01637_replace(
+                &file,
+                old.as_bytes(),
+                staged.as_bytes(),
+            );
+            match case {
+                "missing-backup" => fs::remove_file(&backup).unwrap(),
+                "tampered-backup" => fs::write(&backup, b"tampered").unwrap(),
+                "malformed-journal" => fs::write(&journal, b"{broken").unwrap(),
+                _ => unreachable!(),
+            }
+            let journal_before = fs::read(&journal).unwrap();
+            let backup_before = fs::read(&backup).ok();
+            let mut blocked = Recent::load(Some(dir.path()), true).unwrap();
+            assert!(blocked.load_failed(), "{case}");
+            assert!(blocked.entries().is_empty(), "{case}");
+            assert!(blocked.opened(&pdf).is_err(), "{case}");
+            assert!(!file.exists(), "{case}");
+            assert_eq!(fs::read(&journal).unwrap(), journal_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+        }
+
+        // 4. Non-missing recentFiles.json with stray journal -> read as-is, journal untouched.
+        let present_dir = tempfile::tempdir().unwrap();
+        let present_file = present_dir.path().join(FILE);
+        let stray_journal = crate::store::replace::journal_path(&present_file);
+        fs::write(&present_file, old.as_bytes()).unwrap();
+        fs::write(&stray_journal, b"{stray").unwrap();
+        let present = Recent::load(Some(present_dir.path()), true).unwrap();
+        assert!(!present.load_failed());
+        assert_eq!(file_names(&present), ["recovered.pdf"]);
+        assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
     }
 }

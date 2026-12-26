@@ -54,6 +54,93 @@ fn save_codes_preserve_the_publication_failure() {
     );
 }
 
+/// The disk of the document can have room then, so the advice to save on another disk is wrong.
+#[test]
+fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
+    use store::drill::testing as hooks;
+    let root = store::testing::scratch("full-store");
+    let file = root.join("Book.pdf");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let create = || {
+        let name = Name::File("Book.pdf");
+        DocumentDirectory::create(&store, name, None, Init::Destination(&file))
+    };
+    let edit = || Mutation::new(Change::Append(b"% an edit\n"));
+    let mut document = create().unwrap();
+    document.mutate(None, edit()).unwrap();
+    let expected = document.state().current.map(|current| current.id);
+    let full = || hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let mut refusals = Vec::new();
+    full();
+    refusals.push(document.mutate(expected, edit()).unwrap_err());
+    full();
+    let drafts = document.set_drafts(expected, Some(json!({})), DraftGuard::default());
+    refusals.push(drafts.unwrap_err());
+    full();
+    let save = document.save(SaveOptions {
+        expected,
+        ..Default::default()
+    });
+    refusals.push(save.unwrap_err());
+    // The disk fills up while the edit goes into the working copy, on its own and inside a Save.
+    let full_append = || {
+        hooks::on(
+            "s2-appended",
+            || Err(std::io::ErrorKind::StorageFull.into()),
+        )
+    };
+    full_append();
+    refusals.push(document.mutate(expected, edit()).unwrap_err());
+    full_append();
+    let save = document.save(SaveOptions {
+        expected,
+        commit: Some(edit()),
+        ..Default::default()
+    });
+    refusals.push(save.unwrap_err());
+    full();
+    refusals.push(create().map(drop).unwrap_err());
+    hooks::clear();
+    for refused in refusals {
+        let error = store_error(refused);
+        let folder = store.root().into();
+        assert_eq!(
+            error.user_reason,
+            Some(crate::engine::UserReason::AppDiskFull(folder)),
+            "{error}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
+    let folder = std::env::temp_dir();
+    #[cfg(unix)]
+    let full = [libc::ENOSPC, libc::EDQUOT];
+    #[cfg(windows)]
+    let full = [112, 1295];
+    for number in full {
+        let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
+        assert_eq!(
+            name_full_disk(refused, &folder, 0).user_reason,
+            Some(crate::engine::UserReason::TemporaryDiskFull(folder.clone()))
+        );
+    }
+    // A broken annotation on a nearly full disk keeps its own error.
+    for failed in [
+        Error::new("invalid-request", "a broken annotation"),
+        Error::new("io", std::io::Error::from_raw_os_error(2)),
+    ] {
+        assert_eq!(name_full_disk(failed.clone(), &folder, 0), failed);
+        let short = name_full_disk(failed.clone(), &folder, u64::MAX);
+        assert_eq!((&short.code, &short.user_reason), (&failed.code, &None));
+        assert!(short.message.starts_with(&failed.message));
+        assert!(short.message.contains("short of space"));
+    }
+}
+
 #[test]
 fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains() {
     let root = store::testing::scratch("held-after-staging");
@@ -743,6 +830,7 @@ fn discard_after_a_failed_save_never_loses_the_original() {
         (
             &[
                 "s4-exchange",
+                "move-write-through",
                 "move-hard-link",
                 "move-exclusive-rename",
                 "move-plain-rename",
@@ -750,7 +838,7 @@ fn discard_after_a_failed_save_never_loses_the_original() {
             false,
         ),
         (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-linked"], true),
+        (&["s4-exchange", "move-write-through", "move-linked"], true),
         (&["s4-replaced"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
@@ -811,7 +899,14 @@ fn a_file_created_during_a_failed_save_is_never_replaced() {
                 "restore" => {
                     refuse("s4-exchange");
                     refuse("s4-displaced");
-                    testing::on("move-hard-link", create);
+                    testing::on(
+                        if cfg!(windows) {
+                            "move-write-through"
+                        } else {
+                            "move-hard-link"
+                        },
+                        create,
+                    );
                 }
                 _ => testing::on("s4-exchanged", move || {
                     create()?;
@@ -3659,7 +3754,7 @@ fn undo_after_an_interrupted_save_loses_no_version() {
     for (points, installed) in [
         (&["s4-exchange", "s4-displaced"][..], false),
         (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-linked"], true),
+        (&["s4-exchange", "move-write-through", "move-linked"], true),
         (&["s4-replaced"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {

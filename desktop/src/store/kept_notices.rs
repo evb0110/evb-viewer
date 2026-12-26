@@ -353,10 +353,8 @@ fn read_to_change(file: &Path) -> io::Result<Notices> {
 
 /// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
 fn read_map(file: &Path) -> io::Result<Notices> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error),
+    let Some(bytes) = super::replace::read_recovered(file, || fs::read(file))? else {
+        return Ok(BTreeMap::new());
     };
     let parsed: Value = crate::bounded_json::places_from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -872,5 +870,51 @@ mod tests {
         let listed = copies(&read_map(&path(&dir)).unwrap());
         assert_eq!(listed.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_kept_notices_and_refuses_unsettleable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("book.pdf");
+        let kept = dir.path().join("book (original).pdf");
+        fs::write(&original, b"%PDF-1.4\n").unwrap();
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
+
+        // 1. No journal -> empty.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(find(empty.path(), &original).is_empty());
+
+        // 2. Cut 0.1.637 replace -> kept notice restored and journal gone.
+        let recovered = tempfile::tempdir().unwrap();
+        let file = path(recovered.path());
+        let old = serde_json::json!({
+            normalize_key(&original): kept.to_string_lossy()
+        })
+        .to_string();
+        let (backup, journal) =
+            super::super::replace::write_cut_01637_replace(&file, old.as_bytes(), b"{}");
+        assert_eq!(
+            find(recovered.path(), &original),
+            [KeptOriginal::new(
+                &original,
+                kept.clone(),
+                KeptCause::OtherProgram
+            )]
+        );
+        assert_eq!(fs::read(&file).unwrap(), old.as_bytes());
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journal (malformed JSON) -> remember refuses without quarantining or writing.
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = path(blocked.path());
+        let (backup, journal) =
+            super::super::replace::write_cut_01637_replace(&blocked_file, old.as_bytes(), b"{}");
+        fs::write(&journal, b"{broken").unwrap();
+        let notice = KeptOriginal::new(&original, kept, KeptCause::FailedSave);
+        assert!(remember(blocked.path(), &notice).is_err());
+        assert!(!blocked_file.exists());
+        assert_eq!(fs::read(&journal).unwrap(), b"{broken");
+        assert!(backup.exists());
     }
 }
