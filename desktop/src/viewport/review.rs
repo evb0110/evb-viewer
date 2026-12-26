@@ -29,7 +29,7 @@ use gpui::{
     SharedString, Subscription, Window, canvas, div, prelude::*, px, rgba, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
 pub(crate) const REVIEW_WIDTH_MIN: f32 = 280.0;
@@ -98,7 +98,7 @@ struct TableGridGeometry {
     cells: Vec<TableCellPlacement>,
 }
 
-type ReviewKey = (usize, u64, PathBuf);
+type ReviewKey = (usize, u64, gpui::EntityId);
 
 enum Content {
     Ready {
@@ -132,7 +132,7 @@ pub(super) struct Review {
     /// The panel width and interface scale the `Field`s are laid out for. The page is read without a
     /// window, so its fields can start with the scale of another one; drawing them corrects that.
     laid_out: (f32, f32),
-    /// Background-loaded page text, keyed by `(page, document generation, view path)`.
+    /// Background-loaded page text, keyed by `(page, document generation, document identity)`.
     content: ui::Kept<ReviewKey, Content>,
     focus: Option<FocusHandle>,
     tool: usize,
@@ -596,7 +596,8 @@ impl Viewer {
             })
     }
 
-    /// Reads the page again when the page shown, the document's bytes or its file changed.
+    /// The first draft checkpoint can resolve the destination folder without changing
+    /// the PDF. Keep the live fields until the page, document or its bytes change.
     pub(super) fn refresh_review(&mut self, cx: &mut Context<Self>) {
         if self.review.open {
             self.load_review(cx);
@@ -618,7 +619,7 @@ impl Viewer {
             let document = shared.read(cx);
             (document.generation, document.view_path())
         };
-        let key = (self.page, generation, path.clone());
+        let key = (self.page, generation, shared.entity_id());
         let number = self.page as u32;
         let started = self.review.content.load(
             key,
@@ -671,16 +672,13 @@ impl Viewer {
             .review
             .content
             .wanted_key()
-            .cloned()
+            .copied()
             .unwrap_or_else(|| {
-                let (generation, path) = self.shared().map_or_else(
-                    || (self.shown_generation(), PathBuf::new()),
-                    |shared| {
-                        let document = shared.read(cx);
-                        (document.generation, document.view_path())
-                    },
+                let (generation, id) = self.shared().map_or_else(
+                    || (self.shown_generation(), cx.entity_id()),
+                    |shared| (shared.read(cx).generation, shared.entity_id()),
                 );
-                (self.page, generation, path)
+                (self.page, generation, id)
             });
         let content = self.build_review_content(read, cx);
         self.review.content.set_ready(key, content);
@@ -1215,7 +1213,7 @@ impl Viewer {
         let Some((key, Content::Ready { page, .. })) = self.review.content.current_entry() else {
             return;
         };
-        let key = key.clone();
+        let key = *key;
         let page = page.clone();
         let active = self.review.active;
         match tool {
@@ -3527,7 +3525,7 @@ pub(super) mod tests {
         let (release, held) = futures::channel::oneshot::channel::<()>();
         let retained = right.update(cx, |viewer, cx| {
             let field = paragraph_fields(viewer)[0].clone();
-            let mut key = viewer.review.content.shown_key().unwrap().clone();
+            let mut key = *viewer.review.content.shown_key().unwrap();
             key.0 = 2;
             viewer.jump(2);
             assert!(viewer.review.content.load_async(
@@ -3721,7 +3719,7 @@ pub(super) mod tests {
                 .review
                 .content
                 .shown_key()
-                .cloned()
+                .copied()
                 .expect("seeded key");
             viewer.review.content.set_ready(
                 key,
