@@ -803,6 +803,8 @@ fn page_subset<S: ByteSource>(
         )?;
         if let Some(form) = form {
             catalog.set("AcroForm", form);
+        } else {
+            catalog.remove(b"AcroForm");
         }
     } else {
         add_imported_fields(&mut clone_context, &mut catalog, page_sequence)?;

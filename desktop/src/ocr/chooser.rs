@@ -208,26 +208,24 @@ impl Pages {
             Self::Ranges(ranges) => ranges.iter().map(|(a, b)| b - a + 1).sum(),
         }
     }
+
+    pub fn numbers(&self) -> impl Iterator<Item = u32> + use<> {
+        let ranges = match self {
+            Self::All { count } => vec![(1, *count)],
+            Self::Ranges(ranges) => ranges.clone(),
+        };
+        ranges.into_iter().flat_map(|(first, last)| first..=last)
+    }
 }
 
 /// A typed comma list as merged ranges, `None` unless every part is a page or an ascending span
 /// within the document (`findOcrCustomRangeProblem`).
 pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
-    let mut ranges = text
+    let ranges = text
         .split(',')
         .map(|part| page_range::ends(part, total).filter(|(first, last)| first <= last))
         .collect::<Option<Vec<_>>>()?;
-    ranges.sort_unstable();
-    let mut merged: Vec<(u32, u32)> = Vec::new();
-    for (first, last) in ranges {
-        match merged.last_mut() {
-            Some(previous) if first <= previous.1.saturating_add(1) => {
-                previous.1 = previous.1.max(last);
-            }
-            _ => merged.push((first, last)),
-        }
-    }
-    Some(Pages::Ranges(merged))
+    Some(Pages::Ranges(page_range::merge_ranges(ranges)))
 }
 
 impl Settings {

@@ -19,7 +19,7 @@ type Outlines = Vec<[f32; 4]>;
 /// What one frame shows: its elements, the zoom and page in the toolbar, and the page area those are
 /// for beside the measured one.
 #[derive(Clone, Default)]
-struct Frame {
+pub(super) struct Frame {
     outlines: Outlines,
     place: String,
     areas: [(f64, f64); 2],
@@ -94,8 +94,15 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             b.size.height.as_f32() / scale,
         ]
     };
-    let mut frame: Vec<_> = window
-        .painted_quads()
+    // A disabled control is faded, and its outline with it; it has its place all the same.
+    let quads = window.painted_quads();
+    let mut outlines: Outlines = quads
+        .iter()
+        .filter(|quad| quad.border_color.alpha(1.) == gpui::red())
+        .map(|quad| sides(quad.bounds))
+        .collect();
+    outlines.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut frame: Vec<_> = quads
         .iter()
         .filter(|quad| quad.border_color == gpui::red())
         .map(|quad| (sides(quad.bounds), sides(quad.content_mask.bounds)))
@@ -140,10 +147,7 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             controls.push(seen);
         }
     }
-    (
-        frame.into_iter().map(|(bounds, _)| bounds).collect(),
-        crowded,
-    )
+    (outlines, crowded)
 }
 
 /// The smallest box with both `a` and `b` in it.
@@ -200,19 +204,19 @@ fn missing(a: &Frame, b: &Frame) -> Outlines {
         .collect()
 }
 
-struct Rig {
+pub(super) struct Rig {
     handle: WorkspaceHandle,
-    view: VisualTestContext,
+    pub(super) view: VisualTestContext,
     root: PathBuf,
     width: f32,
     wrong: Vec<String>,
     pdf: String,
-    djvu: String,
+    pub(super) djvu: String,
     scan: String,
 }
 
 impl Rig {
-    fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
+    pub(super) fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
         // A test reader sends no tiles, and a slow machine takes long for a change.
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         cx.update(|cx| {
@@ -267,7 +271,7 @@ impl Rig {
         }
     }
 
-    fn settle(&mut self) -> Frame {
+    pub(super) fn settle(&mut self) -> Frame {
         self.view.run_until_parked();
         let mut last = Frame::default();
         for _ in 0..6 {
@@ -349,18 +353,18 @@ impl Rig {
         after
     }
 
-    fn with(
+    pub(super) fn with(
         &mut self,
         f: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
     ) {
         self.handle.update(&mut self.view, f).unwrap();
     }
 
-    fn run(&mut self, action: Action) {
+    pub(super) fn run(&mut self, action: Action) {
         self.with(|w, window, cx| w.run_guarded(action, window, cx));
     }
 
-    fn viewer_action(&mut self, action: Action) {
+    pub(super) fn viewer_action(&mut self, action: Action) {
         self.with(|w, window, cx| w.dispatch_viewer_action(action, Origin::Platform, window, cx));
     }
 
@@ -424,7 +428,7 @@ impl Rig {
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         crate::viewport::NO_LOADING_INDICATORS.set(false);
         std::fs::remove_dir_all(&self.root).unwrap();
         assert!(
@@ -436,7 +440,7 @@ impl Rig {
     }
 
     fn whiteboard(&mut self, start: impl FnOnce(&mut Self)) {
-        let folder = std::env::temp_dir().join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+        let folder = self.root.join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
         let files = || {
             std::fs::read_dir(&folder)
                 .into_iter()
@@ -445,7 +449,13 @@ impl Rig {
                 .collect::<HashSet<_>>()
         };
         let old = files();
+        // Only for this: with a profile, the Start page would show recent files.
+        let root = self.root.clone();
+        self.view
+            .update(|_, cx| session::tests::use_profile(Some(root), cx));
         start(self);
+        self.view
+            .update(|_, cx| session::tests::use_profile(None, cx));
         // Opening it waits for the background executor, so the reader can be put in place now.
         let readers = self.view.read(|cx| cx.global::<Session>().readers.clone());
         let made: Vec<_> = files().difference(&old).cloned().collect();
@@ -455,9 +465,6 @@ impl Rig {
             .collect();
         assert!(!opened.is_empty(), "no whiteboard was made");
         self.view.run_until_parked();
-        for path in made {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 

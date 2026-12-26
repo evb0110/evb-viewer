@@ -165,7 +165,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
@@ -229,28 +229,57 @@ pub fn engine_options(
     json!({"kind": "ocr", "options": options})
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next run started on this thread waits for its cancel before it does anything.
+    pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static RECOVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The process hook runs before unwinding. Only this worker has a catcher
+/// that can turn a panic into a terminal OCR result.
+pub(crate) fn can_unwind() -> bool {
+    RECOVERING.try_with(|flag| flag.get()).unwrap_or(false)
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
     models: Models,
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
-) -> Handle {
+) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
-    thread::spawn(move || {
-        let finish = recognize(&request, &models, &supervisor, &run, &events);
-        let finish = if run.cancelled() {
-            Finish::Cancelled
-        } else {
-            finish
-        };
-        events(Event::Finished(finish));
-    });
-    handle
+    #[cfg(test)]
+    let held = HOLD_UNTIL_CANCELLED.take();
+    thread::Builder::new()
+        .name("evb-ocr".into())
+        .spawn(move || {
+            #[cfg(test)]
+            while held && !run.cancelled() {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            RECOVERING.set(true);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                recognize(&request, &models, &supervisor, &run, &events)
+            }));
+            RECOVERING.set(false);
+            let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
+            let finish = if run.cancelled() {
+                Finish::Cancelled
+            } else {
+                finish
+            };
+            events(Event::Finished(finish));
+        })?;
+    Ok(handle)
 }
 
 /// An engine refusal or crash, as the reader sees it: its code and message, never a path.
@@ -614,6 +643,8 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())

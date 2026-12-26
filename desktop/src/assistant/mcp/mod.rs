@@ -13,7 +13,7 @@ mod schema;
 
 use super::{
     http::Cancel,
-    scope::{Binding, Scopes},
+    scope::{Binding, Scopes, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
 use serde_json::{Map, Value, json};
@@ -84,7 +84,7 @@ pub struct Contract {
     pub pi_extension: String,
 }
 
-/// Explicit Next-only MCP input schema additions layered on top of Stable's `contract.json`,
+/// Explicit Next-only MCP input schema differences layered on top of Stable's `contract.json`,
 /// so `contract.json` stays identical to what Stable generates.
 pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mut [Value]) {
     let char_offset = (
@@ -105,6 +105,17 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     let insert_prop = |schema: &mut Value, (key, spec): (&str, &Value)| {
         if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
             props.insert(key.to_owned(), spec.clone());
+        }
+    };
+
+    // Next runs three layouts, not every Tesseract mode, and a run can go back to Automatic.
+    let offer_layouts = |schema: &mut Value| {
+        if let Some(mode) = schema.pointer_mut("/properties/pageSegmentationMode") {
+            *mode = json!({
+                "type": "integer",
+                "enum": [3, 6, 11],
+                "description": "Optional page layout: 3 automatic, 6 one block of text, 11 scattered text. Defaults to the OCR popup current setting.",
+            });
         }
     };
 
@@ -133,6 +144,7 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                         let cap_id = branch
                             .pointer("/properties/id/const")
                             .and_then(Value::as_str);
+                        let ocr = cap_id == Some("ocr.start");
                         let addition = match cap_id {
                             Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
                             Some("document.search") => Some((search_offset.0, &search_offset.1)),
@@ -143,6 +155,9 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                         {
                             insert_prop(input_schema, addition);
                         }
+                        if ocr && let Some(schema) = branch.pointer_mut("/properties/input") {
+                            offer_layouts(schema);
+                        }
                     }
                 }
             }
@@ -151,6 +166,11 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     }
 
     for capability in capabilities {
+        if capability["id"] == "ocr.start"
+            && let Some(schema) = capability.get_mut("inputSchema")
+        {
+            offer_layouts(schema);
+        }
         let addition = match capability.get("id").and_then(Value::as_str) {
             Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
             Some("document.search") => Some((search_offset.0, &search_offset.1)),
@@ -387,7 +407,8 @@ impl Context<'_> {
 
     /// Runs an effect guarded by the document it was planned against. An
     /// embedded turn follows its own change. One the user made meanwhile
-    /// refuses the turn's next change once, and the turn follows it too.
+    /// refuses the turn's next change once, and that refusal, which tells the
+    /// turn of it, lets the turn follow it too.
     fn run(&self, params: &Value, command: Command) -> Result<Value, String> {
         let binding = self.caller.binding()?;
         let target = command.tab().map(str::to_owned);
@@ -413,24 +434,24 @@ impl Context<'_> {
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
-        let outcome = self
-            .workspace
-            .run(Some(view.window), command, Some(guard), self.cancel);
+        let turn = match (&binding, &self.caller) {
+            (Some(binding), Caller::Internal { scopes, .. }) => Turn::of(scopes, binding),
+            _ => Turn::default(),
+        };
+        let outcome =
+            self.workspace
+                .run(Some(view.window), command, Some(guard), &turn, self.cancel);
         if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
         {
             let successor = match &outcome {
-                Ok(outcome) => outcome.successor.clone(),
-                // Refused for the user's change, or failed after a part of its own.
-                Err(_) => self
-                    .view(None)
-                    .ok()
-                    .and_then(|view| view.tab(&binding.guard.tab_id).map(TabView::guard)),
+                Ok(outcome) => &outcome.successor,
+                Err(failure) => &failure.successor,
             };
             if let Some(successor) = successor {
-                scopes.adopt(binding, &successor);
+                scopes.adopt(binding, successor);
             }
         }
-        let mut result = outcome?.result;
+        let mut result = outcome.map_err(|failure| failure.message)?.result;
         if let Some(binding) = &binding
             && result.get("activeTabId").is_some()
         {

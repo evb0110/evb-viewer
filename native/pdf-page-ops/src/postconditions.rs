@@ -433,7 +433,7 @@ pub(crate) fn validate_note_text_document_postconditions(
                 "embedded popup",
             )?;
         }
-        if let Some(popup_id) = annotation_related_ref(target_dict, b"Popup") {
+        if let Some(popup_id) = note_popup_ref(document, target_dict) {
             let popup_dict = document.dictionary(popup_id)?;
             validate_annotation_text_fields(
                 popup_dict,
@@ -563,7 +563,10 @@ fn validate_note_geometry_document_postconditions_with_index(
                 expected_rect,
                 "Note geometry Popup Rect",
             )?;
-            if annotation_related_ref(popup_dict, b"Parent") != Some(target.annotation_id) {
+            // A popup may leave out its parent, but must not name another one.
+            if annotation_related_ref(popup_dict, b"Parent")
+                .is_some_and(|parent_id| parent_id != target.annotation_id)
+            {
                 return Err("Note geometry Popup Parent did not reference its target".into());
             }
             if popup_dict
@@ -1672,7 +1675,7 @@ fn validate_markup_contents(
     if let Ok(Object::Dictionary(popup_dict)) = dict.get(b"Popup") {
         validate_contents(popup_dict, "embedded popup")?;
     }
-    if let Some(popup_id) = annotation_related_ref(dict, b"Popup") {
+    if let Some(popup_id) = note_popup_ref(document, dict) {
         let popup_dict = document.dictionary(popup_id)?;
         validate_contents(popup_dict, "popup annotation")?;
     }

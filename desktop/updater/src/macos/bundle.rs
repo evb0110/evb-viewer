@@ -162,21 +162,37 @@ pub(crate) fn extract(archive: &Path, scratch: &Path) -> Result<PathBuf, Error> 
     }
     fs::create_dir_all(&destination)
         .map_err(|error| Error::io("creating the extraction directory", error))?;
-    let args = [
+    ditto(&[
         OsStr::new("-x"),
         OsStr::new("-k"),
         archive.as_os_str(),
         destination.as_os_str(),
-    ];
-    let output =
-        run_tool(DITTO, &args, EXTRACT_TIMEOUT).map_err(|error| Error::io("ditto", error))?;
-    if !output.status.success() {
-        return Err(Error::new(
-            Reason::Io,
-            format!("extracting the update failed: {}", output.stderr.trim()),
-        ));
-    }
+    ])?;
     single_app(&destination)
+}
+
+/// Copies an installed bundle with everything that belongs to it. A quarantine
+/// mark stays too, so macOS judges the copy as it judged the original.
+pub(super) fn copy(bundle: &Path, to: &Path) -> Result<(), Error> {
+    ditto(&[bundle.as_os_str(), to.as_os_str()])
+}
+
+fn ditto(args: &[&OsStr]) -> Result<(), Error> {
+    let output =
+        run_tool(DITTO, args, EXTRACT_TIMEOUT).map_err(|error| Error::io("ditto", error))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = output.stderr.trim();
+    let reason = if said.contains("No space left on device") {
+        Reason::NoSpace
+    } else {
+        Reason::Io
+    };
+    Err(Error::new(
+        reason,
+        format!("writing the app bundle failed: {said}"),
+    ))
 }
 
 /// The one `.app` directory directly inside `dir` (resource forks that
@@ -202,6 +218,10 @@ pub(crate) fn single_app(dir: &Path) -> Result<PathBuf, Error> {
         }
         apps.push(entry.path());
     }
+    one_app(apps)
+}
+
+fn one_app(apps: Vec<PathBuf>) -> Result<PathBuf, Error> {
     match <[PathBuf; 1]>::try_from(apps) {
         Ok([app]) => Ok(app),
         Err(apps) => Err(Error::new(
@@ -209,6 +229,20 @@ pub(crate) fn single_app(dir: &Path) -> Result<PathBuf, Error> {
             format!("expected one app bundle, found {}", apps.len()),
         )),
     }
+}
+
+/// The one app in an open disk image. The link to Applications and the picture
+/// of its window are there too.
+pub(crate) fn app_in_image(mount: &Path) -> Result<PathBuf, Error> {
+    let failed = |error| Error::io("reading the disk image", error);
+    let mut apps = Vec::new();
+    for entry in fs::read_dir(mount).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if Path::new(&entry.file_name()).extension() == Some(OsStr::new("app")) {
+            apps.push(entry.path());
+        }
+    }
+    one_app(apps)
 }
 
 #[cfg(test)]
