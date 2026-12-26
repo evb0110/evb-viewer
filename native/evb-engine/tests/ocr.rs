@@ -565,6 +565,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     )
     .unwrap();
     assert_eq!(empty_report.outcome, OcrOutcome::NoTextRecognized);
+    assert_eq!(empty_report.no_text_pages, 1);
     assert!(empty_report.errors.is_empty());
     assert!(empty_host.output().is_none());
 
@@ -605,6 +606,10 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     .unwrap();
     assert_eq!(iso_report.outcome, OcrOutcome::Written);
     assert_eq!(iso_report.recognized_pages, 1);
+    assert_eq!(
+        iso_report.no_text_pages, 0,
+        "failed pages must not be miscounted as cleanly yielding no text"
+    );
     let progress = iso_host.progress_log.borrow();
     assert_eq!(progress.first(), Some(&(0, 2)));
     assert!(progress.contains(&(1, 2)));
@@ -1273,6 +1278,7 @@ fn ocr_report_lists_low_confidence_pages_and_skipped_count() {
     assert_eq!(report.outcome, OcrOutcome::Written);
     assert_eq!(report.requested_pages, 2);
     assert_eq!(report.recognized_pages, 2);
+    assert_eq!(report.no_text_pages, 0);
     assert_eq!(report.skipped_pages, 0);
     assert_eq!(
         report.low_confidence_pages,
@@ -1281,4 +1287,51 @@ fn ocr_report_lists_low_confidence_pages_and_skipped_count() {
             confidence: 48,
         }]
     );
+
+    // Mixed run: page 1 yields text, page 2 completes cleanly with no text.
+    let mixed_host = MemoryHost::new(
+        vec![read_fixture(
+            "tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf",
+        )],
+        1,
+    );
+    let blank_cp = OcrCheckpoint {
+        version: 1,
+        page_number: 2,
+        layer: None,
+        text: String::new(),
+        words: vec![],
+        mean_confidence: None,
+        diagnostics: vec![OcrDiagnostic {
+            code: OcrDiagnosticCode::NoTextRecognized,
+            severity: OcrDiagnosticSeverity::Warning,
+            message: "No text was recognized on the page".into(),
+            page_number: Some(2),
+        }],
+    };
+    mixed_host.set_scratch("page-1.json", serde_json::to_vec(&high_cp).unwrap());
+    mixed_host.set_scratch("page-2.json", serde_json::to_vec(&blank_cp).unwrap());
+    let mixed_report = run(
+        &mixed_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(2),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(mixed_report.outcome, OcrOutcome::Written);
+    assert_eq!(mixed_report.recognized_pages, 1);
+    assert_eq!(mixed_report.no_text_pages, 1);
+    assert_eq!(mixed_report.skipped_pages, 0);
+    assert!(mixed_report.low_confidence_pages.is_empty());
 }

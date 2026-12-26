@@ -411,10 +411,7 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
-    let diagnostic = options.pilot
-        || options.log.is_some()
-        || options.edits.is_some()
-        || !options.script.is_empty();
+    let diagnostic = options.is_diagnostic();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
         writer,

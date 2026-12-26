@@ -370,7 +370,9 @@ impl SharedDocument {
                 });
             });
             self.scan.output = Some(PendingOutput { source, document });
-            if let Some((title, body)) = notice {
+            if self.views > 0
+                && let Some((title, body)) = notice
+            {
                 crate::workspace::job_notice::notify(
                     format!("job-scan-{}", self.key),
                     title,
@@ -381,7 +383,8 @@ impl SharedDocument {
                     cx,
                 );
             }
-        } else if let Some(RunEnd::Failed(key)) = &self.scan.ran
+        } else if self.views > 0
+            && let Some(RunEnd::Failed(key)) = &self.scan.ran
             && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
         {
             let strings = &settings.active.strings;

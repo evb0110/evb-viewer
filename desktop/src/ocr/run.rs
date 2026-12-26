@@ -102,6 +102,7 @@ impl Outline {
         let read = report["recognizedPages"].as_u64().unwrap_or(0) as u32;
         let requested = report["requestedPages"].as_u64().unwrap_or(0) as u32;
         let skipped = report["skippedPages"].as_u64().map(|n| n as u32);
+        let no_text = report["noTextPages"].as_u64().map(|n| n as u32);
         let mut low_confidence: Vec<LowConfidencePage> = report["lowConfidencePages"]
             .as_array()
             .into_iter()
@@ -141,7 +142,13 @@ impl Outline {
             low_confidence,
         };
         let skipped = skipped.unwrap_or_else(|| outline.kept_pages() as u32);
-        outline.textless = requested.saturating_sub(skipped).saturating_sub(read);
+        outline.textless = no_text.unwrap_or_else(|| {
+            if outline.errors.is_empty() {
+                requested.saturating_sub(skipped).saturating_sub(read)
+            } else {
+                0
+            }
+        });
         outline
     }
 
@@ -727,5 +734,32 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
         let legacy_outline = Outline::from_report(&legacy);
         assert_eq!(legacy_outline.read, 3);
         assert_eq!(legacy_outline.textless, 1);
+
+        // Explicit noTextPages keeps errored pages separate from textless pages.
+        let with_errors = json!({
+            "requestedPages": 10,
+            "recognizedPages": 6,
+            "skippedPages": 2,
+            "noTextPages": 1,
+            "errors": ["page 9 failed"],
+            "diagnostics": [],
+            "omittedCount": 0
+        });
+        let errored_outline = Outline::from_report(&with_errors);
+        assert_eq!(errored_outline.read, 6);
+        assert_eq!(errored_outline.textless, 1);
+
+        // Legacy report without noTextPages must not count failed pages as "got none".
+        let legacy_errors = json!({
+            "requestedPages": 4,
+            "recognizedPages": 2,
+            "skippedPages": 0,
+            "errors": ["page 3 failed", "page 4 failed"],
+            "diagnostics": [],
+            "omittedCount": 0
+        });
+        let legacy_errored = Outline::from_report(&legacy_errors);
+        assert_eq!(legacy_errored.read, 2);
+        assert_eq!(legacy_errored.textless, 0);
     }
 }

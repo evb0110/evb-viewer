@@ -254,8 +254,9 @@ impl SharedDocument {
             before,
             after: content(self),
         });
+        let revision = self.edits.as_ref().map(PilotEdit::file_revision);
         if let Some(offer) = &mut self.scan.ocr_offer {
-            let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
+            let revision = revision.unwrap_or(1);
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
             if outline.errors.is_empty() {
@@ -263,6 +264,39 @@ impl SharedDocument {
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
+        self.ocr.mark_applied(self.generation, revision);
+    }
+
+    /// Low-confidence pages from the last applied OCR run, mapped onto the document's current
+    /// page numbers so page deletes or reorders never jump to the wrong page.
+    pub fn ocr_low_confidence_pages(&self) -> Vec<run::LowConfidencePage> {
+        let Status::Finished(Outcome::Applied { outline }) = &self.ocr.status else {
+            return Vec::new();
+        };
+        if outline.low_confidence.is_empty() {
+            return Vec::new();
+        }
+        let Some(applied_generation) = self.ocr.applied_generation else {
+            return outline.low_confidence.clone();
+        };
+        match self.moves_since(applied_generation) {
+            Ok(None) => outline.low_confidence.clone(),
+            Ok(Some(map)) => (1u32..)
+                .zip(map.slots())
+                .filter_map(|(page, slot)| match slot {
+                    crate::history::pages::Slot::From(old) => outline
+                        .low_confidence
+                        .iter()
+                        .find(|item| item.page == old + 1)
+                        .map(|item| run::LowConfidencePage {
+                            page,
+                            confidence: item.confidence,
+                        }),
+                    _ => None,
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Admits a run without an engine behind it.
@@ -318,13 +352,18 @@ impl SharedDocument {
                 format!("failed:{code}")
             }
         };
-        let notice = (outcome != Outcome::Cancelled)
+        let notice = (self.views > 0 && outcome != Outcome::Cancelled)
             .then(|| {
                 let strings = &cx
                     .try_global::<crate::shell::settings::Settings>()?
                     .active
                     .strings;
-                let (title, _, lines) = ocr_session::outcome(&outcome, self.dirty(), strings);
+                let (title, _, lines) = ocr_session::outcome(
+                    &outcome,
+                    outcome.low_confidence_pages().len(),
+                    self.dirty(),
+                    strings,
+                );
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())

@@ -12,7 +12,10 @@ use gpui::{
     AnyWindowHandle, App, Global, SharedString, SystemNotification, SystemNotificationResponse,
     WeakEntity,
 };
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Clone)]
 pub enum Target {
@@ -45,7 +48,11 @@ impl Target {
 #[derive(Default)]
 struct JobNotices {
     enabled: bool,
-    delivered: HashMap<SharedString, Target>,
+    /// Tags whose OS banner is currently active and should be dismissed on window focus.
+    active_banners: HashSet<SharedString>,
+    /// Tag -> target routing kept across window activation so an async notification response
+    /// still activates the owning tab even if the OS activated the window first.
+    routes: HashMap<SharedString, Target>,
 }
 
 impl Global for JobNotices {}
@@ -55,7 +62,8 @@ impl Global for JobNotices {}
 pub fn install(enabled: bool, cx: &mut App) {
     cx.set_global(JobNotices {
         enabled,
-        delivered: HashMap::new(),
+        active_banners: HashSet::new(),
+        routes: HashMap::new(),
     });
     if enabled {
         cx.on_system_notification_response(handle_response);
@@ -82,9 +90,9 @@ pub fn notify(
     let tag: SharedString = tag.into();
     let title: SharedString = title.into();
     let body: SharedString = body.into();
-    cx.global_mut::<JobNotices>()
-        .delivered
-        .insert(tag.clone(), target);
+    let notices = cx.global_mut::<JobNotices>();
+    notices.active_banners.insert(tag.clone());
+    notices.routes.insert(tag.clone(), target);
     cx.show_system_notification(SystemNotification {
         tag,
         title,
@@ -95,35 +103,48 @@ pub fn notify(
 
 /// Dismisses any delivered job notifications whose target lives in `window` (or is no longer open).
 pub fn window_activated(window: AnyWindowHandle, cx: &mut App) {
-    let Some(entries) = cx.try_global::<JobNotices>().map(|notices| {
-        notices
-            .delivered
-            .iter()
-            .map(|(tag, target)| (tag.clone(), target.clone()))
-            .collect::<Vec<_>>()
+    let Some((active_banners, routes)) = cx.try_global::<JobNotices>().map(|notices| {
+        (
+            notices.active_banners.clone(),
+            notices
+                .routes
+                .iter()
+                .map(|(tag, target)| (tag.clone(), target.clone()))
+                .collect::<Vec<_>>(),
+        )
     }) else {
         return;
     };
-    if entries.is_empty() {
+    if active_banners.is_empty() && routes.is_empty() {
         return;
     }
     let window_id = window.window_id();
     let mut to_dismiss = Vec::new();
-    for (tag, target) in entries {
-        let dismiss = match resolve_target(&target, cx) {
-            Some((handle, _)) => handle.window_id() == window_id,
-            None => true,
-        };
-        if dismiss {
-            to_dismiss.push(tag);
+    let mut closed_routes = Vec::new();
+    for (tag, target) in routes {
+        match resolve_target(&target, cx) {
+            Some((handle, _)) => {
+                if handle.window_id() == window_id && active_banners.contains(&tag) {
+                    to_dismiss.push(tag);
+                }
+            }
+            None => {
+                if active_banners.contains(&tag) {
+                    to_dismiss.push(tag.clone());
+                }
+                closed_routes.push(tag);
+            }
         }
     }
-    if to_dismiss.is_empty() {
+    if to_dismiss.is_empty() && closed_routes.is_empty() {
         return;
     }
-    let delivered = &mut cx.global_mut::<JobNotices>().delivered;
+    let notices = cx.global_mut::<JobNotices>();
     for tag in &to_dismiss {
-        delivered.remove(tag);
+        notices.active_banners.remove(tag);
+    }
+    for tag in &closed_routes {
+        notices.routes.remove(tag);
     }
     for tag in to_dismiss {
         cx.dismiss_system_notification(&tag).detach();
@@ -156,9 +177,9 @@ fn handle_response(response: SystemNotificationResponse, cx: &mut App) {
     let target = cx
         .has_global::<JobNotices>()
         .then(|| {
-            cx.global_mut::<JobNotices>()
-                .delivered
-                .remove(&response.tag)
+            let notices = cx.global_mut::<JobNotices>();
+            notices.active_banners.remove(&response.tag);
+            notices.routes.remove(&response.tag)
         })
         .flatten();
     cx.dismiss_system_notification(&response.tag).detach();
@@ -493,7 +514,120 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clicking_a_notification_after_window_activation_still_activates_the_target_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, handle, doc_a, tab_a, tab_b) = setup_workspace("job-notice-focus-race", cx);
+        let key_a = cx.read(|cx| doc_a.read(cx).key);
+        let tag = SharedString::from(format!("job-ocr-{key_a}"));
+
+        // Focus tab-b, then switch to another app while OCR finishes on tab-a.
+        cx.update(|cx| {
+            handle
+                .update(cx, |workspace, window, cx| {
+                    window.activate_window();
+                    assert!(workspace.activate_tab(&tab_b, window, cx));
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        gpui::VisualTestContext::from_window(handle.window(), cx).deactivate_window();
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            doc_a.update(cx, |doc, cx| {
+                let run = doc.admit_ocr_for_test(Pages::All { count: 2 });
+                doc.ocr_committed(
+                    &run,
+                    Adopted { after: 2 },
+                    Outline {
+                        read: 2,
+                        ..Outline::default()
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.shown_system_notifications().len(), 1);
+
+        // Simulate OS activating the window BEFORE delivering the async notification response.
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.dismissed_system_notifications(), vec![tag.clone()]);
+        cx.read(|cx| {
+            let (active, _) = handle.read(cx).unwrap().agent_tabs();
+            assert_eq!(active.map(String::as_str), Some(tab_b.as_str()));
+        });
+
+        // The async click callback arrives afterwards and must still route to tab-a.
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag,
+            action_id: None,
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let (active, _) = handle.read(cx).unwrap().agent_tabs();
+            assert_eq!(active.map(String::as_str), Some(tab_a.as_str()));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn closed_document_does_not_post_system_notification(cx: &mut gpui::TestAppContext) {
+        let (dir, handle, _, _, _) = setup_workspace("job-notice-closed-doc", cx);
+        gpui::VisualTestContext::from_window(handle.window(), cx).deactivate_window();
+        cx.run_until_parked();
+
+        // A document with zero open views (closed tab) must not post OS notifications.
+        let closed_pdf = dir.join("closed.pdf");
+        std::fs::write(&closed_pdf, b"%PDF-1.4\n").unwrap();
+        let closed_doc =
+            cx.update(|cx| cx.new(|cx| SharedDocument::new(closed_pdf, "rev".into(), None, cx)));
+        cx.update(|cx| {
+            closed_doc.update(cx, |doc, cx| {
+                assert_eq!(doc.views(), 0);
+                let run = doc.admit_ocr_for_test(Pages::All { count: 2 });
+                doc.ocr_committed(
+                    &run,
+                    Adopted { after: 2 },
+                    Outline {
+                        read: 2,
+                        ..Outline::default()
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "closed document must not post a dead OS notification"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn diagnostic_sessions_never_post_system_notifications(cx: &mut gpui::TestAppContext) {
+        assert!(!test_options(false).is_diagnostic());
+        assert!(test_options(true).is_diagnostic());
+        let mut with_log = test_options(false);
+        with_log.log = Some(PathBuf::from("/tmp/log.jsonl"));
+        assert!(with_log.is_diagnostic());
+        let mut with_cycles = test_options(false);
+        with_cycles.cycles = Some(1);
+        assert!(with_cycles.is_diagnostic());
+        let mut with_script = test_options(false);
+        with_script.script = vec!["open".into()];
+        assert!(with_script.is_diagnostic());
+        let mut with_edits = test_options(false);
+        with_edits.edits = Some(PathBuf::from("/tmp/edits.json"));
+        assert!(with_edits.is_diagnostic());
+
         cx.update(|cx| {
             cx.set_app_identity("com.evb.viewer.test", "EVB Viewer");
             cx.set_global(Settings::load(None));
@@ -501,7 +635,7 @@ mod tests {
                 None,
                 None,
                 Recent::load(None, false).unwrap(),
-                test_options(true),
+                with_log,
                 (800., 600.),
                 cx,
             );

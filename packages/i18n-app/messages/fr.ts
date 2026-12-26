@@ -1350,8 +1350,8 @@ export default {
                 other: '{count} pages ont reçu du texte.',
             }),
             withoutText: plural({
-                one: '{count} page n’en a reçu aucun.',
-                other: '{count} pages n’en ont reçu aucun.',
+                one: '{count} page n’a reçu aucun texte.',
+                other: '{count} pages n’ont reçu aucun texte.',
             }),
             likelyWrongSummary: plural({
                 one: '{count} page peut contenir des erreurs d’OCR.',

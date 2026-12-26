@@ -26,8 +26,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div,
-    point, prelude::*, px, relative, rgba, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, point, prelude::*, px, relative, rgba, svg, uniform_list,
 };
 use std::collections::HashMap;
 
@@ -177,8 +177,9 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
-    /// Keeps finished OCR results when closing to inspect a low-confidence page.
+    /// Keeps finished OCR results when closing to inspect a low-confidence page or export.
     pub(in crate::viewport) preserve_results: bool,
+    low_confidence_scroll: UniformListScrollHandle,
     reveal_language: std::cell::Cell<bool>,
     _changes: Vec<Subscription>,
 }
@@ -214,19 +215,20 @@ impl Viewer {
         let (settings, cached_states) = document.update(cx, |doc, cx| {
             // The notice told a clean result already: the choices for the next run come first.
             // Keep results when the run warned or when unseen low-confidence pages wait to be checked.
+            let low_confidence = doc.ocr_low_confidence_pages();
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
                 && !session::outcome(
                     outcome,
+                    low_confidence.len(),
                     doc.dirty(),
                     &cx.global::<Settings>().active.strings,
                 )
                 .1
-                && !(doc.ocr.unseen && !outcome.low_confidence_pages().is_empty())
+                && !(doc.ocr.unseen && !low_confidence.is_empty())
             {
-                doc.ocr.status = Status::Idle;
-                doc.ocr.unseen = false;
+                doc.ocr.clear_finished();
             }
             doc.ocr.offer_languages(cx);
             (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
@@ -328,6 +330,7 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 preserve_results: false,
+                low_confidence_scroll: UniformListScrollHandle::new(),
                 reveal_language: Default::default(),
                 _changes: changes,
             })),
@@ -519,21 +522,30 @@ impl Viewer {
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
                 _,
             ) => {
-                let (_, warn, _) = session::outcome(outcome, document.dirty(), strings);
-                if warn {
-                    targets.push(Act::CopyLogs);
-                }
-                for item in outcome.low_confidence_pages() {
-                    targets.push(Act::JumpPage(item.page));
-                }
+                let low_confidence = document.ocr_low_confidence_pages();
+                let (_, warn, _) =
+                    session::outcome(outcome, low_confidence.len(), document.dirty(), strings);
+                // Close comes first so Enter closes the dialog instead of jumping away;
+                // low-confidence pages share a single Tab stop and walk with Up/Down.
                 targets.push(Act::Acknowledge);
                 if !self.exporting() {
                     targets.push(Act::ExportDocx);
                 }
+                if warn {
+                    targets.push(Act::CopyLogs);
+                }
+                for item in low_confidence {
+                    targets.push(Act::JumpPage(item.page));
+                }
             }
             (_, Page::Main) => {
                 if let Status::Finished(outcome) = &session.status {
-                    let (_, warn, _) = session::outcome(outcome, document.dirty(), strings);
+                    let (_, warn, _) = session::outcome(
+                        outcome,
+                        document.ocr_low_confidence_pages().len(),
+                        document.dirty(),
+                        strings,
+                    );
                     if warn {
                         targets.push(Act::CopyLogs);
                     }
@@ -793,6 +805,17 @@ impl Viewer {
                 }
             }
             Act::ExportDocx => {
+                if let Some(document) = self.ocr_document()
+                    && !document.read(cx).ocr_low_confidence_pages().is_empty()
+                {
+                    document.update(cx, |document, cx| {
+                        document.ocr.unseen = true;
+                        cx.notify();
+                    });
+                    if let Some(dialog) = self.ocr_dialog_mut() {
+                        dialog.preserve_results = true;
+                    }
+                }
                 self.dismiss(window, cx);
                 self.open_output(
                     crate::shell::commands::Action::Reader(
@@ -834,7 +857,7 @@ impl Viewer {
                 document.ocr.status,
                 Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. })
             ) {
-                document.ocr.status = Status::Idle;
+                document.ocr.clear_finished();
                 cx.notify();
             }
         });
@@ -925,7 +948,35 @@ impl Viewer {
             "tab" | "down" | "up" if len > 0 && !(in_field && key != "tab") => {
                 let back = key == "up" || (key == "tab" && shift);
                 let step = |at: usize| (at + if back { len - 1 } else { 1 }) % len;
-                let mut next = step(focused.unwrap_or(state.selected));
+                let current = focused.unwrap_or(state.selected.min(len - 1));
+                let first_jump = targets
+                    .iter()
+                    .position(|act| matches!(act, Act::JumpPage(_)));
+                let last_jump = targets
+                    .iter()
+                    .rposition(|act| matches!(act, Act::JumpPage(_)));
+                let mut next = if key == "tab" {
+                    if let (Some(first), Some(last)) = (first_jump, last_jump) {
+                        if matches!(targets[current], Act::JumpPage(_)) {
+                            if shift {
+                                (first + len - 1) % len
+                            } else {
+                                (last + 1) % len
+                            }
+                        } else {
+                            let candidate = step(current);
+                            if shift && matches!(targets[candidate], Act::JumpPage(_)) {
+                                first
+                            } else {
+                                candidate
+                            }
+                        }
+                    } else {
+                        step(current)
+                    }
+                } else {
+                    step(current)
+                };
                 // The arrows walk the rows; only Tab enters a text field.
                 while key != "tab" && field_of(targets[next]).is_some() {
                     next = step(next);
@@ -934,6 +985,12 @@ impl Viewer {
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
                     ocr.reveal_language.set(page == Page::Languages);
+                    if let Some(first) = first_jump
+                        && matches!(targets[next], Act::JumpPage(_))
+                    {
+                        ocr.low_confidence_scroll
+                            .scroll_to_item(next - first, ScrollStrategy::Nearest);
+                    }
                 }
                 window.focus(&field_of(targets[next]).unwrap_or(state.focus.clone()), cx);
                 cx.notify();
@@ -1373,9 +1430,13 @@ impl Viewer {
             ) => {
                 show_document_subtitle = true;
                 let unsaved = document.dirty();
-                let (headline, warn, lines) = session::outcome(outcome, unsaved, &strings);
+                let low_confidence = document.ocr_low_confidence_pages();
+                let (headline, warn, lines) =
+                    session::outcome(outcome, low_confidence.len(), unsaved, &strings);
                 let summary_line = match outcome {
-                    Outcome::Applied { outline } => session::summary(outline, unsaved, &strings),
+                    Outcome::Applied { outline } => {
+                        session::summary(outline, low_confidence.len(), unsaved, &strings)
+                    }
                     _ => None,
                 };
                 let detail_lines = if summary_line.is_some() {
@@ -1383,15 +1444,21 @@ impl Viewer {
                 } else {
                     lines.as_slice()
                 };
-                let low_confidence = outcome.low_confidence_pages();
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
                     (true, true) => Voice::Alert,
                 };
+                let announcement = match &summary_line {
+                    Some(summary) if headline.ends_with(['.', '。', '!', '?']) => {
+                        format!("{headline} {summary}")
+                    }
+                    Some(summary) => format!("{headline}. {summary}"),
+                    None => headline.clone(),
+                };
                 let result_text = div()
                     .id("ocr-result")
-                    .message(voice, headline.clone())
+                    .message(voice, announcement)
                     .text_size(pad(tokens::TEXT_SIZE_BODY))
                     .text_color(theme.text)
                     .text_center()
@@ -1487,64 +1554,102 @@ impl Viewer {
                     );
                 }
                 if !low_confidence.is_empty() {
-                    let mut list = div()
-                        .id("ocr-low-confidence-rows")
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .max_h(pad(180.0))
-                        .overflow_y_scroll()
-                        .gap(pad(tokens::SPACE_2XS));
-                    for item in low_confidence {
-                        let act = Act::JumpPage(item.page);
-                        let selected = active_target == Some(act);
-                        let page_label = session::fill(
-                            strings.text("ocr.result.likelyWrongPage"),
-                            &[("page", strings.format_uint(u64::from(item.page)))],
-                        );
-                        let confidence_label = strings.format_percent(i64::from(item.confidence));
-                        let aria = format!("{page_label}, {confidence_label}");
-                        list = list.child(
-                            div()
-                                .id(act.id())
-                                .debug_selector(move || act.id().to_string())
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(aria))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .w_full()
-                                .min_h(pad(tokens::CONTROL_HEIGHT_SM))
-                                .px(pad(tokens::SPACE_3XL))
-                                .rounded(pad(tokens::CONTROL_RADIUS))
-                                .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
-                                .text_color(theme.text)
-                                .hover(move |s| {
-                                    s.bg(theme.row_action_hover).text_color(theme.strong)
+                    const MAX_VISIBLE_ROWS: usize = 6;
+                    let row_h = tokens::CONTROL_HEIGHT_SM * scale;
+                    let list_h = (low_confidence.len().min(MAX_VISIBLE_ROWS) as f32) * row_h;
+                    let list_items = low_confidence.clone();
+                    let list_strings = strings.clone();
+                    let list = uniform_list(
+                        "ocr-low-confidence-uniform",
+                        list_items.len(),
+                        cx.processor(move |viewer, range: std::ops::Range<usize>, window, cx| {
+                            let active_target = viewer
+                                .controls
+                                .dialog
+                                .as_ref()
+                                .filter(|dialog| {
+                                    dialog.focus.is_focused(window)
+                                        && matches!(
+                                            &dialog.panel,
+                                            Panel::Ocr(ocr) if ocr.keyboard_nav
+                                        )
                                 })
-                                .when(selected, |s| {
-                                    s.aria_active_descendant().shadow(inset_focus_ring(
-                                        theme.primary,
-                                        tokens::DROP_INDICATOR_HEIGHT * scale,
-                                    ))
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                )
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                    viewer.ocr_activate(act, window, cx)
-                                }))
-                                .child(page_label)
-                                .child(
+                                .and_then(|dialog| {
+                                    viewer.ocr_targets(cx).get(dialog.selected).copied()
+                                });
+                            range
+                                .filter_map(|index| list_items.get(index).copied())
+                                .map(|item| {
+                                    let act = Act::JumpPage(item.page);
+                                    let selected = active_target == Some(act);
+                                    let page_label = session::fill(
+                                        list_strings.text("ocr.result.likelyWrongPage"),
+                                        &[("page", list_strings.format_uint(u64::from(item.page)))],
+                                    );
+                                    let confidence_label =
+                                        list_strings.format_percent(i64::from(item.confidence));
+                                    let aria = format!("{page_label}, {confidence_label}");
                                     div()
-                                        .font_family(tokens::FONT_MONO[0])
-                                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                        .text_color(theme.muted)
-                                        .child(confidence_label),
-                                ),
-                        );
-                    }
+                                        .id(act.id())
+                                        .debug_selector(move || act.id().to_string())
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(aria))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .w_full()
+                                        .h(px(row_h))
+                                        .px(pad(tokens::SPACE_3XL))
+                                        .rounded(pad(tokens::CONTROL_RADIUS))
+                                        .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                                        .text_color(theme.text)
+                                        .hover(move |s| {
+                                            s.bg(theme.row_action_hover).text_color(theme.strong)
+                                        })
+                                        .when(selected, |s| {
+                                            s.aria_active_descendant().shadow(inset_focus_ring(
+                                                theme.primary,
+                                                tokens::DROP_INDICATOR_HEIGHT * scale,
+                                            ))
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            |_: &MouseDownEvent, window, _| {
+                                                window.prevent_default()
+                                            },
+                                        )
+                                        .on_click(cx.listener(
+                                            move |viewer, _: &ClickEvent, window, cx| {
+                                                viewer.ocr_activate(act, window, cx)
+                                            },
+                                        ))
+                                        .child(page_label)
+                                        .child(
+                                            div()
+                                                .font_family(tokens::FONT_MONO[0])
+                                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                                                .text_color(theme.muted)
+                                                .child(confidence_label),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&ocr.low_confidence_scroll)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(list_h));
+                    let list_box = div()
+                        .id("ocr-low-confidence-rows")
+                        .debug_selector(|| "ocr-low-confidence-rows".into())
+                        .role(Role::List)
+                        .aria_label(SharedString::from(t("ocr.result.likelyWrongTitle")))
+                        .w_full()
+                        .h(px(list_h))
+                        .flex()
+                        .items_stretch()
+                        .child(list);
                     panel = panel.child(
                         div()
                             .id("ocr-low-confidence-list")
@@ -1578,7 +1683,7 @@ impl Viewer {
                                             .child(t("ocr.result.likelyWrongHint")),
                                     ),
                             )
-                            .child(list),
+                            .child(list_box),
                     );
                 }
                 body = body.child(panel);
@@ -1598,8 +1703,12 @@ impl Viewer {
                 // Failure or refusal alert block above settings, matching `OcrPopup.vue`.
                 let error_block: Option<(String, bool, bool)> = match &session.status {
                     Status::Finished(outcome) => {
-                        let (headline, warn, lines) =
-                            session::outcome(outcome, document.dirty(), &strings);
+                        let (headline, warn, lines) = session::outcome(
+                            outcome,
+                            document.ocr_low_confidence_pages().len(),
+                            document.dirty(),
+                            &strings,
+                        );
                         if warn {
                             let body_text = if lines.is_empty() {
                                 headline
@@ -2335,14 +2444,16 @@ impl Viewer {
                 Some(toast)
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
-                let unsaved = document.read(cx).dirty();
-                let (title, warn, lines) = session::outcome(outcome, unsaved, strings);
-                let has_low_confidence = !outcome.low_confidence_pages().is_empty();
+                let document_ref = document.read(cx);
+                let unsaved = document_ref.dirty();
+                let low_confidence_count = document_ref.ocr_low_confidence_pages().len();
+                let (title, warn, lines) =
+                    session::outcome(outcome, low_confidence_count, unsaved, strings);
+                let has_low_confidence = low_confidence_count > 0;
                 let persist = matches!(
                     outcome,
-                    Outcome::Applied { outline }
-                        if outline.read > 0 || !outline.low_confidence.is_empty()
-                );
+                    Outcome::Applied { outline } if unsaved && outline.read > 0
+                ) || has_low_confidence;
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2446,6 +2557,7 @@ mod tests {
                                 page: Some(2),
                             }],
                             omitted: 0,
+                            read: 2,
                             ..Outline::default()
                         },
                     });
@@ -2456,7 +2568,15 @@ mod tests {
         finish(Vec::new(), cx);
         let notice = cx.update(|_, cx| view.read(cx).ocr_toast(|_, _| {}, cx).unwrap());
         assert_eq!(notice.tone, ui::ToastTone::Success);
-        assert!(notice.description.is_some(), "which pages kept their text");
+        let description = notice.description.expect("toast must describe the outcome");
+        assert!(
+            description.contains("2 pages got text."),
+            "toast should keep recognized page count: {description}"
+        );
+        assert!(
+            description.contains("Pages that kept their existing text: 1."),
+            "toast must not drop kept-pages count when read > 0: {description}"
+        );
         open(&view, cx);
         let start = |cx: &mut VisualTestContext| {
             cx.read(|cx| view.read(cx).ocr_targets(cx).contains(&Act::Start))
@@ -3313,11 +3433,23 @@ mod tests {
     ) {
         use crate::ocr::chooser::Pages;
         use crate::pilot_edit::Adopted;
+        use std::time::Duration;
 
         let (dir, view, cx) = editable_tab("ocr-counts-unsaved", cx);
-        cx.executor().allow_parking();
-        cx.update(|_, cx| {
-            let doc = view.read(cx).ocr_document().unwrap();
+        let toasts = cx.update(|_, cx| {
+            ui::ToastHost::new(
+                ui::ToastLabels {
+                    dismiss: "Dismiss".into(),
+                    dismiss_all: "Dismiss all".into(),
+                    details: "Details".into(),
+                    copy: "Copy".into(),
+                    copied: "Copied".into(),
+                },
+                cx,
+            )
+        });
+        let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
+        let toast_id = cx.update(|_, cx| {
             doc.update(cx, |doc, cx| {
                 let run = doc.admit_ocr_for_test(Pages::All { count: 4 });
                 let outline = Outline {
@@ -3328,20 +3460,48 @@ mod tests {
                 doc.ocr_committed(&run, Adopted { after: 2 }, outline, cx);
             });
             let toast = view.read(cx).ocr_toast(|_, _| {}, cx).unwrap();
+            let id = toast.id.clone();
             assert_eq!(toast.lifetime, ui::ToastLifetime::Persistent);
             assert_eq!(
                 toast.description.as_deref(),
                 Some("3 pages got text. 1 page got none. Not saved yet.")
             );
-            // Once the document is no longer dirty, "Not saved yet." drops out.
+            toasts.update(cx, |host, cx| host.sync_group("viewer", vec![toast], cx));
+            id
+        });
+        cx.background_executor.advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                toasts.read(cx).contains(&toast_id),
+                "unsaved OCR toast must remain persistent before saving"
+            );
+        });
+
+        // Once the document is no longer dirty, "Not saved yet." drops out and the clean
+        // toast transitions to the default timed lifetime and expires in ToastHost.
+        cx.update(|_, cx| {
             doc.update(cx, |doc, _| {
                 doc.edits = None;
             });
             let saved_toast = view.read(cx).ocr_toast(|_, _| {}, cx).unwrap();
+            assert_eq!(saved_toast.lifetime, ui::ToastLifetime::Default);
             assert_eq!(
                 saved_toast.description.as_deref(),
                 Some("3 pages got text. 1 page got none.")
             );
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![saved_toast], cx)
+            });
+        });
+        cx.background_executor.advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                !toasts.read(cx).contains(&toast_id),
+                "clean OCR toast must auto-expire after saving"
+            );
+            assert!(!doc.read(cx).ocr.unseen);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3389,19 +3549,52 @@ mod tests {
         assert_eq!(toast.actions.len(), 1);
         assert_eq!(toast.actions[0].label.as_ref(), "Details");
 
-        // Opening OCR keeps the results panel so the user sees the pages to check.
+        // Opening OCR keeps the results panel so the user sees the pages to check,
+        // exposes summary + labelled list to assistive technology, and puts Close first.
+        cx.simulate_accessibility_activation();
         open(&view, cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("ocr-results-panel").is_some());
         assert!(cx.debug_bounds("ocr-results-summary").is_some());
         assert!(cx.debug_bounds("ocr-low-confidence-list").is_some());
+        assert!(cx.debug_bounds("ocr-low-confidence-rows").is_some());
         assert!(cx.debug_bounds("ocr-low-confidence-page-2").is_some());
         assert!(cx.debug_bounds("ocr-low-confidence-page-3").is_some());
+        let a11y_tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(
+            a11y_tree.contains("4 pages got text. 2 pages may have OCR errors. Not saved yet."),
+            "screen reader announcement must include OCR summary: {a11y_tree}"
+        );
+        assert!(
+            a11y_tree.contains("Pages to check"),
+            "low-confidence list must have an accessible name: {a11y_tree}"
+        );
         cx.read(|cx| {
             let targets = view.read(cx).ocr_targets(cx);
+            assert_eq!(targets.first(), Some(&Act::Acknowledge));
             assert!(targets.contains(&Act::JumpPage(2)));
             assert!(targets.contains(&Act::JumpPage(3)));
             assert!(!targets.contains(&Act::Start));
+        });
+
+        // Choosing Export to Word keeps the "Pages to check" list reachable afterwards.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::ExportDocx, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).ocr_toast(|_, _| {}, cx).is_some(),
+                "Export to Word must not discard unseen low-confidence pages"
+            );
+        });
+        open(&view, cx);
+        cx.read(|cx| {
+            assert!(view.read(cx).ocr_targets(cx).contains(&Act::JumpPage(2)));
         });
 
         // Jumping to a doubtful page closes the dialog, moves to that page, and keeps the list reachable.
@@ -3417,17 +3610,20 @@ mod tests {
             assert!(view.read(cx).ocr_toast(|_, _| {}, cx).is_some());
         });
 
-        // Re-opening shows the list again; closing it explicitly clears the finished result.
+        // Re-opening shows the list again; pressing Enter closes (Close is first target).
         open(&view, cx);
         cx.read(|cx| {
             assert!(view.read(cx).ocr_targets(cx).contains(&Act::JumpPage(2)));
         });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.ocr_activate(Act::Acknowledge, window, cx)
-            });
+        press("enter", cx);
+        cx.read(|cx| {
+            assert!(!view.read(cx).ocr_dialog_open());
+            assert_eq!(
+                view.read(cx).page,
+                3,
+                "Enter on results must activate Close rather than jumping pages"
+            );
         });
-        cx.run_until_parked();
         open(&view, cx);
         cx.read(|cx| {
             assert!(
@@ -3435,6 +3631,235 @@ mod tests {
                 "after explicit Close, the next open returns to OCR choices"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_toast_clears_when_ocr_is_undone(cx: &mut gpui::TestAppContext) {
+        use crate::history::ledger::Direction;
+        use crate::ocr::chooser::Pages;
+        use crate::ocr::run::LowConfidencePage;
+        use crate::pilot_edit::{NoteDrafts, PilotEdit};
+        use crate::store::Store;
+
+        let (dir, view, cx) = editable_tab("ocr-undo-clears-toast", cx);
+        let pdf = dir.join("book.pdf");
+        let candidate = dir.join("book-ocr.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+        std::fs::write(&candidate, b"%PDF-1.7 with-ocr\n%%EOF\n").unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(store));
+
+        cx.update(|_, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| {
+                doc.edits = Some(edits);
+                doc.revision = revision.clone();
+            });
+            let edits = doc.read(cx).edits.clone().unwrap();
+            let basis = edits.ocr_basis().unwrap();
+            let adopted = edits
+                .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                .unwrap();
+            doc.update(cx, |doc, cx| {
+                let run = doc.admit_ocr_for_test(Pages::All { count: 3 });
+                doc.ocr_committed(
+                    &run,
+                    adopted,
+                    Outline {
+                        read: 3,
+                        low_confidence: vec![LowConfidencePage {
+                            page: 2,
+                            confidence: 45,
+                        }],
+                        ..Outline::default()
+                    },
+                    cx,
+                );
+            });
+            assert!(view.read(cx).ocr_toast(|_, _| {}, cx).is_some());
+
+            // Undoing the OCR commit must clear the finished OCR toast and low-confidence pages.
+            doc.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(Direction::Undo, false).unwrap());
+                doc.set_edits("tab-1", edits, cx);
+            });
+            assert!(
+                view.read(cx).ocr_toast(|_, _| {}, cx).is_none(),
+                "stale OCR toast must disappear once OCR is undone"
+            );
+            assert!(doc.read(cx).ocr_low_confidence_pages().is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_low_confidence_pages_remap_across_page_delete_and_reorder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        use crate::ocr::chooser::Pages;
+        use crate::ocr::run::LowConfidencePage;
+        use crate::pilot_edit::Adopted;
+
+        let (dir, view, cx) = editable_tab("ocr-remap-low-conf", cx);
+        cx.update(|_, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, cx| {
+                let run = doc.admit_ocr_for_test(Pages::All { count: 4 });
+                doc.ocr_committed(
+                    &run,
+                    Adopted { after: 2 },
+                    Outline {
+                        read: 4,
+                        low_confidence: vec![
+                            LowConfidencePage {
+                                page: 2,
+                                confidence: 48,
+                            },
+                            LowConfidencePage {
+                                page: 4,
+                                confidence: 62,
+                            },
+                        ],
+                        ..Outline::default()
+                    },
+                    cx,
+                );
+
+                // Delete page 1 (0-based 0): old pages 2 and 4 shift to 1 and 3.
+                doc.commit_moved(PageMap::delete(4, &[0]).unwrap(), cx);
+                assert_eq!(
+                    doc.ocr_low_confidence_pages(),
+                    vec![
+                        LowConfidencePage {
+                            page: 1,
+                            confidence: 48,
+                        },
+                        LowConfidencePage {
+                            page: 3,
+                            confidence: 62,
+                        },
+                    ]
+                );
+
+                // Reorder [2, 1, 0] (reverse the 3 remaining pages): 1 -> 3, 3 -> 1.
+                doc.commit_moved(PageMap::reorder(&[2, 1, 0]).unwrap(), cx);
+                assert_eq!(
+                    doc.ocr_low_confidence_pages(),
+                    vec![
+                        LowConfidencePage {
+                            page: 1,
+                            confidence: 62,
+                        },
+                        LowConfidencePage {
+                            page: 3,
+                            confidence: 48,
+                        },
+                    ]
+                );
+
+                // Delete current page 1 (the 62% page): only the 48% page survives at page 2.
+                doc.commit_moved(PageMap::delete(3, &[0]).unwrap(), cx);
+                assert_eq!(
+                    doc.ocr_low_confidence_pages(),
+                    vec![LowConfidencePage {
+                        page: 2,
+                        confidence: 48,
+                    }]
+                );
+            });
+            let toast = view.read(cx).ocr_toast(|_, _| {}, cx).unwrap();
+            assert_eq!(
+                toast.description.as_deref(),
+                Some("4 pages got text. 1 page may have OCR errors. Not saved yet.")
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_low_confidence_list_keeps_close_first_single_tab_stop_and_scrolls_many_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::chooser::Pages;
+        use crate::ocr::run::LowConfidencePage;
+        use crate::pilot_edit::Adopted;
+
+        let (dir, view, cx) = editable_tab("ocr-many-low-conf", cx);
+        let many: Vec<LowConfidencePage> = (1..=120)
+            .map(|page| LowConfidencePage {
+                page,
+                confidence: 40 + (page % 25) as u8,
+            })
+            .collect();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, cx| {
+                let run = doc.admit_ocr_for_test(Pages::All { count: 120 });
+                doc.ocr_committed(
+                    &run,
+                    Adopted { after: 2 },
+                    Outline {
+                        read: 120,
+                        low_confidence: many,
+                        ..Outline::default()
+                    },
+                    cx,
+                );
+            });
+        });
+
+        open(&view, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Virtualized uniform_list renders only visible rows at top, not page 120 yet.
+        assert!(cx.debug_bounds("ocr-low-confidence-page-1").is_some());
+        assert!(cx.debug_bounds("ocr-low-confidence-page-120").is_none());
+
+        let selected_act = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let selected = viewer.controls.dialog.as_ref().unwrap().selected;
+                viewer.ocr_targets(cx)[selected]
+            })
+        };
+
+        // Close is first; Tab reaches ExportDocx, enters JumpPage(1) as one stop, and returns to Close.
+        assert_eq!(selected_act(cx), Act::Acknowledge);
+        press("tab", cx);
+        assert_eq!(selected_act(cx), Act::ExportDocx);
+        press("tab", cx);
+        assert_eq!(selected_act(cx), Act::JumpPage(1));
+        press("tab", cx);
+        assert_eq!(
+            selected_act(cx),
+            Act::Acknowledge,
+            "Tab must leave the 120-page list in one keystroke"
+        );
+
+        // Shift-Tab enters the list once and leaves it in one keystroke back to ExportDocx.
+        press("shift-tab", cx);
+        assert_eq!(selected_act(cx), Act::JumpPage(1));
+        press("shift-tab", cx);
+        assert_eq!(selected_act(cx), Act::ExportDocx);
+
+        // Up from Close wraps to the last item (page 120) and scrolls it into view.
+        press("shift-tab", cx);
+        assert_eq!(selected_act(cx), Act::Acknowledge);
+        press("up", cx);
+        assert_eq!(selected_act(cx), Act::JumpPage(120));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let clip = cx.debug_bounds("ocr-low-confidence-rows").unwrap();
+        let row = cx
+            .debug_bounds("ocr-low-confidence-page-120")
+            .expect("keyboard navigation must scroll page 120 into the virtualized list");
+        assert!(
+            row.top() >= clip.top() && row.bottom() <= clip.bottom(),
+            "page 120 row must lie within list viewport: {row:?} vs {clip:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

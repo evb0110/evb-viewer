@@ -294,6 +294,9 @@ pub struct OcrReport {
     pub recognized_pages: u32,
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub no_text_pages: u32,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
     pub skipped_pages: u32,
     pub needed_models: Vec<String>,
     pub optional_models: Vec<String>,
@@ -412,6 +415,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             return Ok(build_empty_report(
                 page_count,
                 requested_pages,
+                0,
                 skipped_count,
                 false,
                 warnings,
@@ -426,6 +430,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages: 0,
             skipped_pages: skipped_count,
             needed_models,
             optional_models,
@@ -442,6 +447,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     host.progress(completed, requested_pages)?;
 
     let mut accepted_pages: Vec<u32> = Vec::new();
+    let mut no_text_pages: u32 = 0;
     let mut pages_to_recognize: Vec<PolicyPageRequest> = Vec::new();
 
     for page in selected {
@@ -449,6 +455,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             diagnostics.extend(restored.diagnostics);
             if restored.layer.is_some() {
                 accepted_pages.push(page.page_number);
+            } else {
+                no_text_pages = no_text_pages.saturating_add(1);
             }
             completed = completed.saturating_add(1);
             host.progress(completed, requested_pages)?;
@@ -558,6 +566,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         }
                         if checkpoint.layer.is_some() {
                             accepted_pages.push(page.page_number);
+                        } else {
+                            no_text_pages = no_text_pages.saturating_add(1);
                         }
                         break;
                     }
@@ -876,6 +886,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         return Ok(build_empty_report(
             page_count,
             requested_pages,
+            no_text_pages,
             skipped_count,
             had_target_pages,
             warnings,
@@ -928,6 +939,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         page_count: written_page_count,
         requested_pages,
         recognized_pages,
+        no_text_pages,
         skipped_pages: skipped_count,
         needed_models: Vec::new(),
         optional_models: Vec::new(),
@@ -1455,6 +1467,7 @@ fn checkpoint_low_confidence(checkpoint: &OcrCheckpoint) -> Option<OcrLowConfide
 fn build_empty_report(
     page_count: u32,
     requested_pages: u32,
+    no_text_pages: u32,
     skipped_pages: u32,
     had_target_pages: bool,
     warnings: MessageCollector<String>,
@@ -1478,6 +1491,7 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages,
             skipped_pages,
             needed_models: Vec::new(),
             optional_models: Vec::new(),
@@ -1495,6 +1509,7 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages,
             skipped_pages,
             needed_models: Vec::new(),
             optional_models: Vec::new(),
@@ -1511,6 +1526,7 @@ fn build_empty_report(
         page_count,
         requested_pages,
         recognized_pages: 0,
+        no_text_pages,
         skipped_pages,
         needed_models: Vec::new(),
         optional_models: Vec::new(),
@@ -1550,7 +1566,8 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
             });
         }
         let errors = MessageCollector::default();
-        let report = build_empty_report(pages, pages, pages, false, warnings, errors, diagnostics);
+        let report =
+            build_empty_report(pages, pages, 0, pages, false, warnings, errors, diagnostics);
         assert_eq!(report.omitted_count, 1);
         report
     };

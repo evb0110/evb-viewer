@@ -98,6 +98,11 @@ pub struct Session {
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
+    /// Document byte generation when `Status::Finished(Outcome::Applied { .. })` was committed.
+    pub applied_generation: Option<u64>,
+    /// File revision of `Status::Finished(Outcome::Applied { .. })`; stepping back below it
+    /// (Undo of OCR) clears the finished OCR outcome and toast.
+    pub applied_revision: Option<u64>,
     /// Last known model states kept across dialog reopens so installed languages
     /// never flash as needing download while the background refresh runs.
     pub cached_states: Option<HashMap<&'static str, State>>,
@@ -150,6 +155,8 @@ impl Session {
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
+        self.applied_generation = None;
+        self.applied_revision = None;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
     }
@@ -161,9 +168,40 @@ impl Session {
             return;
         }
         self.unseen = true;
+        self.applied_generation = None;
+        self.applied_revision = None;
         self.status = Status::Finished(outcome);
         self.stopping = false;
         self.generation += 1;
+    }
+
+    /// Records the document generation and file revision at which the current `Applied` outcome
+    /// was committed so later page moves remap low-confidence pages and Undo clears stale state.
+    pub fn mark_applied(&mut self, generation: u64, revision: Option<u64>) {
+        if matches!(self.status, Status::Finished(Outcome::Applied { .. })) {
+            self.applied_generation = Some(generation);
+            self.applied_revision = revision;
+        }
+    }
+
+    /// Clears a finished applied/nothing-to-do result and its tracking metadata.
+    pub fn clear_finished(&mut self) {
+        self.status = Status::Idle;
+        self.unseen = false;
+        self.applied_generation = None;
+        self.applied_revision = None;
+    }
+
+    /// Document bytes moved to `revision`: if Undo stepped back before the OCR commit, drop its
+    /// finished outcome so stale OCR toasts and low-confidence pages disappear.
+    pub fn revised(&mut self, revision: u64) {
+        if matches!(self.status, Status::Finished(Outcome::Applied { .. }))
+            && self
+                .applied_revision
+                .is_some_and(|applied| revision < applied)
+        {
+            self.clear_finished();
+        }
     }
 
     /// Models whose download failed in the last run, for the picker's error state.
@@ -264,9 +302,16 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
 }
 
 /// Summary line for an applied OCR run: pages that got text, pages that got none,
-/// how many pages may have OCR errors, and whether the result is still unsaved.
-pub fn summary(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<String> {
-    if outline.read == 0 && outline.low_confidence.is_empty() {
+/// pages that kept existing text, how many pages may have OCR errors, and whether the result
+/// is still unsaved.
+pub fn summary(
+    outline: &Outline,
+    low_confidence: usize,
+    unsaved: bool,
+    strings: &Strings,
+) -> Option<String> {
+    let kept = outline.kept_pages();
+    if outline.read == 0 && kept == 0 && low_confidence == 0 {
         return None;
     }
     let mut parts = Vec::new();
@@ -276,11 +321,18 @@ pub fn summary(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<St
             parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
         }
     }
-    if !outline.low_confidence.is_empty() {
-        parts.push(strings.count(
-            "ocr.result.likelyWrongSummary",
-            outline.low_confidence.len(),
-        ));
+    if kept > 0 {
+        let mut line = fill(
+            strings.text("ocr.existingTextKept"),
+            &[("count", strings.format_uint(kept as u64))],
+        );
+        if !line.ends_with(['.', '。', '!', '?']) {
+            line.push('.');
+        }
+        parts.push(line);
+    }
+    if low_confidence > 0 {
+        parts.push(strings.count("ocr.result.likelyWrongSummary", low_confidence));
     }
     if unsaved && outline.read > 0 {
         parts.push(strings.text("scanCleanup.notSavedYet").to_owned());
@@ -289,7 +341,12 @@ pub fn summary(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<St
 }
 
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
-pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, bool, Vec<String>) {
+pub fn outcome(
+    outcome: &Outcome,
+    low_confidence: usize,
+    unsaved: bool,
+    strings: &Strings,
+) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -317,17 +374,10 @@ pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, 
                 .collect();
             let warn = !alerts.is_empty();
             let mut lines = Vec::new();
-            if let Some(line) = summary(outline, unsaved, strings) {
+            if let Some(line) = summary(outline, low_confidence, unsaved, strings) {
                 lines.push(line);
             }
             lines.extend(alerts);
-            let kept = outline.kept_pages();
-            if kept > 0 {
-                lines.push(fill(
-                    strings.text("ocr.existingTextKept"),
-                    &[("count", strings.format_uint(kept as u64))],
-                ));
-            }
             lines.dedup();
             let title = if warn {
                 "ocr.partialComplete"
@@ -442,13 +492,38 @@ mod tests {
             ],
             ..Outline::default()
         };
-        let (title, warn, lines) = outcome(&Outcome::Applied { outline }, true, &strings);
+        let (title, warn, lines) = outcome(&Outcome::Applied { outline }, 2, true, &strings);
         assert_eq!(title, strings.text("ocr.complete"));
         assert!(!warn);
         assert_eq!(
             lines,
             vec![
                 "4 pages got text. 1 page got none. 2 pages may have OCR errors. Not saved yet."
+                    .to_owned()
+            ]
+        );
+
+        let kept_outline = Outline {
+            read: 2,
+            diagnostics: vec![crate::ocr::run::Diagnostic {
+                code: "OCR_EXISTING_TEXT_SKIPPED".into(),
+                info: true,
+                page: Some(1),
+            }],
+            ..Outline::default()
+        };
+        let (_, _, kept_lines) = outcome(
+            &Outcome::Applied {
+                outline: kept_outline,
+            },
+            0,
+            true,
+            &strings,
+        );
+        assert_eq!(
+            kept_lines,
+            vec![
+                "2 pages got text. Pages that kept their existing text: 1. Not saved yet."
                     .to_owned()
             ]
         );
@@ -462,6 +537,7 @@ mod tests {
             &Outcome::Applied {
                 outline: saved_outline,
             },
+            0,
             false,
             &strings,
         );
