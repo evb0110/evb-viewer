@@ -5149,7 +5149,7 @@ pub(super) mod tests {
             .unwrap()
             .clone(),
         };
-        let shared = cx.update(|window, cx| {
+        let shared = cx.update(|_, cx| {
             viewer.update(cx, |v, cx| {
                 let shared = v.shared().unwrap().clone();
                 shared.update(cx, |doc, cx| {
@@ -5160,10 +5160,15 @@ pub(super) mod tests {
                     doc.edits = Some(edits);
                     cx.notify();
                 });
-                let entity = v.edit_snapshot().unwrap().1.get("n-cold").unwrap().clone();
-                v.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
                 shared
             })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                let entity = v.edit_snapshot().unwrap().1.get("n-cold").unwrap().clone();
+                v.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            });
         });
         cx.run_until_parked();
 
@@ -5188,6 +5193,11 @@ pub(super) mod tests {
 
         // Resuming restores the clean open sticky note and reclaims ownership.
         cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
             viewer.update(cx, |v, cx| {
                 assert!(!v.is_cold());
                 assert!(v.document.is_some());
@@ -5198,16 +5208,18 @@ pub(super) mod tests {
                 assert_eq!(shared.read(cx).note_owner("n-cold"), Some("cold-note-1"));
 
                 // Typing into the note marks it unsaved and restores eviction protection.
-                window.activate_window();
                 let focus = v.editor.draft_focus(cx).expect("resumed note focus");
                 window.focus(&focus, cx);
             });
             window.draw(cx).clear(cx);
         });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_input(" dirty");
         cx.run_until_parked();
         cx.update(|_, cx| {
             viewer.update(cx, |v, cx| {
+                assert_eq!(v.note_draft(cx).unwrap().text, "Saved note dirty");
                 assert!(v.has_unsaved_note(cx));
                 assert!(
                     v.is_eviction_protected(cx),

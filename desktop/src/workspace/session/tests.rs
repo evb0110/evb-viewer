@@ -13813,7 +13813,8 @@ fn f12_tab_in_open_draft_note_moves_focus_out_without_inserting_tab(cx: &mut gpu
 
     let note_focus = view.update(|window, cx| {
         window.activate_window();
-        let mut draft = NoteDraft::sticky(0, page, [120., 680.], "#ffd400").unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [120., 680.], "#ffd400").unwrap();
         draft.text = "Hello note".into();
         viewer.update(cx, |v, cx| v.restore_note_for_test(draft, cx));
         let focus = viewer
