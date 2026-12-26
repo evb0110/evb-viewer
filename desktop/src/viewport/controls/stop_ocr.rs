@@ -17,7 +17,7 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         ticket: Box<StepTicket>,
     },
     Equalize,
@@ -120,6 +120,11 @@ impl Viewer {
         {
             return self.stop_ocr_cancelled(question, cx);
         }
+        if let AfterOcr::Save(saving, _) = &question.after
+            && !saving.current(self, cx)
+        {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         // OCR added its result, or an edit in another view came first: the next step is another one.
         if let AfterOcr::Step { ticket, .. } = &question.after
             && !self.shared().is_some_and(|shared| {
@@ -143,7 +148,9 @@ impl Viewer {
                 self.run_page_op_for(op, generation, agent, cx)
             }
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
-            AfterOcr::Step { redo, shown, .. } => self.step_history(redo, shown, question.run, cx),
+            AfterOcr::Step { redo, by_agent, .. } => {
+                self.step_history(redo, by_agent, question.run, cx)
+            }
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -753,7 +760,7 @@ mod tests {
                     jobs: named.into_iter().collect(),
                     ..Default::default()
                 };
-                viewer.save_and_close(Scope::Tab, changes, window, cx);
+                viewer.save_and_close(Scope::Tab, changes, Saving::Save, window, cx);
             });
             cx.run_until_parked();
             assert!(asking(&view, cx));

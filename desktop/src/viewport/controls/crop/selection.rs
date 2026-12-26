@@ -3,6 +3,7 @@
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -603,7 +604,7 @@ impl Viewer {
                                 .border_1()
                                 .border_color(theme.strong_border)
                                 .bg(theme.overlay)
-                                .hover(move |s| s.bg(theme.hover))
+                                .control_states(theme.raised, false)
                                 .text_color(theme.text)
                                 .px(pad(tokens::SPACE_3XL))
                                 .py(pad(tokens::SPACE_XS))

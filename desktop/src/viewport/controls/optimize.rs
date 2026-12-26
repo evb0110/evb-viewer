@@ -11,6 +11,7 @@
 //! opens, leaving the source unchanged.
 use super::{AfterOcr, Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -1236,10 +1237,11 @@ impl Viewer {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let run_choice = choice.clone();
         let run_stop = stop.clone();
-        std::thread::spawn(move || {
+        crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
             let progress = tx.clone();
-            let result = jobs::app()
+            let result = refused
+                .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     optimize::optimize(
@@ -1253,6 +1255,18 @@ impl Viewer {
                             let _ = progress.unbounded_send(Ok((d, t)));
                         },
                     )
+                    .map_err(|error| {
+                        error.map(|mut error| {
+                            if crate::application::online::is_online_only_engine_error(
+                                &input,
+                                &error.code,
+                                &error.message,
+                            ) {
+                                error.code = "online-only".into();
+                            }
+                            error
+                        })
+                    })
                 });
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
@@ -1432,10 +1446,19 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
+                let message_key = if let Some(key) = crate::shell::catalog::disk_full_key(&error) {
+                    key
+                } else if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message)
+                {
+                    "errors.file.onlineOnly"
+                } else {
+                    "optimizePdf.notice.failed"
+                };
                 (
                     State::Notice(
                         "optimizePdf.notice.failedTitle",
-                        strings.text("optimizePdf.notice.failed").to_owned(),
+                        strings.text(message_key).to_owned(),
                         None,
                     ),
                     json!({"event": "optimize-failed", "code": error.code}),
@@ -2935,7 +2958,6 @@ impl Viewer {
         // Compare Presets horizontal segmented strip
         let field_border: Hsla = rgba(palette.field_border).into();
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
-        let hover_tint: Hsla = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
         let mut compare_strip = div()
             .id("optimize-compare-strip")
             .role(Role::Group)
@@ -2960,11 +2982,6 @@ impl Viewer {
                 None => label.clone(),
             };
             let disabled = dialog.is_saving;
-            let (bg, fg) = if is_current {
-                (theme.primary, primary_fg)
-            } else {
-                (gpui::transparent_black(), theme.text)
-            };
             let cmp_entity = entity.clone();
             let mut btn = div()
                 .id(("optimize-compare", index))
@@ -2991,15 +3008,14 @@ impl Viewer {
                 .border_l_1()
                 .border_t_1()
                 .border_color(field_border)
-                .bg(bg)
-                .text_color(fg)
+                .text_color(theme.text)
                 .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
-                .when(!disabled && !is_current, |el| {
-                    let hover_fg = theme.strong;
+                .when(disabled && is_current, |el| theme.raised.mark_on(el))
+                .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .hover(move |st| st.bg(hover_tint).text_color(hover_fg))
+                        .control_states(theme.raised, is_current)
                 })
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default();
@@ -3660,7 +3676,7 @@ fn render_alert(
 
     let accent: Hsla = match tone {
         AlertTone::Info => theme.info,
-        AlertTone::Warning => rgba(palette.warning).into(),
+        AlertTone::Warning => rgba(palette.warning_ink).into(),
         AlertTone::Success => theme.success,
     };
     let voice = match tone {
@@ -3724,7 +3740,7 @@ fn render_alert(
                     .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
                     .when(!disabled, |el| {
                         el.keyboard_control(theme)
-                            .hover(move |st| st.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -5120,6 +5136,83 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
             matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
+        );
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new(
+                "io",
+                format!("write failed: {enospc}"),
+            ))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let full_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.full"))
+        );
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("temporary-disk-full", "scratch full").with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from("/tmp")),
+                ),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let temp_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(temp_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+        );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn optimize_failure_distinguishes_app_disk_full_and_online_only(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.optimize_open(window, cx);
+        let generation = viewer.shared().unwrap().read(cx).generation;
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("app-disk-full", format!("store full: {enospc}"))
+                    .with_reason(crate::engine::UserReason::AppDiskFull(
+                        std::path::PathBuf::from("/app/data"),
+                    )),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let app_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(app_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.appFull")),
+            "app-disk-full must not be misreported as temporaryFull"
+        );
+
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new("online-only", "remote.pdf"))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let cloud_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(cloud_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.file.onlineOnly")),
+            "online-only must report errors.file.onlineOnly"
         );
     });
 }

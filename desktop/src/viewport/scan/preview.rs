@@ -13,6 +13,7 @@ use super::{
     },
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     jobs::{self, Stop},
     layout::{self, AxisRange, Slack},
@@ -1409,7 +1410,7 @@ impl Viewer {
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
                     .keyboard_control(theme_copy)
-                    .hover(move |s| s.bg(theme_copy.hover))
+                    .control_states(theme_copy.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
@@ -1620,7 +1621,7 @@ impl Viewer {
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
                         el.keyboard_control(theme_copy)
-                            .hover(move |s| s.bg(theme_copy.hover))
+                            .control_states(theme_copy.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1750,7 +1751,7 @@ impl Viewer {
                             .cursor_default()
                             .when(!running, |el| {
                                 el.keyboard_control(theme_copy)
-                                    .hover(move |s| s.bg(theme_copy.hover))
+                                    .control_states(theme_copy.raised, false)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -1817,7 +1818,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = &active.strings;
         let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
         let target_page = jump.page;
@@ -1883,7 +1884,7 @@ impl Viewer {
                     .cursor_default()
                     .when(!running, |el| {
                         el.keyboard_control(theme_copy)
-                            .hover(move |s| s.bg(theme_copy.hover))
+                            .control_states(theme_copy.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1988,7 +1989,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
         let palette = crate::ui::contrast::palette(active.dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);
@@ -2711,7 +2712,7 @@ impl Viewer {
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
                                     .keyboard_control(theme_copy)
-                                    .hover(move |s| s.bg(theme_copy.hover))
+                                    .control_states(theme_copy.raised, false)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -2857,7 +2858,7 @@ impl Viewer {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .keyboard_control(theme_copy)
-                                .hover(move |s| s.bg(theme_copy.hover))
+                                .control_states(theme_copy.raised, false)
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
                                 })

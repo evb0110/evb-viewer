@@ -16,7 +16,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, TooltipExt as _, tokens},
+    ui::{self, ControlStates as _, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Modifiers, MouseButton, Role,
@@ -498,9 +498,8 @@ impl Viewer {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.strong)
                                 .when(!stopping, |el| {
-                                    let hover = theme.hover;
                                     el.keyboard_control(*theme)
-                                        .hover(move |style| style.bg(hover))
+                                        .control_states(theme.bar, false)
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
                                         })
