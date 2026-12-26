@@ -98,6 +98,23 @@ impl Grant {
         &self.version
     }
 
+    /// Duplicates the already-open held descriptor without reopening the path.
+    pub(crate) fn clone_held(&self) -> Option<File> {
+        self.handle.try_clone().ok()
+    }
+
+    /// The resolved destination path computed when the grant was acquired.
+    pub(crate) fn real_path(&self) -> PathBuf {
+        self.real.clone()
+    }
+
+    /// The length/mtime revision string of the granted file without touching
+    /// the path again.
+    pub(crate) fn revision(&self) -> Result<String, Error> {
+        crate::engine::witness_revision(&self.fact())
+            .map_or_else(|| crate::engine::handle_revision(&self.handle), Ok)
+    }
+
     pub fn same_document(&self, other: &Grant) -> bool {
         let (own, new) = (self.source.told_ino(), other.source.told_ino());
         if own == 0 || new == 0 {

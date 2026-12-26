@@ -1403,11 +1403,15 @@ pub fn run(
         let initial = options.file.clone().map(|path| {
             let edits = options.edits.clone();
             let readers = cx.global::<session::Session>().readers.clone();
+            let recent = session::reading_views(cx);
             files::run(path.clone(), cx.background_executor(), move || {
-                Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
-                    grant: Grant::acquire(path).ok().map(Box::new),
-                    error,
-                })
+                let opened =
+                    Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
+                        grant: Grant::acquire(path).ok().map(Box::new),
+                        error,
+                    })?;
+                opened.prepare_first_page(recent.as_deref().unwrap_or_default());
+                Ok(opened)
             })
         });
         cx.spawn(async move |cx| {

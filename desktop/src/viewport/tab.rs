@@ -533,7 +533,7 @@ pub(super) struct Tab {
     /// The generation of the pages an opening view reads, until it joins their document.
     joins_at: Option<u64>,
     pub history: History,
-    pending_view: Option<ViewState>,
+    pub(super) pending_view: Option<ViewState>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
@@ -1497,6 +1497,7 @@ impl Viewer {
                     shared
                 });
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
+            let untouched_whiteboard = document.untouched_whiteboard;
             let joins_at = self.tab.joins_at;
             let wants_import_now = !matches!(self.status, Status::Presenting)
                 || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
@@ -1504,6 +1505,7 @@ impl Viewer {
                 });
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
+                shared.set_untouched_whiteboard(untouched_whiteboard);
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
                     if wants_import_now {
@@ -1869,7 +1871,12 @@ impl Viewer {
                 None => {
                     let open = {
                         let path = path.clone();
-                        move || Opened::open(path, None, readers, lease)
+                        let target_page = view.page;
+                        move || {
+                            let opened = Opened::open(path, None, readers, lease)?;
+                            opened.prepare_target_page(Some(target_page), &[]);
+                            Ok(opened)
+                        }
                     };
                     files::run(path, cx.background_executor(), open).await
                 }
@@ -3131,6 +3138,7 @@ pub(super) mod tests {
             _preview_init_task: None,
             _preview_warm_task: None,
             _deferred_open_fallback: None,
+            untouched_whiteboard: false,
             base_retry_task: None,
             labels: PageLabels::default(),
         });
@@ -4278,6 +4286,7 @@ pub(super) mod tests {
                     _preview_init_task: None,
                     _preview_warm_task: None,
                     _deferred_open_fallback: None,
+                    untouched_whiteboard: false,
                     base_retry_task: None,
                     labels: PageLabels::default(),
                 });
@@ -6517,6 +6526,7 @@ pub(super) mod tests {
             reader,
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path),
+            untouched_whiteboard: false,
         };
         let spawns_before = crate::engine::spawn_counter::snapshot();
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -6616,6 +6626,7 @@ pub(super) mod tests {
             reader: Reader::inert(grant.clone(), vec![PAGE]),
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path),
+            untouched_whiteboard: false,
         };
         let (view_save, cx) = cx.add_window_view(|window, cx| {
             let mut viewer = Viewer::new(test_options(), "o2-save".into(), window, cx);
@@ -6657,6 +6668,7 @@ pub(super) mod tests {
             reader: Reader::inert(grant2.clone(), vec![PAGE]),
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path2),
+            untouched_whiteboard: false,
         };
         cx.update(|window, cx| {
             let view = cx.new(|cx| {
@@ -6701,6 +6713,7 @@ pub(super) mod tests {
             reader: Reader::inert(grant3.clone(), vec![PAGE]),
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path3),
+            untouched_whiteboard: false,
         };
         cx.update(|window, cx| {
             let view = cx.new(|cx| {
@@ -6796,6 +6809,7 @@ pub(super) mod tests {
             reader: Reader::inert(grant.clone(), vec![PAGE]),
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path),
+            untouched_whiteboard: false,
         };
         cx.update(|window, cx| {
             let view = cx.new(|cx| {
@@ -6842,6 +6856,7 @@ pub(super) mod tests {
             reader: Reader::inert(grant2.clone(), vec![PAGE]),
             source: Source::Pdf(json!({"intent": "display"})),
             file: crate::pilot_edit::OpenedFile::open(&path2),
+            untouched_whiteboard: false,
         };
         cx.update(|window, cx| {
             let view = cx.new(|cx| {
@@ -6864,6 +6879,150 @@ pub(super) mod tests {
                 assert!(view.read(cx).preview_cache_started_for_test());
             }
             shared.update(cx, |doc, cx| doc.cancel_import(cx));
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn o5_attach_opens_no_file_on_window_thread_and_reuses_grant_handle(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("o5-no-window-open");
+        let path = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = grant.revision().unwrap();
+        let file = crate::pilot_edit::OpenedFile::from_grant(&grant)
+            .expect("OpenedFile::from_grant reuses grant handle");
+        let untouched_whiteboard =
+            crate::whiteboard::is_whiteboard_path(&path) && crate::whiteboard::is_untouched(&path);
+        assert!(untouched_whiteboard);
+
+        // Delete the file from disk BEFORE attaching on the window thread:
+        // any File::open, fs::metadata, or fs::read of `path` on attach/import
+        // would fail or miss the untouched whiteboard fast path.
+        fs::remove_file(&path).unwrap();
+
+        install(cx, Some(dir.clone()), None);
+        let reader = Reader::inert(grant.clone(), vec![PAGE]);
+        let opened = super::Opened {
+            grant: grant.clone(),
+            lease: None,
+            path: path.clone(),
+            revision,
+            pages: vec![PAGE],
+            reader,
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: Some(file),
+            untouched_whiteboard,
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(test_options(), "o5-attach".into(), window, cx);
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, Ok(opened), cx);
+            viewer
+        });
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("attached").clone();
+            assert!(shared.read(cx).import_deferred());
+            // Committing open triggers `import()` on the window thread, which
+            // uses the precomputed `untouched_whiteboard` flag instead of
+            // touching the now-removed path.
+            view.update(cx, |viewer, cx| viewer.commit_open_for_test(cx));
+            let doc = shared.read(cx);
+            assert!(!doc.importing_annotations());
+            assert!(
+                doc.edits.as_ref().is_some_and(PilotEdit::ready),
+                "untouched whiteboard must become editable without reading path on window thread"
+            );
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn o5_early_prepared_page_matches_shown_page_and_retargets_on_attach(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("o5-prepared-page");
+        let path = dir.join("book.pdf");
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let fact = grant.fact();
+        let mut recent = crate::workspace::recent::Recent::load(Some(&dir), false).unwrap();
+        recent.opened(&path).unwrap();
+        recent
+            .remember(
+                &path,
+                &fact,
+                crate::workspace::recent::ReadingView {
+                    current_page: 3,
+                    page_count: 6,
+                    zoom: 1.0,
+                    zoom_mode: "fit-width".into(),
+                    view_mode: "single".into(),
+                    continuous_scroll: true,
+                    view_rotation: 0,
+                    anchor: None,
+                },
+            )
+            .unwrap();
+
+        // 1. Recent view match prepares page 3 without touching the file path again.
+        let readers = crate::viewport::Readers::default();
+        let opened = readers.inert_pdf_pages(path.clone(), vec![PAGE; 6]);
+        fs::remove_file(&path).unwrap();
+        opened.prepare_first_page(recent.entries());
+        assert_eq!(
+            opened.reader.prepared_request(),
+            Some((3, json!({"intent": "display"}))),
+            "prepare_first_page must use Recent::view_at with grant fact and prepare page 3"
+        );
+
+        // 2. Explicit target page overrides recent page 3.
+        let path2 = dir.join("book2.pdf");
+        fs::write(&path2, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let opened2 = readers.inert_pdf_pages(path2.clone(), vec![PAGE; 6]);
+        opened2.prepare_target_page(Some(4), recent.entries());
+        assert_eq!(
+            opened2.reader.prepared_request(),
+            Some((4, json!({"intent": "display"}))),
+            "explicit target_page must prepare page 4"
+        );
+
+        // 3. When attach() resolves to a different shown page (pending_view = page 5)
+        // than what was prepared earlier (page 1), retarget_prepared_page switches to page 5.
+        install(cx, Some(dir.clone()), None);
+        let path3 = dir.join("book3.pdf");
+        fs::write(&path3, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let opened3 = readers.inert_pdf_pages(path3.clone(), vec![PAGE; 6]);
+        opened3.prepare_target_page(Some(1), &[]);
+        assert_eq!(
+            opened3.reader.prepared_request(),
+            Some((1, json!({"intent": "display"})))
+        );
+        let reader3 = opened3.reader.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(test_options(), "o5-retarget".into(), window, cx);
+            viewer.tab.pending_view = Some(ViewState::from_reading(
+                crate::workspace::recent::ReadingView {
+                    current_page: 5,
+                    page_count: 6,
+                    zoom: 1.0,
+                    zoom_mode: "fit-width".into(),
+                    view_mode: "single".into(),
+                    continuous_scroll: true,
+                    view_rotation: 0,
+                    anchor: None,
+                },
+            ));
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, Ok(opened3), cx);
+            viewer
+        });
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).page, 5);
+            assert_eq!(
+                reader3.prepared_request(),
+                Some((5, json!({"intent": "display"}))),
+                "attach() must retarget prepared page to the page really shown"
+            );
         });
         cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);

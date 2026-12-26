@@ -61,6 +61,12 @@ impl Held {
         Self(Mutex::new(held(file)))
     }
 
+    /// Wraps a handle that already passed through `held()` (such as a cloned
+    /// `Grant` descriptor) without touching the drive again.
+    pub fn from_held(file: File) -> Self {
+        Self(Mutex::new(file))
+    }
+
     /// For its metadata.
     pub fn file(&self) -> MutexGuard<'_, File> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)

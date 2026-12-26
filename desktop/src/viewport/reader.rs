@@ -362,6 +362,64 @@ impl Reader {
         let _ = self.wake.try_send(());
     }
 
+    /// Retargets an early `prepare_page` if attaching the view resolved to a
+    /// different shown page or edit slice before any view tile requests arrived.
+    pub(super) fn retarget_prepared_page(&self, page: u32, slice: Value) {
+        if self.djvu.is_some() {
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap();
+        let has_view_work = queue
+            .active
+            .iter()
+            .chain(&queue.pending)
+            .any(|batch| batch.wanted() && !matches!(batch.demand.work, Work::Prepare(..)));
+        if has_view_work {
+            return;
+        }
+        let already_matching = queue.active.iter().chain(&queue.pending).any(|batch| {
+            batch.wanted()
+                && matches!(
+                    &batch.demand.work,
+                    Work::Prepare(existing_page, existing_slice)
+                        if *existing_page == page && *existing_slice == slice
+                )
+        });
+        if already_matching {
+            return;
+        }
+        for batch in &mut queue.active {
+            if matches!(batch.demand.work, Work::Prepare(..)) {
+                batch.views.iter_mut().for_each(|view| view.wanted = false);
+            }
+        }
+        for batch in &mut queue.pending {
+            if matches!(batch.demand.work, Work::Prepare(..)) {
+                batch.views.iter_mut().for_each(|view| view.wanted = false);
+            }
+        }
+        queue
+            .pending
+            .retain(|batch| batch.wanted() || !matches!(batch.demand.work, Work::Prepare(..)));
+        self.asked.store(false, Ordering::Release);
+        drop(queue);
+        self.prepare_page(page, slice);
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepared_request(&self) -> Option<(u32, Value)> {
+        let queue = self.queue.lock().unwrap();
+        queue
+            .active
+            .iter()
+            .chain(&queue.pending)
+            .rev()
+            .find_map(|batch| match &batch.demand.work {
+                Work::Prepare(page, slice) if batch.wanted() => Some((*page, slice.clone())),
+                _ => None,
+            })
+    }
+
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         grant.written().is_none()
             && self.revision == revision

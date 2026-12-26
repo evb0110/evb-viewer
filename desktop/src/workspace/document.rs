@@ -169,6 +169,9 @@ pub struct SharedDocument {
     /// True when opening annotation import and file content/sample hashing are
     /// deferred until the first sharp page paints or a caller asks early.
     deferred_import: bool,
+    /// Computed off the window thread when opening a freshly generated blank
+    /// whiteboard so `import()` does not touch the file on the window thread.
+    untouched_whiteboard: bool,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -362,6 +365,7 @@ impl SharedDocument {
             persist: session::persists(cx),
             importing: None,
             deferred_import: false,
+            untouched_whiteboard: false,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -556,6 +560,12 @@ impl SharedDocument {
         self.deferred_import
     }
 
+    /// Records whether this document was detected on the background open thread
+    /// as an untouched freshly generated whiteboard.
+    pub fn set_untouched_whiteboard(&mut self, untouched: bool) {
+        self.untouched_whiteboard |= untouched;
+    }
+
     /// Defers the opening annotation import and full-file content/sample hash
     /// until the first sharp page paints or an early caller needs them.
     /// Recovered drafts still import immediately so crash recovery reconciles.
@@ -616,9 +626,11 @@ impl SharedDocument {
             });
         }
         let (path, lease) = self.view_source();
-        // The application wrote this page itself. Reading it back would only show a new
-        // whiteboard with its editing controls disabled first.
-        if crate::whiteboard::is_untouched(&path) {
+        // The application wrote this page itself (checked off the window thread
+        // at open). Reading it back would only show a new whiteboard with its
+        // editing controls disabled first.
+        if self.untouched_whiteboard {
+            self.untouched_whiteboard = false;
             self.imported(
                 Ok(crate::pilot_edit::kinds::blank_inventory(self.total_pages)),
                 cx,

@@ -249,7 +249,7 @@ fn measure_once(pdf: &Path, profile_root: &Path) -> Sample {
     assert!(metadata.catalog.is_some());
 
     // 3. View process launch -> Open acknowledged.
-    let revision = engine::file_revision(&grant.path).expect("file revision");
+    let revision = grant.revision().expect("grant revision");
     let (tx, rx) = mpsc::channel();
     let t_view = Instant::now();
     let mut process = ViewProcess::spawn(tx, 1).expect("spawn view process");

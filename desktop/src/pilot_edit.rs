@@ -1652,6 +1652,17 @@ impl OpenedFile {
             fact,
         })
     }
+
+    /// Reuses an already-open `Grant` handle, witness fact, and resolved path
+    /// without opening or stating the file again.
+    pub fn from_grant(grant: &crate::application::grant::Grant) -> Option<Self> {
+        let file = grant.clone_held()?;
+        Some(Self {
+            file: store::held::Held::from_held(file),
+            real: Some(grant.real_path()),
+            fact: Some(grant.fact()),
+        })
+    }
 }
 
 impl PilotEdit {

@@ -273,6 +273,8 @@ struct Document {
     _preview_warm_task: Option<Task<()>>,
     /// Fallback timer waking deferred open work if a window never paints.
     _deferred_open_fallback: Option<Task<()>>,
+    /// Detected off the window thread when opening a freshly generated blank whiteboard.
+    untouched_whiteboard: bool,
     /// A shared reader was busy with ordinary work when this base was offered.
     base_retry_task: Option<Task<()>>,
     /// Printed labels from the reader's catalog (A15).
@@ -460,6 +462,8 @@ pub struct Opened {
     source: Source,
     /// For the edits of a PDF. None where the view shares those of another one.
     file: Option<OpenedFile>,
+    /// True when the background open confirmed this is an untouched blank whiteboard.
+    untouched_whiteboard: bool,
 }
 
 impl Document {
@@ -505,9 +509,9 @@ impl Opened {
         if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
         }
-        // Pin the session to the length and modification time at open.
-        // The engine fences its open handle on the same pair.
-        let revision = engine::file_revision(&path)?;
+        // Pin the session to the length and modification time at open without
+        // touching the path again.
+        let revision = grant.revision()?;
         let slice = match edits {
             None => json!({"intent": "display"}),
             Some(_) if grant.is_djvu() => {
@@ -581,8 +585,11 @@ impl Opened {
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         let file = matches!(source, Source::Pdf(_))
-            .then(|| OpenedFile::open(&path))
+            .then(|| OpenedFile::from_grant(&grant))
             .flatten();
+        let untouched_whiteboard = matches!(source, Source::Pdf(_))
+            && crate::whiteboard::is_whiteboard_path(&path)
+            && crate::whiteboard::is_untouched(&path);
         Ok(Self {
             grant,
             lease,
@@ -592,6 +599,7 @@ impl Opened {
             reader,
             source,
             file,
+            untouched_whiteboard,
         })
     }
 }
@@ -600,13 +608,33 @@ impl Opened {
     /// Has the engine read the page a plain open shows first: where the reader left it, or where the
     /// document opens itself.
     pub(crate) fn prepare_first_page(&self, recent: &[crate::workspace::recent::Entry]) {
+        self.prepare_target_page(None, recent);
+    }
+
+    /// Prepares the exact page this open is about to show: explicit target
+    /// (`pending_view`, `reopen`, or all-search jump), else matching recent
+    /// reading view (using the grant's already-read stat fact with zero extra
+    /// disk I/O), else the PDF catalog `/OpenAction`, else page 1.
+    pub(crate) fn prepare_target_page(
+        &self,
+        target_page: Option<usize>,
+        recent: &[crate::workspace::recent::Entry],
+    ) {
         let Source::Pdf(slice) = &self.source else {
             return;
         };
         let count = self.pages.len();
-        let page = crate::workspace::recent::Recent::view(recent, &self.path)
-            .filter(|view| view.fits(count))
-            .map(|view| view.current_page)
+        if count == 0 {
+            return;
+        }
+        let fact = self.grant.fact();
+        let page = target_page
+            .map(|page| page.clamp(1, count))
+            .or_else(|| {
+                crate::workspace::recent::Recent::view_at(recent, &self.path, &fact)
+                    .filter(|view| view.fits(count))
+                    .map(|view| view.current_page)
+            })
             .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
             .unwrap_or(1);
         self.reader.prepare_page(page as u32, slice.clone());
@@ -1380,8 +1408,17 @@ impl Viewer {
             .and_then(|owner| owner.read(cx).lease_for(&path));
         #[cfg(test)]
         let gate = readers.take_start_gate();
+        let target_page = self
+            .tab
+            .pending_all_jump
+            .as_ref()
+            .map(|jump| jump.page)
+            .or_else(|| self.tab.pending_view.as_ref().map(|view| view.page()));
+        let recent = crate::workspace::session::reading_views(cx);
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            let opened = Opened::open(path, edits, readers, lease)?;
+            opened.prepare_target_page(target_page, recent.as_deref().unwrap_or_default());
+            Ok(opened)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1408,6 +1445,7 @@ impl Viewer {
             reader,
             source,
             file,
+            untouched_whiteboard,
         } = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1530,6 +1568,7 @@ impl Viewer {
             _preview_init_task: None,
             _preview_warm_task: None,
             _deferred_open_fallback: None,
+            untouched_whiteboard,
             base_retry_task: None,
             labels: reader
                 .catalog
@@ -1557,6 +1596,18 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        // Ensure the page prepared ahead matches the final shown page and edit
+        // slice resolved by attach() (recent view, pending jump, or live edits).
+        if let Some(document) = &self.document
+            && let Source::Pdf(base_slice) = &document.source
+        {
+            let page = self.page as u32;
+            let slice = document
+                .changed_pages
+                .get(&page)
+                .map_or_else(|| base_slice.clone(), |(slice, _)| slice.clone());
+            document.reader.retarget_prepared_page(page, slice);
+        }
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
         #[cfg(not(test))]
@@ -5062,6 +5113,7 @@ impl Viewer {
             reader: Arc::clone(&doc.reader),
             source: doc.source.clone(),
             file: None,
+            untouched_whiteboard: false,
         })
     }
 
