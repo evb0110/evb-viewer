@@ -1583,7 +1583,7 @@ mod tests {
             crate::viewport::Opened::open(path.clone(), None, Readers::default(), None).unwrap();
         let reader = opened.reader.clone();
         let (client, replies) = reader.subscribe();
-        let draw = |generation| {
+        let request = |generation| {
             let mut key = key(1);
             (key.page, key.rect) = (1, [0, 0, 612, 792]);
             let Work::Pdf(tile, _) = demand().work else {
@@ -1597,11 +1597,11 @@ mod tests {
                 ..tile
             };
             client.render(key, tile, Vec::new()).unwrap();
-            let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
-            let Reply::Tile(tile) = message.reply.unwrap() else {
-                panic!("expected the page")
-            };
-            tile.pixels
+            replies.recv_timeout(Duration::from_secs(30)).unwrap()
+        };
+        let draw = |generation| match request(generation).reply.unwrap() {
+            Reply::Tile(tile) => tile.pixels,
+            other => panic!("expected the page, got {other:?}"),
         };
         let before = draw(1);
         let first = reader.pid();
@@ -1619,10 +1619,18 @@ mod tests {
             .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
             .unwrap();
         reader.restart();
-        assert!(
-            before == draw(3),
-            "a refused restart keeps the existing engine and its page"
-        );
+        // Round-trip a non-rendering Release so the worker handles the refused
+        // restart before we check the kept engine PID.
+        client.release().unwrap();
+        let Ok(Reply::Released) = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        else {
+            panic!("expected Released after refused restart");
+        };
+        assert_eq!(reader.pid(), second);
+        let Ok(Reply::Failed { error, .. }) = request(3).reply else {
+            panic!("expected stale-revision on a fresh render of a changed file");
+        };
+        assert_eq!(error.code, "stale-revision");
         assert_eq!(reader.pid(), second);
     }
 

@@ -550,22 +550,86 @@ mod tests {
         }
     }
 
-    fn pause_phase() -> (
-        impl Fn(Context) -> Vec<Step> + Clone + Send + Sync + 'static,
-        mpsc::Receiver<mpsc::Sender<()>>,
-    ) {
-        let timeout = Duration::from_secs(10);
-        let (entered, phase) = mpsc::channel();
-        let pause = move |_: Context| {
-            let (release, resume) = mpsc::channel();
-            entered.send(release).unwrap();
-            let _ = resume.recv_timeout(timeout);
-            Vec::new()
-        };
-        (pause, phase)
+    struct Gate {
+        steps: mpsc::Receiver<mpsc::Sender<()>>,
+        trace: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Gate {
+        fn phase(
+            labels: &'static [&'static str],
+        ) -> (impl Fn(Context) -> Vec<Step> + Send + Sync + 'static, Self) {
+            let timeout = Duration::from_secs(10);
+            let (entered, steps) = mpsc::channel();
+            let trace = Arc::new(Mutex::new(Vec::new()));
+            let recorded = trace.clone();
+            let phase = move |_: Context| {
+                labels
+                    .iter()
+                    .map(|&label| {
+                        let (entered, recorded) = (entered.clone(), recorded.clone());
+                        let mut step = Step::new(label, move || {
+                            recorded.lock().unwrap().push(label);
+                            let (release, resume) = mpsc::channel();
+                            if entered.send(release).is_ok() {
+                                let _ = resume.recv_timeout(timeout);
+                            }
+                            Ok(())
+                        });
+                        step.timeout = Some(timeout);
+                        step
+                    })
+                    .collect()
+            };
+            (phase, Self { steps, trace })
+        }
+
+        fn next(&self) -> mpsc::Sender<()> {
+            self.steps
+                .recv_timeout(Duration::from_secs(10))
+                .expect("preservation step")
+        }
+
+        fn trace(&self) -> Vec<&'static str> {
+            self.trace.lock().unwrap().clone()
+        }
     }
 
     impl Run {
+        fn freeze_clock(&self) {
+            self.coordinator.inner.lock().clock_override = Some(self.started);
+        }
+
+        fn advance_to(&self, at: Instant) {
+            let mut state = self.coordinator.inner.lock();
+            assert!(!state.exited);
+            state.clock_override = Some(at);
+            self.coordinator.inner.wake.notify_all();
+        }
+
+        fn fire_clock_during_preservation(
+            &self,
+            gated: Gate,
+            clock: Clock,
+            after: Duration,
+            first: mpsc::Sender<()>,
+        ) -> Exit {
+            let deadline = self.started + after;
+            assert_eq!(
+                self.coordinator.inner.lock().deadlines[slot(clock)],
+                Some(deadline)
+            );
+            self.advance_to(self.started + after / 2);
+            first.send(()).unwrap();
+            let stalled = gated.next();
+            self.advance_to(deadline);
+            let (exit, _) = self.exit();
+            assert_eq!(gated.trace(), ["p0", "p1"]);
+            drop(gated);
+            let _ = stalled.send(());
+            exit
+        }
+
         fn exit(&self) -> (Exit, Duration) {
             let (exit, at) = self
                 .exits
@@ -579,25 +643,30 @@ mod tests {
 
     #[test]
     fn graceful_preservation_has_no_global_cutoff() {
-        // Preservation advances past the 230 ms graceful clock; that clock is
-        // armed only once preservation settles.
-        let timeout = Duration::from_secs(10);
-        let (pause, phase) = pause_phase();
-        let run = run(pause, |_| vec![Step::new("cleanup", || Ok(()))]);
-        let inner = &run.coordinator.inner;
-        inner.lock().clock_override = Some(run.started);
+        // Five preservation steps advance past the 230 ms graceful clock; that
+        // clock is armed only once all preservation steps settle.
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2", "p3", "p4"]);
+        let cleanup_trace = gated.trace.clone();
+        let run = run(preservation, move |_| {
+            let cleanup_trace = cleanup_trace.clone();
+            vec![Step::new("cleanup", move || {
+                cleanup_trace.lock().unwrap().push("cleanup");
+                Ok(())
+            })]
+        });
+        run.freeze_clock();
         run.coordinator.request_quit(Reason::Graceful, None, None);
-
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
-        {
-            let mut state = inner.lock();
-            assert_eq!(state.deadlines[slot(Clock::Graceful)], None);
-            state.clock_override = Some(run.started + SCALED.graceful() * 2);
-            inner.wake.notify_all();
-            assert!(!state.exited);
+        for step_index in 1..=5 {
+            let release = gated.next();
+            assert_eq!(
+                run.coordinator.inner.lock().deadlines[slot(Clock::Graceful)],
+                None
+            );
+            run.advance_to(run.started + Duration::from_millis(70 * step_index));
+            release.send(()).unwrap();
         }
-        preservation.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0", "p1", "p2", "p3", "p4", "cleanup"]);
     }
 
     #[test]
@@ -648,24 +717,12 @@ mod tests {
 
     #[test]
     fn the_fatal_clock_bounds_a_stalled_preservation() {
-        let timeout = Duration::from_secs(10);
-        let (pause, phase) = pause_phase();
-        let run = run(pause, |_| Vec::new());
-        let inner = &run.coordinator.inner;
-        inner.lock().clock_override = Some(run.started);
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2"]);
+        let run = run(preservation, |_| Vec::new());
+        run.freeze_clock();
         run.coordinator.request_fatal(7);
-
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
-        {
-            let mut state = inner.lock();
-            let deadline = run.started + SCALED.fatal();
-            assert_eq!(state.deadlines[slot(Clock::Fatal)], Some(deadline));
-            assert!(!state.exited);
-            state.clock_override = Some(deadline);
-            inner.wake.notify_all();
-        }
-        let (exit, _) = run.exit();
-        preservation.send(()).unwrap();
+        let first = gated.next();
+        let exit = run.fire_clock_during_preservation(gated, Clock::Fatal, SCALED.fatal(), first);
         assert_eq!(
             exit,
             Exit::Forced {
@@ -703,31 +760,19 @@ mod tests {
 
     #[test]
     fn the_system_clock_fires_and_drops_the_relaunch() {
-        let timeout = Duration::from_secs(10);
         let relaunched = Arc::new(Mutex::new(false));
         let flag = relaunched.clone();
-        let (pause, phase) = pause_phase();
-        let run = run(pause, |_| Vec::new());
-        let inner = &run.coordinator.inner;
-        inner.lock().clock_override = Some(run.started);
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2"]);
+        let run = run(preservation, |_| Vec::new());
+        run.freeze_clock();
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
-
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        let first = gated.next();
         run.coordinator.request_system_shutdown();
-        {
-            let mut state = inner.lock();
-            let deadline = run.started + SCALED.system;
-            assert_eq!(state.deadlines[slot(Clock::System)], Some(deadline));
-            assert!(!state.exited);
-            state.clock_override = Some(deadline);
-            inner.wake.notify_all();
-        }
-        let (exit, _) = run.exit();
-        preservation.send(()).unwrap();
+        let exit = run.fire_clock_during_preservation(gated, Clock::System, SCALED.system, first);
         assert_eq!(
             exit,
             Exit::Forced {
@@ -772,26 +817,26 @@ mod tests {
 
     #[test]
     fn a_settled_system_shutdown_preserves_and_skips_the_install() {
-        let timeout = Duration::from_secs(10);
         let installed = Arc::new(Mutex::new(false));
         let flag = installed.clone();
         let seen = Arc::new(Mutex::new(None));
         let context_seen = seen.clone();
-        let (pause, phase) = pause_phase();
-        let run = run(pause, move |context| {
+        let (preservation, gated) = Gate::phase(&["p0"]);
+        let run = run(preservation, move |context| {
             *context_seen.lock().unwrap() = Some(context);
             Vec::new()
         });
-        run.coordinator.inner.lock().clock_override = Some(run.started);
+        run.freeze_clock();
         run.coordinator.request_quit(
             Reason::Graceful,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        let step = gated.next();
         run.coordinator.request_system_shutdown();
-        preservation.send(()).unwrap();
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0"]);
         assert!(!*installed.lock().unwrap());
         assert_eq!(
             *seen.lock().unwrap(),
@@ -851,58 +896,55 @@ mod tests {
     /// and then the end): the first request owns the shutdown.
     #[test]
     fn a_repeated_system_shutdown_preserves_once_and_exits_once() {
-        let timeout = Duration::from_secs(10);
         let preserved = Arc::new(Mutex::new(0));
         let count = preserved.clone();
-        let (entered, phase) = mpsc::channel();
+        let (preservation, gated) = Gate::phase(&["p0"]);
         let run = run(
-            move |_| {
+            move |context| {
                 *count.lock().unwrap() += 1;
-                let (release, resume) = mpsc::channel();
-                entered.send(release).unwrap();
-                let _ = resume.recv_timeout(timeout);
-                Vec::new()
+                preservation(context)
             },
             |_| Vec::new(),
         );
-        run.coordinator.inner.lock().clock_override = Some(run.started);
+        run.freeze_clock();
         run.coordinator.request_system_shutdown();
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        let step = gated.next();
         for _ in 0..2 {
             run.coordinator.request_system_shutdown();
         }
-        preservation.send(()).unwrap();
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         run.coordinator.request_system_shutdown();
         run.coordinator.request_quit(Reason::Graceful, None, None);
         assert!(run.exits.recv_timeout(Duration::from_millis(200)).is_err());
         assert_eq!(*preserved.lock().unwrap(), 1);
+        assert_eq!(gated.trace(), ["p0"]);
     }
 
     /// The last window can close after the system asked to end: that quit
     /// joins the system shutdown and runs no relaunch.
     #[test]
     fn a_quit_during_a_system_shutdown_stays_final() {
-        let timeout = Duration::from_secs(10);
         let relaunched = Arc::new(Mutex::new(false));
         let flag = relaunched.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let contexts = seen.clone();
-        let (pause, phase) = pause_phase();
-        let run = run(pause, move |context| {
+        let (preservation, gated) = Gate::phase(&["p0"]);
+        let run = run(preservation, move |context| {
             contexts.lock().unwrap().push(context);
             Vec::new()
         });
-        run.coordinator.inner.lock().clock_override = Some(run.started);
+        run.freeze_clock();
         run.coordinator.request_system_shutdown();
-        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        let step = gated.next();
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
-        preservation.send(()).unwrap();
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0"]);
         assert!(!*relaunched.lock().unwrap());
         assert_eq!(
             *seen.lock().unwrap(),
