@@ -152,7 +152,7 @@ pub(super) fn adopted(
             }
         })?;
         let drafts = if of.is_none() {
-            let Some(drafts) = states(&bytes)?.remove(&revision.to_string()) else {
+            let Some(drafts) = states(&bytes, dir)?.remove(&revision.to_string()) else {
                 continue;
             };
             Some(drafts)
@@ -186,16 +186,23 @@ pub(super) fn adopted(
 
 /// The states a file for all revisions holds. One that is damaged in any part is no answer at all: read as
 /// empty, it would end the records before it.
-fn states(bytes: &[u8]) -> io::Result<serde_json::Map<String, Value>> {
+fn states(bytes: &[u8], dir: &Path) -> io::Result<serde_json::Map<String, Value>> {
     let states = crate::bounded_json::files_from_slice(bytes)
         .map_err(|error| fsio::invalid(error.to_string()))?;
-    let is_whole = states.iter().all(|(revision, drafts)| {
-        let number = revision.parse::<u64>();
-        number.is_ok_and(|number| number.to_string() == *revision)
-            && (drafts.is_null() || drafts["annotationRecovery"]["payload"].is_object())
-    });
-    if states.is_empty() || states.len() > MAX_REVISIONS || !is_whole {
+    if states.is_empty() || states.len() > MAX_REVISIONS {
         return Err(fsio::invalid("damaged record of a Save"));
+    }
+    for (revision, drafts) in &states {
+        if !revision
+            .parse::<u64>()
+            .is_ok_and(|number| number.to_string() == *revision)
+        {
+            return Err(fsio::invalid("invalid revision in a record of a Save"));
+        }
+        if !drafts.is_null() {
+            crate::pilot_edit::recovery::check_save_state(drafts, dir, revision)
+                .map_err(fsio::invalid)?;
+        }
     }
     // A smaller file has no state that is too large.
     if bytes.len() as u64 > fsio::max_record() {

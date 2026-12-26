@@ -1490,6 +1490,7 @@ fn work_written_during_a_save_is_adopted_once() {
     assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
     assert_eq!(doc.state().current.map(|current| current.id), None);
 
+    doc.finish_recovery().unwrap();
     // The adopted file is the drafts now, and stays while later files go.
     let (files, _) = doc.begin_meanwhile();
     files.write(&[(1, draft("typed later"))]).unwrap();
@@ -1694,8 +1695,10 @@ fn a_record_of_a_save_holds_whatever_two_drafts_can() {
     .unwrap();
     drop(doc);
     for start in 1..=2 {
-        let read = fixture.reopen().drafts().unwrap().unwrap();
+        let mut doc = fixture.reopen();
+        let read = doc.drafts().unwrap().unwrap();
         assert_eq!(read, reads(deep(1, deepest).as_bytes()).unwrap(), "{start}");
+        doc.finish_recovery().unwrap();
     }
 
     // Empty space on the disk, which is refused before it is read.
@@ -1745,6 +1748,7 @@ fn no_state_in_a_record_of_a_save_is_larger_than_a_record() {
         .write(&[(1, limit.clone()), (last, other_limit)])
         .unwrap();
     drop(doc);
+    fixture.reopen().finish_recovery().unwrap();
     assert_eq!(fixture.reopen().drafts().unwrap(), Some(limit));
     hooks::clear();
 }

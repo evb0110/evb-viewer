@@ -947,7 +947,7 @@ pub struct SaveDone {
 
 /// Also marks the document, so that its next Save names the copy.
 fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
-    let Some(name) = directory.snapshot().drafts.as_deref() else {
+    let Some(name) = directory.draft_name() else {
         return Ok(());
     };
     store::installed::left_out::keep_changes(
@@ -1763,7 +1763,10 @@ impl PilotEdit {
             }
         }
         let mut notes = NoteDrafts::new();
-        if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
+        if let Some(drafts) = directory
+            .recovery_drafts()
+            .map_err(|error| error.to_string())?
+        {
             if unseen {
                 return Err("the file cannot be compared now".into());
             }
@@ -1797,6 +1800,9 @@ impl PilotEdit {
                 keep_draft_copy(store, &directory)?;
             }
         }
+        directory
+            .finish_recovery()
+            .map_err(|error| error.to_string())?;
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
