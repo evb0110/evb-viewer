@@ -853,7 +853,14 @@ pub(super) fn confirm_by_quit(cx: &mut App) {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if owner.launched || !owner.painted || !crate::engine::answered() {
+    if owner.launched {
+        // What the first page had to say may not have got through yet.
+        if let Some(Err(error)) = owner.source.live().map(Updates::report_start) {
+            stderr_line!("Cannot confirm the update: {error}");
+        }
+        return;
+    }
+    if !owner.painted || !crate::engine::answered() {
         return;
     }
     owner.launched = true;

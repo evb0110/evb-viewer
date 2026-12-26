@@ -112,7 +112,8 @@ impl Installer for Mac {
     }
 
     fn did_not_start(&self, copy: &Path) -> bool {
-        macos::staging_dir(copy).is_ok_and(|staging| macos::start_is_awaited(copy, &staging))
+        macos::staging_dir(copy)
+            .is_ok_and(|staging| macos::start_is_awaited(copy, &staging) == Ok(true))
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
@@ -145,7 +146,13 @@ impl Installer for Mac {
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
         // The app that opened this copy waits for its first page.
-        if *settled && macos::start_is_awaited(bundle, &self.dir) {
+        let awaited = || {
+            macos::start_is_awaited(bundle, &self.dir).unwrap_or_else(|error| {
+                log::warn!("asked again later: {error}");
+                true
+            })
+        };
+        if *settled && awaited() {
             *settled = false;
             return Ok(Some((PreviousHandoff::Finalizing, None)));
         }

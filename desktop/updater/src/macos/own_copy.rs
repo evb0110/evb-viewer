@@ -170,21 +170,33 @@ fn expect_start(copy: &Path, staging: &Path) -> io::Result<()> {
 
 /// Whether exactly this copy was opened by the app for all users and has not
 /// been usable since. The copy itself then has to say that it is. It can still be
-/// a good one: the computer can have been switched off before the start.
-pub fn start_is_awaited(copy: &Path, staging: &Path) -> bool {
-    fs::read(staging.join(NOT_STARTED))
-        .ok()
-        .and_then(|folder| serde_json::from_slice::<Folder>(&folder).ok())
-        .is_some_and(|folder| Folder::at(copy).is_ok_and(|there| there == Some(folder)))
+/// a good one: the computer can have been switched off before the start. An error
+/// means that nobody knows, which is never the same as no.
+pub fn start_is_awaited(copy: &Path, staging: &Path) -> Result<bool, Error> {
+    let failed = |error| Error::io("looking for an awaited start", error);
+    let mark = match fs::read(staging.join(NOT_STARTED)) {
+        Ok(mark) => mark,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(failed(error)),
+    };
+    // It is written in one step, so anything else in it names no folder.
+    let Ok(folder) = serde_json::from_slice::<Folder>(&mark) else {
+        return Ok(false);
+    };
+    Ok(Folder::at(copy).map_err(failed)? == Some(folder))
 }
 
 /// Gives that word.
 pub fn report_copy_started(copy: &Path, staging: &Path) -> Result<(), Error> {
-    if !start_is_awaited(copy, staging) {
+    if !start_is_awaited(copy, staging)? {
         return Ok(());
     }
-    fs::remove_file(staging.join(NOT_STARTED))
-        .map_err(|error| Error::io("confirming the start", error))
+    match fs::remove_file(staging.join(NOT_STARTED)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(Error::io("confirming the start", error))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Why the user's own copy did not open for the app `bundle`, told once.
@@ -277,16 +289,16 @@ mod tests {
         app(&target, "test.viewer", "newer");
         fs::create_dir_all(&staging).unwrap();
         let mark = || fs::read_to_string(target.join("Contents/mark")).unwrap();
-        assert!(!start_is_awaited(&target, &staging));
+        assert!(!start_is_awaited(&target, &staging).unwrap());
         expect_start(&target, &staging).unwrap();
-        assert!(start_is_awaited(&target, &staging));
+        assert!(start_is_awaited(&target, &staging).unwrap());
         drop(place_copy(&shared, &target, &staging).unwrap());
         assert_eq!(mark(), "newer");
 
         // One that the user has put there since was never opened.
         fs::remove_dir_all(&target).unwrap();
         app(&target, "test.viewer", "theirs");
-        assert!(!start_is_awaited(&target, &staging));
+        assert!(!start_is_awaited(&target, &staging).unwrap());
         drop(place_copy(&shared, &target, &staging).unwrap());
         report_copy_started(&target, &staging).unwrap();
         assert_eq!(mark(), "theirs");

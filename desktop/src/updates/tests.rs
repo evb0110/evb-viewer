@@ -1475,9 +1475,9 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
 #[test]
 fn the_own_copy_says_that_it_is_usable_and_not_before() {
     use evb_updater::macos::MacVerifier;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let running = ReleaseTag::parse_version(VERSION).unwrap();
-    for quits in [false, true] {
+    for (quits, readable) in [(false, true), (true, true), (false, false), (true, false)] {
         let probe = Probe::new();
         fs::create_dir(&probe.dir).unwrap();
         let bundle = probe.root.path().join("Viewer.app");
@@ -1495,9 +1495,20 @@ fn the_own_copy_says_that_it_is_usable_and_not_before() {
         });
         let mark = probe.dir.join("not-started");
         fs::write(&mark, folder.to_string()).unwrap();
+        let access = |mode| fs::set_permissions(&mark, fs::Permissions::from_mode(mode)).unwrap();
+        if !readable {
+            access(0o000);
+        }
         let recovered = mac.recover(&running);
         assert_eq!(recovered, Ok(Some((PreviousHandoff::Finalizing, None))));
         assert!(mark.exists());
+        // It is not known who has to say it, so that is asked again.
+        if !readable {
+            assert!(mac.confirm(&running).is_err());
+            assert!(mac.report(&running).is_err());
+            assert!(mark.exists());
+            access(0o600);
+        }
         if quits {
             mac.report(&running).unwrap();
         } else {
