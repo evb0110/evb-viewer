@@ -2108,7 +2108,6 @@ export default {
         enterSearchAllHint: 'Pesquisa em todos os documentos abertos ao mesmo tempo.',
         documentsProgress: '{processed} de {total} documentos',
         inDocuments: plural({
-            zero: 'em {count} documentos',
             one: 'em {count} documento',
             other: 'em {count} documentos',
         }),

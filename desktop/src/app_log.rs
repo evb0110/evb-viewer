@@ -1121,7 +1121,7 @@ fn private_user_home_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:/Users/[^/\s"'<>|:,;)]+|/home/[^/\s"'<>|:,;)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^/\\\s"'<>|:,;)]+)"#,
+            r#"(?i)(?:/(?:Users|home)/[^/\s"'<>|:,;)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^/\\\s"'<>|:,;)]+)"#,
         )
         .expect("valid private user home regex")
     })
@@ -1542,7 +1542,7 @@ mod tests {
         if std::env::var_os("EVB_WARNING_CHILD").is_some() {
             install_log_bridge();
             log::warn!(target: "evb_desktop::updates",
-                "a copy is kept at /Users/alice/Library/Caches/copy.app: failed at /home/bob/stage");
+                "a copy is kept at /Users/alice/Library/Caches/copy.app: failed at /home/jane/stage");
             return;
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1553,7 +1553,7 @@ mod tests {
         assert!(output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("a copy is kept at ~/Library/Caches/copy.app: failed at ~/stage"));
-        assert!(!stderr.contains("alice") && !stderr.contains("bob"));
+        assert!(!stderr.contains("alice") && !stderr.contains("jane"));
     }
 
     #[test]

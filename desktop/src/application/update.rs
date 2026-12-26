@@ -5186,7 +5186,7 @@ mod tests {
             cx.set_global(Settings::load(None));
             test_support::install_mock(StateSummary::Idle, cx);
 
-            let raw_reason = "failed opening /Users/alice/Library/Application Support/EVB and /home/bob/.cache/evb and C:\\Users\\carol\\AppData\\Local\\EVB";
+            let raw_reason = "failed opening /Users/alice/Library/Application Support/EVB and /home/jane/.cache/evb and C:\\Users\\tester\\AppData\\Local\\EVB";
             test_support::emit_toast(
                 UpdateToastKind::Error {
                     key: "updates.installFailed",
@@ -5202,11 +5202,11 @@ mod tests {
             let check_no_private = |label: &str, text: &str| {
                 for secret in [
                     "/Users/alice",
-                    "/home/bob",
-                    "C:\\Users\\carol",
+                    "/home/jane",
+                    "C:\\Users\\tester",
                     "alice",
-                    "bob",
-                    "carol",
+                    "jane",
+                    "tester",
                 ] {
                     assert!(
                         !text.contains(secret),
