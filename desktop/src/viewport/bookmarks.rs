@@ -2967,6 +2967,7 @@ impl Viewer {
                             };
                             let mut entry = div()
                                 .id(("bookmark", index))
+                                .debug_selector(move || format!("bookmark-row-{index}"))
                                 .group(row_group.clone())
                                 .role(Role::TreeItem)
                                 .aria_label(SharedString::from(label))

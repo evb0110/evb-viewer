@@ -328,7 +328,21 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
+/// Shared by every window and document, including callbacks captured before installer handoff.
+/// Only the session can end editing. A postponed restart never reaches this point.
+#[derive(Clone, Default)]
+pub(crate) struct EditAccess {
+    ended: Rc<std::cell::Cell<bool>>,
+}
+
+impl EditAccess {
+    pub(crate) fn allowed(&self) -> bool {
+        !self.ended.get()
+    }
+}
+
 pub struct Session {
+    pub(crate) edit_access: EditAccess,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -413,6 +427,7 @@ pub fn install(
     };
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
+        edit_access: Default::default(),
         writer,
         store,
         recent,
@@ -2385,14 +2400,16 @@ pub fn finish_update_restart(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
-    let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
+    // Commit fields opened before handoff while the views can still publish their edits.
+    keep_typed_values(cx);
+    let session = cx.global_mut::<Session>();
+    session.edit_access.ended.set(true);
+    let Some(restarting) = session.restarting.take() else {
         return;
     };
     if restarting.answers.is_empty() {
         return;
     }
-    // A value typed after the answer becomes an edit now, which the answer does not cover.
-    keep_typed_values(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.discard_for_update_restart(&restarting.answers, window, cx);

@@ -177,6 +177,14 @@ impl SharedDocument {
         cx.notify();
     }
 
+    fn page_changes_held(&self) -> bool {
+        !self.edit_access.allowed()
+            || self.saving
+            || self.paging
+            || self.correcting
+            || self.ocr.applying()
+    }
+
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
@@ -186,7 +194,7 @@ impl SharedDocument {
                 "errors.pageOps.prepare"
             });
         }
-        if self.saving || self.paging || self.correcting || self.ocr.applying() {
+        if self.page_changes_held() {
             return Some("pageOps.operationInProgress");
         }
         None
@@ -310,7 +318,7 @@ impl SharedDocument {
         ticket: StepTicket,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
-        let held = self.saving || self.paging || self.correcting || self.ocr.applying();
+        let held = self.page_changes_held();
         let Some(edits) = self
             .edits
             .as_mut()

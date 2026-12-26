@@ -58,6 +58,7 @@ pub enum FailedSave {
 }
 
 pub struct SharedDocument {
+    edit_access: session::EditAccess,
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
     /// The file as opened, until a save writes another one.
@@ -230,6 +231,7 @@ impl SharedDocument {
         });
         Self {
             key: session::next_key(cx),
+            edit_access: cx.global::<session::Session>().edit_access.clone(),
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
@@ -713,6 +715,9 @@ impl SharedDocument {
 
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(

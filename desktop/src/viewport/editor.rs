@@ -242,6 +242,7 @@ impl Drop for SaveAsReceipt {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    access: crate::workspace::session::EditAccess,
     pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
@@ -288,6 +289,16 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn new(cx: &gpui::App) -> Self {
+        Self {
+            access: cx
+                .global::<crate::workspace::session::Session>()
+                .edit_access
+                .clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn pen_down(&self) -> bool {
         matches!(
             self.pointer,
@@ -432,7 +443,7 @@ impl Editor {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.busy.is_some() || self.picture_pending()
+        !self.access.allowed() || self.busy.is_some() || self.picture_pending()
     }
 
     /// Busy for a local operation other than an in-flight `publish` Save (e.g.
@@ -519,22 +530,26 @@ impl Viewer {
     /// Editing starts once the bytes' annotations are in the history, and waits while a page
     /// operation runs (M18).
     pub(super) fn editable(&self) -> bool {
-        self.document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .is_some_and(PilotEdit::editable)
+        self.edit_target()
+            .is_some_and(|(_, edits)| edits.editable())
     }
 
     pub(super) fn can_annotate(&self) -> bool {
-        self.document
+        self.edit_target()
+            .is_some_and(|(_, edits)| edits.can_annotate())
+    }
+
+    fn edit_target(&self) -> Option<(&Document, &PilotEdit)> {
+        let document = self
+            .document
             .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .is_some_and(PilotEdit::can_annotate)
+            .filter(|_| self.editor.access.allowed())?;
+        Some((document, document.edits.as_ref()?))
     }
 
     pub(super) fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
-        let document = self.document.as_ref()?;
-        Some((document, document.edits.clone()?))
+        let (document, edits) = self.edit_target()?;
+        Some((document, edits.clone()))
     }
 
     /// Markup, ink and shapes inherit the workspace colour until the tool gets its own.
@@ -645,6 +660,9 @@ impl Viewer {
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+        if !self.editor.access.allowed() {
+            return;
+        }
         // What the view shows changes: the next settled frame is a new rest.
         self.rested = false;
         if let Some(document) = &mut self.document {
@@ -1199,7 +1217,7 @@ impl Viewer {
     pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
         self.editor.draft = None;
         self.end_dropped_commit(cx);
-        self.editor = Editor::default();
+        self.editor = Editor::new(cx);
     }
 
     fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
@@ -1519,11 +1537,7 @@ impl Viewer {
         }
         self.editor.carry = None;
         self.editor.carry_scroll = None;
-        let Some((doc, edits)) = self
-            .document
-            .as_ref()
-            .and_then(|doc| Some((doc, doc.edits.as_ref()?)))
-        else {
+        let Some((doc, edits)) = self.edit_target() else {
             self.settle_close(false, cx);
             return;
         };

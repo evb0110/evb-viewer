@@ -1085,7 +1085,10 @@ fn two_windows(
             edits.accept_sticky(note).unwrap();
             let bookmark = serde_json::json!({"title": "Before", "pageIndex": 0, "items": []});
             let next = Metadata {
-                bookmarks: Some(vec![bookmark]),
+                bookmarks: Some(vec![
+                    bookmark,
+                    serde_json::json!({"title": "Second", "pageIndex": 0, "items": []}),
+                ]),
                 ..edits.metadata().clone()
             };
             assert!(edits.set_metadata(next).unwrap());
@@ -1228,4 +1231,81 @@ fn an_edit_between_the_proof_and_the_hand_over_stops_the_update(cx: &mut gpui::T
         );
     });
     std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// After the installer is released the windows still receive input while the final checkpoint waits.
+#[gpui::test]
+fn the_other_window_cannot_edit_after_installer_handoff(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+    let profile = Profile::new("w45-handoff");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("Kept", window, cx)
+            });
+        })
+        .unwrap();
+    let version = String::from("0.2.1");
+    cx.update(|cx| {
+        test_support::install_mock(
+            StateSummary::Preserving {
+                version: version.clone(),
+            },
+            cx,
+        )
+    });
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let bookmarks = |cx: &App| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .bookmarks
+            .clone()
+            .unwrap()
+    };
+    let kept = cx.read(bookmarks);
+    assert_eq!(kept[0]["title"], "Kept");
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.update(|window, cx| window.draw(cx).clear(cx));
+    let first = other.debug_bounds("bookmark-row-0").unwrap().center();
+    let second = other.debug_bounds("bookmark-row-1").unwrap().center();
+    // Start a drag before release. Its drop callback runs only after the handoff.
+    other.simulate_mouse_down(first, Left, Modifiers::none());
+    other.simulate_mouse_move(second, Left, Modifiers::none());
+    let mut final_write = cx.update(|cx| {
+        test_support::set_state(StateSummary::Exiting { version }, cx);
+        finish_update_restart(cx);
+        preserve(cx)
+    });
+    cx.run_until_parked();
+    assert!(futures::FutureExt::now_or_never(&mut final_write).is_none());
+    other.simulate_mouse_up(second, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(bookmarks), kept, "drop");
+    other.simulate_click(first, Modifiers::none());
+    other.run_until_parked();
+    for key in ["f2", "insert", "delete"] {
+        cx.simulate_keystrokes(handle.window(), key);
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|cx| viewer.read(cx).is_typing_bookmark_title()),
+            "{key}"
+        );
+        assert_eq!(cx.read(bookmarks), kept, "{key}");
+    }
+    other.simulate_mouse_down(first, Left, Modifiers::none());
+    other.simulate_mouse_move(second, Left, Modifiers::none());
+    other.simulate_mouse_up(second, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(bookmarks), kept, "drag");
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(final_write));
 }

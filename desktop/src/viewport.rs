@@ -934,7 +934,7 @@ impl Viewer {
             .clone();
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
-            editor: editor::Editor::default(),
+            editor: editor::Editor::new(cx),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
             focus: cx.focus_handle().tab_stop(true),
