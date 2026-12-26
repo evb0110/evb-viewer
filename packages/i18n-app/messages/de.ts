@@ -2386,6 +2386,8 @@ export default {
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
+        agentMcpEntryKept:
+            'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2463,12 +2465,34 @@ export default {
             'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
         installIncomplete:
             'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
+        setupIncomplete:
+            'Das letzte Update wurde nicht abgeschlossen. Ihre Dokumente sind sicher. Laden Sie das Setup von der Website herunter und führen Sie es aus, um das Update abzuschließen.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
             'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installNeedsAdministrator:
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
+        installForMeDescription:
+            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
+        installForEveryoneDescription: 'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+        installInFolderDescription:
+            'Um die App für alle zu aktualisieren, muss ein Administrator die neue Version in diesen Ordner legen: {folder}',
+        imageNotOpened:
+            'Das Image mit der neuen Version wurde nicht geöffnet. Es wurde nichts installiert, und Ihre aktuelle Version funktioniert weiter: Suchen Sie nach Updates und versuchen Sie es erneut. Hilft das nicht, öffnen Sie das Image selbst. Wo es liegt, steht in den Details.',
+        installForMeAction: 'Nur für mich installieren',
+        installWithAdministratorAction: 'Mit Administrator installieren',
+        administratorReadyDescription:
+            'Die App wird beendet, Ihre Arbeit bleibt erhalten und ein Fenster mit Version {version} öffnet sich. Ziehen Sie die App auf den Ordner „Programme“ und wählen Sie „Ersetzen“. Ihr Mac fragt dann nach Name und Passwort eines Administrators. Öffnen Sie die App danach wieder.',
+        quitAndOpenAction: 'Beenden und öffnen',
+        newerCopyTitle: 'Eine neuere Version ist für Sie installiert',
+        newerCopyDescription:
+            'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',
+        openNewerCopyAction: 'Öffnen',
+        copyNotStartedTitle: 'Die neuere Version ist nicht gestartet',
+        copyNotStartedDescription:
+            'Ihre neuere Version {version} wurde geöffnet, kam aber nicht dazu, eine Seite zu zeigen. Ihre aktuelle Version funktioniert weiter: Öffnen Sie die neuere noch einmal, oder laden Sie eine Version herunter und installieren Sie sie selbst. Die neuere liegt in diesem Ordner: {folder}',
+        openAgainAction: 'Noch einmal öffnen',
         installNeedsAdministratorWindows:
             'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
         installMisplaced:

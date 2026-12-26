@@ -384,7 +384,11 @@ fn run_untracked(
     timeout: Duration,
 ) -> io::Result<InstallerExit> {
     let [updated, scope, silent, directory] = args;
-    let mut child = Command::new(installer)
+    let mut command = Command::new(installer);
+    if let Some(folder) = installer.parent() {
+        command.current_dir(folder);
+    }
+    let mut child = command
         .arg(updated)
         .arg(scope)
         .arg(silent)
@@ -540,6 +544,11 @@ impl Platform for WindowsPlatform {
             .chain(format!("\" {updated} {scope} {silent} {directory}").encode_utf16())
             .chain([0])
             .collect();
+        // Not the folder this process was started in, which setup would hold and
+        // which an older app names in the `\\?\` form.
+        let folder: Option<Vec<u16>> = installer
+            .parent()
+            .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
@@ -556,7 +565,7 @@ impl Platform for WindowsPlatform {
                 0,
                 CREATE_SUSPENDED | CREATE_NO_WINDOW,
                 std::ptr::null(),
-                std::ptr::null(),
+                folder.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr()),
                 &startup,
                 &mut information,
             )

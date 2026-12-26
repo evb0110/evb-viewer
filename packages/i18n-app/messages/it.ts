@@ -2365,6 +2365,8 @@ export default {
         agentMcpStatusStarting: 'Verifica stato',
         agentMcpStatusError: 'Stato non disponibile',
         agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
+        agentMcpEntryKept:
+            'L’MCP esterno è disattivato, ma la voce «{name}» nelle impostazioni di Codex non è più come l’ha creata EVB Viewer, quindi è ancora lì.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configurazione automatica di Codex',
@@ -2440,12 +2442,34 @@ export default {
             'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
         installIncomplete:
             'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
+        setupIncomplete:
+            'L’ultimo aggiornamento non è stato completato. I tuoi documenti sono al sicuro. Scarica il programma di installazione dal sito web ed eseguilo per completare l’aggiornamento.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installNeedsAdministrator:
             'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installForMeDescription:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia.',
+        installForEveryoneDescription: 'Con il nome e la password di un amministratore puoi invece sostituire l’app per tutti.',
+        installInFolderDescription:
+            'Per aggiornare l’app per tutti, un amministratore deve mettere la nuova versione in questa cartella: {folder}',
+        imageNotOpened:
+            'L’immagine disco con la nuova versione non si è aperta, quindi non è stato installato nulla e la versione attuale continua a funzionare: cerca gli aggiornamenti e riprova. Se non basta, apri tu l’immagine. I dettagli indicano dove si trova.',
+        installForMeAction: 'Installa solo per me',
+        installWithAdministratorAction: 'Installa con un amministratore',
+        administratorReadyDescription:
+            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli “Sostituisci”. Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
+        quitAndOpenAction: 'Esci e apri',
+        newerCopyTitle: 'Una versione più recente è installata per te',
+        newerCopyDescription:
+            'La versione {version} è nella cartella Applicazioni all’interno della tua cartella Inizio. I documenti aperti e le modifiche non salvate passano con te.',
+        openNewerCopyAction: 'Aprila',
+        copyNotStartedTitle: 'La versione più recente non si è avviata',
+        copyNotStartedDescription:
+            'La tua versione più recente {version} è stata aperta, ma non è arrivata a mostrare una pagina. La versione attuale continua a funzionare: apri di nuovo la più recente, oppure scarica una versione e installala manualmente. La più recente è in questa cartella: {folder}',
+        openAgainAction: 'Aprila di nuovo',
         installNeedsAdministratorWindows:
             'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
         installMisplaced:

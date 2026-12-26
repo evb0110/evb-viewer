@@ -2358,6 +2358,8 @@ export default {
         agentMcpStatusStarting: 'Comprobando estado',
         agentMcpStatusError: 'Estado no disponible',
         agentMcpEntryLeft: 'El MCP externo está desactivado, pero su entrada sigue en la configuración de Codex: {error}',
+        agentMcpEntryKept:
+            'El MCP externo está desactivado, pero la entrada «{name}» de la configuración de Codex ya no es como la creó EVB Viewer, así que sigue ahí.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuración automática de Codex',
@@ -2433,12 +2435,35 @@ export default {
             'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
         installIncomplete:
             'La actualización se detuvo a medias, así que puede que la aplicación ya no se abra. Si el disco está lleno, libera espacio. Después abre un terminal y ejecuta «sudo dpkg --configure -a». Si la aplicación sigue sin abrirse, instálala de nuevo desde el sitio web.',
+        setupIncomplete:
+            'La última actualización no se completó. Tus documentos están a salvo. Descarga el instalador desde el sitio web y ejecútalo para completar la actualización.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:
             'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero tu versión actual sigue funcionando: actualiza el sistema e inténtalo de nuevo, o descarga la versión e instálala manualmente.',
         installNeedsAdministrator:
             'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión y ponla en la carpeta Aplicaciones dentro de tu carpeta de usuario, donde puede actualizarse sola.',
+        installForMeDescription:
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior.',
+        installForEveryoneDescription:
+            'Con el nombre y la contraseña de un administrador puedes, en cambio, reemplazar la aplicación para todos.',
+        installInFolderDescription:
+            'Para actualizar la aplicación para todos, un administrador tiene que poner la nueva versión en esta carpeta: {folder}',
+        imageNotOpened:
+            'La imagen de disco con la nueva versión no se abrió, así que no se instaló nada y tu versión actual sigue funcionando: busca actualizaciones e inténtalo de nuevo. Si no ayuda, abre la imagen tú mismo. Los detalles indican dónde está.',
+        installForMeAction: 'Instalar solo para mí',
+        installWithAdministratorAction: 'Instalar con un administrador',
+        administratorReadyDescription:
+            'La aplicación se cierra, tu trabajo se conserva y se abre una ventana con la versión {version}. Arrastra la aplicación a la carpeta Aplicaciones y elige «Reemplazar». El Mac pide entonces el nombre y la contraseña de un administrador. Al terminar, vuelve a abrir la aplicación.',
+        quitAndOpenAction: 'Salir y abrir',
+        newerCopyTitle: 'Hay una versión más reciente instalada para ti',
+        newerCopyDescription:
+            'La versión {version} está en la carpeta Aplicaciones dentro de tu carpeta de usuario. Tus documentos abiertos y los cambios sin guardar pasan a ella.',
+        openNewerCopyAction: 'Abrirla',
+        copyNotStartedTitle: 'La versión más reciente no se inició',
+        copyNotStartedDescription:
+            'Tu versión más reciente {version} se abrió, pero no llegó a mostrar ninguna página. Tu versión actual sigue funcionando: vuelve a abrir la más reciente, o descarga una versión e instálala por tu cuenta. La más reciente está en esta carpeta: {folder}',
+        openAgainAction: 'Abrirla de nuevo',
         installNeedsAdministratorWindows:
             'Solo un administrador puede cambiar esta aplicación, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión e instálala solo para ti.',
         installMisplaced:

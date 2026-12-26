@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{app_processes, run_tool, shipit_install_running};
+use super::process::{app_processes, image, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
+use super::successor::{check_new, exists};
 use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
@@ -290,7 +291,7 @@ fn cleanup(
 }
 
 /// Whether anything is at `path`. Only a missing entry means no.
-fn is_left(path: &Path) -> Result<bool, Error> {
+pub(super) fn is_left(path: &Path) -> Result<bool, Error> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -306,18 +307,22 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     }
 }
 
-/// What will still be in the way of replacing `target` after the download, so
-/// that it is told with the offer. Whatever can pass by then is not told.
+/// What will still be in the way of replacing `target` after the download, or
+/// of putting it there for the first time, so that it is told with the offer.
+/// Whatever can pass by then is not told.
 pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
-    lasting(staging, || check_target(target, staging))
+    lasting(staging, || {
+        if exists(target) {
+            check_target(target, staging)
+        } else {
+            check_new(target, staging)
+        }
+    })
 }
 
 /// The answer of `check`, then of the staging directory itself, if it is about
 /// the place of the app or the rights of the user. Creates nothing.
-pub(super) fn lasting(
-    staging: &Path,
-    check: impl FnOnce() -> Result<(), Error>,
-) -> Option<Blocked> {
+fn lasting(staging: &Path, check: impl FnOnce() -> Result<(), Error>) -> Option<Blocked> {
     check()
         .and_then(|()| Room::of(staging)?.check_usable())
         .err()
@@ -434,6 +439,10 @@ pub(super) struct Session {
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// The app that has to quit, if it does not run from the target.
+    app: Option<u32>,
+    /// What opens again if the new version does not stay.
+    previous: PathBuf,
     /// Another app installs this one and stays open.
     moves: bool,
     journal: Journal,
@@ -480,8 +489,12 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        // The helper of Next replaces an app of any version.
-        if own == policy && trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next, or of the app for all users, replaces an app of any version.
+        if own == policy
+            && handoff.app.is_none()
+            && trust.assesses()
+            && ReleaseTag::this_build().as_ref() != Some(&old)
+        {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -521,6 +534,13 @@ impl Session {
             ));
         }
         remove_ack(&dir)?;
+        // An older copy could not read what the app that asked has written.
+        let previous = handoff
+            .app
+            .and_then(image)
+            .and_then(|image| image.ancestors().nth(3).map(Path::to_owned))
+            .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+            .unwrap_or_else(|| target.clone());
         let journal = Journal::new(
             target,
             swap,
@@ -537,6 +557,8 @@ impl Session {
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            app: handoff.app,
+            previous,
             moves: policy != own,
             journal,
         })
@@ -574,19 +596,30 @@ impl Session {
         detail: String,
         relaunch: Option<&dyn Launcher>,
     ) -> Outcome {
-        if let Err(error) = self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
-            return Outcome::Pending {
+        let outcome = match self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
+            Ok(()) => {
+                self.clean_up();
+                Outcome::NotApplied { reason, detail }
+            }
+            Err(error) => Outcome::Pending {
                 phase: self.journal.phase,
                 detail: error.detail,
-            };
-        }
-        self.clean_up();
+            },
+        };
+        // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
-            && self.can_replace()
+            && (self.asked_by_another()
+                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
         {
             self.relaunch(launcher);
         }
-        Outcome::NotApplied { reason, detail }
+        outcome
+    }
+
+    /// Whether the app that asked is not the one that is replaced. Then it has
+    /// quit and is as it was, whatever became of the target.
+    fn asked_by_another(&self) -> bool {
+        self.previous != self.journal.target
     }
 
     /// Opens the previous version. At its start it asks whether an installer
@@ -594,7 +627,15 @@ impl Session {
     /// journal is terminal by now and nothing else needs it.
     fn relaunch(&mut self, launcher: &dyn Launcher) {
         self.stage = Box::new(());
-        let _ = launcher.launch(&self.journal.target);
+        if self.asked_by_another()
+            && self
+                .verifier
+                .verify_bundle(&self.previous, self.trust, &self.installed_requirement)
+                .is_err()
+        {
+            return;
+        }
+        let _ = launcher.launch(&self.previous);
     }
 
     /// A copy that stays here is dealt with, and named, by the next recovery.
@@ -629,13 +670,21 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            return self.not_applied(error.reason, error.detail, None);
+            let other = self.asked_by_another()
+                && wait_until(timeouts.app_exit, timeouts.poll, || {
+                    self.app.and_then(image).is_none()
+                });
+            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
-        if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
-            let left = app_processes(&target).unwrap_or_default();
-            let name = left.first().and_then(|(_, image)| image.file_name());
+        if !wait_until(timeouts.app_exit, timeouts.poll, || {
+            bundle_idle(&target) && self.app.and_then(image).is_none()
+        }) {
+            let left = app_processes(&target).unwrap_or_default().into_iter();
+            let left = left.map(|(_, image)| image).next();
+            let left = left.or_else(|| self.app.and_then(image));
+            let name = left.as_deref().and_then(Path::file_name);
             let name = name.map_or("a process".into(), |name| name.to_string_lossy());
             let detail = format!("{name} from the app did not exit");
             let outcome = self.not_applied(Reason::AppStillRunning, detail, None);
@@ -646,24 +695,26 @@ impl Session {
             }
             return outcome;
         }
+        // The target itself does not open in these cases.
+        let other = self.asked_by_another().then_some(launcher);
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
         }) {
             return self.not_applied(
                 Reason::ShipItActive,
                 "a ShipIt install is still running".into(),
-                None,
+                other,
             );
         }
         // The staged files are the user's to change while the helper waited.
         if let Err(error) = self.verify_version(&target, &self.journal.old_version) {
-            return self.not_applied(error.reason, error.detail, None);
+            return self.not_applied(error.reason, error.detail, other);
         }
         if let Err(error) = self.verify_version(&staged, &self.journal.new_version) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
         }
         if !self.can_replace() {
-            return self.not_applied(Reason::Busy, "the installation became busy".into(), None);
+            return self.not_applied(Reason::Busy, "the installation became busy".into(), other);
         }
         if let Err(error) = self.record(Phase::Swapping, None, None) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
@@ -1069,7 +1120,10 @@ fn recover_with(
             }
             check_target(&journal.target, dir)?;
             let policy = policy()?;
-            if !of_next
+            // As with Next, the app that asked is not the one it replaced.
+            let of_another =
+                of_next || HandoffManifest::load(dir).is_ok_and(|handoff| handoff.app.is_some());
+            if !of_another
                 && make_verifier(journal.staged.clone())
                     .trust(&policy)?
                     .assesses()
@@ -1263,6 +1317,17 @@ pub mod fixture {
 
     pub fn artifact_name(version: &str) -> String {
         super::super::signature::archive_name(version).expect("a release version")
+    }
+
+    /// What the way through an administrator checks before it opens the image.
+    pub fn verify_image(image: &Path, installed: &Path) -> Result<String, super::Error> {
+        let verifier = crate::macos::MacVerifier::fixture(installed.to_owned());
+        let requirement = verifier.installed_requirement()?;
+        crate::macos::image::verify(&verifier, image, &POLICY, Some(&requirement))
+    }
+
+    pub fn quarantine(image: &Path) -> Result<(), super::Error> {
+        crate::macos::image::quarantine(image)
     }
 
     pub(crate) fn checkpoint(step: &str) {
