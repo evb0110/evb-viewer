@@ -2453,7 +2453,7 @@ describe('changed-area classifier', () => {
                 });
                 const [oldGreen, green, red, head] = commits as [string, string, string, string];
                 mkdirSync(fakeBin);
-                const runBase = (ghScript: string, before = red, pushed = head) => {
+                const runBase = (ghScript: string, before = red, pushed = head, branch = 'main') => {
                     writeFileSync(join(fakeBin, 'gh'), `#!/usr/bin/env bash\n${ghScript}\n`, 'utf8');
                     chmodSync(join(fakeBin, 'gh'), 0o755);
                     const result = spawnSync('bash', [pushDiffBasePath, before, pushed, 'ci.yml'], {
@@ -2462,7 +2462,7 @@ describe('changed-area classifier', () => {
                         env: {
                             ...process.env,
                             GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
+                            GITHUB_REF_NAME: branch,
                             PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
                         },
                     });
@@ -2473,6 +2473,13 @@ describe('changed-area classifier', () => {
                 expect(runBase(`[[ "$*" == *"event=push"* ]] && printf '%s\\n' ${oldGreen} ${green}`)).toBe(green);
                 expect(runBase(`echo ${'f'.repeat(40)}`)).toBe('unavailable-push-base');
                 expect(runBase('exit 1')).toBe('unavailable-push-base');
+                // `electron` was cut from a green main commit and starts without a green run of its own.
+                const greenOnMain = `[[ "$*" == *"branch=main"* ]] && echo ${green}; exit 0`;
+                expect(runBase(greenOnMain, red, head, 'electron')).toBe(green);
+                expect(runBase(greenOnMain, red, head, 'web/integration')).toBe('unavailable-push-base');
+                expect(runBase(`[[ "$*" == *"branch=main"* ]] && exit 1; echo ${green}`, red, head, 'electron')).toBe(
+                    'unavailable-push-base',
+                );
                 // Many merges can land between two green runs. Losing the green one sends the
                 // publication policy through all published history, which can never pass.
                 const later = Array.from({ length: 40 }, (_, index) => {
