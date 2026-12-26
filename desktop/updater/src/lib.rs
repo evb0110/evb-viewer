@@ -34,6 +34,7 @@ pub use identity::Identity;
 pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+    staged_setup,
 };
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
@@ -374,7 +375,44 @@ impl std::error::Error for Refusal {}
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test-only construction against a loopback server and generated CA.
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::PathBuf;
+
     use super::{Channel, PublisherPolicy, Target};
+
+    /// What the stage learns from the computer it is on, for the thread of one test.
+    #[derive(Clone)]
+    pub struct Computer {
+        /// The installers that unfinished setups need, for each time that the stage asks,
+        /// and the last one from then on. `None` if nobody can say.
+        pub awaited: Vec<Option<Vec<PathBuf>>>,
+        pub free_space: u64,
+    }
+
+    thread_local! {
+        static COMPUTER: RefCell<Option<Computer>> = const { RefCell::new(None) };
+    }
+
+    pub fn set_computer(computer: Computer) {
+        COMPUTER.with_borrow_mut(|it| *it = Some(computer));
+    }
+
+    pub(crate) fn awaited_setups() -> Option<io::Result<Vec<PathBuf>>> {
+        COMPUTER.with_borrow_mut(|it| {
+            let answers = &mut it.as_mut()?.awaited;
+            let awaited = if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers.first()?.clone()
+            };
+            Some(awaited.ok_or_else(|| io::Error::other("an entry that nobody understands")))
+        })
+    }
+
+    pub(crate) fn free_space() -> Option<u64> {
+        COMPUTER.with_borrow(|it| it.as_ref().map(|it| it.free_space))
+    }
 
     pub struct FixtureConfig {
         /// `https://127.0.0.1:<port>`.

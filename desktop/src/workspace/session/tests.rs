@@ -5080,14 +5080,21 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
     std::fs::write(&unsupported, b"not a document").unwrap();
     view.update(|_, cx| crate::application::present_for_test(cx));
     for path in [root.join("missing.pdf"), unsupported] {
+        let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
         view.update(|_, cx| crate::application::submit_in_new_tab(path.clone(), cx));
         // The probe runs on its own thread.
-        let mut waits = 0;
-        while view.update(|_, cx| crate::application::pending(cx)) > 0 {
-            waits += 1;
-            assert!(waits < 500, "{path:?} was never presented");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
             view.run_until_parked();
+            if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+                break;
+            }
+            assert!(
+                view.update(|_, cx| {
+                    crate::application::wait_probe_for_test(cx, &mut seen, deadline)
+                }),
+                "{path:?} was never presented"
+            );
         }
         view.run_until_parked();
         let (tabs, error) = handle
@@ -5336,23 +5343,29 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
             .inert_pdf(path.to_owned(), page)
     };
     let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
-    let wait_for_open = |view: &mut gpui::VisualTestContext| {
+    let wait_for_open = |view: &mut gpui::VisualTestContext, seen: &mut u64| {
         // The probe runs on its own thread.
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
             view.run_until_parked();
             if view.update(|_, cx| crate::application::pending(cx)) == 0 {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(
+                view.update(|_, cx| {
+                    crate::application::wait_probe_for_test(cx, seen, deadline)
+                }),
+                "open results were never presented"
+            );
         }
-        panic!("open results were never presented");
     };
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
     view.update(|_, cx| {
         crate::application::present_for_test(cx);
         crate::application::submit(vec![first.clone(), second.clone()], cx);
     });
-    wait_for_open(&mut view);
+    wait_for_open(&mut view, &mut seen);
     let retry = view.update(|_, cx| {
         let host = toasts.read(cx);
         assert_eq!(host.dismissible_count(), 2);
@@ -5370,7 +5383,7 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
 
     // A repeat failure updates its card. A good file reuses the only tab.
     view.update(|_, cx| crate::application::submit(vec![second.clone(), good.clone()], cx));
-    wait_for_open(&mut view);
+    wait_for_open(&mut view, &mut seen);
     cx.read(|cx| {
         assert_eq!(toasts.read(cx).dismissible_count(), 2);
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
@@ -5384,7 +5397,7 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
         retry(window, cx);
         reader
     });
-    wait_for_open(&mut view);
+    wait_for_open(&mut view, &mut seen);
     cx.read(|cx| {
         let host = toasts.read(cx);
         assert_eq!(host.dismissible_count(), 1);
@@ -10993,11 +11006,8 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     );
     assert_eq!(std::fs::read(&copy_b).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_a.read(cx).destination()), source_a);
-    // Let the Recent worker drain any queued opens.
-    for _ in 0..20 {
-        cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // Wait until the Recent worker processes and publishes any queued opens.
+    history::drain_recent_for_test(cx);
     assert!(
         !cx.read(recent_files).iter().any(|(_, p)| p == &copy_b),
         "unadopted Save As target must not enter Recent as opened"
@@ -11105,13 +11115,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     );
     assert_eq!(std::fs::read(&copy_b2).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_c.read(cx).destination()), copy_b2);
-    for _ in 0..30 {
-        cx.run_until_parked();
-        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    history::drain_recent_for_test(cx);
     assert!(
         cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2),
         "adopted Save As with post-commit warning must still enter Recent"
@@ -11143,13 +11147,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     assert_eq!(message3, crate::pilot_edit::Saved::Done);
     assert_eq!(std::fs::read(&copy_b3).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_d.read(cx).destination()), copy_b3);
-    for _ in 0..30 {
-        cx.run_until_parked();
-        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    history::drain_recent_for_test(cx);
     assert!(
         cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3),
         "ordinary successful Save As must enter Recent"
@@ -13339,17 +13337,22 @@ fn a_failed_open_without_windows_shows_one_with_the_error(cx: &mut gpui::TestApp
     cx.run_until_parked();
     assert!(cx.read(|cx| workspaces(cx).is_empty()));
     cx.executor().allow_parking();
+    let mut seen = cx.read(crate::application::probe_seq_for_test);
     cx.update(|cx| {
         crate::application::present_for_test(cx);
         crate::application::submit(vec![root.join("missing.pdf")], cx);
     });
     // The probe runs on its own thread.
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
         cx.run_until_parked();
         if cx.read(crate::application::pending) == 0 {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(
+            cx.read(|cx| crate::application::wait_probe_for_test(cx, &mut seen, deadline)),
+            "open result was never presented"
+        );
     }
     assert_eq!(cx.read(crate::application::pending), 0);
     cx.read(|cx| {

@@ -364,6 +364,8 @@ struct Shared {
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
+    #[cfg(test)]
+    report_waiting: (Mutex<usize>, Condvar),
 }
 
 /// The process-wide supervisor. Clones share it.
@@ -387,6 +389,8 @@ impl Supervisor {
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
+                #[cfg(test)]
+                report_waiting: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -869,7 +873,18 @@ impl Shared {
 
     /// Forwards a running attempt's report; anything else is stale.
     fn report(&self, id: JobId, attempt: AttemptId, report: Report) {
+        #[cfg(test)]
+        {
+            let (waiting, notify) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            notify.notify_all();
+        }
         let mut state = self.lock();
+        #[cfg(test)]
+        {
+            let (waiting, _) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        }
         match state.jobs.get_mut(&id) {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {

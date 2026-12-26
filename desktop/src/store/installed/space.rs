@@ -37,9 +37,13 @@ impl Space {
 /// A new namespace has no directory yet. Query its nearest existing ancestor
 /// so the free-space check runs on the right volume without creating anything.
 pub(in crate::store) fn available(path: &Path) -> io::Result<u64> {
+    available_with(path, on_volume)
+}
+
+fn available_with(path: &Path, volume: impl FnOnce(&Path) -> io::Result<Space>) -> io::Result<u64> {
     for candidate in path.ancestors() {
         if candidate.try_exists()? {
-            return on_volume(candidate).map(|space| space.free);
+            return volume(candidate).map(|space| space.free);
         }
     }
     Err(io::Error::other("cannot identify the profile volume"))
@@ -106,5 +110,73 @@ mod tests {
         assert!(large(101 * GIB).leaves(GIB));
         assert!(!large(100 * GIB).leaves(1));
         assert!(on_volume(Path::new(".")).unwrap().total > 0);
+    }
+
+    #[test]
+    fn available_reports_space_for_existing_and_uncreated_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let uncreated = dir.path().join("future-namespace").join("nested");
+        assert!(!uncreated.exists());
+
+        let before = on_volume(dir.path()).expect("existing directory must resolve its volume");
+        let existing = available(dir.path()).expect("existing directory must resolve its volume");
+        let missing =
+            available(&uncreated).expect("uncreated path must resolve its nearest ancestor");
+        let after = on_volume(dir.path()).expect("existing directory must resolve its volume");
+
+        let max_total = before.total.max(after.total);
+        assert!(max_total > 0);
+        let low = before.free.min(after.free);
+        let high = before.free.max(after.free);
+        // Allow normal concurrent disk fluctuation on the same volume, while keeping the lower
+        // bound strictly above zero whenever the volume actually has free space and below total.
+        let slack = (max_total / 10)
+            .min(low / 2)
+            .min(4 << 30)
+            .saturating_add(high.saturating_sub(low));
+        for (label, value) in [("existing", existing), ("uncreated", missing)] {
+            assert!(
+                value <= max_total,
+                "{label} available ({value}) exceeded volume total ({max_total})"
+            );
+            assert!(
+                value >= low.saturating_sub(slack) && value <= high.saturating_add(slack),
+                "{label} available ({value}) drifted outside ancestor volume range [{low}..={high}] (slack {slack})"
+            );
+        }
+    }
+
+    #[test]
+    fn available_with_queries_nearest_existing_ancestor_and_forwards_zero_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let uncreated = dir.path().join("future-namespace").join("nested");
+        assert!(!uncreated.exists());
+
+        let mut queried = None;
+        let reported = available_with(&uncreated, |candidate| {
+            queried = Some(candidate.to_path_buf());
+            Ok(Space {
+                free: 123_456,
+                total: 1_000_000,
+            })
+        })
+        .unwrap();
+        assert_eq!(queried.as_deref(), Some(dir.path()));
+        assert_eq!(reported, 123_456);
+
+        let zero = available_with(&uncreated, |_| {
+            Ok(Space {
+                free: 0,
+                total: 4096,
+            })
+        })
+        .unwrap();
+        assert_eq!(zero, 0);
+
+        let error = available_with(&uncreated, |_| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 }

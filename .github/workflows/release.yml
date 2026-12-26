@@ -1536,7 +1536,8 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ steps.select.outputs.ids }}
-          path: ${{ runner.temp }}/next-release/legs
+          # download-artifact v8 unpacks one ID directly into path, without an artifact directory.
+          path: ${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}
           merge-multiple: false
           digest-mismatch: error
       - name: Verify the selected bindings and draft the installers
