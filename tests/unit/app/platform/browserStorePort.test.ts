@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { publishSourceBlob } from '@app/platform/browser/browserPublication';
 import {
+    browserWitnessPort,
     createMemoryStorePort,
     createWorkerStorePort,
     openBrowserStorePort,
@@ -93,6 +94,134 @@ describe('browserStorePort typed worker RPC', () => {
             await opened.port.writeAtomic('docs/test.txt', new Uint8Array([65, 66]));
             expect(await opened.port.read('docs/test.txt')).toEqual(new Uint8Array([65, 66]));
         } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels and expires hung worker witnessBlob jobs immediately, ignores late replies, and never terminates the shared OPFS worker', async () => {
+        const files = new Map<string, Uint8Array>();
+        const witnessReqIds: number[] = [];
+        const worker = new MockStoreWorker((request) => {
+            switch (request.op) {
+                case 'probe':
+                    return { result: true };
+                case 'list':
+                    return { result: [] };
+                case 'witnessBlob':
+                    witnessReqIds.push(request.id);
+                    // Simulate a permanently hung Blob read inside the worker (no reply).
+                    return null;
+                case 'cancelWitnessJob':
+                case 'promoteWitnessJob':
+                    return { result: undefined };
+                case 'writeAtomic': {
+                    const [path, bytes] = request.args as [string, Uint8Array];
+                    files.set(path, bytes.slice());
+                    return { result: undefined };
+                }
+                case 'read': {
+                    const [path] = request.args as [string];
+                    return { result: files.get(path)?.slice() ?? new Uint8Array(0) };
+                }
+                default:
+                    return { result: undefined };
+            }
+        });
+        vi.stubGlobal('Worker', MockStoreWorker);
+        vi.stubGlobal('navigator', {
+            storage: { getDirectory: vi.fn() },
+            locks: { request: vi.fn() },
+        });
+
+        try {
+            const opened = await openBrowserStorePort(() => worker as unknown as Worker);
+            expect(opened.durable).toBe(true);
+
+            // 1. Timeout on a hung witnessBlob settles with TimeoutError, sends cancelWitnessJob, ignores late reply, and keeps worker alive.
+            const expiringTask = browserWitnessPort.start(new Blob(['hung-timeout']), { background: false, timeoutMs: 25 });
+            await expect(expiringTask.promise).rejects.toMatchObject({ name: 'TimeoutError' });
+            expect(worker.terminated).toBe(false);
+            expect(worker.sent.some((req) => req.op === 'cancelWitnessJob')).toBe(true);
+            worker.deliverReply(witnessReqIds[0]!, { result: 'content-v2:12:late-reply' });
+
+            // 2. Explicit cancel() on a hung witnessBlob settles immediately with AbortError and keeps worker alive.
+            const cancelledTask = browserWitnessPort.start(new Blob(['hung-cancel']), { background: true });
+            cancelledTask.cancel();
+            await expect(cancelledTask.promise).rejects.toMatchObject({ name: 'AbortError' });
+            expect(worker.terminated).toBe(false);
+            worker.deliverReply(witnessReqIds[1]!, { result: 'content-v2:11:late-cancel' });
+
+            // 3. Another document committing on the SAME shared OPFS worker still succeeds undisturbed.
+            await opened.port.writeAtomic('documents/other/manifest.json', new TextEncoder().encode('{"ok":true}'));
+            expect(new TextDecoder().decode(await opened.port.read('documents/other/manifest.json'))).toBe('{"ok":true}');
+            expect(worker.terminated).toBe(false);
+        } finally {
+            worker.emitWorkerError('test cleanup');
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('shares one background witness admission limit across multiple documents, and lets cancel/promote bypass the queue', async () => {
+        const witnessRequests: Array<{ id: number; background: boolean }> = [];
+        const worker = new MockStoreWorker((request) => {
+            switch (request.op) {
+                case 'probe':
+                    return { result: true };
+                case 'list':
+                    return { result: [] };
+                case 'witnessBlob': {
+                    const [, opts] = request.args as [Blob, { jobId?: number; background?: boolean } | undefined];
+                    witnessRequests.push({ id: request.id, background: opts?.background === true });
+                    return null;
+                }
+                case 'cancelWitnessJob':
+                case 'promoteWitnessJob':
+                    return { result: undefined };
+                default:
+                    return { result: undefined };
+            }
+        });
+        vi.stubGlobal('Worker', MockStoreWorker);
+        vi.stubGlobal('navigator', {
+            storage: { getDirectory: vi.fn() },
+            locks: { request: vi.fn() },
+        });
+
+        try {
+            const opened = await openBrowserStorePort(() => worker as unknown as Worker);
+            expect(opened.durable).toBe(true);
+
+            // Start 4 background document hashes concurrently: only the first is admitted to the worker.
+            const taskA = browserWitnessPort.start(new Blob(['doc-A']), { background: true });
+            const taskB = browserWitnessPort.start(new Blob(['doc-B']), { background: true });
+            const taskC = browserWitnessPort.start(new Blob(['doc-C']), { background: true });
+            const taskD = browserWitnessPort.start(new Blob(['doc-D']), { background: true });
+            expect(witnessRequests).toHaveLength(1);
+            expect(witnessRequests[0]!.background).toBe(true);
+
+            // Cancelling queued taskB settles it immediately without ever sending a worker RPC.
+            taskB.cancel();
+            await expect(taskB.promise).rejects.toMatchObject({ name: 'AbortError' });
+            expect(witnessRequests).toHaveLength(1);
+
+            // Promoting queued taskC starts it urgently right away without waiting for active background taskA.
+            taskC.promote();
+            expect(witnessRequests).toHaveLength(2);
+            expect(witnessRequests[1]!.background).toBe(false);
+            worker.deliverReply(witnessRequests[1]!.id, { result: 'content-v2:5:doc-c' });
+            expect(await taskC.promise).toBe('content-v2:5:doc-c');
+            // TaskD is still waiting for taskA's background slot.
+            expect(witnessRequests).toHaveLength(2);
+
+            // Finishing taskA releases the single background slot and admits queued taskD.
+            worker.deliverReply(witnessRequests[0]!.id, { result: 'content-v2:5:doc-a' });
+            expect(await taskA.promise).toBe('content-v2:5:doc-a');
+            expect(witnessRequests).toHaveLength(3);
+            expect(witnessRequests[2]!.background).toBe(true);
+            worker.deliverReply(witnessRequests[2]!.id, { result: 'content-v2:5:doc-d' });
+            expect(await taskD.promise).toBe('content-v2:5:doc-d');
+        } finally {
+            worker.emitWorkerError('test cleanup');
             vi.unstubAllGlobals();
         }
     });
