@@ -368,7 +368,7 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish(FailedSave::Save, cx);
+            viewer.publish_with_receipt(FailedSave::Save, None, cx);
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
