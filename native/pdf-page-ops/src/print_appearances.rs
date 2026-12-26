@@ -23,8 +23,12 @@ const FIELD_FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FIELD_FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 const MAX_FIELD_PARENT_DEPTH: usize = 64;
 
-fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
-    if stream.content.is_empty() {
+fn is_valid_appearance_stream_with_streams(
+    document: &impl PdfObjectSource,
+    stream: &Stream,
+    backed_nonempty: bool,
+) -> bool {
+    if stream.content.is_empty() && !backed_nonempty {
         return true;
     }
     if read_appearance_bbox(document, stream).is_none() {
@@ -41,6 +45,20 @@ fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) 
     true
 }
 
+fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
+    is_valid_appearance_stream_with_streams(document, stream, false)
+}
+
+fn is_backed_nonempty_stream(
+    id: Option<ObjectId>,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
+) -> bool {
+    let (Some(id), Some(streams)) = (id, source_streams) else {
+        return false;
+    };
+    streams.get(&id).is_some_and(|&(_, len)| len > 0)
+}
+
 /// The stored normal appearance print draws. Structural sources keep stream
 /// dictionaries without reading their bytes.
 pub(super) fn annotation_normal_appearance<'a>(
@@ -50,6 +68,21 @@ pub(super) fn annotation_normal_appearance<'a>(
     let object = normal_appearance_object(document, annotation)?;
     let stream = document.resolved(object).ok()?.as_stream().ok()?;
     is_valid_appearance_stream(document, stream).then_some(stream)
+}
+
+/// Like `annotation_normal_appearance`, while treating unread source-backed
+/// streams with `len > 0` as non-empty so sparse loads validate `/BBox` and
+/// `/Matrix` identically to eager loads.
+pub(super) fn annotation_normal_appearance_with_streams<'a>(
+    document: &'a Document,
+    annotation: &'a Dictionary,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
+) -> Option<&'a Stream> {
+    let object = normal_appearance_object(document, annotation)?;
+    let (id, resolved) = document.dereference(object).ok()?;
+    let stream = resolved.as_stream().ok()?;
+    let backed = is_backed_nonempty_stream(id, source_streams);
+    is_valid_appearance_stream_with_streams(document, stream, backed).then_some(stream)
 }
 
 /// Preserve the indirect reference when a sparse source only has a stream skeleton.
@@ -303,6 +336,165 @@ fn read_free_text_rc_streams<S: ByteSource>(
     }
 }
 
+/// Hydrates only the small annotation streams (embedded TrueType font programs,
+/// FreeText `/RC` streams, and text-widget `/V` streams) that composed print
+/// appearance synthesis needs on `page_ids`, keeping image and content streams
+/// unread in `source`.
+pub(crate) fn hydrate_composed_print_streams<S: ByteSource>(
+    document: &mut Document,
+    source: &S,
+    source_streams: &HashMap<ObjectId, (u64, u64)>,
+    page_ids: &[ObjectId],
+) {
+    let mut font_programs = std::collections::BTreeSet::new();
+    let mut rc_streams = std::collections::BTreeSet::new();
+    let mut widget_v_streams = std::collections::BTreeSet::new();
+
+    for &page_id in page_ids {
+        let Ok(page) = document.get_dictionary(page_id) else {
+            continue;
+        };
+        let Ok(Some((_, annots))) = read_optional_page_annots(document, page) else {
+            continue;
+        };
+        for item in annots {
+            let (widget_id, annotation) = match item {
+                Object::Reference(id) => match document.get_dictionary(*id) {
+                    Ok(dict) => (Some(*id), dict),
+                    Err(_) => continue,
+                },
+                Object::Dictionary(dict) => (None, dict),
+                _ => continue,
+            };
+            if !is_printed(document, annotation)
+                || annotation_normal_appearance_with_streams(
+                    document,
+                    annotation,
+                    Some(source_streams),
+                )
+                .is_some()
+            {
+                continue;
+            }
+            match resolved_subtype(document, annotation) {
+                Some(b"FreeText") => {
+                    for fonts in free_text_fonts(document, annotation, page_id).unwrap_or_default()
+                    {
+                        font_programs.extend(
+                            fonts
+                                .iter()
+                                .filter_map(|(_, font)| font_program_id(document, font)),
+                        );
+                    }
+                    if let Some(id) = crate::rich_text::free_text_rc_stream_id(document, annotation)
+                    {
+                        rc_streams.insert(id);
+                    }
+                }
+                Some(b"Widget") => {
+                    let field =
+                        collect_inherited_widget_field(document, annotation, widget_id, page_id);
+                    if field.ft.as_deref() == Some(b"Tx") {
+                        for fonts in &field.dr_dicts {
+                            font_programs.extend(
+                                fonts
+                                    .iter()
+                                    .filter_map(|(_, font)| font_program_id(document, font)),
+                            );
+                        }
+                        if let Some(id) = widget_value_stream_id(document, annotation, widget_id) {
+                            widget_v_streams.insert(id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let hydrate_one = |doc: &mut Document, id: ObjectId, ceiling: usize| -> Option<usize> {
+        let &(offset, byte_len) = source_streams.get(&id)?;
+        let byte_len = usize::try_from(byte_len).ok()?;
+        if byte_len == 0 || byte_len > ceiling {
+            return None;
+        }
+        let stream = doc.objects.get_mut(&id)?.as_stream_mut().ok()?;
+        if !stream.content.is_empty() {
+            return None;
+        }
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(byte_len).ok()?;
+        raw.resize(byte_len, 0);
+        source.read_at(offset, &mut raw).ok()?;
+        stream.content = raw;
+        stream.start_position = None;
+        Some(byte_len)
+    };
+
+    let mut left_fonts = FONT_PROGRAMS_BYTES;
+    for id in font_programs {
+        let ceiling = FONT_PROGRAM_BYTES.min(left_fonts);
+        if ceiling == 0 {
+            break;
+        }
+        if let Some(read) = hydrate_one(document, id, ceiling) {
+            left_fonts = left_fonts.saturating_sub(read);
+        }
+    }
+
+    let mut left_text = RICH_TEXT_STREAMS_BYTES;
+    for id in rc_streams {
+        let ceiling = crate::rich_text::MAX_RICH_TEXT_BYTES.min(left_text);
+        if ceiling == 0 {
+            break;
+        }
+        if let Some(read) = hydrate_one(document, id, ceiling) {
+            left_text = left_text.saturating_sub(read);
+        }
+    }
+
+    let mut left_widget_v = RICH_TEXT_STREAMS_BYTES;
+    for id in widget_v_streams {
+        let ceiling = MAX_STAMP_APPEARANCE_STREAM_BYTES.min(left_widget_v);
+        if ceiling == 0 {
+            break;
+        }
+        if let Some(read) = hydrate_one(document, id, ceiling) {
+            left_widget_v = left_widget_v.saturating_sub(read);
+        }
+    }
+}
+
+fn widget_value_stream_id(
+    document: &Document,
+    widget: &Dictionary,
+    widget_id: Option<ObjectId>,
+) -> Option<ObjectId> {
+    let mut visited = HashSet::new();
+    if let Some(id) = widget_id {
+        visited.insert(id);
+    }
+    let mut current: Option<&Dictionary> = Some(widget);
+    for _ in 0..=MAX_FIELD_PARENT_DEPTH {
+        let dict = current?;
+        if let Ok(value) = dict.get(b"V") {
+            if let Ok((Some(id), Object::Stream(_))) = document.dereference(value) {
+                return Some(id);
+            }
+            if document.dereference(value).is_ok_and(|(_, v)| !v.is_null()) {
+                return None;
+            }
+        }
+        current = dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|parent| parent.as_reference().ok())
+            .filter(|id| visited.insert(*id))
+            .and_then(|id| document.get_dictionary(id).ok());
+    }
+    None
+}
+
 struct InheritedWidgetField {
     ft: Option<Vec<u8>>,
     ff: i64,
@@ -511,6 +703,7 @@ fn sibling_has_usable_normal_state(
     document: &Document,
     sibling_id: ObjectId,
     state: &[u8],
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> bool {
     let Ok(dict) = document.get_dictionary(sibling_id) else {
         return false;
@@ -532,8 +725,17 @@ fn sibling_has_usable_normal_state(
     normal
         .get(state)
         .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
-        .is_some_and(|stream| is_valid_appearance_stream(document, stream))
+        .and_then(|v| {
+            let (id, obj) = document.dereference(v).ok()?;
+            Some((id, obj.as_stream().ok()?))
+        })
+        .is_some_and(|(id, stream)| {
+            is_valid_appearance_stream_with_streams(
+                document,
+                stream,
+                is_backed_nonempty_stream(id, source_streams),
+            )
+        })
 }
 
 /// For a widget whose `AP/N` is a state dictionary and whose `/AS` is missing
@@ -544,6 +746,7 @@ fn resolve_widget_state_from_ap_dict(
     document: &Document,
     annotation: &Dictionary,
     field: &InheritedWidgetField,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> std::result::Result<Option<Vec<u8>>, PrintAnnotationOmissionReason> {
     let Some(ap) = annotation
         .get(b"AP")
@@ -567,8 +770,17 @@ fn resolve_widget_state_from_ap_dict(
         normal
             .get(state)
             .ok()
-            .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
-            .is_some_and(|stream| is_valid_appearance_stream(document, stream))
+            .and_then(|v| {
+                let (id, obj) = document.dereference(v).ok()?;
+                Some((id, obj.as_stream().ok()?))
+            })
+            .is_some_and(|(id, stream)| {
+                is_valid_appearance_stream_with_streams(
+                    document,
+                    stream,
+                    is_backed_nonempty_stream(id, source_streams),
+                )
+            })
     };
 
     let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
@@ -589,7 +801,9 @@ fn resolve_widget_state_from_ap_dict(
                 let direct_matches = field
                     .sibling_ids
                     .iter()
-                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
+                    .filter(|&&sid| {
+                        sibling_has_usable_normal_state(document, sid, &v_name, source_streams)
+                    })
                     .count();
                 if direct_matches == 1 || (direct_matches > 1 && in_unison) {
                     if usable_state(&v_name) {
@@ -656,6 +870,7 @@ fn resolve_button_checked_state(
     document: &Document,
     annotation: &Dictionary,
     field: &InheritedWidgetField,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> std::result::Result<bool, PrintAnnotationOmissionReason> {
     if let Ok(as_obj) = annotation.get(b"AS") {
         if let Ok((_, Object::Name(state))) = document.dereference(as_obj) {
@@ -680,7 +895,9 @@ fn resolve_button_checked_state(
                 let direct_matches = field
                     .sibling_ids
                     .iter()
-                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
+                    .filter(|&&sid| {
+                        sibling_has_usable_normal_state(document, sid, &v_name, source_streams)
+                    })
                     .count();
                 if direct_matches == 1 || (direct_matches > 1 && in_unison) {
                     return Ok(false);
@@ -848,6 +1065,7 @@ fn synthesize_widget_appearance(
     field: &InheritedWidgetField,
     widgets: WidgetMode,
     fonts: &mut PrintFonts,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
     let Some(rect) = read_annotation_rect(document, annotation) else {
         return Err(PrintAnnotationOmissionReason::InvalidGeometry);
@@ -866,7 +1084,8 @@ fn synthesize_widget_appearance(
                 return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
             }
             let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-            let checked = resolve_button_checked_state(document, annotation, field)?;
+            let checked =
+                resolve_button_checked_state(document, annotation, field, source_streams)?;
             // An unchecked button without a picture shows nothing of its own:
             // official forms print the box as part of the page.
             let (mut content, border_width) =
@@ -1096,6 +1315,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
     omitted_in_pass1: &mut HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &mut HashMap<(u32, u32), PdfRect>,
     widgets: WidgetMode,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> Result<Vec<ObjectId>> {
     let (array_id, mut items) = {
         let page = document.get_dictionary(page_id)?;
@@ -1124,7 +1344,9 @@ pub(crate) fn materialize_print_appearances_for_layout(
         let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
-        let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
+        let has_usable_ap =
+            annotation_normal_appearance_with_streams(document, &annotation, source_streams)
+                .is_some();
         if !needs_flag && has_usable_ap {
             continue;
         }
@@ -1137,7 +1359,12 @@ pub(crate) fn materialize_print_appearances_for_layout(
             if subtype_slice == Some(b"Widget") {
                 let field =
                     collect_inherited_widget_field(document, &annotation, widget_id, page_id);
-                match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
+                match resolve_widget_state_from_ap_dict(
+                    document,
+                    &annotation,
+                    &field,
+                    source_streams,
+                ) {
                     Ok(Some(state_name)) => {
                         annotation.set("AS", Object::Name(state_name));
                         modified = true;
@@ -1153,6 +1380,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
                             &field,
                             widgets,
                             fonts,
+                            source_streams,
                         ) {
                             Ok(appearance) => {
                                 wrap_synthesized_graphics_state(document, &annotation, appearance)?;
@@ -1623,13 +1851,13 @@ mod tests {
                     let ann = document.get_dictionary(kid0_id).unwrap();
                     let field =
                         collect_inherited_widget_field(&document, ann, Some(kid0_id), page_id);
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state_from_ap_dict(&document, ann, &field, None)
                 };
                 let res1 = {
                     let ann = document.get_dictionary(kid1_id).unwrap();
                     let field =
                         collect_inherited_widget_field(&document, ann, Some(kid1_id), page_id);
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state_from_ap_dict(&document, ann, &field, None)
                 };
                 (res0, res1)
             };

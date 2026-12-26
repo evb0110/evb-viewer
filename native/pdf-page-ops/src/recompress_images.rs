@@ -13,8 +13,8 @@
 
 use super::*;
 use crate::lossless_images::{
-    canonical_bilevel, decode_parms_of_single_filter, encode_smallest_bilevel, single_filter_name,
-    strip_jpeg_metadata, BilevelCodec,
+    admits_bilevel, canonical_bilevel, decode_parms_of_single_filter, encode_smallest_bilevel,
+    single_filter_name, strip_jpeg_metadata, BilevelCodec,
 };
 use crate::page_geometry::resolve_page_user_unit;
 use crate::split_pages::PdfMatrix;
@@ -1050,10 +1050,18 @@ fn recompress_images_in(
         structural,
         instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        u64::MAX,
         // This standalone operation has no host grant. Keep the ambient pool.
         usize::MAX,
         || Ok(()),
     )
+}
+
+pub(crate) fn charge_replacement_bytes(left: &mut u64, bytes: u64) -> Result<()> {
+    *left = left.checked_sub(bytes).ok_or_else(|| {
+        domain_error(NativeErrorCode::TooLarge, "Optimizing the pictures would use too much memory. Split the PDF into smaller files or choose a lower resolution.")
+    })?;
+    Ok(())
 }
 
 pub(crate) fn recompress_images_with_pin_budget(
@@ -1061,6 +1069,7 @@ pub(crate) fn recompress_images_with_pin_budget(
     structural: Option<StructuralSource<'_>>,
     instructions: &RecompressImagesFile,
     max_pin_nodes: usize,
+    mut replacement_bytes_left: u64,
     workers: usize,
     check_cancel: impl Fn() -> Result<()>,
 ) -> Result<PassReport> {
@@ -1115,6 +1124,7 @@ pub(crate) fn recompress_images_with_pin_budget(
                               replacement: Option<(Dictionary, Vec<u8>)>|
      -> Result<()> {
         if let Some((dict, data)) = replacement {
+            charge_replacement_bytes(&mut replacement_bytes_left, data.capacity() as u64)?;
             replace_image_stream(incremental, id, dict, data);
         }
         if result.outcome == ImageOutcome::Recompressed {
@@ -1382,6 +1392,9 @@ fn prepare_lossless_image_job(
     let is_dct = single_filter_name(document, &dict)
         .flatten()
         .is_some_and(|filter| filter == b"DCTDecode");
+    if !is_dct && !admits_bilevel(document, &dict) {
+        return Ok(PreparedImageJob::UnsupportedZero);
+    }
     let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
         return Ok(PreparedImageJob::UnsupportedZero);
     };
@@ -1806,6 +1819,7 @@ mod tests {
             Some(&source as StructuralSource),
             &instructions(r#"{"targetDpi": 72, "quality": 75, "maxByteRatio": 1}"#),
             3,
+            u64::MAX,
             1,
             || Ok(()),
         )
@@ -2166,6 +2180,28 @@ mod tests {
         );
         let stream = rewritten(&incremental, image);
         assert_eq!(stream.dict.get(b"Width").unwrap().as_i64().unwrap(), 150);
+    }
+
+    #[test]
+    fn direct_jpeg_recompression_refuses_an_oversized_replacement_before_installing_it() {
+        let jpeg = encode_rgb_jpeg(&photo_rgb(300, 300), 300, 300, 95);
+        let (bytes, image, _) = single_image_pdf(jpeg_stream(jpeg, 300, 300), 72.0);
+        let (source, mut incremental) = incremental_from_bytes(&bytes).unwrap();
+        let result = recompress_images_with_pin_budget(
+            &mut incremental,
+            Some(&source as StructuralSource),
+            &instructions(r#"{"targetDpi": null, "quality": 50, "maxByteRatio": 0.95}"#),
+            MAX_PIN_TRAVERSAL_NODES,
+            1024,
+            1,
+            || Ok(()),
+        );
+        let error = result.err().expect("one KiB cannot hold the new photo");
+        assert_eq!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::TooLarge
+        );
+        assert!(!incremental.new_document.has_object(image));
     }
 
     #[test]

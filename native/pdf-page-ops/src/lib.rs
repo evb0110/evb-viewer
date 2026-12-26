@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod mrc_geometry_tests;
+#[cfg(test)]
+mod padded_pdf;
 mod page_sizes;
 mod scan_cleanup_pdf;
 mod viewer_paths;
@@ -42,6 +44,7 @@ pub(crate) use evb_pdf_reader::content_parse;
 mod decrypt;
 mod equalize_sizes;
 mod file_request;
+pub mod forms;
 mod job_source;
 pub use job_source::{job_source, scratch_source};
 mod incremental;
@@ -76,6 +79,7 @@ mod placed_images;
 mod placement;
 mod postconditions;
 mod print_layout;
+pub mod print_sheet;
 mod recompress_images;
 mod replace_page_images;
 mod rich_text;

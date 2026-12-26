@@ -1470,9 +1470,20 @@ export default {
         orientationAuto: 'Automático',
         orientationPortrait: 'Vertical',
         orientationLandscape: 'Horizontal',
+        scalingLabel: 'Escala',
+        scalingShrinkToFit: 'Reducir páginas demasiado grandes',
+        scalingFit: 'Ajustar a la página',
+        scalingActualSize: 'Tamaño real',
         summary: plural({
             one: 'Imprimiendo {count} página con diseño {layout} y orientación {orientation}.',
             other: 'Imprimiendo {count} páginas con diseño {layout} y orientación {orientation}.',
+        }),
+        actualSizeHint: 'A tamaño real se centra cada página o pliego en el área imprimible. Si se recortara, se detiene la impresión.',
+        actualSizeTooLarge: 'La página se recortaría. Elija papel más grande o reduzca las páginas grandes.',
+        paperChanged: 'La impresora cambió la configuración del papel. Compruebe el papel y vuelva a imprimir.',
+        summaryWithScaling: plural({
+            one: 'Imprimiendo {count} página con diseño {layout}, orientación {orientation} y {scaling}.',
+            other: 'Imprimiendo {count} páginas con diseño {layout}, orientación {orientation} y {scaling}.',
         }),
         systemDialogHint:
             'La impresora, el tamaño del papel, las copias, el dúplex, los márgenes y el destino se configuran en el cuadro de diálogo del sistema.',

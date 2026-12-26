@@ -3366,6 +3366,7 @@ pub(crate) fn image_samples_read<'d>(
             None => Ok(Cow::Borrowed(stream)),
         }
     };
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     let refuse_cut = |encoded: evb_pdf_tile::CodecData<'_>| {
         if encoded.is_cut() {
             return Err(domain_error(
@@ -3469,6 +3470,7 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             refuse_cut(evb_pdf_tile::CodecData::Group4 {
                 data: &payload,
                 columns: width,
@@ -3512,6 +3514,7 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             refuse_cut(evb_pdf_tile::CodecData::Jpeg {
                 data: &payload,
                 width,
@@ -3548,6 +3551,7 @@ pub(crate) fn image_samples_read<'d>(
             {
                 return Ok(None);
             }
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             refuse_cut(evb_pdf_tile::CodecData::Jpx(&payload))?;
             decode_jpx(&payload, width, height, components as u8, max_pixels)?
         }
