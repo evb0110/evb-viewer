@@ -49,8 +49,10 @@ run_open() {
   wait "$watcher" 2>/dev/null
   if [ -e "$timed_out" ]; then
     rm -f "$out" "$timed_out"
+    # The request may already have reached LaunchServices. Observe the
+    # app or image just as for an acknowledged request.
     failed="macOS did not answer in time"
-    return 1
+    return 0
   fi
   if [ "$status" -eq 0 ]; then
     rm -f "$out"
@@ -69,9 +71,9 @@ while kill -0 "$1" 2>/dev/null; do
   wait_left=$((wait_left - 1))
   sleep 0.1
 done
+failed=$missing
 if run_open "$3"; then
   left=$patience
-  failed=$missing
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
     left=$((left - 1))
@@ -402,6 +404,26 @@ main=$1/Contents/MacOS/viewer
         assert!(failed.contains("did not exit in time"), "{failed}");
         assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
         assert!(asked(&root).is_empty());
+    }
+
+    #[test]
+    fn a_hanging_opener_can_have_started_a_usable_copy() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let opener = format!("rm '{}'\nexec /bin/sleep 60", copies.mark.display());
+        assert_eq!(told(&root, copies.item(), &opener), None);
+        assert!(!copies.mark.exists());
+        assert_eq!(asked(&root), [copies.own]);
+    }
+
+    #[test]
+    fn a_hanging_opener_must_not_open_a_second_copy_while_the_first_runs() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let opener = format!("{RUN}run \"$main\" 20\nexec /bin/sleep 60");
+        assert_eq!(told(&root, copies.item(), &opener), None);
+        assert!(copies.mark.exists());
+        assert_eq!(asked(&root), [copies.own]);
     }
 
     #[test]
