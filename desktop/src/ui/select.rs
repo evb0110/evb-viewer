@@ -118,6 +118,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.selected.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn trigger_bounds(&self) -> Bounds<Pixels> {
+        self.trigger_bounds.get()
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -250,6 +255,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         entity: entity.clone(),
         id: id.into(),
         label: label.into(),
+        aria_description: None,
         placeholder: None,
         disabled: false,
         compact: false,
@@ -265,6 +271,7 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     entity: Entity<Select<T>>,
     id: ElementId,
     label: SharedString,
+    aria_description: Option<SharedString>,
     placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
@@ -274,9 +281,15 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
-    /// Wrap the trigger label and reserve room for every option.
+    /// Wrap the trigger label (and long dropdown option rows) and reserve room for every option.
     pub fn wrap_trigger_label(mut self) -> Self {
         self.wrap_trigger_label = true;
+        self
+    }
+
+    /// Sets `aria_description` on the combobox trigger (for example, an adjacent helper note).
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
         self
     }
 
@@ -357,6 +370,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .id(self.id.clone())
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
+            .when_some(self.aria_description.clone(), |el, desc| {
+                el.aria_description(desc)
+            })
             .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
             .aria_expanded(is_open)
             .track_focus(&trigger_focus)
@@ -551,8 +567,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             let release_entity = self.entity.clone();
             let release_out_entity = self.entity.clone();
 
+            let wrap_rows = self.wrap_trigger_label;
             let mut list = div()
                 .id((self.id.clone(), "listbox-scroll"))
+                .when(wrap_rows, |el| el.w_full().min_w_0())
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
@@ -570,6 +588,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
                 let mut row = div()
                     .id((self.id.clone(), SharedString::from(ix.to_string())))
+                    .when(wrap_rows, |el| el.w_full().min_w_0())
                     .role(Role::ListBoxOption)
                     .aria_label(opt.label.clone())
                     .aria_selected(is_selected)
@@ -622,7 +641,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
                     div()
-                        .truncate()
+                        .min_w_0()
+                        .when_else(wrap_rows, |el| el.whitespace_normal(), |el| el.truncate())
                         .text_size(px(TEXT_SIZE_BODY_SM * scale))
                         .font_weight(if is_selected {
                             FontWeight::MEDIUM
@@ -642,7 +662,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 if let Some(desc) = &opt.description {
                     text_col = text_col.child(
                         div()
-                            .truncate()
+                            .min_w_0()
+                            .when_else(wrap_rows, |el| el.whitespace_normal(), |el| el.truncate())
                             .text_size(px(FONT_SIZE_XS * scale))
                             .text_color(theme.muted)
                             .child(desc.clone()),
@@ -695,8 +716,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 .occlude()
                                 .flex()
                                 .flex_col()
-                                .min_w(popup_width.min(max_width))
-                                .max_w(max_width)
+                                .when_else(
+                                    wrap_rows,
+                                    |el| el.w(popup_width.min(max_width)),
+                                    |el| el.min_w(popup_width.min(max_width)).max_w(max_width),
+                                )
                                 .rounded(px(CONTROL_RADIUS + 1.))
                                 .bg(theme.overlay)
                                 .border_1()
@@ -1575,6 +1599,81 @@ mod tests {
             max_y,
             px(0.),
             "select popup whose options fit must not scroll by a sliver: {max_y:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn select_exposes_aria_description_and_wraps_long_option_rows(cx: &mut TestAppContext) {
+        struct WrapHarness {
+            select: Entity<Select<&'static str>>,
+            wrap: bool,
+        }
+
+        impl Render for WrapHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut el = select(&self.select, "binarization", "Black-and-white method", cx)
+                    .aria_description("Adjusts locally around each word.");
+                if self.wrap {
+                    el = el.wrap_trigger_label();
+                }
+                div().w(px(160.)).child(el)
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let options = || {
+            vec![
+                SelectOption::new("auto", "Auto"),
+                SelectOption::new("sauvola", "Shadows and stains (Sauvola)"),
+                SelectOption::new("wolf", "Faded text on uneven paper (Wolf)"),
+            ]
+        };
+
+        let measure = |wrap: bool, cx: &mut TestAppContext| {
+            let entity = cx.update(|cx| Select::new(options(), Some("sauvola"), cx));
+            let view = entity.clone();
+            let window = cx.open_window(size(px(190.), px(320.)), move |_, _| WrapHarness {
+                select: view,
+                wrap,
+            });
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                entity.update(cx, |s, cx| s.open(window, cx));
+                window.draw(cx).clear(cx);
+                let nodes = crate::ui::a11y_nodes(window);
+                let combo = nodes
+                    .values()
+                    .find(|n| {
+                        n["aria"]["role"] == "ComboBox"
+                            && n["aria"]["label"] == "Black-and-white method"
+                    })
+                    .expect("combobox accessibility node");
+                assert_eq!(
+                    combo["aria"]["description"].as_str(),
+                    Some("Adjusts locally around each word.")
+                );
+            });
+            let list_bounds = cx
+                .debug_bounds("select-listbox")
+                .expect("open select-listbox bounds");
+            let trigger_bounds = entity.read_with(&cx, |s, _| s.trigger_bounds());
+            (trigger_bounds.size.height, list_bounds.size.height)
+        };
+
+        let (trunc_trigger_h, trunc_list_h) = measure(false, cx);
+        let (wrap_trigger_h, wrap_list_h) = measure(true, cx);
+        assert!(
+            wrap_trigger_h > trunc_trigger_h + px(4.),
+            "wrapped trigger must grow vertically instead of truncating: wrap={wrap_trigger_h:?} trunc={trunc_trigger_h:?}"
+        );
+        assert!(
+            wrap_list_h > trunc_list_h + px(8.),
+            "wrapped dropdown rows must grow vertically instead of truncating: wrap={wrap_list_h:?} trunc={trunc_list_h:?}"
         );
     }
 

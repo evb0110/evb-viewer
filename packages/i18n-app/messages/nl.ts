@@ -89,7 +89,7 @@ export default {
             label: 'Uitvoer',
             preserveOriginalQuality: 'Originele afbeeldingen',
             losslessDisabledOptions:
-                'De gescande afbeeldingen van de pagina’s blijven ongewijzigd. Splitsen van spreads, draaien, bijsnijden en paginaformaat worden nog steeds toegepast.',
+                'De gescande afbeeldingen van de pagina’s blijven ongewijzigd. Splitsen van dubbele pagina’s, draaien, bijsnijden en paginaformaat worden nog steeds toegepast.',
             autoShort: 'Auto',
             autoDescription: 'Automatisch per pagina',
             pageLabel: 'Uitvoermodus',
@@ -266,8 +266,8 @@ export default {
                 },
                 layout: 'Pagina-indeling',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Bijgesteld met informatie uit het hele document',
-                splitAbstained: 'De splitsingsdetector heeft geen beslissing genomen',
+                reconciled: 'Aangepast aan de rest van het document',
+                splitAbstained: 'Kon niet veilig bepalen waar te splitsen',
                 deskew: 'Scheefstand corrigeren',
                 deskewManualValue: '{angle}° · handmatig',
                 binarization: 'Zwart-witmethode',
@@ -508,7 +508,7 @@ export default {
             },
             stepHint: {
                 read: 'Zet elke pagina om in een afbeelding voor analyse.',
-                detect: 'Vindt spreads, scheefstand, marges en de beste uitvoermodus per pagina.',
+                detect: 'Vindt dubbele pagina’s, scheefstand, marges en de beste uitvoermodus per pagina.',
                 compare: 'Vergelijkt pagina’s met de rest van het document en leest onzekere opnieuw.',
                 prepare: 'Meet de paginaresolutie en hergebruikt waar mogelijk de beeldlagen van de bron.',
                 clean: 'Recht elke pagina uit, snijdt bij en schoont op.',

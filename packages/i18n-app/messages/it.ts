@@ -267,7 +267,7 @@ export default {
                 layout: 'Layout',
                 layoutValue: '{layout} · {confidence}',
                 reconciled: 'Adattato al resto del documento',
-                splitAbstained: 'Il rilevatore di divisione non ha preso una decisione',
+                splitAbstained: 'Non è stato possibile decidere con sicurezza dove dividere',
                 deskew: 'Correzione inclinazione',
                 deskewManualValue: '{angle}° · manuale',
                 binarization: 'Metodo bianco e nero',

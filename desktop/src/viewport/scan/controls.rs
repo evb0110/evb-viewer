@@ -3409,6 +3409,7 @@ impl Viewer {
                 }
 
                 // Binarization
+                let binarization_note = t(binarization_description_key(options.binarization));
                 disclosure = disclosure.child(
                     div()
                         .flex()
@@ -3421,12 +3422,16 @@ impl Viewer {
                                 .text_color(theme.text)
                                 .child(t("scanCleanup.advanced.binarization.label")),
                         )
-                        .child(select(
-                            &handles.doc_binarization,
-                            "scan-doc-binarization",
-                            t("scanCleanup.advanced.binarization.label"),
-                            cx,
-                        ))
+                        .child(
+                            select(
+                                &handles.doc_binarization,
+                                "scan-doc-binarization",
+                                t("scanCleanup.advanced.binarization.label"),
+                                cx,
+                            )
+                            .wrap_trigger_label()
+                            .aria_description(binarization_note.clone()),
+                        )
                         .child(
                             div()
                                 .debug_selector(|| "scan-doc-binarization-note".into())
@@ -3434,7 +3439,7 @@ impl Viewer {
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.muted)
                                 .whitespace_normal()
-                                .child(t(binarization_description_key(options.binarization))),
+                                .child(binarization_note),
                         ),
                 );
 
@@ -6000,6 +6005,49 @@ mod tests {
                     "{code}: offcut summary({count}) invalid: {summary:?}"
                 );
             }
+
+            let split_abstained = strings
+                .text("scanCleanup.pages.diagnostics.splitAbstained")
+                .to_lowercase();
+            for jargon in [
+                "detector",
+                "detetor",
+                "détecteur",
+                "rilevatore",
+                "teilungserkennung",
+                "алгоритм",
+                "abstain",
+            ] {
+                assert!(
+                    !split_abstained.contains(jargon),
+                    "{code}: splitAbstained still uses jargon: {split_abstained:?}"
+                );
+            }
+
+            let reconciled = strings
+                .text("scanCleanup.pages.diagnostics.reconciled")
+                .to_lowercase();
+            for jargon in [
+                "reconcil",
+                "hinweise",
+                "indices",
+                "indícios",
+                "informatie",
+                "данным",
+            ] {
+                assert!(
+                    !reconciled.contains(jargon),
+                    "{code}: reconciled still uses technical phrasing: {reconciled:?}"
+                );
+            }
+
+            if code != "en" {
+                let detect_hint = strings.text("scanCleanup.activity.stepHint.detect");
+                assert!(
+                    !detect_hint.to_lowercase().contains("spreads"),
+                    "{code}: detect step hint leaked English 'spreads': {detect_hint:?}"
+                );
+            }
         }
     }
 
@@ -6010,10 +6058,12 @@ mod tests {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-binarization-note", cx);
         cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
                 v.scan.settings_tab = super::SettingsTab::Document;
+                v.scan.settings_width = super::super::SETTINGS_WIDTH_MIN;
                 v.scan.advanced_open = false;
             });
             window.draw(cx).clear(cx);
@@ -6024,7 +6074,11 @@ mod tests {
             "binarization note should stay hidden while Advanced is collapsed"
         );
 
+        let scale = 1.5_f32;
         cx.update(|window, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(scale));
             view.update(cx, |v, cx| {
                 v.scan.advanced_open = true;
                 cx.notify();
@@ -6033,12 +6087,56 @@ mod tests {
         });
         cx.run_until_parked();
 
+        let mut observed_descriptions = std::collections::HashSet::new();
+        let mut trigger_heights = Vec::new();
         for &method in Binarization::ALL {
-            cx.update(|window, cx| {
+            let (expected_label, expected_value, expected_desc) = cx.update(|window, cx| {
                 view.update(cx, |v, cx| {
                     v.scan_edit(|o| o.binarization = method, cx);
                 });
                 window.draw(cx).clear(cx);
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let label = strings
+                    .text("scanCleanup.advanced.binarization.label")
+                    .to_owned();
+                let value = strings.text(binarization_key(method)).to_owned();
+                let desc = strings
+                    .text(binarization_description_key(method))
+                    .to_owned();
+
+                let nodes = crate::ui::a11y_nodes(window);
+                let combo = nodes
+                    .values()
+                    .find(|n| {
+                        n["aria"]["role"] == "ComboBox"
+                            && n["aria"]["label"].as_str() == Some(&label)
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("binarization ComboBox missing in a11y tree for {method:?}")
+                    });
+                assert_eq!(
+                    combo["aria"]["value"].as_str(),
+                    Some(value.as_str()),
+                    "ComboBox value did not update for {method:?}"
+                );
+                assert_eq!(
+                    combo["aria"]["description"].as_str(),
+                    Some(desc.as_str()),
+                    "ComboBox aria_description did not update for {method:?}"
+                );
+                let height = view
+                    .read(cx)
+                    .scan
+                    .controls_ui
+                    .as_ref()
+                    .expect("scan controls_ui")
+                    .doc_binarization
+                    .read(cx)
+                    .trigger_bounds()
+                    .size
+                    .height;
+                trigger_heights.push(height);
+                (label, value, desc)
             });
             cx.run_until_parked();
 
@@ -6049,7 +6147,33 @@ mod tests {
                 bounds.size.width > px(80.0) && bounds.size.height > px(10.0),
                 "binarization note for {method:?} collapsed: {bounds:?}"
             );
+            assert!(!expected_label.is_empty() && !expected_value.is_empty());
+            observed_descriptions.insert(expected_desc);
         }
+
+        assert_eq!(
+            observed_descriptions.len(),
+            Binarization::ALL.len(),
+            "every binarization method must render a distinct live description"
+        );
+        let single_line_h = px(tokens::CONTROL_HEIGHT_SM * scale);
+        assert!(
+            trigger_heights[0] > single_line_h + px(4.0),
+            "narrow 240 px binarization trigger at 150% scale must wrap instead of truncating: got {:?}, single-line {single_line_h:?}",
+            trigger_heights[0]
+        );
+        for h in &trigger_heights[1..] {
+            assert_eq!(
+                *h, trigger_heights[0],
+                "wrapped binarization trigger height must stay steady across options: {trigger_heights:?}"
+            );
+        }
+
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }
