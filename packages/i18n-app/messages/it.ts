@@ -2229,6 +2229,14 @@ export default {
         canceled: 'Operazione sulle pagine annullata. Il documento non è stato modificato.',
         elapsed: '{time} trascorsi',
         exportPages: 'Esporta pagine',
+        extractIncludesBoth:
+            'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesAttachments: 'Gli allegati dell’intero documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesMetadata:
+            'I metadati del documento (come titolo, autore e date) restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractOmitAttachments: 'Escludi gli allegati dell’intero documento',
+        extractOmitMetadata: 'Escludi i metadati del documento',
+        extractAction: 'Estrai…',
     },
     activity: {
         regionLabel: 'Attività in corso',

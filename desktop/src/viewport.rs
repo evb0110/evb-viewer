@@ -272,6 +272,16 @@ impl Document {
         self.reader.catalog.as_ref()?.xfa_form
     }
 
+    /// `(has_attachments, has_metadata)` reported by the PDF catalog (#3578).
+    pub(in crate::viewport) fn document_extras(&self) -> (bool, bool) {
+        self.reader
+            .catalog
+            .as_ref()
+            .map_or((false, false), |catalog| {
+                (catalog.has_attachments, catalog.has_metadata)
+            })
+    }
+
     fn appearance_on(&self, page: u32) -> u64 {
         self.changed_pages
             .get(&page)

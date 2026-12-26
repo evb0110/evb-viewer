@@ -177,6 +177,12 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
+    #[serde(default)]
+    pub has_attachments: bool,
+    /// Whether the document carries document metadata (trailer `/Info` or catalog `/Metadata`).
+    #[serde(default)]
+    pub has_metadata: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

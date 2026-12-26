@@ -2237,6 +2237,14 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractIncludesBoth:
+            'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesMetadata:
+            'Les métadonnées du document (comme le titre, l’auteur et les dates) restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractOmitAttachments: 'Exclure les pièces jointes du document',
+        extractOmitMetadata: 'Exclure les métadonnées du document',
+        extractAction: 'Extraire…',
     },
     activity: {
         regionLabel: 'Tâches en cours',
