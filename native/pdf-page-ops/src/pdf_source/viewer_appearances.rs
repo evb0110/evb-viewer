@@ -296,6 +296,7 @@ impl EvbSliceOptions {
         let mut prepared_guard = self.prepared_edits.borrow_mut();
         let prepared = prepared_guard.as_mut();
         let mut widgets = WidgetPaint::new();
+        let mut parent_budget = MAX_ANNOTATIONS;
         let mut selected = Vec::new();
         let mut seen = HashSet::new();
         let mut matched_source_ids = HashSet::new();
@@ -381,23 +382,40 @@ impl EvbSliceOptions {
                         ap_stream_id,
                     });
                 }
-                Some(edits::SourceEntryKind::Retain) => {
-                    matched_source_ids.insert(id);
+                Some(edits::SourceEntryKind::Retain) | None => {
+                    if edit_kind.is_some() {
+                        matched_source_ids.insert(id);
+                    }
                     if excluded_by_filter {
                         continue;
                     }
-                    if let Some(appearance) =
+                    let Some(appearance) =
                         build_untouched_appearance(target, &dict, &mut widgets, print)?
+                    else {
+                        continue;
+                    };
+                    // Projection drops the field flags when it selects stored art.
+                    // Check them here, before copying that stream into a print slice.
+                    if print
+                        && appearance.has(b"AP")
+                        && matches!(
+                            appearance.get(b"Subtype").and_then(Object::as_name),
+                            Ok(b"Widget")
+                        )
                     {
-                        selected.push(Object::Dictionary(appearance));
+                        use evb_pdf_reader::pdf_source::viewer::{
+                            collect_widget_chain, inherited_value,
+                        };
+                        let Some(chain) = collect_widget_chain(target, &dict, &mut parent_budget)?
+                        else {
+                            continue;
+                        };
+                        if matches!(inherited_value(target,&chain,b"Ff")?,Some(Object::Integer(flags)) if flags & (1<<13)!=0)
+                        {
+                            continue;
+                        }
                     }
-                }
-                None => {
-                    if let Some(appearance) =
-                        build_untouched_appearance(target, &dict, &mut widgets, print)?
-                    {
-                        selected.push(Object::Dictionary(appearance));
-                    }
+                    selected.push(Object::Dictionary(appearance));
                 }
             }
         }

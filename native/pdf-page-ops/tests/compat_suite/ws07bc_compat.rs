@@ -847,7 +847,15 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
         },
     );
 
-    // Password Tx widget masks characters with '*'.
+    // A usable stored appearance may itself reveal the password.
+    let plaintext = doc.add_object(Stream::new(
+        dictionary! {
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 160.into(), 30.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "Helv" => font } },
+        },
+        b"BT /Helv 12 Tf 2 8 Td (TopSecret) Tj ET".to_vec(),
+    ));
     let pw_widget = doc.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "Widget",
@@ -855,6 +863,7 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
         "Ff" => 1 << 13, // Password
         "T" => Object::string_literal("secret"),
         "V" => Object::string_literal("TopSecret"),
+        "AP" => dictionary! { "N" => plaintext },
         "Rect" => vec![20.into(), 90.into(), 180.into(), 120.into()],
         "F" => 4,
     });
@@ -951,6 +960,17 @@ fn l38_radio_kids_opt_ambiguous_password_and_bounded_warning_sample() {
         "Expected masked password in pdftotext: {txt:?}"
     );
 
+    let auto = temp_path("password-auto", "pdf");
+    let reply = run_print_layout(&inp, &auto, "single", "auto");
+    assert!(reply.is_ok());
+    let auto_report: serde_json::Value = serde_json::from_slice(&reply.data).unwrap();
+    assert_eq!(auto_report["omittedAnnotationCount"], 37);
+    assert_eq!(auto_report["warnings"], report["warnings"]);
+    if let Some(text) = extract_gs_printed_text(&auto) {
+        assert!(!text.contains("TopSecret"), "{text}");
+        assert!(text.contains("*********"), "{text}");
+    }
+    let _ = remove_file(auto);
     let _ = remove_file(inp);
     let _ = remove_file(out);
 }

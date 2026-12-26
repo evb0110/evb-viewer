@@ -594,7 +594,7 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
     Err("PDF reference chain exceeded the conformance dereference limit".into())
 }
 
-fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
+pub(crate) fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
     let is_signature_dictionary = |candidate: &Dictionary| {
         candidate
             .get(b"Type")

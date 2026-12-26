@@ -974,12 +974,9 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     if pages.is_empty()
         && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
     {
-        let (pages_out, changed) = write_print_appearances_to_source(source, len, append_revision)?;
-        return Ok((
-            pages_out,
-            changed,
-            serde_json::to_vec(&PrintLayoutReport::default())?,
-        ));
+        let (pages_out, changed, report) =
+            write_print_appearances_to_source(source, len, append_revision)?;
+        return Ok((pages_out, changed, serde_json::to_vec(&report)?));
     }
     let (pages_out, report) = write_composed_print_layout_to_source(
         source,

@@ -1609,6 +1609,20 @@ fn widget_inheritance_is_local_masked_and_bounded() {
     assert!(find_subslice(&masked, b"/PrintText 11 Tf").is_some());
     assert!(find_subslice(&masked, b"<2A2A2A2A2A2A2A2A2A> Tj").is_some());
 
+    // A print slice must never import a clear-text password appearance.
+    let stored = doc.add_object(Stream::new(
+        dictionary! {"Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),95.into(),30.into()]},
+        b"BT (sensitive) Tj ET".to_vec(),
+    ));
+    let child = doc.get_dictionary_mut(widget).unwrap();
+    child.set("F", 4);
+    child.set("AP", dictionary! {"N"=>stored});
+    let bytes = save_pdf(&mut doc);
+    let printed =
+        read_viewer_slice(&bytes[..], bytes.len() as u64, 1, br#"{"intent":"print"}"#).unwrap();
+    assert!(!slice_page_dict(&load_slice(&printed)).has(b"Contents"));
+    doc.get_dictionary_mut(widget).unwrap().remove(b"AP");
+
     // Child keys win. No traversal through the other kids or their resources.
     let child = doc.get_dictionary_mut(widget).unwrap();
     child.set("Ff", 0);
