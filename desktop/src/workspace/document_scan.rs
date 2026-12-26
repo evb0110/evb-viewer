@@ -356,8 +356,10 @@ impl SharedDocument {
                         None => strings.text("scanCleanup.notSavedYet").to_owned(),
                     };
                     let doc_name = crate::workspace::job_notice::file_name(&name);
-                    let body =
-                        crate::workspace::job_notice::document_body(doc_name.as_deref(), Some(&detail));
+                    let body = crate::workspace::job_notice::document_body(
+                        doc_name.as_deref(),
+                        Some(&detail),
+                    );
                     (title, body)
                 });
             document.update(cx, |document, _| {
@@ -373,7 +375,9 @@ impl SharedDocument {
                     format!("job-scan-{}", self.key),
                     title,
                     body,
-                    crate::workspace::job_notice::Target::document_with_fallback(output_key, self.key),
+                    crate::workspace::job_notice::Target::document_with_fallback(
+                        output_key, self.key,
+                    ),
                     cx,
                 );
             }

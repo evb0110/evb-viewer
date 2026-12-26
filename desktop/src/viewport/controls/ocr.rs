@@ -2338,7 +2338,8 @@ impl Viewer {
                 let has_low_confidence = !outcome.low_confidence_pages().is_empty();
                 let persist = matches!(
                     outcome,
-                    Outcome::Applied { outline } if outline.read > 0 || !outline.low_confidence.is_empty()
+                    Outcome::Applied { outline }
+                        if outline.read > 0 || !outline.low_confidence.is_empty()
                 );
                 let first_line = lines
                     .iter()

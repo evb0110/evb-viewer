@@ -1334,17 +1334,16 @@ impl Viewer {
         dialog.notice_details_open = false;
         let viewer_id = cx.entity_id().as_u64();
         let optimize_notice = |title_key: &'static str, cx: &App| {
-            let doc_name = shared
-                .as_ref()
-                .and_then(|doc| crate::workspace::job_notice::file_name(&doc.read(cx).destination()));
+            let doc_name = shared.as_ref().and_then(|doc| {
+                crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+            });
             let title = strings.text("optimizePdf.title").to_owned();
             let detail = strings.text(title_key);
-            let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), Some(detail));
+            let body =
+                crate::workspace::job_notice::document_body(doc_name.as_deref(), Some(detail));
             let tag = format!(
                 "job-optimize-{}",
-                shared
-                    .as_ref()
-                    .map_or(viewer_id, |doc| doc.read(cx).key)
+                shared.as_ref().map_or(viewer_id, |doc| doc.read(cx).key)
             );
             (tag, title, body)
         };

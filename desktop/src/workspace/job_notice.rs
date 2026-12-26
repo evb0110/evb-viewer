@@ -195,7 +195,10 @@ fn resolve_target(target: &Target, cx: &App) -> Option<(WorkspaceHandle, String)
                     continue;
                 };
                 let (_, tabs) = workspace.agent_tabs();
-                if let Some((tab, ..)) = tabs.into_iter().find(|(_, _, _, candidate)| **candidate == viewer) {
+                if let Some((tab, ..)) = tabs
+                    .into_iter()
+                    .find(|(_, _, _, candidate)| **candidate == viewer)
+                {
                     return Some((*handle, tab.clone()));
                 }
             }
@@ -255,7 +258,6 @@ mod tests {
             window::{self, Seed},
         },
     };
-    use gpui::AppContext;
     use std::path::PathBuf;
 
     fn test_options(pilot: bool) -> Options {
@@ -275,51 +277,46 @@ mod tests {
     fn setup_workspace(
         name: &str,
         cx: &mut gpui::TestAppContext,
-    ) -> (PathBuf, WorkspaceHandle, gpui::Entity<SharedDocument>, String, String) {
+    ) -> (
+        PathBuf,
+        WorkspaceHandle,
+        gpui::Entity<SharedDocument>,
+        String,
+        String,
+    ) {
         let dir = crate::store::testing::scratch(name);
         let pdf_a = dir.join("book-a.pdf");
         let pdf_b = dir.join("book-b.pdf");
         std::fs::write(&pdf_a, b"%PDF-1.4\n").unwrap();
         std::fs::write(&pdf_b, b"%PDF-1.4\n").unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
 
         cx.update(|cx| {
             cx.set_app_identity("com.evb.viewer.test", "EVB Viewer");
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            crate::field::install(cx);
-            session::install(
-                None,
-                None,
-                Recent::load(None, false).unwrap(),
-                test_options(false),
-                (900., 650.),
-                cx,
-            );
-        });
-
-        let doc_a = cx.update(|cx| {
-            let mut edits = crate::pilot_edit::PilotEdit::new(pdf_a.clone(), None);
-            edits.import(vec![], "rev-a").unwrap();
-            cx.new(|cx| SharedDocument::new(pdf_a.clone(), "rev-a".into(), Some(edits), cx))
-        });
-        let doc_b = cx.update(|cx| {
-            let mut edits = crate::pilot_edit::PilotEdit::new(pdf_b.clone(), None);
-            edits.import(vec![], "rev-b").unwrap();
-            cx.new(|cx| SharedDocument::new(pdf_b.clone(), "rev-b".into(), Some(edits), cx))
-        });
-
-        cx.update(|cx| {
+            let options = session::tests::test_session(cx);
+            let opened_a = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf(pdf_a.clone(), page);
+            let opened_b = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf(pdf_b.clone(), page);
             window::open(
-                test_options(false),
+                options,
                 vec![
                     Seed::of(TabSeed {
                         tab_id: Some("tab-a".into()),
-                        shared: Some(doc_a.clone()),
+                        initial: Some(Ok(opened_a)),
                         ..TabSeed::default()
                     }),
                     Seed::of(TabSeed {
                         tab_id: Some("tab-b".into()),
-                        shared: Some(doc_b.clone()),
+                        initial: Some(Ok(opened_b)),
                         ..TabSeed::default()
                     }),
                 ],
@@ -328,7 +325,17 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        let handle = cx.read(|cx| session::workspaces(cx)[0]);
+        let (handle, doc_a) = cx.read(|cx| {
+            let handle = session::workspaces(cx)[0];
+            let workspace = handle.read(cx).unwrap();
+            let (_, tabs) = workspace.agent_tabs();
+            let doc_a = tabs
+                .into_iter()
+                .find(|(tab, ..)| *tab == "tab-a")
+                .and_then(|(_, _, _, viewer)| viewer.read(cx).shared().cloned())
+                .expect("tab-a should attach its shared document");
+            (handle, doc_a)
+        });
         (dir, handle, doc_a, "tab-a".into(), "tab-b".into())
     }
 

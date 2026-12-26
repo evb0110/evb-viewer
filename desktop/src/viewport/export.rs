@@ -408,9 +408,9 @@ impl Viewer {
                 if event != "cancelled"
                     && let Some(finished) = viewer.export.outcome.as_ref()
                 {
-                    let doc_name = viewer
-                        .shared()
-                        .and_then(|doc| crate::workspace::job_notice::file_name(&doc.read(cx).destination()));
+                    let doc_name = viewer.shared().and_then(|doc| {
+                        crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+                    });
                     let title = finished.line.clone();
                     let body = finished
                         .description
@@ -1287,13 +1287,11 @@ impl Viewer {
                 if outcome != "cancelled"
                     && let Some(finished) = viewer.export.outcome.as_ref()
                 {
-                    let doc_name = viewer
-                        .shared()
-                        .and_then(|doc| crate::workspace::job_notice::file_name(&doc.read(cx).destination()));
+                    let doc_name = viewer.shared().and_then(|doc| {
+                        crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+                    });
                     let title = finished.line.clone();
-                    let name = doc_name
-                        .as_deref()
-                        .filter(|name| !title.contains(name));
+                    let name = doc_name.as_deref().filter(|name| !title.contains(name));
                     let body = crate::workspace::job_notice::document_body(
                         name,
                         finished.description.as_deref(),

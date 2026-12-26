@@ -806,9 +806,8 @@ impl Viewer {
                             (None, Some(reason)) => format!("{failed} {reason}"),
                             (None, None) => failed.clone(),
                         };
-                        let detail_body = (line != failed)
-                            .then(|| line.clone())
-                            .unwrap_or_default();
+                        let detail_body =
+                            (line != failed).then(|| line.clone()).unwrap_or_default();
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
