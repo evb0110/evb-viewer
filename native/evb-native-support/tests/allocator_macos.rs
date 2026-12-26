@@ -5,12 +5,18 @@
 //! independent of parallel test threads.
 #![cfg(target_os = "macos")]
 
-use evb_native_support::allocator::EngineAllocator;
+use evb_native_support::allocator::{EngineAllocator, MACOS_LARGE_MMAP_THRESHOLD};
+use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::hint::black_box;
 use std::mem::zeroed;
+use std::slice;
 
 #[global_allocator]
 static ALLOCATOR: EngineAllocator = EngineAllocator;
+
+extern "C" {
+    fn malloc_size(ptr: *const libc::c_void) -> libc::size_t;
+}
 
 fn phys_footprint_mib() -> f64 {
     // SAFETY: `libc::rusage_info_v2` is plain old data and matches `RUSAGE_INFO_V2`.
@@ -24,7 +30,42 @@ fn phys_footprint_mib() -> f64 {
 
 #[test]
 fn repeated_large_doubling_decodes_leave_no_resident_growth() {
-    evb_native_support::allocator::return_freed_buffers();
+    // Allocate sub-threshold blocks BEFORE latching `return_freed_buffers()`:
+    // they must stay on System without prematurely latching DISABLED, and must
+    // cleanly deallocate or grow into mmap once `return_freed_buffers()` runs.
+    // SAFETY: Each pointer is allocated, grown, and freed with matching layouts.
+    unsafe {
+        let pre_free_layout = Layout::from_size_align(4096, 16).unwrap();
+        let pre_free = alloc(pre_free_layout);
+        assert!(!pre_free.is_null());
+        assert!(malloc_size(pre_free.cast()) >= 4096);
+        *pre_free = 0xC1;
+
+        let pre_grow_layout = Layout::from_size_align(64 << 10, 16).unwrap();
+        let pre_grow = alloc(pre_grow_layout);
+        assert!(!pre_grow.is_null());
+        assert!(malloc_size(pre_grow.cast()) >= (64 << 10));
+        slice::from_raw_parts_mut(pre_grow, 64 << 10).fill(0x5E);
+
+        evb_native_support::allocator::return_freed_buffers();
+
+        assert_eq!(*pre_free, 0xC1);
+        dealloc(pre_free, pre_free_layout);
+
+        let grown_size = MACOS_LARGE_MMAP_THRESHOLD;
+        let grown = realloc(pre_grow, pre_grow_layout, grown_size);
+        assert!(!grown.is_null());
+        assert_eq!(
+            malloc_size(grown.cast()),
+            0,
+            "pre-latch sub-threshold block must migrate to mmap when grown >= 8 MiB after return_freed_buffers()"
+        );
+        let grown_bytes = slice::from_raw_parts(grown, grown_size);
+        assert_eq!(grown_bytes[0], 0x5E);
+        assert_eq!(grown_bytes[(64 << 10) - 1], 0x5E);
+        dealloc(grown, Layout::from_size_align(grown_size, 16).unwrap());
+    }
+
     let before = phys_footprint_mib();
     let mut after_first = 0.0;
     // Mirrors hayro-syntax's doubling Flate inflate (32 KiB -> 128 MiB) plus

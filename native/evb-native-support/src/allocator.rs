@@ -35,27 +35,42 @@ pub fn return_freed_buffers() {
 #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
 pub fn return_freed_buffers() {}
 
+#[cfg(any(target_os = "macos", test))]
+const LARGE_MMAP_THRESHOLD: usize = 8 * 1024 * 1024;
+
 /// Size at which macOS allocations bypass `libmalloc`'s `MallocLargeCache` and
 /// map anonymous pages directly once [`return_freed_buffers`] has been called
 /// (`evb-engine view`), so repeated huge decode rasters return to the OS
 /// immediately on drop without slowing normal reading or multi-threaded batch
 /// runs (`evb-engine run`).
 #[cfg(target_os = "macos")]
-pub const MACOS_LARGE_MMAP_THRESHOLD: usize = 8 * 1024 * 1024;
+pub const MACOS_LARGE_MMAP_THRESHOLD: usize = LARGE_MMAP_THRESHOLD;
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn round_mmap_len(size: usize, align: usize, page: usize) -> Option<usize> {
+    if size < LARGE_MMAP_THRESHOLD || align > page {
+        return None;
+    }
+    size.checked_add(page - 1)
+        .map(|n| n & !(page - 1))
+        .filter(|&len| len > 0)
+}
 
 /// Engine global allocator.
 ///
 /// On macOS, once [`return_freed_buffers`] is called at startup before any
 /// `>= 8 MiB` allocation, large page-aligned allocations (`>= 8 MiB`) bypass
-/// `MallocLargeCache` via `mmap`/`munmap` (with zero-copy `mach_vm_copy` growth
-/// and in-place tail `munmap` shrink) so repeated huge image decodes do not
-/// retain ~128 MiB per draw. Without [`return_freed_buffers`] (and on all
-/// non-macOS targets), this delegates directly to [`System`].
+/// `MallocLargeCache` via `mmap`/`munmap` (with in-place `mach_vm_allocate` /
+/// zero-copy `mach_vm_copy` growth and in-place tail `munmap` shrink) so
+/// repeated huge image decodes do not retain ~128 MiB per draw. Without
+/// [`return_freed_buffers`] (and on all non-macOS targets), this delegates
+/// directly to [`System`].
 pub struct EngineAllocator;
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{Layout, System, MACOS_LARGE_MMAP_THRESHOLD};
+    use super::{round_mmap_len, Layout, System, MACOS_LARGE_MMAP_THRESHOLD};
     use std::alloc::GlobalAlloc;
     use std::ptr;
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -63,12 +78,19 @@ mod macos {
     const STATE_UNLATCHED: u8 = 0;
     const STATE_DISABLED: u8 = 1;
     const STATE_ENABLED: u8 = 2;
+    const VM_FLAGS_FIXED: libc::c_int = 0;
 
     static MMAP_STATE: AtomicU8 = AtomicU8::new(STATE_UNLATCHED);
     static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" {
         static mach_task_self_: libc::c_uint;
+        fn mach_vm_allocate(
+            target: libc::c_uint,
+            address: *mut u64,
+            size: u64,
+            flags: libc::c_int,
+        ) -> libc::c_int;
         fn mach_vm_copy(
             target_task: libc::c_uint,
             source_address: u64,
@@ -134,14 +156,13 @@ mod macos {
         if layout.size() < MACOS_LARGE_MMAP_THRESHOLD || !large_mmap_enabled() {
             return None;
         }
-        let page = page_size();
-        if layout.align() > page {
-            return None;
-        }
-        layout.size().checked_add(page - 1).map(|n| n & !(page - 1))
+        round_mmap_len(layout.size(), layout.align(), page_size())
     }
 
     unsafe fn mmap_anon(len: usize) -> *mut u8 {
+        if len == 0 || len > isize::MAX as usize {
+            return ptr::null_mut();
+        }
         let ptr = libc::mmap(
             ptr::null_mut(),
             len,
@@ -209,6 +230,19 @@ mod macos {
                 new_ptr
             }
             (Some(old_len), Some(new_len)) => {
+                // Mirror libmalloc's in-place large growth first so small-step
+                // `reserve_exact` loops do not copy every accumulated VM entry
+                // via `mach_vm_copy` on each step. `VM_FLAGS_FIXED` (without
+                // `VM_FLAGS_OVERWRITE`) fails safely if the tail address is in use.
+                if new_len <= isize::MAX as usize && (ptr as usize).checked_add(new_len).is_some() {
+                    let tail = (ptr as usize + old_len) as u64;
+                    let mut addr = tail;
+                    let delta = (new_len - old_len) as u64;
+                    if mach_vm_allocate(mach_task_self_, &mut addr, delta, VM_FLAGS_FIXED) == 0 {
+                        debug_assert_eq!(addr, tail);
+                        return ptr;
+                    }
+                }
                 let new_ptr = mmap_anon(new_len);
                 if !new_ptr.is_null() {
                     let copy_len = old_len.min(new_len);
@@ -281,5 +315,47 @@ unsafe impl GlobalAlloc for EngineAllocator {
             return macos::realloc_large(ptr, layout, new_size);
         }
         System.realloc(ptr, layout, new_size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{round_mmap_len, LARGE_MMAP_THRESHOLD};
+
+    #[test]
+    fn round_mmap_len_handles_4k_and_16k_pages_alignments_and_isize_max_overflow() {
+        let t = LARGE_MMAP_THRESHOLD;
+        for page in [4_096usize, 16_384, 65_536] {
+            assert_eq!(round_mmap_len(0, 1, page), None);
+            assert_eq!(round_mmap_len(t - 1, 1, page), None);
+            assert_eq!(round_mmap_len(t, 1, page), Some(t));
+            assert_eq!(round_mmap_len(t, page, page), Some(t));
+            assert_eq!(round_mmap_len(t, page * 2, page), None);
+            assert_eq!(round_mmap_len(t + 1, 1, page), Some(t + page));
+            assert_eq!(round_mmap_len(t + page - 1, 1, page), Some(t + page));
+            assert_eq!(round_mmap_len(t + page, 1, page), Some(t + page));
+            assert_eq!(round_mmap_len(t + page + 1, 1, page), Some(t + page * 2));
+
+            // Largest valid size whose page-rounded length stays <= isize::MAX.
+            let max_in_isize = (isize::MAX as usize) & !(page - 1);
+            assert_eq!(round_mmap_len(max_in_isize, page, page), Some(max_in_isize));
+            // Crossing the last page before isize::MAX rounds to isize::MAX + 1
+            // without overflowing usize (rejected cleanly by `mmap_anon`).
+            assert_eq!(
+                round_mmap_len(max_in_isize + 1, 1, page),
+                Some((isize::MAX as usize) + 1)
+            );
+            assert_eq!(
+                round_mmap_len(isize::MAX as usize, 1, page),
+                Some((isize::MAX as usize) + 1)
+            );
+            // Near usize::MAX must return None rather than wrapping to 0.
+            assert_eq!(round_mmap_len(usize::MAX, 1, page), None);
+            assert_eq!(round_mmap_len(usize::MAX - (page - 2), 1, page), None);
+        }
+
+        // Alignment 8 KiB is > 4 KiB (System) but <= 16 KiB (mmap).
+        assert_eq!(round_mmap_len(t, 8_192, 4_096), None);
+        assert_eq!(round_mmap_len(t, 8_192, 16_384), Some(t));
     }
 }
