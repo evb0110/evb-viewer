@@ -3821,10 +3821,7 @@ impl Viewer {
                                 text(cx, "combinePdf.discardPending"),
                             ]
                         } else if kept_ocr {
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "ocr.discardPending"),
-                            ]
+                            vec![text(cx, "common.cancel"), text(cx, "ocr.discardPending")]
                         } else {
                             vec![
                                 text(cx, "tabs.keepJobRunning"),
@@ -3914,10 +3911,9 @@ impl Viewer {
         cx: &App,
     ) -> (String, String) {
         let words = |kind| match kind {
-            JobKind::Ocr if self.ocr_has_kept(cx) => (
-                "ocr.keptClosingTitle",
-                "ocr.keptClosingDescription",
-            ),
+            JobKind::Ocr if self.ocr_has_kept(cx) => {
+                ("ocr.keptClosingTitle", "ocr.keptClosingDescription")
+            }
             JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
             JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
             JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
