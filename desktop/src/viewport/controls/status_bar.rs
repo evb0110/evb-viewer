@@ -395,7 +395,7 @@ impl Viewer {
                             cx.notify();
                             return;
                         }
-                        viewer.dispatch(action, Origin::Toolbar, document, window, cx);
+                        viewer.dispatch(action, Origin::StatusBar, document, window, cx);
                     }));
             } else {
                 save_btn =

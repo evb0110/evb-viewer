@@ -1338,7 +1338,13 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
         view.update(cx, |viewer, cx| {
             viewer.edit_draft(sticky("Keep typing"), window, cx);
             viewer.editor.set_busy_for_test(true);
-            viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+            viewer.save_and_close(
+                Scope::Tab,
+                Changes::default(),
+                crate::viewport::controls::Saving::Save,
+                window,
+                cx,
+            );
             assert!(viewer.editor.busy());
             assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep typing");
             assert!(viewer.editor.last_publish_target.is_none());
@@ -1372,7 +1378,13 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
                 let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
                 label.text = "In progress".into();
                 viewer.edit_draft(label.clone(), window, cx);
-                viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+                viewer.save_and_close(
+                    Scope::Tab,
+                    Changes::default(),
+                    crate::viewport::controls::Saving::Save,
+                    window,
+                    cx,
+                );
                 assert!(viewer.editor.busy(), "the label is being shaped");
                 assert!(viewer.controls.closing.is_some());
                 match way {
@@ -3424,6 +3436,7 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
 fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppContext) {
     use crate::workspace::close::{Confirmations, Decision, Scope};
     let (dir, view, cx) = editable_tab("close-failed-copy", cx);
+    cx.simulate_accessibility_activation();
     view.update_in(cx, |viewer, window, cx| {
         leave_open_edit(viewer, cx);
         viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
@@ -3431,8 +3444,27 @@ fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppCo
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
         );
-        viewer.activate_row(1, 1, window, cx);
     });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        let nodes = crate::ui::a11y_nodes(window);
+        for label in [
+            strings.text("status.retryCopy").to_owned(),
+            strings
+                .text("status.saveOriginal")
+                .replace("{name}", "\u{2068}sample.pdf\u{2069}"),
+        ] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+    });
+    let button = cx.debug_bounds("dialog-button-1").unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);

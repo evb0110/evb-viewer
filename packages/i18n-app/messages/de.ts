@@ -2233,6 +2233,8 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
