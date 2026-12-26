@@ -17,8 +17,8 @@ use crate::{
     history::pages::PageMap,
     jobs::Stop,
     pilot_edit::{
-        AnnotationInventory, DocumentProjection, DuringSave, NoteDraft, NoteDrafts, PilotEdit,
-        SaveDone, SaveTicket,
+        AnnotationInventory, DocumentProjection, DraftOrder, DuringSave, NoteDraft, NoteDrafts,
+        PilotEdit, SaveDone, SaveTicket,
     },
     scan::{
         preferences::FileId,
@@ -203,7 +203,8 @@ struct Queued {
 struct Drafts {
     /// Invalidated when a new byte generation, Save or final close takes ownership of the directory.
     permit: std::sync::Arc<()>,
-    writing: bool,
+    /// Content and order stay together until this worker's receipt settles.
+    writing: Option<(Drafting, DraftOrder)>,
     again: bool,
     failure: Option<Error>,
     /// Tries a failed write again, so that protection comes back without another edit.
@@ -1076,7 +1077,7 @@ impl SharedDocument {
             || self.placed_pictures().next().is_some();
         // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
         // the end of a Save.
-        let settled = !self.saving && !self.paging && !self.drafts.writing;
+        let settled = !self.saving && !self.paging && self.drafts.writing.is_none();
         let is_stored = settled
             && !self.drafts.partial
             && self
@@ -1110,7 +1111,7 @@ impl SharedDocument {
     /// Whether the next start brings back exactly this unsaved work, as `prove_drafts` found it.
     pub fn unsaved_work_proven(&self) -> bool {
         self.drafts.proven
-            && !self.drafts.writing
+            && self.drafts.writing.is_none()
             && self
                 .edits
                 .as_ref()
@@ -1119,7 +1120,7 @@ impl SharedDocument {
 
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
     fn settle_flushes(&mut self) {
-        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+        if self.drafts.writing.is_some() || (self.persist && (self.saving || self.paging)) {
             return;
         }
         // The old crash checkpoint stays intact until its working baseline
@@ -1164,18 +1165,24 @@ impl SharedDocument {
         }
         // Even a return to the previous text needs a follow-up when an
         // intervening write is still about to replace it.
-        if self.drafts.writing {
+        if let Some((writing, order)) = &self.drafts.writing {
+            if *writing == wanted {
+                edits.reuse_draft(order);
+            }
+            if stored {
+                edits.reuse_stored_draft(Some(order));
+            }
             self.drafts.again = true;
             return;
         }
         let prove = std::mem::take(&mut self.drafts.prove);
         if stored && !prove {
+            edits.reuse_stored_draft(None);
             if self.drafts.failure.take().is_some() {
                 cx.notify();
             }
             return;
         }
-        self.drafts.writing = true;
         let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
         self.drafts.partial = !complete;
@@ -1183,18 +1190,20 @@ impl SharedDocument {
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
+        let order = edits.queue_draft();
+        self.drafts.writing = Some((wanted, order.clone()));
         let task = cx.background_executor().spawn(async move {
             if prove {
-                edits.prove_drafts_with_projection(stored, &revision, &notes, &writer)
+                edits.prove_drafts_with_projection(order, stored, &revision, &notes, &writer)
             } else {
-                edits.store_drafts_with_projection(&revision, &notes, &writer)
+                edits.store_drafts_with_projection(order, &revision, &notes, &writer)
             }
         });
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
                 let proven = prove && complete;
-                document.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
+                document.settle_draft_receipt(permit, proven, result, projection, cx);
             });
         })
         .detach();
@@ -1275,7 +1284,6 @@ impl SharedDocument {
     fn settle_draft_receipt(
         &mut self,
         permit: std::sync::Weak<()>,
-        wanted: Drafting,
         proven: bool,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
@@ -1284,7 +1292,7 @@ impl SharedDocument {
         if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
             return;
         }
-        self.drafts.writing = false;
+        let (wanted, _) = self.drafts.writing.take().expect("current writer");
         self.drafts.proven = proven && result.is_ok();
         if let Some(projection) = projection {
             self.adopt_projection(projection);

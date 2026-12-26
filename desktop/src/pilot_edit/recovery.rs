@@ -1395,6 +1395,25 @@ pub(crate) fn check_save_state(
     checked_record(value, directory, None, revision).map(drop)
 }
 
+/// OCR changes the byte revision, leaving annotations and their pages in
+/// place. Keep any earlier read held for reconciliation on its original token.
+pub(super) fn rebind_ocr(
+    mut value: Value,
+    directory: &Path,
+    from: u64,
+    to: u64,
+) -> Result<Value, Error> {
+    let from = from.to_string();
+    check_save_state(&value, directory, &from).map_err(|error| Error::new("drafts", error))?;
+    let envelope = &mut value["annotationRecovery"];
+    let to = Value::String(to.to_string());
+    if envelope["payload"]["annotationReadRevision"] == from {
+        envelope["payload"]["annotationReadRevision"] = to.clone();
+    }
+    envelope["workingByteRevision"] = to;
+    Ok(value)
+}
+
 pub(crate) fn decode(
     value: &Value,
     directory: &Path,

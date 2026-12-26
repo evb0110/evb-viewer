@@ -505,15 +505,15 @@ mod draft_receipts {
 
     struct Receipt {
         permit: Weak<()>,
-        wanted: super::super::Drafting,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
     }
 
     struct QueuedDraft {
+        order: crate::pilot_edit::DraftOrder,
         edits: PilotEdit,
         revision: String,
-        wanted: super::super::Drafting,
+        notes: NoteDrafts,
         permit: Weak<()>,
     }
 
@@ -521,10 +521,12 @@ mod draft_receipts {
         cx.update(|cx| {
             shared.update(cx, |doc, _| {
                 let edits = doc.edits.clone().unwrap();
-                assert!(!doc.drafts.writing);
-                doc.drafts.writing = true;
+                assert!(doc.drafts.writing.is_none());
+                let order = edits.queue_draft();
+                doc.drafts.writing = Some((doc.drafting(&edits), order.clone()));
                 QueuedDraft {
-                    wanted: doc.drafting(&edits),
+                    order,
+                    notes: doc.notes.clone(),
                     edits,
                     revision: doc.revision.clone(),
                     permit: Arc::downgrade(&doc.drafts.permit),
@@ -542,17 +544,17 @@ mod draft_receipts {
 
         fn run_attempt(self) -> Receipt {
             let Self {
+                order,
                 edits,
                 revision,
-                wanted,
+                notes,
                 permit,
             } = self;
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
-                edits.store_drafts_with_projection(&revision, &wanted.notes, &permit);
+                edits.store_drafts_with_projection(order, &revision, &notes, &permit);
             Receipt {
                 permit,
-                wanted,
                 result,
                 projection,
             }
@@ -568,7 +570,6 @@ mod draft_receipts {
             shared.update(cx, |doc, cx| {
                 doc.settle_draft_receipt(
                     receipt.permit,
-                    receipt.wanted,
                     false,
                     receipt.result,
                     receipt.projection,
@@ -1072,14 +1073,14 @@ mod draft_receipts {
                 doc.persist = true;
                 let read = doc.generation;
                 record_deletion(root.path(), doc, cx);
-                assert!(doc.drafts.writing);
+                assert!(doc.drafts.writing.is_some());
                 doc.changed_by_agent(read, cx);
             })
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(doc.drafts.failure.is_none() && !doc.drafts.writing);
+            assert!(doc.drafts.failure.is_none() && doc.drafts.writing.is_none());
             assert_eq!(doc.agent_removals(), [(doc.generation, 1)]);
             assert_eq!(doc.edits.as_ref().unwrap().removed_by_assistant(), 1);
         });
@@ -1188,7 +1189,7 @@ mod draft_receipts {
             assert_eq!(doc.generation, generation);
             assert_eq!(doc.view_path(), before);
             assert_eq!(doc.drafts.stored.as_ref().unwrap().generation, wanted);
-            assert!(!doc.drafts.writing);
+            assert!(doc.drafts.writing.is_none());
         });
     }
 
@@ -1244,7 +1245,7 @@ mod draft_receipts {
         for old_dirty in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
-            let (folder, basis, revision) = cx.read(|cx| {
+            let (folder, mut basis, revision) = cx.read(|cx| {
                 let doc = shared.read(cx);
                 (
                     root.path()
@@ -1278,11 +1279,9 @@ mod draft_receipts {
             }
             let queued = queue_draft(&shared, cx);
             edit("At adoption", cx);
-            let candidate = root.path().join("Recognized.pdf");
-            let mut bytes = crate::whiteboard::build_blank_pdf(2);
-            bytes.extend_from_slice(b"\n% replacement revision\n");
-            std::fs::write(&candidate, bytes).unwrap();
+            let candidate = recognized(root.path());
             let latest = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
+            latest.refresh_ocr_drafts(&mut basis);
             let adopted = latest
                 .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
                 .unwrap();
@@ -1313,6 +1312,294 @@ mod draft_receipts {
         }
     }
 
+    /// Recognition sees AB while the writer for A is queued. If A lands just
+    /// before the searchable copy, recovery must still find what OCR captured.
+    #[gpui::test]
+    fn ocr_keeps_newer_input_when_an_older_writer_lands_first(cx: &mut TestAppContext) {
+        for expected in [Some("AB"), None] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "A".into();
+            let mut basis = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let basis = doc.edits.as_ref().unwrap().ocr_basis().unwrap();
+                    doc.set_note("right", Some(note.clone()), cx);
+                    basis
+                })
+            });
+            let queued = queue_draft(&shared, cx);
+            note.text = "AB".into();
+            let (edits, revision, notes, id) = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = true;
+                    doc.set_note("right", expected.map(|_| note), cx);
+                    let edits = doc.edits.clone().unwrap();
+                    edits.refresh_ocr_drafts(&mut basis);
+                    (
+                        edits,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                })
+            });
+            let read_back = || recovered_note(root.path(), &id);
+            // Hold both UI receipts. The coalesced write cannot have run yet.
+            let _held = queued.run();
+            assert_eq!(read_back().as_deref(), Some("A"));
+            let candidate = recognized(root.path());
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                .unwrap();
+            assert_eq!(read_back().as_deref(), expected);
+        }
+    }
+
+    fn reopen_generated(root: &Path, id: &str) -> (PilotEdit, NoteDrafts) {
+        let store = Store::open(&root.join("store")).unwrap();
+        let directory = crate::store::directory::DocumentDirectory::open(&store, id).unwrap();
+        PilotEdit::recover(
+            root.join("Combined.pdf"),
+            &store,
+            directory,
+            "right",
+            |_| Some(PAGE),
+        )
+        .unwrap()
+    }
+
+    fn recovered_note(root: &Path, id: &str) -> Option<String> {
+        reopen_generated(root, id)
+            .1
+            .get("right")
+            .map(|note| note.text.clone())
+    }
+
+    fn recognized(root: &Path) -> std::path::PathBuf {
+        let candidate = root.join("Recognized.pdf");
+        let mut bytes = crate::whiteboard::build_blank_pdf(2);
+        bytes.extend_from_slice(b"\n% replacement revision\n");
+        std::fs::write(&candidate, bytes).unwrap();
+        candidate
+    }
+
+    /// The original writer is still in flight when the user restores a
+    /// letter (or clears the field again). No second write is necessary.
+    #[gpui::test]
+    fn ocr_keeps_the_return_to_an_in_flight_note_or_clear(cx: &mut TestAppContext) {
+        for (original, interim) in [
+            (Some("AB"), Some("A")),
+            (None, Some("A")),
+            (Some("AB"), None),
+        ] {
+            for prove in [true, false] {
+                let root = tempfile::tempdir().unwrap();
+                let shared = open_generated(root.path(), cx);
+                let template = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                let change = |text: Option<&str>, cx: &mut TestAppContext| {
+                    let note = text.map(|text| {
+                        let mut note = template.clone();
+                        note.text = text.into();
+                        note
+                    });
+                    cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", note, cx)));
+                };
+                change(original, cx);
+                let queued = queue_draft(&shared, cx);
+                cx.update(|cx| shared.update(cx, |doc, _| doc.persist = true));
+                change(interim, cx);
+                let (edits, basis, revision, notes, id) = cx.read(|cx| {
+                    let doc = shared.read(cx);
+                    let edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    (
+                        edits,
+                        basis,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                });
+                change(original, cx);
+                let receipt = queued.run();
+                if prove {
+                    deliver(&shared, receipt, cx);
+                    cx.run_until_parked();
+                    let mut proof =
+                        cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+                    cx.run_until_parked();
+                    assert_eq!(proof.try_recv().unwrap(), Some(true));
+                    assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+                }
+                let read_back = || recovered_note(root.path(), &id);
+                assert_eq!(read_back().as_deref(), original);
+                let candidate = recognized(root.path());
+                edits
+                    .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                    .unwrap();
+                assert_eq!(
+                    read_back().as_deref(),
+                    original,
+                    "interim={interim:?}, proof={prove}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn ocr_keeps_a_protected_picture_being_placed(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = PilotEdit::image_draft(1, PAGE, png.get_ref()).unwrap();
+        let _placing = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+                doc.set_picture(&lease, Some(picture.clone()), cx);
+                lease
+            })
+        });
+        cx.run_until_parked();
+        let mut proof = cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+        cx.run_until_parked();
+        assert_eq!(proof.try_recv().unwrap(), Some(true));
+        let (edits, revision, id) = cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(doc.unsaved_work_proven());
+            (
+                doc.ocr_edits(cx).unwrap(),
+                doc.revision.clone(),
+                doc.directory().unwrap(),
+            )
+        });
+        let basis = edits.ocr_basis().unwrap();
+        let verify = || {
+            let (mut reopened, _) = reopen_generated(root.path(), &id);
+            let path = reopened.working().unwrap();
+            reopened
+                .import_with_pages(
+                    vec![],
+                    &crate::engine::file_revision(&path.path).unwrap(),
+                    &[PAGE; 2],
+                )
+                .unwrap();
+            let images: Vec<_> = reopened.live().collect();
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].identity.id, picture.identity.id);
+            assert_eq!(images[0].page_index, 1);
+            assert_eq!(images[0].image_data_base64(), picture.image_data_base64());
+        };
+        verify();
+        edits
+            .adopt_ocr(
+                &basis,
+                &revision,
+                &recognized(root.path()),
+                &NoteDrafts::new(),
+                &|| false,
+            )
+            .unwrap();
+        verify();
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().live().count()),
+            0
+        );
+    }
+
+    /// An already acknowledged note may not roll back while a correction is being installed.
+    #[gpui::test]
+    fn ocr_adoption_preserves_a_newer_note_proven_on_disk(cx: &mut TestAppContext) {
+        use crate::store::directory::DocumentDirectory;
+        // An editor may also have been queued, written and removed while Apply ran.
+        for (stored_at_start, remove) in [(true, false), (true, true), (false, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Before".into();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = stored_at_start;
+                    doc.set_note("right", Some(note.clone()), cx);
+                })
+            });
+            cx.run_until_parked();
+
+            // Capture exactly what Apply gives its worker, then let the other pane type
+            // while the engine is writing the corrected copy.
+            let (edits, basis, revision, notes, id) = cx.update(|cx| {
+                shared.update(cx, |doc, _| {
+                    doc.correcting = true;
+                    let edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    (
+                        edits,
+                        basis,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                })
+            });
+            note.text = "Before and after".into();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = true;
+                    doc.set_note("right", Some(note), cx);
+                })
+            });
+            cx.run_until_parked();
+            if remove {
+                cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", None, cx)));
+                cx.run_until_parked();
+            }
+            let expected = (!remove).then_some("Before and after");
+            let mut proof = cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+            cx.run_until_parked();
+            assert_eq!(proof.try_recv().unwrap(), Some(true));
+            assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let read_back = || recovered_note(root.path(), &id);
+            assert_eq!(read_back().as_deref(), expected);
+
+            // Only the engine output is synthetic. The real worker commit precedes
+            // the UI reply, as it would on a crash before bytes_committed.
+            let candidate = recognized(root.path());
+            let stopped = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| true);
+            assert_eq!(stopped.unwrap_err().code, "cancelled");
+            assert_eq!(read_back().as_deref(), expected);
+            if !remove {
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let path = directory.path(directory.snapshot().drafts.as_ref().unwrap());
+                let original = std::fs::read(&path).unwrap();
+                let mut wrong: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                wrong["annotationRecovery"]["documentInstanceId"] = "different".into();
+                std::fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+                let refused = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| false);
+                assert_eq!(refused.unwrap_err().code, "drafts");
+                assert!(edits.ocr_holds(&basis));
+                std::fs::write(&path, original).unwrap();
+            }
+            // A failed commit must still leave the same proven draft available.
+            crate::store::drill::testing::on("s2-drafts-written", || {
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            let failed = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| false);
+            crate::store::drill::testing::clear();
+            assert!(failed.is_err());
+            assert_eq!(read_back().as_deref(), expected);
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                .unwrap();
+            assert_eq!(read_back().as_deref(), expected);
+        }
+    }
+
     /// The older draft was read back, but it is not what the directory holds now.
     #[gpui::test]
     fn an_older_writer_does_not_prove_a_newer_draft(cx: &mut TestAppContext) {
@@ -1323,11 +1610,10 @@ mod draft_receipts {
                 shared.update(cx, |doc, cx| {
                     let Receipt {
                         permit,
-                        wanted,
                         result,
                         projection,
                     } = receipt;
-                    doc.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
+                    doc.settle_draft_receipt(permit, proven, result, projection, cx);
                     doc.unsaved_work_proven()
                 })
             })

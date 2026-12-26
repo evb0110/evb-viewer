@@ -7,7 +7,7 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{Error, NoteDrafts, Ordering, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
     store::{
@@ -29,6 +29,8 @@ pub struct Adopted {
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
+    /// Last ordinary draft queued when these edits and notes were captured.
+    queued_draft: u64,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -50,12 +52,14 @@ impl PilotEdit {
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.directory.lock().unwrap();
         let document = slot.as_ref();
+        let queued_draft = self.document.queued_draft.load(Ordering::Relaxed);
         if let Some(document) = document
             && let Some(current) = document.state().current
             && let Some(lease) = document.lease_current()
         {
             return Ok(OcrBasis {
                 input: lease.path.clone(),
+                queued_draft,
                 expected: Some(current.id),
                 file_revision: None,
                 lease: Some(lease),
@@ -66,10 +70,17 @@ impl PilotEdit {
             .map_or_else(|| self.source.clone(), PathBuf::from);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
+            queued_draft,
             input,
             expected: None,
             lease: None,
         })
+    }
+
+    /// Recognition takes its edits and open notes at the end of the run. A
+    /// correction already took them with the basis.
+    pub fn refresh_ocr_drafts(&self, basis: &mut OcrBasis) {
+        basis.queued_draft = self.document.queued_draft.load(Ordering::Relaxed);
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
@@ -126,8 +137,31 @@ impl PilotEdit {
             ));
         }
         let next = document.snapshot().next;
-        let drafts = recovery::encode(self, notes, document.id(), next)?
-            .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
+        // A writer for older text can land between capture and adoption.
+        // Only content selected again or queued later can supersede the OCR input.
+        let stored = self
+            .document
+            .stored_draft
+            .lock()
+            .unwrap()
+            .0
+            .load(Ordering::Relaxed);
+        let drafts = if stored <= basis.queued_draft {
+            recovery::encode(self, notes, document.id(), next)?
+        } else {
+            document
+                .recovery_drafts()
+                .map_err(store_error)?
+                .map(|record| {
+                    recovery::rebind_ocr(
+                        record.into_owned(),
+                        &document.path(""),
+                        basis.revision(),
+                        next,
+                    )
+                })
+                .transpose()?
+        };
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(candidate),
@@ -135,7 +169,7 @@ impl PilotEdit {
                 open_only: false,
                 destination: None,
             },
-            drafts,
+            drafts: drafts.map_or(DraftsAfter::Clear, DraftsAfter::Replace),
             // Recognized text is new text: search and selection read it afresh.
             inherit_text_identity: false,
         };

@@ -18,6 +18,14 @@ use serde_json::json;
 use std::sync::Arc;
 
 impl SharedDocument {
+    /// Use the same recovery snapshot as the ordinary writer. Placing a
+    /// picture changes the copy only, never the live annotation history.
+    pub(super) fn ocr_edits(&self, cx: &gpui::App) -> Option<PilotEdit> {
+        let edits = self.edits.as_ref()?;
+        let pictures = self.placed_pictures().cloned().collect::<Vec<_>>();
+        Some(super::with_pictures(edits, &pictures, cx).0)
+    }
+
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
     /// key on refusal.
     pub fn start_ocr(
@@ -32,7 +40,7 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|error| {
+        let mut basis = edits.ocr_basis().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
             "errors.ocr.noDocument"
         })?;
@@ -65,7 +73,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -130,7 +137,8 @@ impl SharedDocument {
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
                 let Ok(Some((edits, revision, notes))) = this.update(cx, |document, cx| {
-                    let edits = document.edits.clone()?;
+                    let edits = document.ocr_edits(cx)?;
+                    edits.refresh_ocr_drafts(&mut basis);
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
@@ -140,7 +148,6 @@ impl SharedDocument {
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
-                let basis = basis.clone();
                 let committed = cx
                     .background_executor()
                     .spawn(async move {
@@ -187,7 +194,7 @@ impl SharedDocument {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
-        let edits = self.edits.clone()?;
+        let edits = self.ocr_edits(cx)?;
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
