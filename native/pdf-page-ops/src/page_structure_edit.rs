@@ -3,6 +3,7 @@ use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local, deref_local_with_id,
     emit_remapped_outlines, remap_action_root, remap_open_action, NamedDestinations,
 };
+use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
 mod calculation;
@@ -20,6 +21,8 @@ pub(crate) struct PageCloneSource {
 pub(crate) struct PageCloneContext<'a> {
     pub(crate) sources: Vec<&'a Document>,
     source_reals: Vec<Option<&'a HashMap<ObjectId, RealSpellings>>>,
+    inherited_pages: Vec<Option<crate::page_geometry::PageTreeInheritedMap>>,
+    geometry_caches: Vec<crate::page_geometry::PageGeometryCache>,
     pub(crate) target: Document,
     pub(crate) pages_id: ObjectId,
     pub(crate) object_map: HashMap<(usize, ObjectId), ObjectId>,
@@ -117,6 +120,7 @@ impl<'a> PageStructureEdit<'a> {
 pub(crate) struct PageSubset {
     pub(crate) document: Document,
     origins: HashMap<ObjectId, (usize, ObjectId)>,
+    inherited_pages: Vec<Option<crate::page_geometry::PageTreeInheritedMap>>,
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     pub(crate) page_count: u32,
     /// The inputs whose list of attached files could not be read in full.
@@ -140,15 +144,44 @@ impl PageSubset {
     }
 
     /// Checks the `len` bytes `write` wrote to `output`; see `verify_written`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn verify<S: ByteSource, O: ByteSource>(
         &self,
         sources: &[SourcePdf<S>],
         output: &O,
         len: u64,
     ) -> Result<()> {
+        let packed = packs_objects(sources.iter().map(|source| &source.document));
+        self.verify_with_packing(sources, packed, output, len)
+    }
+
+    /// Releases parsed source DOMs and real-number spellings before reopening
+    /// the written output for verification, avoiding a third full `Document`
+    /// in memory while preserving `SourcePdf` byte ranges for stream checks.
+    pub(crate) fn verify_releasing_sources<S: ByteSource, O: ByteSource>(
+        &self,
+        sources: &mut [SourcePdf<S>],
+        output: &O,
+        len: u64,
+    ) -> Result<()> {
+        let packed = packs_objects(sources.iter().map(|source| &source.document));
+        for source in sources.iter_mut() {
+            source.document = Document::new();
+            let _ = source.take_reals();
+        }
+        self.verify_with_packing(sources, packed, output, len)
+    }
+
+    fn verify_with_packing<S: ByteSource, O: ByteSource>(
+        &self,
+        sources: &[SourcePdf<S>],
+        packed: bool,
+        output: &O,
+        len: u64,
+    ) -> Result<()> {
         let cached = evb_pdf_reader::pdf_source::RangeCacheSource::new(output);
         let raw = |id| self.raw(sources, id);
-        if packs_objects(sources.iter().map(|source| &source.document)) {
+        if packed {
             verify_packed(&self.document, raw, &cached, len)
         } else {
             verify_written(&self.document, raw, &cached, len)
@@ -178,7 +211,11 @@ impl PageSubset {
         let source = sources.get(index)?;
         source.spelling(id, path, value).or_else(|| {
             let key = path_first_key(path).filter(|key| INHERITABLE_PAGE_KEYS.contains(key))?;
-            source.spelling(inherited_owner(source, id, key, None).ok()??, path, value)
+            let owner = match self.inherited_pages.get(index).and_then(|map| map.as_ref()) {
+                Some(map) => map.inherited_owner(source, id, key).ok()??,
+                None => inherited_owner(source, id, key, None).ok()??,
+            };
+            source.spelling(owner, path, value)
         })
     }
 }
@@ -462,6 +499,8 @@ pub(crate) fn extract_validated_pages_for_overlay(
     let mut clone_context = PageCloneContext {
         sources: vec![source],
         source_reals: vec![None],
+        inherited_pages: vec![None],
+        geometry_caches: vec![crate::page_geometry::PageGeometryCache::default()],
         target,
         pages_id,
         object_map: HashMap::new(),
@@ -510,6 +549,7 @@ pub(crate) fn extract_validated_pages_for_overlay(
     Ok(PageSubset {
         page_count: page_ids.len() as u32,
         origins,
+        inherited_pages: clone_context.inherited_pages,
         document: clone_context.target,
         damaged_attachments: Vec::new(),
         disabled_actions: Vec::new(),
@@ -693,6 +733,10 @@ fn page_subset<S: ByteSource>(
         source_reals: raw_sources
             .iter()
             .map(|source| Some(source.reals()))
+            .collect(),
+        inherited_pages: (0..sources.len()).map(|_| None).collect(),
+        geometry_caches: (0..sources.len())
+            .map(|_| crate::page_geometry::PageGeometryCache::default())
             .collect(),
         target,
         pages_id,
@@ -993,6 +1037,38 @@ fn page_subset<S: ByteSource>(
         page_sequence,
         matches!(edit, PageStructureEdit::Insert { .. }),
     )?;
+    let mut origins = clone_context
+        .object_map
+        .iter()
+        .map(|(source, target)| (*target, *source))
+        .collect::<HashMap<_, _>>();
+    let mut removed = HashSet::new();
+    for &source_index in &contributing_indices {
+        let retained = &clone_context.retained_pages[source_index];
+        let removed_pages = source_page_lists[source_index]
+            .iter()
+            .copied()
+            .filter(|page| !retained.contains_key(page));
+        removed.extend(
+            objects_reached_by_pages(sources[source_index], removed_pages)
+                .into_iter()
+                .filter_map(|id| clone_context.object_map.get(&(source_index, id))),
+        );
+    }
+    prune_removed_page_resources(
+        &mut clone_context.target,
+        &page_ids,
+        &removed,
+        |id, stream| {
+            let Some(&(source_index, source_id)) = origins.get(&id) else {
+                return Some(stream.clone());
+            };
+            raw_sources[source_index]
+                .with_bytes(source_id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        },
+    );
     clone_context.target.prune_objects();
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
@@ -1048,11 +1124,6 @@ fn page_subset<S: ByteSource>(
             collect_object_references(object, &mut pending);
         }
     }
-    let mut origins = clone_context
-        .object_map
-        .into_iter()
-        .map(|(source, target)| (target, source))
-        .collect::<HashMap<_, _>>();
     // The catalog keeps the main source's entries, and their spellings.
     if let Ok(root) = sources[0]
         .trailer
@@ -1064,6 +1135,7 @@ fn page_subset<S: ByteSource>(
     Ok(PageSubset {
         page_count: page_ids.len() as u32,
         origins,
+        inherited_pages: clone_context.inherited_pages,
         document: clone_context.target,
         damaged_attachments,
         disabled_actions,
@@ -2307,6 +2379,36 @@ fn set_subset_page_labels(
 }
 
 impl PageCloneContext<'_> {
+    fn materialize_source_page(
+        &mut self,
+        source_index: usize,
+        page_id: ObjectId,
+    ) -> Result<Dictionary> {
+        let source_doc = *self
+            .sources
+            .get(source_index)
+            .ok_or("Missing source PDF for page clone")?;
+        let source_view = DocumentWithSpellings::new(
+            source_doc,
+            self.source_reals.get(source_index).copied().flatten(),
+        );
+        let mut page = source_view.dictionary(page_id)?.clone();
+        let inherited = &mut self.inherited_pages[source_index];
+        if inherited.is_none() {
+            *inherited = crate::page_geometry::PageTreeInheritedMap::build(&source_view).ok();
+        }
+        match inherited {
+            Some(map) => map.materialize_page_properties(
+                &source_view,
+                page_id,
+                &mut page,
+                &mut self.geometry_caches[source_index],
+            )?,
+            None => materialize_inherited_page_properties(&source_view, page_id, &mut page, None)?,
+        }
+        Ok(page)
+    }
+
     fn clone_overlay_page(
         &mut self,
         source: PageCloneSource,
@@ -2328,9 +2430,7 @@ impl PageCloneContext<'_> {
             .entry((source.document_index, source.page_id))
             .or_insert_with(|| self.target.new_object_id());
 
-        let source_view = self.source_view(source.document_index)?;
-        let mut page = source_view.dictionary(source.page_id)?.clone();
-        materialize_inherited_page_properties(&source_view, source.page_id, &mut page, None)?;
+        let mut page = self.materialize_source_page(source.document_index, source.page_id)?;
         page.remove(b"Parent");
         page.set("Type", "Page");
 
@@ -2404,9 +2504,7 @@ impl PageCloneContext<'_> {
             .entry((source.document_index, source.page_id))
             .or_insert_with(|| self.target.new_object_id());
 
-        let source_view = self.source_view(source.document_index)?;
-        let mut page = source_view.dictionary(source.page_id)?.clone();
-        materialize_inherited_page_properties(&source_view, source.page_id, &mut page, None)?;
+        let mut page = self.materialize_source_page(source.document_index, source.page_id)?;
         page.remove(b"Parent");
         page.set("Type", "Page");
 
@@ -2664,13 +2762,6 @@ impl PageCloneContext<'_> {
             .get(source_index)
             .copied()
             .ok_or_else(|| format!("Invalid PDF source index {source_index}").into())
-    }
-
-    fn source_view(&self, source_index: usize) -> Result<DocumentWithSpellings<'_>> {
-        Ok(DocumentWithSpellings::new(
-            self.source(source_index)?,
-            self.source_reals.get(source_index).copied().flatten(),
-        ))
     }
 }
 

@@ -70,6 +70,8 @@ pub(crate) struct DocCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
     stored_bytes: Arc<AtomicU64>,
+    #[cfg(test)]
+    disk_decodes: Arc<AtomicU64>,
 }
 
 impl DocCache {
@@ -79,7 +81,14 @@ impl DocCache {
             dir: None,
             max_bytes: MAX_IN_MEMORY_BYTES as u64,
             stored_bytes: Arc::default(),
+            #[cfg(test)]
+            disk_decodes: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_decode_count(&self) -> u64 {
+        self.disk_decodes.load(Ordering::Relaxed)
     }
 
     pub(crate) fn is_in_memory(&self) -> bool {
@@ -139,6 +148,8 @@ impl DocCache {
     pub(crate) fn read_page_bgra(&self, page: u32) -> io::Result<(u32, u32, Vec<u8>)> {
         let dir = self.dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
         let bytes = fs::read(page_path(dir, page))?;
+        #[cfg(test)]
+        self.disk_decodes.fetch_add(1, Ordering::Relaxed);
         decode_jpeg_to_bgra(&bytes).ok_or_else(|| io::Error::other("corrupt preview JPEG"))
     }
 }
@@ -264,6 +275,8 @@ pub(crate) fn open_document_with_hash(
             dir: Some(dir),
             max_bytes: MAX_TOTAL_BYTES,
             stored_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+            #[cfg(test)]
+            disk_decodes: Arc::default(),
         },
         pages,
         jpegs,
@@ -522,6 +535,14 @@ pub(crate) fn encode_bgra_to_jpeg(bgra: &[u8], width: u32, height: u32) -> Optio
         .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
         .ok()?;
     Some(out)
+}
+
+/// Reads the encoded width and height from a cached JPEG header without decoding pixels.
+pub(crate) fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .ok()
+        .filter(|&(w, h)| w > 0 && h > 0)
 }
 
 /// Decodes a cached JPEG directly to GPUI BGRA8 pixel bytes.

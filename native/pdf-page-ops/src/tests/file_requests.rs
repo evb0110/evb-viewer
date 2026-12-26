@@ -10,8 +10,8 @@ use crate::{
 use base64::Engine;
 use evb_native_support::NativeErrorCode;
 use lopdf::{
-    dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
-    StringFormat,
+    dictionary, Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId,
+    Permissions, Stream, StringFormat,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -261,6 +261,176 @@ fn noop_print_layout_append_writes_zero_sink_bytes() {
     assert_eq!(report.page_count, 1);
     assert_eq!(host.sink_writes.get(), 0);
     assert!(host.sink_bytes().is_empty());
+}
+
+#[test]
+fn dangling_annots_prints_normal_and_composed_while_split_and_extract_stay_strict() {
+    let build_pdf = |annots: Object, extra: Option<(ObjectId, Object)>| -> Vec<u8> {
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let content_1 = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let content_2 = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let page_1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_1,
+            "Annots" => annots,
+        });
+        let page_2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_2,
+        });
+        if let Some((id, object)) = extra {
+            doc.objects.insert(id, object);
+            doc.max_id = doc.max_id.max(id.0);
+        }
+        doc.objects.insert(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_1.into(), page_2.into()],
+                "Count" => 2,
+            }
+            .into(),
+        );
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    let dangling_pdf = build_pdf(Object::Reference((99, 0)), None);
+
+    // Normal print ("single auto") treats the missing optional /Annots object as empty.
+    let normal_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let normal_report = FileRequestRunner::new(normal_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"single auto",
+        })
+        .unwrap();
+    assert_eq!(normal_report.page_count, 2);
+    assert_eq!(normal_host.sink_writes.get(), 0);
+
+    // Composed print ("facing auto" and "single portrait") also succeeds with intact sheets.
+    let facing_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let facing_report = FileRequestRunner::new(facing_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"facing auto",
+        })
+        .unwrap();
+    assert_eq!(facing_report.page_count, 1);
+    let composed = Document::load_mem(&facing_host.sink_bytes()).unwrap();
+    assert_eq!(composed.get_pages().len(), 1);
+
+    let portrait_host = MemoryHost::new(vec![dangling_pdf.clone()]);
+    let portrait_report = FileRequestRunner::new(portrait_host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::PrintLayoutFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"single portrait",
+        })
+        .unwrap();
+    assert_eq!(portrait_report.page_count, 2);
+    assert_eq!(
+        Document::load_mem(&portrait_host.sink_bytes())
+            .unwrap()
+            .get_pages()
+            .len(),
+        2
+    );
+
+    // The shared split/extract annotation reader stays strict on the same dangling /Annots object.
+    let dangling_doc = Document::load_mem(&dangling_pdf).unwrap();
+    let dangling_page_1 = dangling_doc.get_pages()[&1];
+    assert!(crate::read_optional_page_annots(
+        &dangling_doc,
+        dangling_doc.get_dictionary(dangling_page_1).unwrap(),
+    )
+    .unwrap()
+    .is_none());
+    assert!(crate::page_annotation_array(
+        &dangling_doc,
+        dangling_doc.get_dictionary(dangling_page_1).unwrap(),
+    )
+    .is_err());
+    assert!(
+        crate::split_navigation::source_annotation_entries(&dangling_doc, dangling_page_1).is_err()
+    );
+
+    // End-to-end split and extract keep the strict /Annots gate (rejecting wrong-type /Annots),
+    // and print still rejects wrong-type and cyclic /Annots references.
+    let split_payload = serde_json::to_vec(&serde_json::json!({
+        "pages": [
+            {
+                "sourcePageIndex": 0,
+                "rotationQuarterTurns": 0,
+                "outputs": [{ "cropRect": { "x": 0.0, "y": 0.0, "width": 306.0, "height": 792.0 } }]
+            }
+        ]
+    }))
+    .unwrap();
+    let wrong_type_pdf = build_pdf(
+        Object::Reference((99, 0)),
+        Some(((99, 0), Object::Integer(42))),
+    );
+    let split_err = FileRequestRunner::new(MemoryHost::new(vec![wrong_type_pdf.clone()]))
+        .execute(FileRequest {
+            operation: FileOperation::SplitPagesFile,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: &split_payload,
+        })
+        .unwrap_err();
+    assert!(split_err.to_string().contains("Annots"), "{split_err}");
+
+    let extract_err = FileRequestRunner::new(MemoryHost::new(vec![wrong_type_pdf.clone()]))
+        .execute(FileRequest {
+            operation: FileOperation::ExtractPages,
+            source_count: 1,
+            after_page: 0,
+            pages: &[1],
+            payload: &[],
+        })
+        .unwrap_err();
+    assert!(extract_err.to_string().contains("Annots"), "{extract_err}");
+
+    let cyclic_pdf = build_pdf(
+        Object::Reference((90, 0)),
+        Some(((90, 0), Object::Reference((90, 0)))),
+    );
+    for bad_pdf in [&wrong_type_pdf, &cyclic_pdf] {
+        for payload in [b"single auto".as_slice(), b"facing auto".as_slice()] {
+            assert!(
+                FileRequestRunner::new(MemoryHost::new(vec![bad_pdf.clone()]))
+                    .execute(FileRequest {
+                        operation: FileOperation::PrintLayoutFile,
+                        source_count: 1,
+                        after_page: 0,
+                        pages: &[],
+                        payload,
+                    })
+                    .is_err()
+            );
+        }
+    }
 }
 
 fn word_page_layer(words: &str) -> Vec<u8> {

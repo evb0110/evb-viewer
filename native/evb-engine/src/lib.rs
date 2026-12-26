@@ -21,7 +21,7 @@ use files::Files;
 #[cfg(target_family = "wasm")]
 use wasm::Files;
 
-use evb_native_support::{job::Host, NativeErrorEnvelope, MAX_WORKER_THREADS};
+use evb_native_support::{job::Host, NativeErrorEnvelope};
 pub use protocol::Event;
 use protocol::{Job, JobResult, Outcome, Request};
 use sha2::{Digest, Sha256};
@@ -158,11 +158,7 @@ fn worker_count(request: &Request) -> usize {
     let cores = request
         .cores
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-    // Reserve space for the source, writer and one decoded color page per worker.
-    let memory = request.memory_mb.unwrap_or(2048);
-    cores
-        .min(memory.saturating_sub(256) / 384)
-        .clamp(1, MAX_WORKER_THREADS)
+    evb_native_support::batch::worker_count(cores, request.memory_mb)
 }
 
 fn identity(host: &impl Host, request: &Request, control: &Control) -> Result<String> {

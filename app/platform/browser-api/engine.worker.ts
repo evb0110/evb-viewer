@@ -219,6 +219,12 @@ function createFiles(
         }
         position += bytes.byteLength;
     }
+    function copyToStage(file: Blob) {
+        const chunk = 1024 * 1024;
+        for (let offset = 0; offset < file.size; offset += chunk) {
+            writeStage(new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + chunk))));
+        }
+    }
     function hostHandlers(memory: () => WebAssembly.Memory) {
         const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
         const name = (ptr: number, len: number) => decoder.decode(view(ptr, len).slice());
@@ -280,10 +286,7 @@ function createFiles(
                     position = 0;
                     stage.truncate(0);
                     if (base) {
-                        const chunk = 1024 * 1024;
-                        for (let offset = 0; offset < base.size; offset += chunk) {
-                            writeStage(new Uint8Array(reader.readAsArrayBuffer(base.slice(offset, offset + chunk))));
-                        }
+                        copyToStage(base);
                     }
                 } else if (base) {
                     files.set(index, { blobParts: [base], byteLength: base.size });
@@ -330,6 +333,18 @@ function createFiles(
                     files.delete(previous);
                 }
                 handles.set(dest, index);
+                // A job may build its result under another name. Only the stage reaches the output file.
+                if (stage && index !== stageIndex && dest.endsWith('/output')) {
+                    const file = getBlob(index);
+                    if (!file) {
+                        return -1;
+                    }
+                    stageIndex = index;
+                    position = 0;
+                    stage.truncate(0);
+                    copyToStage(file);
+                    files.delete(index);
+                }
                 return 0;
             },
             evb_host_progress(completed: number, total: number) {

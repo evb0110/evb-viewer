@@ -1808,8 +1808,11 @@ mod tests {
             read_optional_page_annots_with(&dangling, |id| Err(
                 lopdf::Error::ObjectNotFound(id).into()
             ))
-            .is_err()
+            .unwrap()
+            .is_none()
         );
+        let strict_doc = Document::with_version("1.4");
+        assert!(crate::page_annotation_array(&strict_doc, &dangling).is_err());
 
         let wrong_type = dictionary! { "Annots" => Object::Integer(42) };
         assert!(read_optional_page_annots_with(&wrong_type, |_| unreachable!()).is_err());

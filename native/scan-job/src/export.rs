@@ -81,7 +81,7 @@ pub fn write(o: &Output, workers: usize) -> Result<(Vec<u8>, V)> {
         max_pixels: limit(m["outputMode"].as_str().unwrap_or("color")),
         max_output_bytes: 512 * 1024 * 1024,
         allow_large_output: true,
-        worker_threads: workers.clamp(1, 4),
+        worker_threads: workers.max(1),
         ..Default::default()
     };
     Ok((write_pdf(Vec::new(), [page], &opts, |_| {})?, size.clone()))

@@ -74,10 +74,7 @@ pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("--draw-svg");
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(
-        &mut command,
-        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-    );
+    crate::windows_job::hide_console(&mut command);
     ask(command, bytes, PATIENCE)
 }
 

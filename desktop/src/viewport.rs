@@ -40,6 +40,7 @@ mod results;
 mod review;
 mod scan;
 mod scrollbar;
+mod search_all;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
@@ -214,6 +215,7 @@ enum Status {
 
 struct Document {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     id: u64,
     name: String,
     /// The file the search worker reads (M16).
@@ -255,6 +257,9 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose last disk preview insert was refused by the ledger,
+    /// recording the exact raster byte size needed before retrying.
+    preview_refused_bytes: std::collections::HashMap<u32, u64>,
     /// 1-based pages whose background `preview_cache` write is in flight.
     preview_writing_pages: std::collections::HashSet<u32>,
     /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
@@ -444,6 +449,7 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
 
 pub struct Opened {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -451,9 +457,23 @@ pub struct Opened {
     source: Source,
 }
 
+impl Document {
+    /// The grant and working read lease of the exact revision this view opened.
+    pub(super) fn revision_authority(
+        &self,
+    ) -> (Grant, Option<Arc<crate::store::lease::ReadLease>>) {
+        (self.grant.clone(), self.lease.clone())
+    }
+}
+
 impl Opened {
     pub fn grant(&self) -> &Grant {
         &self.grant
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Option<&Arc<crate::store::lease::ReadLease>> {
+        self.lease.as_ref()
     }
 
     pub(crate) fn open(
@@ -471,8 +491,13 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
+        if let Some(lease) = &lease
+            && lease.path != grant.path
+        {
+            return Err(Error::new("revision", "The working revision changed"));
+        }
         let path = grant.path.clone();
-        if grant.is_empty() && !djvu::is_djvu(&path) {
+        if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
         }
         // Pin the session to the length and modification time at open.
@@ -480,7 +505,7 @@ impl Opened {
         let revision = engine::file_revision(&path)?;
         let slice = match edits {
             None => json!({"intent": "display"}),
-            Some(_) if djvu::is_djvu(&path) => {
+            Some(_) if grant.is_djvu() => {
                 return Err(Error::new("edits", "Edits require a PDF"));
             }
             Some(file) => {
@@ -488,10 +513,11 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let reader = if let Some(reader) = readers.find(&grant, &revision) {
-            reader
+        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+            let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
+            (reader, lease)
         } else {
-            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -541,7 +567,7 @@ impl Opened {
                 (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
-            readers.register(
+            let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
@@ -549,14 +575,16 @@ impl Opened {
                 catalog,
                 djvu,
                 session,
-                lease,
-            )?
+                lease.clone(),
+            )?;
+            (reader, lease)
         };
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         Ok(Self {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -770,6 +798,9 @@ pub struct Viewer {
     scroll: Scroll,
     /// Last committed scroll position, used to derive scroll direction and motion.
     last_scroll: Scroll,
+    /// At a jump landing, two partially visible facing pages can tie. Keep the
+    /// requested page until the reader moves away from this position.
+    spread_landing: Option<Scroll>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -830,6 +861,8 @@ pub struct Viewer {
     hand: bool,
     #[cfg(test)]
     render_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    preview_ram_decodes: Cell<usize>,
     #[cfg(test)]
     shared_changed_count: Rc<Cell<usize>>,
     #[cfg(test)]
@@ -961,6 +994,16 @@ fn idle_preview_raster(page_box: PageBox) -> Option<(u32, u32, f64, u16)> {
     Some((width, height, scale, page_box.rotation % 360))
 }
 
+/// Expected ledger byte reservation for a cached preview produced by `idle_preview_raster`.
+pub(super) fn idle_preview_bytes(page_box: PageBox) -> Option<u64> {
+    let (w, h, _, _) = idle_preview_raster(page_box)?;
+    Some(
+        (u64::from(w) + 2)
+            .saturating_mul(u64::from(h) + 2)
+            .saturating_mul(4),
+    )
+}
+
 impl Viewer {
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
@@ -989,6 +1032,7 @@ impl Viewer {
             rotation: 0,
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
+            spread_landing: None,
             scroll_dir: (0, 1),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
@@ -1030,6 +1074,8 @@ impl Viewer {
             hand: false,
             #[cfg(test)]
             render_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            preview_ram_decodes: Cell::new(0),
             #[cfg(test)]
             shared_changed_count: Rc::new(Cell::new(0)),
             #[cfg(test)]
@@ -1080,7 +1126,6 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
-                viewer.scan_release_compare_original(cx);
             }
         })
         .detach();
@@ -1113,32 +1158,13 @@ impl Viewer {
             "thumbnailOverscan": [viewer.ledger.policy().thumbnail_virtual_overscan_px, viewer.ledger.policy().thumbnail_render_overscan_px],
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
-        // G08: a view that does not come to rest is recovered once, then
-        // shows why (`health.rs`). Lanes also log the state that holds it.
-        let lanes = viewer.log.is_some();
-        cx.spawn(async move |this, cx| {
-            let mut logged = None;
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |viewer, cx| {
-                    let stalled = viewer.should_log_stall(Instant::now());
-                    if lanes && stalled && logged != Some(viewer.last_input) {
-                        logged = Some(viewer.last_input);
-                        let line = viewer.stall_json();
-                        viewer.record(line);
-                        cx.notify();
-                    }
-                    if viewer.check_health(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         viewer
+    }
+
+    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+        if self.pane_visible != shown && self.in_all_search() {
+            search_all::AllSearch::reconcile_consumers(cx);
+        }
     }
 
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
@@ -1147,6 +1173,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             let _ = self.scan.clear_caches();
@@ -1155,6 +1182,7 @@ impl Viewer {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
+            self.health.reset_unrested_since(self.last_input);
         }
         if visible {
             // The wait for the loading mark starts when the tab is seen, not when it opened behind.
@@ -1223,6 +1251,7 @@ impl Viewer {
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
+            document.preview_refused_bytes.clear();
             if let Some(cache) = &mut document.preview_cache
                 && cache.is_in_memory()
             {
@@ -1343,7 +1372,9 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+        let lease = self
+            .owner()
+            .and_then(|owner| owner.read(cx).lease_for(&path));
         let task = cx
             .background_executor()
             .spawn(async move { Opened::open(path, edits, readers, lease) });
@@ -1361,6 +1392,7 @@ impl Viewer {
         }
         let Opened {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -1494,6 +1526,7 @@ impl Viewer {
         self.link_tip = Default::default();
         self.document = Some(Document {
             grant,
+            lease,
             id,
             name,
             path: search_path,
@@ -1521,6 +1554,7 @@ impl Viewer {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -1553,7 +1587,9 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
+        self.sync_rest_watch(cx);
         cx.notify();
     }
 
@@ -1659,6 +1695,7 @@ impl Viewer {
                             match written {
                                 Ok(jpeg) => {
                                     doc.preview_cached_pages.insert(page);
+                                    doc.preview_refused_bytes.remove(&page);
                                     if !doc.preview_cached_jpegs.contains_key(&page)
                                         && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
                                             <= crate::preview_cache::MAX_IN_MEMORY_BYTES
@@ -1841,6 +1878,7 @@ impl Viewer {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
                         self.note_tile_error(error.to_string());
+                        self.sync_rest_watch(cx);
                     }
                 }
                 if delay {
@@ -1936,6 +1974,10 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        let closed_key = self.doc_key(cx);
+        let closed_shared = self.owner().cloned();
+        let closed_viewer = cx.entity_id();
+        self.tab.pending_all_jump = None;
         // Document closed: clear per-document annotation/bookmark loading state.
         self.notes_import.forget();
         self.bookmarks_load.forget();
@@ -1944,10 +1986,17 @@ impl Viewer {
         self.reset_editor(cx);
         self.detach(discarded, cx);
         self.close_session(cx);
+        if let Some(closed_key) = closed_key {
+            let last_view = closed_shared
+                .as_ref()
+                .is_none_or(|shared| shared.read(cx).views() == 0);
+            search_all::AllSearch::on_viewer_closed(closed_key, closed_viewer, last_view, cx);
+        }
     }
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
@@ -1982,12 +2031,14 @@ impl Viewer {
         self.clear_quiet();
         self.rail.clear();
         self.drag = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
         cx.notify();
     }
 
     /// Closes the active session for a `reopen` while returning its `Tiles` so
     /// painted tiles can be adopted as cross-revision stand-ins (V-R07 / D33).
     fn close_session_for_reopen(&mut self) -> Option<Tiles<Arc<RenderImage>>> {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let document = self.document.take()?;
         let Document {
@@ -2024,6 +2075,7 @@ impl Viewer {
     /// Releases a background tab's engine session and all tiles immediately
     /// without waiting for a paint frame (W22 cold eviction).
     fn close_session_cold(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
@@ -2414,13 +2466,15 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll =
-            geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
-        self.geometry = Some(geometry);
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)));
+    }
+
+    fn position_anchor(&mut self, anchor: Anchor) {
+        self.hold_for_jump(anchor.page);
+        self.page = anchor.page;
+        self.land(&anchor);
+        self.spread_landing =
+            (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
     }
@@ -2439,11 +2493,8 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let anchor = Anchor {
-            page: self.geometry_page(self.page),
+        self.position_anchor(Anchor {
+            page: page.clamp(1, count),
             page_x_fraction: 0.5,
             page_y_fraction: fraction.clamp(0., 1.),
             viewport_x_fraction: 0.5,
@@ -2451,12 +2502,7 @@ impl Viewer {
             affinity: layout::Affinity::Center,
             row_gap_fraction: None,
             pointer_y: None,
-        };
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.resize_anchor = None;
-        self.rested = false;
+        });
     }
 
     /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
@@ -3154,6 +3200,14 @@ impl Viewer {
         self.geometry = Some(geometry);
     }
 
+    fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
+        if self.spread_landing == Some(scroll) {
+            self.page
+        } else {
+            geometry.page_indicator(scroll, self.page)
+        }
+    }
+
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
@@ -3210,8 +3264,11 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
+        if self.spread_landing != Some(self.scroll) {
+            self.spread_landing = None;
+        }
         if self.continuous {
-            self.page = geometry.page_indicator(self.scroll, self.page);
+            self.page = self.indicated_page(&geometry, self.scroll);
         }
         geometry
     }
@@ -3235,7 +3292,7 @@ impl Viewer {
             && let Some(geometry) = &self.geometry
         {
             // A fling passes several pages in a frame, so last frame's number is already wrong.
-            self.page = geometry.page_indicator(geometry.settled(self.scroll), self.page);
+            self.page = self.indicated_page(geometry, geometry.settled(self.scroll));
         }
     }
 
@@ -3303,11 +3360,11 @@ impl Viewer {
         // A match on the held page is sought where the page now lies, so the picture
         // waits once, for the final place.
         if let Some(held) = &held_places
-            && let Some(page) = self.page_to_reveal()
+            && let Some(page) = self.page_to_reveal_in_scope(cx)
             && held.iter().any(|place| place.number == page)
         {
             self.place_text(seen, bounds, read_notes);
-            if self.reveal_match() {
+            if self.reveal_match_in_scope(cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
         }
@@ -3315,7 +3372,7 @@ impl Viewer {
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
         // is then done).
-        if !holding && self.reveal_match() {
+        if !holding && self.reveal_match_in_scope(cx) {
             return self.prepare(bounds, scale_factor, read_notes, cx);
         }
         let settling = self.zoom_settles.is_some_and(|until| now < until);
@@ -3336,7 +3393,7 @@ impl Viewer {
         self.fade_stretched(&placed, &mut frame, cx);
         if holding && self.page_turn_hold.is_none() {
             self.place_text(&places, bounds, read_notes);
-            if self.reveal_match() {
+            if self.reveal_match_in_scope(cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
         }
@@ -4313,6 +4370,7 @@ impl Viewer {
                 doc.preview_loading_pages.remove(&page_num);
                 let Ok((w, h, bgra)) = decoded else {
                     doc.preview_cached_pages.remove(&page_num);
+                    doc.preview_refused_bytes.remove(&page_num);
                     return;
                 };
                 let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
@@ -4328,9 +4386,12 @@ impl Viewer {
                 };
                 if doc
                     .tiles
-                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    .insert_cached_thumbnail(key.clone(), image, &mut viewer.ledger)
                 {
+                    doc.preview_refused_bytes.remove(&page_num);
                     cx.notify();
+                } else if !doc.tiles.has_exact_or_larger_thumbnail(&key) {
+                    doc.preview_refused_bytes.insert(page_num, key.bytes());
                 }
             });
         })
@@ -4667,6 +4728,7 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            self.health.clear_rest_watch();
             // The engine answered and its card is painted, so this app works.
             crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
@@ -4919,6 +4981,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         Some(Opened {
             grant: doc.grant.clone(),
+            lease: doc.lease.clone(),
             path: doc.path.clone(),
             revision: doc.revision.to_string(),
             pages: doc.pages.clone(),
@@ -5079,7 +5142,7 @@ impl Viewer {
         self.busy_loading.active(busy_active, cx);
         let tab_busy = self.tab_busy_active(cx);
         self.tab_busy_loading.active(tab_busy, cx);
-        let searching = self.found().is_some_and(|found| found.searching);
+        let searching = self.search_is_running(cx);
         self.search_loading.active(searching, cx);
         let review_held = self.review_held(cx);
         self.review_loading.active(review_held, cx);
@@ -5224,6 +5287,9 @@ impl Render for Viewer {
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
+        if !self.rested {
+            self.sync_rest_watch(cx);
+        }
         if self.ledger.set_hidden(false) {
             cx.refresh_windows();
         }
@@ -5461,17 +5527,22 @@ impl Render for Viewer {
                             );
                         }
                         #[cfg(test)]
-                        entity.update(cx, |viewer, _| {
-                            let marks = viewer.search_marks();
+                        entity.update(cx, |viewer, cx| {
                             viewer.painted_marks = match &viewer.page_turn_hold {
                                 Some(hold) if frame.held && !viewer.quiet.on => {
-                                    viewer.found().map_or(0, |_| hold.marks.len())
+                                    if viewer.has_active_search_marks(cx) {
+                                        hold.marks.len()
+                                    } else {
+                                        0
+                                    }
                                 }
                                 _ if frame.held => 0,
-                                _ => viewer.document.as_ref().map_or(0, |document| {
-                                    (marks.iter())
-                                        .filter(|mark| document.text.mark_quads(mark).is_some())
-                                        .count()
+                                _ => viewer.with_search_marks(cx, |marks| {
+                                    viewer.document.as_ref().map_or(0, |document| {
+                                        (marks.iter())
+                                            .filter(|mark| document.text.mark_quads(mark).is_some())
+                                            .count()
+                                    })
                                 }),
                             };
                         });
@@ -5491,7 +5562,7 @@ impl Render for Viewer {
                                             cx,
                                         );
                                         // A search closed meanwhile takes its marks along.
-                                        if viewer.found().is_some() {
+                                        if viewer.has_active_search_marks(cx) {
                                             for (place, quads, current) in &hold.marks {
                                                 paint_mark(window, *place, quads, *current);
                                             }
@@ -5503,7 +5574,9 @@ impl Render for Viewer {
                                 } else {
                                     let painted = viewer.paint_annotations(window, cx);
                                     viewer.paint_review_highlight(window, theme, cx);
-                                    document.text.paint(window, &viewer.search_marks());
+                                    viewer.with_search_marks(cx, |marks| {
+                                        document.text.paint(window, marks);
+                                    });
                                     viewer.text_pointer(window, &entity, cx);
                                     painted
                                 }
@@ -6190,6 +6263,26 @@ mod tests {
         assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
         let b270 = r270.as_bytes(0).unwrap();
         assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
+    }
+
+    #[gpui::test]
+    fn a_facing_jump_keeps_its_page_until_scroll(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = Zoom::Manual(1.);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.jump(2);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 2);
+            viewer.scroll_by(0., 80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling restores the partial-tie rule");
+            viewer.scroll_by(0., -80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling back must not replay the jump");
+        });
     }
 
     /// L03: growing a viewport near the end of a document clamps scroll, and

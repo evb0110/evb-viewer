@@ -384,6 +384,16 @@ impl Viewer {
         matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Password(password), .. }) if !password.checking)
     }
 
+    pub(crate) fn has_password_dialog(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog {
+                panel: Panel::Password(_),
+                ..
+            })
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn show_password_for_test(
         &mut self,

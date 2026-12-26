@@ -49,6 +49,11 @@ name = "gpui_platform_macos"
 path = "src/gpui_platform_macos.rs"
 doctest = false
 
+[[test]]
+name = "window_teardown"
+path = "tests/window_teardown.rs"
+harness = false
+
 [dependencies.evb-pointer]
 path = "../evb_pointer"
 
