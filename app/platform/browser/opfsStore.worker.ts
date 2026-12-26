@@ -3,7 +3,7 @@
 // dedicated workers, so this worker owns every handle of its window: one writer per file, which every engine
 // enforces across windows too. Content witnesses are computed on the open handle.
 import '@app/platform/legacyBrowserBuiltins';
-import { contentWitness, createContentHasher } from '@document-store/contentWitness';
+import { createContentHasher, type IContentHashCheckpoint } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 
@@ -48,7 +48,19 @@ const BACKGROUND_CHUNK_YIELD_MS = 25;
 const root = navigator.storage.getDirectory();
 const handles = new Map<number, FileSystemSyncAccessHandle>();
 const openPaths = new Map<string, number>();
+const pathCheckpoints = new Map<string, IContentHashCheckpoint>();
+const handleCheckpoints = new Map<number, IContentHashCheckpoint>();
 let nextFileId = 1;
+
+function dropPathCheckpoints(path: string) {
+    pathCheckpoints.delete(path);
+    const prefix = `${path}/`;
+    for (const key of pathCheckpoints.keys()) {
+        if (key.startsWith(prefix)) {
+            pathCheckpoints.delete(key);
+        }
+    }
+}
 
 interface IActiveWitnessJob {
     cancelled: boolean;
@@ -240,6 +252,7 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>, hasher?: 
     if (openPaths.has(to)) {
         throw new Error(`Store file is open: ${to}`);
     }
+    pathCheckpoints.delete(to);
     const target = await openHandle(to);
     try {
         if (target.getSize() !== 0) {
@@ -255,7 +268,15 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>, hasher?: 
     } finally {
         target.close();
     }
-    return hasher?.finish();
+    if (!hasher) {
+        return undefined;
+    }
+    const witness = await hasher.finish();
+    const checkpoint = hasher.checkpoint();
+    if (checkpoint) {
+        pathCheckpoints.set(to, checkpoint);
+    }
+    return witness;
 }
 
 async function* storeChunks(from: string, length?: number) {
@@ -423,11 +444,16 @@ async function retryRemoval(removeEntry: () => Promise<void>) {
 }
 
 function remove(path: string) {
+    dropPathCheckpoints(path);
     const { dirs, name } = split(path);
     return retryRemoval(async () => (await directory(dirs, false)).removeEntry(name, { recursive: true }));
 }
 
 async function finishCombineScratch(path: string, output?: string, waitForRelease = false) {
+    dropPathCheckpoints(path);
+    if (output !== undefined) {
+        dropPathCheckpoints(output);
+    }
     const { dirs, name } = split(path);
     const finish = async () => {
         const dir = await directory(dirs, false);
@@ -495,6 +521,11 @@ const operations = {
         const id = nextFileId++;
         handles.set(id, handle);
         openPaths.set(path, id);
+        const checkpoint = pathCheckpoints.get(path);
+        pathCheckpoints.delete(path);
+        if (checkpoint && handle.getSize() >= checkpoint.offset) {
+            handleCheckpoints.set(id, checkpoint);
+        }
         return id;
     },
     async size(id: number) {
@@ -506,17 +537,31 @@ const operations = {
         const read = handle.read(bytes, { at: offset });
         return bytes.subarray(0, read);
     },
-    /** The content witness of the first `length` bytes, read synchronously into one reused buffer. */
+    /** The content witness of the first `length` bytes, resuming from any valid 64 KiB-aligned prefix checkpoint. */
     async witness(id: number, length: number) {
         const handle = file(id);
+        const cached = handleCheckpoints.get(id);
+        const startCheckpoint = cached && cached.offset <= length ? cached : undefined;
+        const hasher = createContentHasher(startCheckpoint);
         let buffer = new Uint8Array();
-        return contentWitness(length, (offset, size) => {
-            if (buffer.byteLength < size) {
-                buffer = new Uint8Array(size);
+        for (let offset = startCheckpoint?.offset ?? 0; offset < length; offset += COPY_BYTES) {
+            const expected = Math.min(COPY_BYTES, length - offset);
+            if (buffer.byteLength < expected) {
+                buffer = new Uint8Array(expected);
             }
-            const view = buffer.subarray(0, size);
-            return Promise.resolve(view.subarray(0, handle.read(view, { at: offset })));
-        });
+            const view = buffer.subarray(0, expected);
+            const read = handle.read(view, { at: offset });
+            if (read !== expected) {
+                throw new Error(`Content ended at ${offset + read} of ${length} bytes`);
+            }
+            await hasher.update(view);
+        }
+        const witness = await hasher.finish();
+        const nextCheckpoint = hasher.checkpoint();
+        if (nextCheckpoint && (!cached || nextCheckpoint.offset > cached.offset)) {
+            handleCheckpoints.set(id, nextCheckpoint);
+        }
+        return witness;
     },
     /** The content witness of a Blob, such as the file a Save just wrote, read by range in this worker. */
     witnessBlob(blob: Blob, options?: IOpfsWitnessBlobOptions) {
@@ -542,15 +587,24 @@ const operations = {
         markPageReadActivity();
     },
     async writeAt(id: number, offset: number, bytes: Uint8Array) {
+        const checkpoint = handleCheckpoints.get(id);
+        if (checkpoint && offset < checkpoint.offset) {
+            handleCheckpoints.delete(id);
+        }
         writeAll(file(id), bytes, offset);
     },
     async truncate(id: number, length: number) {
+        const checkpoint = handleCheckpoints.get(id);
+        if (checkpoint && length < checkpoint.offset) {
+            handleCheckpoints.delete(id);
+        }
         file(id).truncate(length);
     },
     async flush(id: number) {
         file(id).flush();
     },
     async close(id: number) {
+        handleCheckpoints.delete(id);
         const handle = handles.get(id);
         if (!handle) {
             return;

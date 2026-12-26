@@ -301,10 +301,9 @@ export const browserPublication: IPublicationPort = {
             }
             const beforeMeta = fileFact(before);
             const expectedContent = expected !== null ? contentOf(expected)! : null;
-            const writable = await handle.createWritable();
+            const [writable, sourceFile] = await Promise.all([handle.createWritable(), openStoreFileBlob(source.file)]);
             let beforeContentCheck: Promise<boolean> | null = null;
             let witness = contentOf(source.witness) ?? null;
-            const sourceFile = await openStoreFileBlob(source.file);
             const canWriteBlobDirect =
                 sourceFile !== null &&
                 sourceFile.size >= source.length &&

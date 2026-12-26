@@ -763,17 +763,21 @@ export class DocumentDirectory {
         return true;
     }
 
-    /** Ensures any deferred baseline content witness is computed and committed before a queued writer continues. */
-    async prepareBaselineInQueue(): Promise<boolean> {
+    private async resolvePreparedBaselineInQueue(): Promise<TBaselinePreparationResult> {
         const { manifest } = this;
         if (manifest.baseline !== undefined && contentOf(manifest.baseline) !== undefined) {
             this.baselinePreparer = undefined;
-            return true;
+            return { status: 'noop' };
         }
         if (!this.baselinePreparer || manifest.baseline === undefined) {
-            return true;
+            return { status: 'noop' };
         }
-        const prepared = await this.baselinePreparer();
+        return this.baselinePreparer();
+    }
+
+    /** Ensures any deferred baseline content witness is computed and committed before a queued writer continues. */
+    async prepareBaselineInQueue(): Promise<boolean> {
+        const prepared = await this.resolvePreparedBaselineInQueue();
         switch (prepared.status) {
             case 'noop':
                 return true;
@@ -1212,10 +1216,21 @@ export class DocumentDirectory {
             id: 1,
             file: name,
             length: created.length,
-            witness: latestKept.witness,
+            witness:
+                created.enrichedBaseline && latestKept.witness === created.enrichedBaseline.expectedMetadata
+                    ? created.enrichedBaseline.baseline
+                    : latestKept.witness,
             ...(latestKept.textIdentity === undefined ? {} : { textIdentity: latestKept.textIdentity }),
         };
-        await this.commit({ ...latest, history: latest.history.map((other) => (other === latestKept ? revision : other)) });
+        const applyEnriched = created.enrichedBaseline !== undefined && latest.baseline === created.enrichedBaseline.expectedMetadata;
+        await this.commit({
+            ...latest,
+            ...(applyEnriched ? { baseline: created.enrichedBaseline!.baseline } : {}),
+            history: latest.history.map((other) => (other === latestKept ? revision : other)),
+        });
+        if (applyEnriched) {
+            this.baselinePreparer = undefined;
+        }
     }
 
     /**
@@ -1237,6 +1252,8 @@ export class DocumentDirectory {
             return null;
         }
         const latest = this.manifest;
+        const applyEnriched = created.enrichedBaseline !== undefined && latest.baseline === created.enrichedBaseline.expectedMetadata;
+        const enriched = applyEnriched ? created.enrichedBaseline! : undefined;
         const inheritedTextIdentity =
             created.witness === undefined ? mintTextIdentity() : (parseTextIdentity(latest.destinationTextIdentity) ?? undefined);
         const current: IRevision = {
@@ -1247,7 +1264,22 @@ export class DocumentDirectory {
             ...(inheritedTextIdentity === undefined ? {} : { textIdentity: inheritedTextIdentity }),
             ...(created.witness === undefined ? { foreign: 'staged' as const } : {}),
         };
-        await this.commit({ ...latest, current }, created.file);
+        const nextHistory = enriched
+            ? latest.history.map((revision) =>
+                  revision.witness === enriched.expectedMetadata ? { ...revision, witness: enriched.baseline } : revision,
+              )
+            : latest.history;
+        await this.commit(
+            {
+                ...latest,
+                ...(enriched ? { baseline: enriched.baseline, history: nextHistory } : {}),
+                current,
+            },
+            created.file,
+        );
+        if (enriched) {
+            this.baselinePreparer = undefined;
+        }
         return current;
     }
 
@@ -1267,15 +1299,21 @@ export class DocumentDirectory {
             if (!asItIs && !(await this.prepareBaselineInQueue())) {
                 return null;
             }
-            return { ...(await this.createRevisionFile(name, this.openedSource.write)), witness: this.manifest.baseline };
+            return {
+                ...(await this.createRevisionFile(name, this.openedSource.write)),
+                witness: this.manifest.baseline,
+                enrichedBaseline: undefined,
+            };
         }
         if (!asItIs && !sameWitness(before, initialBaseline)) {
             return null;
         }
         const needContentBaseline = contentOf(initialBaseline) !== undefined || (!asItIs && this.baselinePreparer !== undefined);
-        // When a deferred baseline hash is still pending, run it in parallel with copying the destination
-        // into the revision file so cold-cache reads overlap with OPFS writes instead of serializing two passes.
-        const preparePromise = !asItIs ? this.prepareBaselineInQueue() : Promise.resolve(true);
+        // When a deferred baseline hash is still pending, compute it in parallel with copying the destination
+        // into the revision file and fold the enriched baseline into the caller's single manifest commit.
+        const preparePromise: Promise<TBaselinePreparationResult> = !asItIs
+            ? this.resolvePreparedBaselineInQueue()
+            : Promise.resolve({ status: 'noop' });
         let source: TRevisionSource;
         try {
             source = await publication.source(destination!);
@@ -1298,11 +1336,15 @@ export class DocumentDirectory {
             await created.file.close().catch(() => undefined);
             await this.store.port.remove(this.path(name));
         };
-        if (!prepared) {
+        if (prepared.status === 'conflict') {
             await discard();
             return null;
         }
-        const baseline = this.manifest.baseline;
+        const enrichedBaseline =
+            prepared.status === 'ready' && this.manifest.baseline === prepared.expectedMetadata
+                ? { expectedMetadata: prepared.expectedMetadata, baseline: prepared.baseline }
+                : undefined;
+        const baseline = enrichedBaseline ? enrichedBaseline.baseline : this.manifest.baseline;
         const hasContentBaseline = contentOf(baseline) !== undefined;
         const after = await publication.witness(destination!).catch(async (error: unknown) => {
             await discard();
@@ -1311,7 +1353,10 @@ export class DocumentDirectory {
         const contentMatches = !hasContentBaseline || sameWitness(created.witness, baseline);
         const unchanged = sameWitness(after, baseline) && contentMatches;
         if (sameWitness(before, after) && (unchanged || asItIs)) {
-            return { ...created, witness: unchanged ? baseline : undefined };
+            return { ...created, witness: unchanged ? baseline : undefined, enrichedBaseline };
+        }
+        if (enrichedBaseline) {
+            await this.enrichBaselineInQueue(enrichedBaseline.expectedMetadata, enrichedBaseline.baseline);
         }
         await discard();
         return null;
