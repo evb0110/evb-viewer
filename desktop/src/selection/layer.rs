@@ -347,6 +347,9 @@ enum Drag {
 
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
+    /// The reader's hand asks for text now (a press on the page, find, a
+    /// screen reader), so the next read goes before tiles. The read takes it.
+    by_hand: bool,
     pages: BTreeMap<usize, Page>,
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
@@ -456,6 +459,15 @@ impl Layer {
         self.pending.is_some()
     }
 
+    pub fn ask_by_hand(&mut self) {
+        self.by_hand = true;
+    }
+
+    /// Whether the next read is asked for by the reader's hand.
+    pub fn by_hand(&self) -> bool {
+        self.by_hand
+    }
+
     /// Whether the read in flight was sent with `generation`.
     pub fn awaits(&self, generation: u64) -> bool {
         self.pending.is_some_and(|(sent, _, _)| sent == generation)
@@ -511,6 +523,7 @@ impl Layer {
         if self.reading() {
             return None;
         }
+        self.by_hand = false;
         // Visible text first, then the text a selection waits for.
         let (number, read) = self
             .pages

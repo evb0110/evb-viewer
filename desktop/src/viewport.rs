@@ -3986,9 +3986,9 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
-        // Do not advance the session generation past a read still owed.
-        // Its page is held by the document, and its reply retires the slot.
-        if document.tiles.needs_plan() || document.text.reading() {
+        // A read still owed no longer holds back tiles: the reader lets sharp
+        // tiles pass a read that has not started, and its answer names its kind.
+        if document.tiles.needs_plan() {
             return;
         }
         if self
@@ -4061,6 +4061,26 @@ impl Viewer {
                 }
                 .map_err(|error| error.to_string())
             };
+        let page = self.page;
+        let send_text = |document: &mut Document, urgent: bool| -> Result<bool, String> {
+            let Some(query) = document.text.request(generation, page) else {
+                return Ok(false);
+            };
+            match &document.source {
+                Source::Pdf(_) => document.session.read_viewer_data(generation, query, urgent),
+                Source::Djvu(_) => document.session.read_djvu(generation, query, urgent),
+            }
+            .map(|()| true)
+            .map_err(|error| error.to_string())
+        };
+        // Text the reader's hand asks for goes first, and tiles never pass it.
+        let mut started_text = false;
+        if document.text.by_hand() {
+            match send_text(document, true) {
+                Ok(sent) => started_text = sent,
+                Err(error) => failed = Some(error),
+            }
+        }
         // Priority 1 (full-res): visible viewport tiles only.
         while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
@@ -4074,24 +4094,17 @@ impl Viewer {
             }
         }
         // Priority 2 (speed review R02.1): dispatch visible page text layer
-        // BEFORE offscreen read-ahead tiles or rail thumbnails,
-        // so selection/links/search hits never wait behind background decodes in
-        // the single FIFO evb-engine pipe.
-        let mut started_text = false;
+        // BEFORE offscreen read-ahead tiles or rail thumbnails, and never while
+        // the page in view still misses tiles, so a running read is rarely in their way.
         if failed.is_none()
+            && !started_text
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
-            && let Some(query) = document.text.request(generation, self.page)
         {
-            let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
-                Source::Djvu(_) => document.session.read_djvu(generation, query),
-            };
-            if let Err(error) = sent {
-                failed = Some(error.to_string());
-            } else {
-                started_text = true;
+            match send_text(document, false) {
+                Ok(sent) => started_text = sent,
+                Err(error) => failed = Some(error),
             }
         }
         // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
@@ -5295,6 +5308,12 @@ impl Render for Viewer {
         crate::ui::motion::note_window_renderer(window);
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
+        // A screen reader reads the page's text, so it is asked for as by hand.
+        if window.is_a11y_active()
+            && let Some(document) = self.document.as_mut()
+        {
+            document.text.ask_by_hand();
+        }
         // Commit BEFORE building toolbar, status bar, and opening overlay on the
         // exact frame the visible tiles are ready to paint, so the opening
         // indicator is never drawn on top of the painted page.

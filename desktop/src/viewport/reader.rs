@@ -356,6 +356,7 @@ impl Reader {
                 key: None,
                 work: Work::Prepare(page, slice),
                 optional_base: false,
+                urgent: false,
             },
             Interest {
                 sender: Arc::new(sender),
@@ -484,9 +485,26 @@ struct Demand {
     key: Option<TileKey>,
     work: Work,
     optional_base: bool,
+    /// A text read the reader's hand asked for. Tiles never pass it.
+    urgent: bool,
 }
 
 impl Demand {
+    /// A sharp tile. It goes ahead of a text read that has not started.
+    fn sharp(&self) -> bool {
+        !self.optional_base
+            && match &self.work {
+                Work::Pdf(tile, _) => !tile.preview,
+                Work::Djvu => true,
+                _ => false,
+            }
+    }
+
+    /// A text read that sharp tiles may pass while it has not started.
+    fn yields_to_tiles(&self) -> bool {
+        !self.urgent && self.work.kind() == Kind::Text
+    }
+
     /// The PDF page this work reads, unless it is only for a preview.
     fn view_page(&self) -> Option<u32> {
         match &self.work {
@@ -588,6 +606,13 @@ impl Queue {
             .find(|batch| batch.wanted() && batch.demand.shared_with(&demand))
         {
             batch.views.push(view);
+        } else if demand.sharp()
+            && let Some(index) = self
+                .pending
+                .iter()
+                .position(|batch| batch.demand.yields_to_tiles())
+        {
+            self.pending.insert(index, Batch::new(demand, view));
         } else {
             self.pending.push_back(Batch::new(demand, view));
         }
@@ -766,7 +791,8 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false).map(|_| ())
+        self.submit_work(work, key, generation, false, false)
+            .map(|_| ())
     }
 
     fn submit_work(
@@ -775,6 +801,7 @@ impl Client {
         mut key: Option<TileKey>,
         generation: u64,
         optional_base: bool,
+        urgent: bool,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -796,6 +823,7 @@ impl Client {
             key,
             work,
             optional_base,
+            urgent,
         };
         if optional_base {
             if !queue.try_submit_base(demand, view) {
@@ -833,19 +861,33 @@ impl Client {
         appearances: Vec<Arc<Appearance>>,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+        self.submit_work(
+            Work::Pdf(tile, appearances),
+            Some(key),
+            generation,
+            true,
+            false,
+        )
     }
 
     pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true)
+        self.submit_work(Work::Djvu, Some(key), generation, true, false)
     }
 
-    pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
-        self.submit(Work::Text(query), None, generation)
+    /// `urgent`: the reader's hand asked for it, so tiles never pass it.
+    pub fn read_viewer_data(
+        &self,
+        generation: u64,
+        query: Value,
+        urgent: bool,
+    ) -> Result<(), Error> {
+        self.submit_work(Work::Text(query), None, generation, false, urgent)
+            .map(|_| ())
     }
 
-    pub fn read_djvu(&self, generation: u64, task: Value) -> Result<(), Error> {
-        self.submit(Work::DjvuText(task), None, generation)
+    pub fn read_djvu(&self, generation: u64, task: Value, urgent: bool) -> Result<(), Error> {
+        self.submit_work(Work::DjvuText(task), None, generation, false, urgent)
+            .map(|_| ())
     }
 
     pub fn release(&self) -> Result<(), Error> {
@@ -1445,6 +1487,7 @@ mod tests {
     fn demand() -> Demand {
         Demand {
             optional_base: false,
+            urgent: false,
             work: Work::Pdf(
                 TileRequest {
                     generation: 0,
@@ -1843,7 +1886,7 @@ mod tests {
         let (reader, left) = refusing(&path, ended, 100);
         let (client, replies) = reader.subscribe();
         for asked in 1..=2 {
-            client.read_viewer_data(asked, json!({})).unwrap();
+            client.read_viewer_data(asked, json!({}), false).unwrap();
             let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(answer.reply.unwrap_err().code, "refused-in-test");
             assert_eq!(client.process_id(), 0);
@@ -1919,7 +1962,7 @@ mod tests {
         wrong.generation = u64::MAX;
         engine.send((1, Ok(Reply::Tile(wrong)))).unwrap();
         for asked in 1..=2 {
-            client.read_viewer_data(asked, json!({})).unwrap();
+            client.read_viewer_data(asked, json!({}), false).unwrap();
             let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(answer.reply.unwrap_err().code, "revision");
             assert_eq!(reader.pid(), None);
@@ -2013,6 +2056,7 @@ mod tests {
             key: None,
             work: Work::Prepare(page, json!({"intent":"display"})),
             optional_base: false,
+            urgent: false,
         };
         queue.submit(demand, interest(0).0);
     }
@@ -2230,10 +2274,43 @@ mod tests {
                 key: None,
                 work: Work::Text(json!({})),
                 optional_base: false,
+                urgent: false,
             },
             interest(3).0,
         );
         assert!(!queue.active[0].wanted());
         assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
+    }
+
+    /// A sharp tile goes ahead of a text read that has not started, but not
+    /// ahead of one the reader's hand asked for, and not a thumbnail.
+    #[test]
+    fn sharp_tiles_pass_a_waiting_text_read_unless_the_hand_asked_for_it() {
+        let read = |urgent| Demand {
+            key: None,
+            work: Work::Text(json!({})),
+            optional_base: false,
+            urgent,
+        };
+        let order = |urgent| {
+            let mut queue = Queue::default();
+            queue.submit(demand_for(1, false), interest(1).0);
+            queue.next().unwrap();
+            queue.submit(read(urgent), interest(2).0);
+            queue.submit(demand_for(3, true), interest(3).0);
+            queue.submit(demand_for(2, false), interest(4).0);
+            let order: Vec<&str> = queue
+                .pending
+                .iter()
+                .map(|batch| match &batch.demand.work {
+                    Work::Text(_) => "text",
+                    Work::Pdf(tile, _) if tile.preview => "thumbnail",
+                    _ => "tile",
+                })
+                .collect();
+            order.join(" ")
+        };
+        assert_eq!(order(false), "tile text thumbnail");
+        assert_eq!(order(true), "text thumbnail tile");
     }
 }

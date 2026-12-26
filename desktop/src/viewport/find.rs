@@ -2920,6 +2920,10 @@ impl Viewer {
         found.wrapped = None;
         found.folded.remove(&hit_page);
         self.wheel.fence();
+        // The match is marked on the text of its page, which goes first now.
+        if let Some(document) = self.document.as_mut() {
+            document.text.ask_by_hand();
+        }
         // The painted match moved: the next rest reports it.
         self.rested = false;
         self.reveal_rows(|row, _| row == Row::Hit(index));

@@ -549,6 +549,7 @@ impl Viewer {
         let Some(document) = &mut self.document else {
             return;
         };
+        document.text.ask_by_hand();
         if event.modifiers.shift {
             document.text.shift_click(event.position);
         } else {
