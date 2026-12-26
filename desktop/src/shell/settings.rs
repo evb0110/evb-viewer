@@ -942,6 +942,9 @@ pub struct Settings {
     path: Option<PathBuf>,
     data: Value,
     saved: Option<Vec<u8>>,
+    /// A replacement we can see but whose directory flush failed. It can be
+    /// replaced by the next edit, but cannot settle a refusal or a waiter.
+    unflushed: Option<Vec<u8>>,
     writable: bool,
     /// `active.usage_count` for a count about to go out on another thread.
     usage_consent: Arc<AtomicBool>,
@@ -978,7 +981,16 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
-    if read(path)?.as_deref() != before {
+    let current = read(path)?;
+    if current.as_deref() == Some(bytes) {
+        // A previous rename may have succeeded while flushing its folder failed.
+        // No new file (or space for one) is needed to finish that write.
+        return fsio::sync_dir(
+            path.parent()
+                .ok_or_else(|| io::Error::other("no settings folder"))?,
+        );
+    }
+    if current.as_deref() != before {
         return Err(io::Error::other("settings changed outside this session"));
     }
     fsio::write_atomic(path, bytes)
@@ -1127,6 +1139,13 @@ impl Settings {
     /// Re-runs `Settings::load` against the profile directory used at startup,
     /// replacing the global `Settings` and notifying observers and windows.
     pub fn reload(cx: &mut App) {
+        // Retry our own installed snapshot before reloading. A reload would
+        // discard any edits queued while its folder was being flushed.
+        let store = cx.global::<Self>();
+        if store.pending && store.unflushed.is_some() {
+            Self::flush(cx);
+            return;
+        }
         let (profile, prev_language, refused, waiters) = {
             let store = cx.global_mut::<Self>();
             if store.saving {
@@ -1250,6 +1269,7 @@ impl Settings {
             error_detail,
             startup_notice,
             saved,
+            unflushed: None,
             writable,
             saving: false,
             pending: false,
@@ -1680,12 +1700,22 @@ impl Settings {
         }
         let granted = Consent::from_settings(&snapshot) == Consent::Granted;
         let bytes = serde_json::to_vec_pretty(&snapshot).expect("settings object");
-        let before = store.saved.clone();
+        let unflushed = store.unflushed.take();
+        let before = unflushed.clone().or_else(|| store.saved.clone());
         store.saving = true;
         let edited = std::mem::take(&mut store.pending);
-        let task = cx
-            .background_executor()
-            .spawn(async move { write(&path, before.as_deref(), &bytes).map(|()| bytes) });
+        let task = cx.background_executor().spawn(async move {
+            match write(&path, before.as_deref(), &bytes) {
+                Ok(()) => Ok(bytes),
+                Err(error) => {
+                    let installed = read(&path)
+                        .ok()
+                        .flatten()
+                        .filter(|now| *now == bytes || Some(now) == unflushed.as_ref());
+                    Err((error, installed))
+                }
+            }
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -1694,7 +1724,9 @@ impl Settings {
                 match result {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
+                        store.unflushed = None;
                         store.error = None;
+                        store.error_detail = None;
                         // The user may have refused while this was written.
                         if granted && store.active.error_reports == Consent::Granted {
                             crash_report::obey(Consent::Granted);
@@ -1711,7 +1743,8 @@ impl Settings {
                             }
                         }
                     }
-                    Err(error) => {
+                    Err((error, installed)) => {
+                        store.unflushed = installed;
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
@@ -1740,6 +1773,52 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_retry_after_a_failed_folder_flush_protects_other_writers() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = br#"{"theme":"light"}"#;
+        let pending = br#"{"theme":"dark"}"#;
+        fs::write(&file, before).unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let error = write(&file, Some(before), pending).unwrap_err();
+        testing::clear();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), pending);
+        write(&file, Some(before), pending).unwrap();
+        fs::write(&file, b"other settings").unwrap();
+        assert!(write(&file, Some(before), pending).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"other settings");
+    }
+
+    #[gpui::test]
+    fn settings_retry_includes_edits_queued_during_the_failed_flush(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let mut first = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+            Settings::change(3, 1, cx);
+            Settings::drain(cx)
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert_eq!(first.try_recv().unwrap(), Some(false));
+        cx.update(Settings::reload);
+        let mut retry = cx.update(Settings::drain);
+        cx.run_until_parked();
+        assert_eq!(retry.try_recv().unwrap(), Some(true));
+        let reloaded = Settings::load(Some(dir.path()));
+        assert!(reloaded.active.dark);
+        assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
+    }
 
     #[test]
     fn skipping_a_next_version_preserves_unrelated_settings() {
