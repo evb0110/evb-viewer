@@ -1,0 +1,65 @@
+desktop/src/assistant/runtime/tests.rs
+  s_96299d99ffc43a::t_b289a7a974cd67 258-289
+packages/i18n-app/messages/pt.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2425-2426,2431-2433,2439-2441,2443
+packages/i18n-app/messages/fr.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2429-2430,2435-2437,2443-2445,2447
+packages/i18n-app/messages/ptBr.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2421-2422,2427-2429,2435-2437,2439
+packages/i18n-app/messages/it.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2414-2415,2420-2422,2428-2430,2432
+desktop/src/updates/linux.rs
+  s_96299d99ffc43a::t_db7d12c074855d 128-145,151
+  s_96299d99ffc43a::t_d94f5fb83f4f51 47-99
+packages/i18n-app/messages/en.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2384-2385,2390-2392,2398-2400,2402
+desktop/Cargo.toml
+  s_96299d99ffc43a::t_db7d12c074855d 85-86
+desktop/updater/src/windows/successor.rs
+  s_96299d99ffc43a::t_db7d12c074855d 20,113-114,120-121,132-135,138-139,146-147,159,396-429
+desktop/src/updates/successor.rs
+  s_96299d99ffc43a::t_d94f5fb83f4f51 16-28,231,259-260
+  s_96299d99ffc43a::t_db7d12c074855d 232-258,261
+desktop/updater/src/windows/sys.rs
+  s_96299d99ffc43a::t_db7d12c074855d 47-51,131-137,141-181
+desktop/src/application/update.rs
+  s_96299d99ffc43a::t_b289a7a974cd67 3270-3345,3785
+  s_96299d99ffc43a::t_d94f5fb83f4f51 520,688-690,1121-1142,1172-1178,1225-1226,1228-1229,1251-1255,1328-1332,2877-2893,3164
+packages/i18n-app/messages/es.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2407-2408,2413-2415,2421-2423,2425
+desktop/src/assistant/codex_registration.rs
+  s_96299d99ffc43a::t_d94f5fb83f4f51 181-186,190-193,195-208,293
+  s_96299d99ffc43a::t_b289a7a974cd67 187-189,194,443-474
+desktop/src/assistant/runtime.rs
+  s_96299d99ffc43a::t_d94f5fb83f4f51 261-263,904-924
+  s_96299d99ffc43a::t_b289a7a974cd67 31
+packages/i18n-app/messages/ru.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2479-2480,2485-2487,2493-2495,2497
+desktop/updater/src/problem.rs
+  s_96299d99ffc43a::t_d94f5fb83f4f51 21-23,62
+packages/i18n-app/messages/de.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2436-2437,2442-2444,2450-2453,2455
+packages/i18n-app/messages/nl.ts
+  s_96299d99ffc43a::t_8d136d5999260c 2418-2419,2424-2426,2432-2434,2436
+desktop/src/updates.rs
+  s_96299d99ffc43a::t_db7d12c074855d 412-419,423-447,812-817,1843-1860
+  s_96299d99ffc43a::t_d94f5fb83f4f51 420-422,448,809-811,1818-1821,1825,1831,1834-1838
+desktop/updater/src/successor.rs
+  s_96299d99ffc43a::t_db7d12c074855d 130-150,163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8cd3a58677b09335ea509e007004c45fa877ecad",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
