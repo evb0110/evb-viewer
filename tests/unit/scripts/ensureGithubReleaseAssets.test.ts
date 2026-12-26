@@ -4,6 +4,7 @@ import { basename, join } from 'node:path';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY } from '@scripts/release/ensure-github-release-assets.mjs';
+import { shippedUpdaterLimits } from '@scripts/release/desktopReleaseFiles.mjs';
 
 const directories: string[] = [];
 
@@ -15,7 +16,7 @@ afterEach(async () => {
 const digest = (content: string) => `sha256:${createHash('sha256').update(content).digest('hex')}`;
 
 /** A release on GitHub that takes uploads and lists what it has. */
-async function githubRelease(local: Record<string, string>, remote: Record<string, string>) {
+async function githubRelease(local: Record<string, string>, remote: Record<string, string>, releaseRecordBody?: () => string) {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const directory = await mkdtemp(join(tmpdir(), 'evb-gh-assets-set-'));
     directories.push(directory);
@@ -23,8 +24,11 @@ async function githubRelease(local: Record<string, string>, remote: Record<strin
     const assets = new Map(Object.entries(remote).map(([name, content]) => [name, { name, digest: digest(content), state: 'uploaded' }]));
     const uploads: string[] = [];
     const runAsync = async (args: string[]) => {
-        if (args[1] === 'view') {
-            return JSON.stringify({ assets: [...assets.values()] });
+        if (args[0] === 'release' && args[1] === 'view') {
+            return JSON.stringify({ databaseId: 101, assets: [...assets.values()] });
+        }
+        if (args[0] === 'api' && args[1] === 'repos/owner/repo/releases/101') {
+            return releaseRecordBody ? releaseRecordBody() : JSON.stringify({ id: 101, tag_name: 'v0.2.0', assets: [...assets.values()] });
         }
         const file = args[3] ?? '';
         uploads.push(basename(file));
@@ -74,6 +78,23 @@ describe('the draft holds exactly the files of this run', () => {
         await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow('is missing app.exe');
         expect(uploads).toEqual([]);
     });
+
+    it('accepts a GitHub release record at 2 MiB and refuses 2 MiB + 1 byte before promotion', async () => {
+        const limit = shippedUpdaterLimits.releaseRecordBytes;
+        const makeRecord = (targetBytes: number) => {
+            const base = JSON.stringify({ id: 101, tag_name: 'v0.2.0', body: '' });
+            const record = JSON.stringify({ id: 101, tag_name: 'v0.2.0', body: 'x'.repeat(targetBytes - Buffer.byteLength(base, 'utf8')) });
+            expect(Buffer.byteLength(record, 'utf8')).toBe(targetBytes);
+            return record;
+        };
+        let record = makeRecord(limit);
+        const { options } = await githubRelease(local, local, () => record);
+
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).resolves.toBeUndefined();
+
+        record = makeRecord(limit + 1);
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow(String(limit));
+    });
 });
 
 describe('immutable GitHub release assets', () => {
@@ -104,8 +125,12 @@ describe('immutable GitHub release assets', () => {
         const runAsync = vi.fn(async (args: string[]) => {
             if (args[0] === 'release' && args[1] === 'view') {
                 return JSON.stringify({
+                    databaseId: 101,
                     assets: [...uploaded.entries()].map(([name, digest]) => ({ name, digest: `sha256:${digest}` })),
                 });
+            }
+            if (args[0] === 'api' && args[1] === 'repos/owner/repo/releases/101') {
+                return JSON.stringify({ id: 101, tag_name: 'v1.2.3', assets: [] });
             }
             if (args[0] === 'release' && args[1] === 'upload') {
                 const assetPath = args[3]!;
@@ -148,8 +173,12 @@ describe('immutable GitHub release assets', () => {
             const runAsync = vi.fn(async (args: string[]) => {
                 if (args[0] === 'release' && args[1] === 'view') {
                     return JSON.stringify({
+                        databaseId: 101,
                         assets: [...uploaded.entries()].map(([name, digest]) => ({ name, digest: `sha256:${digest}` })),
                     });
+                }
+                if (args[0] === 'api' && args[1] === 'repos/owner/repo/releases/101') {
+                    return JSON.stringify({ id: 101, tag_name: 'v1.2.4', assets: [] });
                 }
                 if (args[0] === 'release' && args[1] === 'upload') {
                     const assetPath = args[3]!;
