@@ -1026,6 +1026,7 @@ impl Viewer {
         cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
             .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
+            viewer.entry.clear();
             viewer.cancel_capture(cx);
             viewer.scan_release_compare_original(cx);
             if let Some(doc) = &mut viewer.document {

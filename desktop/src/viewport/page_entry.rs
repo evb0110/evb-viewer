@@ -136,6 +136,25 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn leaving_the_reader_cancels_a_pending_jump(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("page-entry-blur", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.read(cx).focus.clone(), cx);
+        });
+        cx.simulate_keystrokes("3");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("page-entry").is_some());
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn typed_digits_show_and_go_away_by_themselves(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("page-entry", cx);
         cx.update(|window, cx| {
