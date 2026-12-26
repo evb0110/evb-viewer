@@ -4662,7 +4662,7 @@ mod targeted_incremental_tests {
                 p2_stream.len(),
                 std::str::from_utf8(p2_stream).unwrap(),
             ),
-            "<< /Type /Annot /Subtype /Highlight /F 4 /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /C [1 1 0] >>".into(),
+            "<< /Type /Annot /Subtype /Square /F 4 /Rect [10 10 80 30] /C [1 0 0] >>".into(),
         ];
         let mut bytes = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
