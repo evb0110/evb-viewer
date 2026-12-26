@@ -522,8 +522,19 @@ pub fn settle(
             };
             if is_same {
                 staging_removed = fsio::remove(temp);
-            } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(temp, destination)?);
+            } else {
+                drill::point("settle-apart")?;
+                match fsio::entry(temp) {
+                    // Two names are not one file either where a link took one of them meanwhile.
+                    Ok(_) => {
+                        fsio::assert_no_symlink(temp)?;
+                        fsio::assert_no_symlink(destination)?;
+                        kept_originals.push(keep_original_beside(temp, destination)?);
+                    }
+                    // The record ends only for a staging name that is gone, not for one that cannot be read.
+                    Err(error) if fsio::is_missing(&error) => {}
+                    Err(error) => return Err(error),
+                }
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
