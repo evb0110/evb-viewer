@@ -9,6 +9,7 @@ use gpui::AppContext;
 mod ahead;
 mod assistant_save;
 mod pictures;
+mod quit_in_front;
 mod recovery;
 mod scan_results;
 mod unknown_place;

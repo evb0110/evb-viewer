@@ -455,7 +455,7 @@ impl Viewer {
             state.enabled &= match action {
                 Action::RotatePagesClockwise
                 | Action::RotatePagesCounterclockwise
-                | Action::ExtractPages => selected_pages > 0,
+                | Action::ExtractPages => !pages.pages.is_empty(),
                 Action::DeletePages => selected_pages > 0 && selected_pages < self.pages().len(),
                 _ => true,
             };
@@ -471,6 +471,12 @@ impl Viewer {
             })
         };
         let plain = |action, key| tool(action, key, Kind::Plain);
+        let page_command = |action| {
+            plain(
+                action,
+                crate::shell::menus::page_command_label(action, selected_pages > 0),
+            )
+        };
         let check = |action, key| tool(action, key, Kind::Check);
         let radio = |action, key| tool(action, key, Kind::Radio);
         let icon = |tool: Option<Tool>, name| {
@@ -600,14 +606,11 @@ impl Viewer {
                 plain(Action::AddWhiteboardPage, "annotations.addWhiteboardPage"),
                 plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
                 plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
-                plain(Action::RotatePagesClockwise, "menu.rotateClockwise"),
-                plain(
-                    Action::RotatePagesCounterclockwise,
-                    "menu.rotateCounterclockwise",
-                ),
+                page_command(Action::RotatePagesClockwise),
+                page_command(Action::RotatePagesCounterclockwise),
                 check(reader(Command::Crop), "toolbar.crop"),
                 plain(Action::NumberPages, "pageNumbering.numberPages"),
-                plain(Action::ExtractPages, "menu.extractSelectedPages"),
+                page_command(Action::ExtractPages),
                 plain(Action::DeletePages, "menu.deleteSelectedPages"),
             ])
         } else {
@@ -2123,14 +2126,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn page_tools_require_an_explicit_selection(cx: &mut gpui::TestAppContext) {
+    fn page_tools_act_on_the_current_page_but_delete_needs_a_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-pages", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let count = viewer.pages().len();
                 assert!(count > 1);
                 for (selected, expected) in [
-                    (0, [true, true, true, true]),
+                    (0, [false, false, false, true]),
                     (1, [false, false, false, false]),
                     (count, [false, false, false, true]),
                 ] {
@@ -2148,6 +2153,19 @@ mod tests {
                         }).expect("page command is present").item.disabled
                     });
                     assert_eq!(disabled, expected, "{selected} selected pages");
+                    let crop_pages = groups
+                        .iter()
+                        .flat_map(|group| &group.tools)
+                        .find_map(|tool| match &tool.item.value {
+                            Choice::Command {
+                                action: Action::Reader(Command::Crop),
+                                pages: Some(targets),
+                                ..
+                            } => Some(targets.pages.clone()),
+                            _ => None,
+                        })
+                        .expect("Crop is present");
+                    assert_eq!(crop_pages, (0..selected as u32).collect::<Vec<_>>());
                 }
             });
         });

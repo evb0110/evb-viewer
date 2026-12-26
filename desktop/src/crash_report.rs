@@ -406,7 +406,8 @@ fn own_files(dir: &Path) -> Vec<(PathBuf, Option<Report>)> {
         .collect()
 }
 
-/// The reports in `dir` that can still be sent. Our others are deleted.
+/// The reports in `dir` that can still be sent. Our others are deleted. One dated after now was
+/// left while the clock was ahead: it is dated now, or it would not age until the clock catches up.
 fn waiting(dir: &Path) -> Vec<(PathBuf, Report)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -414,7 +415,15 @@ fn waiting(dir: &Path) -> Vec<(PathBuf, Report)> {
     let mut found = Vec::new();
     for (file, report) in own_files(dir) {
         match report.filter(|report| now.saturating_sub(report.at) <= MAX_AGE.as_secs()) {
-            Some(report) => found.push((file, report)),
+            Some(mut report) => {
+                if report.at > now {
+                    report.at = now;
+                    if let Ok(bytes) = serde_json::to_vec(&report) {
+                        let _ = fsio::write_atomic(&file, &bytes);
+                    }
+                }
+                found.push((file, report));
+            }
             None => {
                 let _ = fs::remove_file(&file);
             }
@@ -811,6 +820,21 @@ pub(crate) mod tests {
         ] {
             assert_eq!(source_name(file).as_deref(), name, "{file}");
         }
+    }
+
+    #[test]
+    fn a_report_from_the_future_is_dated_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = panic_report();
+        let now = report.at;
+        report.at += 365 * 24 * 60 * 60;
+        keep(dir.path(), &report).unwrap();
+        let [(file, found)] = &waiting(dir.path())[..] else {
+            panic!("one report waits");
+        };
+        assert!((now..now + 600).contains(&found.at), "{}", found.at);
+        assert_eq!(read_own(file), Some(Some(found.clone())));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

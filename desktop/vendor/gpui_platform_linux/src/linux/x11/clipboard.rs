@@ -47,7 +47,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use gpui::{ClipboardItem, Image, ImageFormat, hash};
+use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -328,9 +328,13 @@ impl Inner {
                 Ok(ClipboardData { bytes, format }) => {
                     if format == self.atoms.ATOM {
                         let available_formats = Self::parse_formats(&bytes);
-                        formats
-                            .iter()
-                            .find(|format| available_formats.contains(format))
+                        // An owner that lists what it has is not asked for anything else.
+                        Some(
+                            formats
+                                .iter()
+                                .find(|format| available_formats.contains(format))
+                                .ok_or(Error::ContentNotAvailable)?,
+                        )
                     } else {
                         log::trace!(
                             "Unexpected clipboard TARGETS format {}",
@@ -1120,53 +1124,59 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
+    /// The text and the picture of the clipboard. Programs copy both at once: a spreadsheet adds a
+    /// picture of its cells, a browser the address of a picture.
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
-        let image_entries = ImageFormat::iter()
-            .map(|format| (self.image_format_atom(format), format))
-            .collect::<Vec<_>>();
-
-        let text_format_atoms: &[Atom] = &[
-            self.inner.atoms.UTF8_STRING,
-            self.inner.atoms.UTF8_MIME_0,
-            self.inner.atoms.UTF8_MIME_1,
-            self.inner.atoms.STRING,
-            self.inner.atoms.TEXT,
-            self.inner.atoms.TEXT_MIME_UNKNOWN,
-        ];
-
-        // image formats first, as they are more specific, and read will return the first
-        // format that the contents can be converted to
-        let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
-        format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
-        format_atoms.extend_from_slice(text_format_atoms);
-
-        let result = self.inner.read(&format_atoms, selection)?;
-
-        log::trace!(
-            "read clipboard as format {:?}",
-            self.inner.atom_name(result.format)
-        );
-
-        for (format_atom, image_format) in image_entries {
-            if result.format == format_atom {
-                let bytes = result.bytes;
-                let id = hash(&bytes);
-                return Ok(ClipboardItem::new_image(&Image {
-                    id,
-                    format: image_format,
-                    bytes,
-                }));
-            }
+        let mut entries = Vec::new();
+        match self.get_text(selection) {
+            Ok(text) => entries.push(ClipboardEntry::String(ClipboardString::new(text))),
+            // The owner does not answer. Asking again would only wait again.
+            Err(Error::ClipboardOccupied) => return Err(Error::ClipboardOccupied),
+            Err(err) => log::trace!("read no clipboard text: {err}"),
         }
+        match self.get_image(selection) {
+            Ok(image) => entries.push(ClipboardEntry::Image(image)),
+            Err(err) if entries.is_empty() => return Err(err),
+            Err(err) => log::trace!("read no clipboard image: {err}"),
+        }
+        Ok(ClipboardItem { entries })
+    }
 
-        let text = if result.format == self.inner.atoms.STRING {
+    fn get_text(&self, selection: ClipboardKind) -> Result<String> {
+        let atoms = &self.inner.atoms;
+        let formats = [
+            atoms.UTF8_STRING,
+            atoms.UTF8_MIME_0,
+            atoms.UTF8_MIME_1,
+            atoms.STRING,
+            atoms.TEXT,
+            atoms.TEXT_MIME_UNKNOWN,
+        ];
+        let result = self.inner.read(&formats, selection)?;
+        if result.format == atoms.STRING {
             // ISO Latin-1
             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
-            result.bytes.into_iter().map(|c| c as char).collect()
+            Ok(result.bytes.into_iter().map(|c| c as char).collect())
         } else {
-            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
-        };
-        Ok(ClipboardItem::new_string(text))
+            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)
+        }
+    }
+
+    fn get_image(&self, selection: ClipboardKind) -> Result<Image> {
+        let formats = ImageFormat::iter()
+            .map(|format| (self.image_format_atom(format), format))
+            .collect::<Vec<_>>();
+        let atoms: Vec<_> = formats.iter().map(|(atom, _)| *atom).collect();
+        let result = self.inner.read(&atoms, selection)?;
+        let format = formats
+            .iter()
+            .find_map(|(atom, format)| (*atom == result.format).then_some(*format))
+            .ok_or(Error::ConversionFailure)?;
+        Ok(Image {
+            id: hash(&result.bytes),
+            format,
+            bytes: result.bytes,
+        })
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
@@ -1408,6 +1418,33 @@ mod served_format_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two tests own different selections, for they can run at the same time.
+    #[test]
+    #[ignore = "needs an X server in DISPLAY"]
+    fn text_copied_with_its_picture_is_read_as_both() {
+        let display = std::env::var("DISPLAY").unwrap();
+        let clipboard = Clipboard::new(&display).unwrap();
+        let atoms = &clipboard.inner.atoms;
+        let data = |format, bytes: &[u8]| ClipboardData {
+            bytes: bytes.to_vec(),
+            format,
+        };
+        let cells = vec![
+            data(atoms.PNG__MIME, b"picture"),
+            data(atoms.UTF8_STRING, b"cells"),
+        ];
+        clipboard
+            .inner
+            .write(cells, ClipboardKind::Primary, WaitConfig::None)
+            .unwrap();
+        let item = clipboard.get_any(ClipboardKind::Primary).unwrap();
+        assert_eq!(item.text().as_deref(), Some("cells"));
+        assert!(matches!(
+            item.entries(),
+            [ClipboardEntry::String(_), ClipboardEntry::Image(image)] if image.bytes == b"picture"
+        ));
+    }
 
     /// Another program, on a connection of its own, reads a selection larger
     /// than the X server takes in one request (16 MiB).

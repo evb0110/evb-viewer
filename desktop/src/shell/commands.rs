@@ -2593,7 +2593,7 @@ mod tests {
         }
     }
 
-    /// On is not told by colour alone: the icon gets filled or heavier too.
+    /// Every command that stays on keeps a registered thin outline icon (no filled or bold swap).
     #[test]
     fn every_command_that_stays_on_has_an_icon_for_it() {
         use crate::shell::icons;
@@ -2609,8 +2609,11 @@ mod tests {
         assert!(toggles.len() > 10);
         for action in toggles {
             let (id, _, icon) = action.descriptor();
-            assert_ne!(icons::on(icon), icon, "{id}");
-            assert!(icons::svg(icons::on(icon)).is_some(), "{id}");
+            assert!(
+                !icon.ends_with("-fill") && !icon.ends_with("-bold"),
+                "{id}: {icon}"
+            );
+            assert!(icons::svg(icon).is_some(), "{id}: {icon}");
         }
     }
 }

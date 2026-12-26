@@ -292,16 +292,24 @@ fn read(line: &str) -> (Option<Content>, ViewBox) {
     (content, ViewBox::from_view(view))
 }
 
+/// The recorded text of a page. Electron cut the one recorded word that changes its font.
+fn in_one_word(text: &serde_json::Value) -> String {
+    text.as_str().unwrap().replace("o X ce", "oXce")
+}
+
 #[test]
 fn page_text_equals_the_typescript_projection() {
     let golden = golden();
     assert!(golden.pages.len() >= 40);
     for page in &golden.pages {
         let (content, view) = read(&page.line);
-        let actual = text::page_text(content.as_ref(), view);
+        let mut actual = text::page_text(content.as_ref(), view);
+        if let PageText::Text { text, .. } = &mut actual {
+            *text = text::joined(text);
+        }
         let expected = match page.result["status"].as_str().unwrap() {
             "available" => PageText::Text {
-                text: page.result["text"].as_str().unwrap().to_owned(),
+                text: in_one_word(&page.result["text"]),
                 incomplete: page.result["incompleteText"] == true,
             },
             _ => PageText::Unavailable,
@@ -333,8 +341,8 @@ fn indexed_text_equals_electrons_on_every_recorded_page() {
                 continue;
             };
             assert_eq!(
-                text,
-                indexed["text"].as_str().unwrap(),
+                text::joined(&text),
+                in_one_word(&indexed["text"]),
                 "{} {number}",
                 document.name
             );
@@ -368,11 +376,9 @@ fn every_mapped_unit_points_at_its_source_character() {
             // A unit copied unchanged names exactly itself; a repaired item
             // or a generated separator names a span of the item.
             if source.end == source.start + 1 && original.len() > 1 {
-                assert_eq!(
-                    original[source.start as usize], *unit,
-                    "{} {}",
-                    page.name, page.page
-                );
+                let read = original[source.start as usize];
+                let broken = read == u16::from(b'-') && *unit == text::BROKEN_LINE as u16;
+                assert!(read == *unit || broken, "{} {}", page.name, page.page);
             }
         }
     }
@@ -382,7 +388,7 @@ fn every_mapped_unit_points_at_its_source_character() {
 fn ocr_lines_and_djvu_zones_join_as_electron_does() {
     assert_eq!(
         text::ocr_lines_text(["\u{200f}السلام عليكم", "a hyphen-", "ated "].into_iter()),
-        "السلام عليكم\na hyphenated"
+        "السلام عليكم\na hyphen\u{ad}ated"
     );
     let (joined, spans) = text::djvu_text(
         &[
@@ -1242,6 +1248,78 @@ fn a_refused_djvu_page_is_unavailable_but_a_changed_file_or_dead_worker_fails() 
     let ended = Some(Err(Error::new("exited", "gone")));
     assert_eq!(code(djvu_reply(3, ended, || Ok(()))), "exited");
     assert_eq!(code(djvu_reply(3, None, || Ok(()))), "timeout");
+}
+
+/// Items as the engine reads them from small pages written for this test.
+fn text_of(items: serde_json::Value) -> String {
+    let content: Content = serde_json::from_value(serde_json::json!({"items": items})).unwrap();
+    text::project(&content, ViewBox::from_view([0., 0., 400., 300.]))
+        .unwrap()
+        .text
+}
+
+#[test]
+fn a_word_goes_on_through_a_change_of_font_and_ends_at_a_gap() {
+    use serde_json::json;
+    let item = |text: &str, x: f64, y: f64, size: f64, width: f64, font: &str, dir: &str| {
+        json!({"str": text, "dir": dir, "transform": [size, 0, 0, size, x, y],
+            "width": width, "height": size, "fontName": font})
+    };
+    let pair = |x: f64, y: f64, size: f64| {
+        text_of(json!([
+            item("pre", 40., 200., 20., 28.9, "plain", "ltr"),
+            item("fix", x, y, size, 1.167 * size, "bold", "ltr"),
+        ]))
+    };
+    assert_eq!(pair(68.9, 200., 20.), "prefix");
+    assert_eq!(pair(68.9, 200., 12.), "prefix");
+    assert_eq!(pair(74.46, 200., 20.), "pre fix", "a real gap");
+    assert_eq!(pair(68.9, 207., 12.), "pre fix", "a raised note");
+    assert_eq!(pair(40., 200., 20.), "pre fix", "drawn over the first");
+    let rotated = |x: f64, y: f64| {
+        json!({"str": "fix", "dir": "ltr", "transform": [0, 20, -20, 0, x, y],
+            "width": 18., "height": 20., "fontName": "bold"})
+    };
+    let mut prefix = item("pre", 40., 200., 20., 28.9, "plain", "ltr");
+    assert_eq!(text_of(json!([prefix, rotated(68.9, 200.)])), "pre fix");
+    prefix["transform"] = json!([0, 20, -20, 0, 40, 200]);
+    assert_eq!(text_of(json!([prefix, rotated(40., 228.9)])), "prefix");
+    // The second piece of a right-to-left word lies to the left of the first.
+    let hebrew = |x: f64| {
+        text_of(json!([
+            item("של", 100., 200., 20., 20., "plain", "rtl"),
+            item("ום", x, 200., 20., 18., "bold", "rtl"),
+        ]))
+    };
+    assert_eq!(hebrew(82.), "שלום");
+    assert_eq!(hebrew(76.), "של ום");
+    assert_eq!(hebrew(120.), "של ום");
+}
+
+#[test]
+fn a_hyphen_at_a_line_end_stays_known_and_is_not_shown() {
+    let soft = "exam\u{ad} \r\n ple x";
+    assert_eq!(text::normalize(soft), "example x");
+    assert_eq!(
+        text::djvu_search_text(soft, &[(0, 4), (9, 12), (13, 14)]),
+        ("example x".to_string(), vec![(0, 4), (4, 7), (8, 9)])
+    );
+    let read = text::normalize("COVID- \r\n 19 exam-\nple soft\u{ad}ly well-known -");
+    assert_eq!(read, "COVID\u{ad}19 exam\u{ad}ple softly well-known -");
+    assert_eq!(text::joined(&read), "COVID19 example softly well-known -");
+    // A DjVu's words keep their places.
+    let (joined, spans) =
+        text::djvu_text(&[(Some(0), "exam-"), (Some(1), "ple"), (Some(1), "x")], "");
+    let (found, places) = text::djvu_search_text(&joined, &spans);
+    assert_eq!(found, "exam\u{ad}ple x");
+    assert_eq!(places, [(0, 5), (5, 8), (9, 10)]);
+}
+
+#[test]
+fn long_spaces_are_kept_except_around_a_hyphenated_line_break() {
+    let spaces = " ".repeat(100_000);
+    let raw = format!("a{spaces}long-{spaces}\r\n{spaces}word");
+    assert_eq!(text::normalize(&raw), format!("a{spaces}long\u{ad}word"));
 }
 
 #[test]

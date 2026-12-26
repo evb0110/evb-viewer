@@ -1307,6 +1307,51 @@ impl Viewer {
             }
     }
 
+    /// Whether the open dialog, native picker, or conversion banner visibly explains
+    /// why this view cannot close right now.
+    pub(crate) fn holds_close_visibly(&self, cx: &App) -> bool {
+        self.dialog_holds_close(cx) || self.controls.picker || self.converting()
+    }
+
+    /// Whether this view currently blocks closing without opening a new confirmation dialog.
+    pub(crate) fn is_close_blocked(&self, scope: Scope, survives: bool, cx: &App) -> bool {
+        if self
+            .controls
+            .closing
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == scope)
+        {
+            return false;
+        }
+        if scope == Scope::UpdateRestart {
+            !self.can_restart(cx) || cx.global::<Settings>().saving
+        } else {
+            !update::accepting(cx)
+                || self.editor.busy()
+                || self.controls.picker
+                || self.converting()
+                || self.controls.closing.is_some()
+                || self.dialog_holds_close(cx)
+                || self.review_applying()
+                || cx.global::<Settings>().saving
+                || self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                })
+        }
+    }
+
+    /// The keyboard focus handle of any open modal dialog, so restoring focus to an
+    /// active tab keeps keyboard input inside `ConfirmClose` or another active dialog.
+    pub(in crate::viewport) fn dialog_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        let dialog = self.controls.dialog.as_ref()?;
+        match &dialog.panel {
+            Panel::Password(_) => self.password_focus(cx),
+            Panel::Ocr(ocr) => Some(ocr.focus(cx).unwrap_or_else(|| dialog.focus.clone())),
+            _ => Some(dialog.focus.clone()),
+        }
+    }
+
     pub(super) fn confirm_print(
         &mut self,
         prepared: crate::output::Prepared,
@@ -1873,6 +1918,7 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
+            crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
             window.focus(&dialog.previous, cx);
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
@@ -2332,6 +2378,12 @@ impl Viewer {
         pages: Targets,
         cx: &App,
     ) -> ui::MenuItem<Choice> {
+        // With no page selected a crop is for the page it is drawn on, not for the current page.
+        let pages = if action == Action::Reader(Command::Crop) {
+            self.selected_page_targets()
+        } else {
+            pages
+        };
         let item = ui::MenuItem::new(
             Choice::Command {
                 action,
@@ -2919,7 +2971,7 @@ impl Viewer {
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 self.end_tool();
-                let targets = pages.unwrap_or_else(|| self.page_targets());
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
@@ -2928,7 +2980,7 @@ impl Viewer {
                 self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
@@ -2940,7 +2992,7 @@ impl Viewer {
                 }
             }
             ExtractPages => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.request_extract_pages(targets, None, window, cx);
                 }
@@ -3096,6 +3148,7 @@ impl Viewer {
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
+                    crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
@@ -3438,10 +3491,6 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
-                // Quick Note stays in the native menu and the toolbar tools list.
-                if action.as_any().is::<shell::commands::QuickNote>() {
-                    continue;
-                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);
@@ -3670,7 +3719,9 @@ fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::Test
 
 #[cfg(test)]
 #[gpui::test]
-fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::viewport::tab::tests::editable_tab;
     use ui::MenuEntry::{Item, Separator, Submenu};
 
@@ -3678,24 +3729,47 @@ fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppCon
     cx.update(|window, cx| {
         let strings = &cx.global::<Settings>().active.strings;
         let entries = view.read(cx).app_menu_entries(window, cx);
-        let annotate = entries.iter().find_map(|entry| match entry {
-            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
-                Some(entries.as_slice())
-            }
-            _ => None,
-        });
-        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
-            panic!("expected Annotations, separator, Insert Image and Paste Image");
-        };
-        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
-        assert_eq!(
-            insert.label.as_ref(),
-            strings.text("menu.insertImageFromFile")
-        );
-        assert_eq!(
-            paste.label.as_ref(),
-            strings.text("menu.pasteImageFromClipboard")
-        );
+        let annotate = entries
+            .iter()
+            .find_map(|entry| match entry {
+                Submenu { label, entries, .. }
+                    if label.as_ref() == strings.text("mobile.annotate") =>
+                {
+                    Some(entries)
+                }
+                _ => None,
+            })
+            .expect("Annotate menu");
+        let rows: Vec<&str> = annotate
+            .iter()
+            .map(|entry| match entry {
+                Item(item) => item.label.as_ref(),
+                Separator => "",
+                _ => panic!("the Annotate menu has only commands and separators"),
+            })
+            .collect();
+        let expected = [
+            "toolbar.annotations",
+            "",
+            "annotations.draw",
+            "annotations.text",
+            "annotations.createNotes",
+            "",
+            "annotations.highlight",
+            "annotations.underline",
+            "annotations.strikethrough",
+            "annotations.squiggly",
+            "",
+            "annotations.rectangle",
+            "annotations.circle",
+            "annotations.line",
+            "annotations.arrow",
+            "",
+            "menu.insertImageFromFile",
+            "menu.pasteImageFromClipboard",
+        ]
+        .map(|key| strings.text(key));
+        assert_eq!(rows, expected);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
