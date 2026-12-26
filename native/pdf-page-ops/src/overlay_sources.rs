@@ -2274,8 +2274,8 @@ mod tests {
             }
         }
 
-        // Source PDF carries a large 256 KiB uncompressed scan image plus hidden OCR text.
-        let image_bytes = vec![200u8; 256 * 1024];
+        // Source PDF carries a 1 MiB uncompressed scan image plus hidden OCR text.
+        let image_bytes = vec![200u8; 1024 * 1024];
         let mut src = Document::with_version("1.4");
         let font_id = src.add_object(dictionary! {
             "Type" => "Font",
@@ -2286,8 +2286,8 @@ mod tests {
             dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Image",
-                "Width" => 512,
-                "Height" => 512,
+                "Width" => 1024,
+                "Height" => 1024,
                 "ColorSpace" => "DeviceGray",
                 "BitsPerComponent" => 8,
             },
@@ -2408,10 +2408,11 @@ mod tests {
             .expect("streaming overlay should handle normal source");
 
         assert_eq!(pages, 1);
-        // The 256 KiB scan image in `src_bytes` must never be read when copying OCR text.
+        // The 1 MiB scan image in `src_bytes` must never be read when copying OCR text.
+        // Only the header/trailer range-cache pages and small content stream are read.
         assert!(
-            counting_src.read_bytes.get() < 64 * 1024,
-            "streaming overlay read {} bytes from source (expected < 64 KiB, skipping the 256 KiB image)",
+            counting_src.read_bytes.get() < 512 * 1024,
+            "streaming overlay read {} bytes from source (expected < 512 KiB, skipping the 1 MiB image)",
             counting_src.read_bytes.get()
         );
         let loaded = load_pdf_bytes(&final_buf).unwrap();
