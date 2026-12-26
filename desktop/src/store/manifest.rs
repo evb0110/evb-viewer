@@ -33,6 +33,9 @@ const REMOVED_BY_ASSISTANT: &str = "evbRemovedByAssistant";
 const DISCARDED: &str = "evbDiscarded";
 /// The `signed::mark` of the protection record that a Save As ended. The record itself can still be there.
 const PROTECTION_ENDED: &str = "evbProtectionEnded";
+/// `OwedNote`s. A field of its own and no publish record: every version that does not know it keeps it, and
+/// none takes the document for unsaved because of it.
+const OWED_NOTES: &str = "evbOwedNotes";
 /// In a publish record: its file is installed, and the staging name is a second name of it.
 const INSTALLED: &str = "evbInstalled";
 
@@ -210,6 +213,21 @@ impl PendingPublish {
     }
 }
 
+/// A version of `original` that a Save gives a name of its own beside it, until the list of kept originals
+/// has it. Written before the file moves, so that the reader hears of it also when the app ends right after.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwedNote {
+    pub original: String,
+    /// The hidden name it had.
+    pub source: String,
+    pub kept: String,
+    /// Its size, the time of its content and its id. The file is ours only under these.
+    pub fact: String,
+    /// Whether another program wrote it. Otherwise it is the version a Save replaced that then failed.
+    pub is_foreign: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub ext: String,
@@ -249,9 +267,32 @@ impl Manifest {
         self.drafts.is_some() || self.needs_publication()
     }
 
-    /// Whether every publish of the document has a known outcome.
+    /// Whether every publish of the document has a known outcome and the reader can hear of what it kept. The
+    /// directory stays until then, but that alone is no unsaved work.
     pub fn is_settled(&self) -> bool {
-        self.pending_publish.is_none() && self.unsettled.is_none()
+        self.pending_publish.is_none() && self.unsettled.is_none() && !self.owes_notes()
+    }
+
+    pub fn owes_notes(&self) -> bool {
+        !self.owed_notes().is_empty()
+    }
+
+    /// One that cannot be read is left out.
+    pub fn owed_notes(&self) -> Vec<OwedNote> {
+        let notes = self.extra.get(OWED_NOTES).and_then(Value::as_array);
+        let notes = notes.into_iter().flatten();
+        notes
+            .filter_map(|note| serde_json::from_value(note.clone()).ok())
+            .collect()
+    }
+
+    pub(super) fn owe_notes(&mut self, notes: &[OwedNote]) {
+        if notes.is_empty() {
+            self.extra.remove(OWED_NOTES);
+        } else {
+            self.extra
+                .insert(OWED_NOTES.into(), serde_json::json!(notes));
+        }
     }
 
     /// Recovery may have consumed the drafts into working bytes before

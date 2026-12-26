@@ -355,11 +355,14 @@ pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
         .pending_publish
         .iter()
         .chain(manifest.unsettled.iter().flatten())
-        .map(|record| &record.destination);
+        .map(|record| record.destination.clone());
+    let owed = manifest.owed_notes().into_iter().map(|note| note.original);
     manifest
         .destination
         .iter()
+        .cloned()
         .chain(pending)
+        .chain(owed)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .collect()

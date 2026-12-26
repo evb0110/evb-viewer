@@ -147,6 +147,8 @@ pub struct Store {
     refused: Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
     owner: Option<Arc<Ownership>>,
+    /// `with_notices`.
+    notices: Option<Arc<Path>>,
 }
 
 struct Ownership {
@@ -215,6 +217,7 @@ impl Store {
             root,
             refused: Default::default(),
             owner: None,
+            notices: None,
         })
     }
 
@@ -228,6 +231,7 @@ impl Store {
             root: crate::application::state_root(None)?.join("document-store"),
             refused: Default::default(),
             owner: None,
+            notices: None,
         })
     }
 
@@ -256,6 +260,7 @@ impl Store {
                     root: prepared.root,
                     refused: prepared.refused.into(),
                     owner: None,
+                    notices: None,
                 };
                 (store, prepared.activation, prepared.lock)
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
@@ -276,6 +281,12 @@ impl Store {
         };
         store.owner = Some(owned.until_exit());
         Ok(Some(store))
+    }
+
+    /// The profile whose list of kept originals names each version of a file that a Save leaves beside it.
+    pub fn with_notices(mut self, profile: &Path) -> Self {
+        self.notices = Some(profile.into());
+        self
     }
 
     pub fn needs_activation_inspection(&self) -> bool {

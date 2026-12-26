@@ -7,6 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::kept_notices::KeptCause;
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -285,7 +286,12 @@ pub struct Source<'a> {
 pub struct Journal<'a> {
     pub reserve: &'a mut dyn FnMut(&Path) -> Result<(), StoreError>,
     pub stage: &'a mut dyn FnMut(&str) -> Result<(), StoreError>,
+    pub keep: &'a mut Keep<'a>,
 }
+
+/// Writes down that a version of the file goes from its hidden name to a visible one, before it does. Costs
+/// at most the message: a Save goes on where that cannot be written.
+pub type Keep<'a> = dyn FnMut(&Path, &Path, KeptCause) + 'a;
 
 /// `fileWitness`.
 pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> {
@@ -364,7 +370,12 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
-pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+/// `note` hears of the name before the file gets it.
+pub fn keep_original_beside(
+    source: &Path,
+    target: &Path,
+    note: &mut dyn FnMut(&Path),
+) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
@@ -383,6 +394,8 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
         if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            note(&kept);
+            drill::point("kept-noted")?;
             if taken {
                 fsio::remove_on_drive(source)?;
             } else {
@@ -406,8 +419,19 @@ fn settle_displaced(
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
+    keep: &mut Keep<'_>,
 ) -> io::Result<Option<PathBuf>> {
+    // Without a Save that has just installed its bytes, it is one that failed or never finished.
+    let cause = match installed {
+        Some(_) => KeptCause::OtherProgram,
+        None => KeptCause::FailedSave,
+    };
     let displaced = displaced_path(destination);
+    let mut keep_beside = || {
+        keep_original_beside(&displaced, destination, &mut |kept| {
+            keep(&displaced, kept, cause);
+        })
+    };
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -424,7 +448,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => return keep_beside().map(Some),
         }
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
@@ -456,12 +480,12 @@ fn settle_displaced(
         fsio::sync_parent(destination);
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep_beside().map(Some)
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None, None)
+fn keep_displaced(destination: &Path, keep: &mut Keep<'_>) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, None, None, None, None, keep)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -492,6 +516,7 @@ pub struct Settled {
 pub fn settle(
     record: &PendingPublish,
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
+    keep: &mut Keep<'_>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination)?;
@@ -518,7 +543,9 @@ pub fn settle(
             if fsio::is_proved_same_file(temp, destination)? {
                 staging_removed = fsio::remove_on_drive(temp);
             } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(temp, destination)?);
+                kept_originals.push(keep_original_beside(temp, destination, &mut |kept| {
+                    keep(temp, kept, KeptCause::FailedSave);
+                })?);
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
@@ -549,7 +576,13 @@ pub fn settle(
                         fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                        kept_originals.push(keep_original_beside(
+                            temp,
+                            destination,
+                            &mut |kept| {
+                                keep(temp, kept, KeptCause::FailedSave);
+                            },
+                        )?);
                     }
                 }
             }
@@ -566,7 +599,7 @@ pub fn settle(
     {
         installed_content = Some(content);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, keep)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
@@ -644,9 +677,12 @@ pub fn publish(
         && replace::inspect(&displaced) == PathState::File
     {
         // The reader chose a free name: an old version put back there would refuse this Save.
-        kept_originals.push(keep_original_beside(&displaced, destination)?);
+        let kept = keep_original_beside(&displaced, destination, &mut |kept| {
+            (journal.keep)(&displaced, kept, KeptCause::FailedSave);
+        });
+        kept_originals.push(kept?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, journal.keep)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -720,6 +756,7 @@ pub fn publish(
             original,
             kept.as_ref(),
             Some(&temp),
+            journal.keep,
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {
@@ -735,7 +772,7 @@ pub fn publish(
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
     if result.is_err() {
-        match keep_displaced(destination) {
+        match keep_displaced(destination, journal.keep) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(

@@ -143,6 +143,7 @@ impl Pair {
             root: self.root.clone(),
             refused: Default::default(),
             owner: None,
+            notices: None,
         };
         let page = |index| {
             (index < 3).then_some(crate::layout::PageBox {

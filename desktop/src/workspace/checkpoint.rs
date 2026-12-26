@@ -422,16 +422,22 @@ impl Checkpoints {
     }
 
     /// The documents whose work the reader discarded while a Save was under way. Settles that Save where it
-    /// can: the file the tab names is then the one the Save left.
+    /// can: the file the tab names is then the one the Save left. A document without unsaved work that has still
+    /// to tell of a kept version is opened for that too, as nothing else may open it.
     fn settle_discarded(&self, waiting: &Waiting) -> (BTreeSet<String>, Vec<KeptOriginal>) {
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
         let mut discarded = BTreeSet::new();
         for id in fsio::list(&dir).unwrap_or_default() {
-            if !manifest::is_store_id(&id)
-                || waiting.copies.contains(&id)
-                || !meanwhile::read_manifest(&dir.join(&id)).is_ok_and(|m| m.is_discarded())
-            {
+            if !manifest::is_store_id(&id) || waiting.copies.contains(&id) {
+                continue;
+            }
+            let Ok(manifest) = meanwhile::read_manifest(&dir.join(&id)) else {
+                continue;
+            };
+            let is_discarded = manifest.is_discarded();
+            let holds_work = manifest.is_dirty() && !manifest.is_unedited_prepared_open();
+            if !is_discarded && (holds_work || !manifest.owes_notes()) {
                 continue;
             }
             let kept = {
@@ -442,7 +448,9 @@ impl Checkpoints {
                 })
             };
             kept_originals.extend(kept.unwrap_or_default());
-            discarded.insert(id);
+            if is_discarded {
+                discarded.insert(id);
+            }
         }
         (discarded, kept_originals)
     }

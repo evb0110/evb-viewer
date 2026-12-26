@@ -8,7 +8,7 @@ use super::directory::{
     MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
 };
 use super::drill::{self, testing as hooks};
-use super::kept_notices::KeptCause;
+use super::kept_notices::{self, KeptCause};
 use super::publication::{self, Expected};
 use super::{Store, StoreError, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
@@ -1297,7 +1297,7 @@ fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
     let source = fixture.file("source", ORIGINAL);
     fs::write(&first, EXTERNAL).unwrap();
     hooks::no_file_ids();
-    let kept = publication::keep_original_beside(&source, &target);
+    let kept = publication::keep_original_beside(&source, &target, &mut |_| ());
     hooks::clear();
     assert_eq!(kept.unwrap(), second);
     assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
@@ -1305,7 +1305,7 @@ fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
     fs::rename(&second, &source).unwrap();
     fs::remove_file(&first).unwrap();
     if make_link(&source, &first) {
-        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        let kept = publication::keep_original_beside(&source, &target, &mut |_| ()).unwrap();
         assert_eq!(kept, second);
         assert_eq!(fs::read(&second).unwrap(), ORIGINAL);
         fs::rename(&second, &source).unwrap();
@@ -1313,7 +1313,7 @@ fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
     }
     // A move a crash cut short after its link goes on.
     if fs::hard_link(&source, &first).is_ok() {
-        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        let kept = publication::keep_original_beside(&source, &target, &mut |_| ()).unwrap();
         assert_eq!(kept, first);
         assert_eq!(fixture.beside(), ["Scan (original).pdf"]);
     }
@@ -3502,4 +3502,160 @@ fn a_claim_that_cannot_be_written_stops_no_save_and_no_start() {
         assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_A]));
     }
     assert_eq!(fs::read(&folder).unwrap(), b"in the way");
+}
+
+/// A fixture whose store tells the list of `profile` what a Save keeps, and the place of that list.
+fn telling(label: &str) -> (Fixture, PathBuf, PathBuf) {
+    let mut fixture = Fixture::new(label);
+    let profile = fixture.base.join("profile-copy");
+    fixture.store = fixture.store.clone().with_notices(&profile);
+    let list = kept_notices::path(&profile);
+    (fixture, profile, list)
+}
+
+/// A Save finds the version of another program and keeps it, while the list cannot be written.
+fn keeps_untold(fixture: &Fixture, list: &Path) -> (PathBuf, PathBuf) {
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    foreign::change_at("s4-checked", &book);
+    fs::create_dir(list).unwrap();
+    assert!(matches!(
+        save(&mut doc),
+        SaveResult::Saved {
+            kept_original: Some(_),
+            acknowledgment_error: None,
+            ..
+        }
+    ));
+    hooks::clear();
+    assert!(!doc.state().dirty && doc.snapshot().owes_notes());
+    // For any version that does not know the field, this is a saved document.
+    let manifest = json_of(&fixture.doc_dir().join(manifest::MANIFEST_NAME));
+    assert!(manifest.get("unsettled").is_none() && manifest.get("pendingPublish").is_none());
+    let kept = PathBuf::from(resolved(&fixture.files.join("Book (original).pdf")));
+    assert!(kept.is_file());
+    (book, kept)
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// What a start does before its first window: the versions it tells of, the documents it offers, and whether
+/// the directory of the document is still there.
+fn start_of(fixture: &Fixture) -> (Vec<kept_notices::KeptOriginal>, usize, bool) {
+    let checkpoints = crate::workspace::checkpoint::Checkpoints::new(fixture.store.clone());
+    let claim = checkpoints.plan_claim().unwrap();
+    checkpoints.remove_leftovers();
+    (
+        claim.kept_originals.clone(),
+        claim.documents(),
+        fixture.doc_dir().exists(),
+    )
+}
+
+/// The list costs a Save nothing, and the app can end at any time: a later start tells the reader.
+#[test]
+fn a_kept_version_the_list_did_not_take_is_told_at_a_later_start() {
+    use super::reach::drills;
+    let (fixture, profile, list) = telling("owed-note");
+    let (book, kept) = keeps_untold(&fixture, &list);
+    let mut doc = fixture.reopen();
+    append(&mut doc, EDIT_B);
+    assert_saved(&save(&mut doc));
+    assert!(!doc.state().dirty && doc.snapshot().owes_notes());
+    drop(doc);
+    // No unsaved document, and its directory stays while the list or the drive says no.
+    assert_eq!(start_of(&fixture), (Vec::new(), 0, true));
+    fs::remove_dir(&list).unwrap();
+    let drive = drills::Dead::new(&book);
+    assert!(super::reach::is_silent(&book));
+    assert_eq!(start_of(&fixture), (Vec::new(), 0, true));
+    drive.answer();
+    drills::next_start(&book);
+    let (told, documents, there) = start_of(&fixture);
+    assert_eq!((told.len(), documents, there), (1, 0, false));
+    assert_eq!(told[0].kept, kept);
+    assert_eq!(told[0].cause, KeptCause::OtherProgram);
+    let noted = kept_notices::find(&profile, &book);
+    assert_eq!(noted.len(), 1);
+    assert_eq!((&noted[0].kept, noted[0].cause), (&kept, told[0].cause));
+    assert_eq!(start_of(&fixture), (Vec::new(), 0, false));
+}
+
+#[test]
+fn a_kept_version_that_is_gone_or_changed_is_not_told_and_not_touched() {
+    for changed in [false, true] {
+        let (fixture, profile, list) = telling("owed-note-gone");
+        let (book, kept) = keeps_untold(&fixture, &list);
+        fs::remove_dir(&list).unwrap();
+        fs::remove_file(&kept).unwrap();
+        if changed {
+            fs::write(&kept, b"another file under that name").unwrap();
+        }
+        let before = (fixture.beside(), fs::read(&book).unwrap());
+        assert_eq!(start_of(&fixture), (Vec::new(), 0, false));
+        assert_eq!((fixture.beside(), fs::read(&book).unwrap()), before);
+        assert!(kept_notices::find(&profile, &book).is_empty());
+    }
+}
+
+/// The reader gives the document up. The version is told all the same, and the work never comes back.
+#[test]
+fn a_discarded_document_still_tells_of_a_kept_version() {
+    let (fixture, _, list) = telling("owed-note-discarded");
+    let (_, kept) = keeps_untold(&fixture, &list);
+    let mut doc = fixture.reopen();
+    append(&mut doc, EDIT_B);
+    assert!(doc.state().dirty);
+    assert!(doc.remove().is_err());
+    assert_eq!(start_of(&fixture), (Vec::new(), 0, true));
+    fs::remove_dir(&list).unwrap();
+    let (told, documents, there) = start_of(&fixture);
+    assert_eq!((told.len(), documents, there), (1, 0, false));
+    assert_eq!(told[0].kept, kept);
+}
+
+/// The app ends between the note and the move. Another program takes the noted name, and the next start gives
+/// the version the next free one.
+#[test]
+fn a_noted_name_that_another_file_took_is_not_told() {
+    for taken in [false, true] {
+        let (fixture, profile, _) = telling("owed-note-taken");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        fail_and_leave_hidden();
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        drop(doc);
+        hooks::on("kept-noted", || Err(io::Error::other(drill::Forced)));
+        let doc = fixture.reopen();
+        hooks::clear();
+        let owed = doc.snapshot().owed_notes();
+        assert_eq!(owed.len(), 1);
+        drop(doc);
+        let first = PathBuf::from(resolved(&fixture.files.join("Book (original).pdf")));
+        assert_eq!(Path::new(&owed[0].kept), first);
+        let mut kept = first.clone();
+        if taken {
+            fs::write(&first, EXTERNAL).unwrap();
+            kept = first.with_file_name("Book (original 2).pdf");
+        }
+        let mut doc = fixture.reopen();
+        let told = doc.take_kept_originals();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (&told[0].kept, told[0].cause),
+            (&kept, KeptCause::FailedSave)
+        );
+        assert!(!doc.snapshot().owes_notes());
+        assert_eq!(fs::read(&kept).unwrap(), ORIGINAL);
+        if taken {
+            assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
+        }
+        let noted = kept_notices::find(&profile, &book);
+        assert_eq!(noted.iter().map(|it| &it.kept).collect::<Vec<_>>(), [&kept]);
+    }
 }

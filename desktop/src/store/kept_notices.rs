@@ -496,8 +496,8 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
     }
 }
 
-/// What `note` wrote.
-pub struct Noted(Option<String>);
+/// The entry `note` made sure of.
+pub struct Noted(String);
 
 /// Writes a copy a save kept down at once, as `path` is spelled, and asks no drive. `remember` puts it in its
 /// right place.
@@ -520,13 +520,16 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
     });
     if is_new {
         write_map(&file, &notices)?;
+    } else {
+        // The write that brought it may have failed after the file had its name.
+        fsio::sync_parent(&file);
     }
-    Ok(Noted(is_new.then_some(key)))
+    Ok(Noted(key))
 }
 
 /// Remembers a copy a save kept, beside those remembered before and instead of what `note` wrote of it.
 pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> io::Result<()> {
-    remember_instead(profile, notice, noted.0.as_deref())
+    remember_instead(profile, notice, Some(&noted.0))
 }
 
 /// Remembers a copy a save kept, beside those remembered before.

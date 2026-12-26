@@ -318,10 +318,13 @@ impl Unsettled {
     pub fn file(&self) -> PathBuf {
         let manifest = self.0.snapshot();
         let records = manifest.pending_publish.iter();
-        let mut records = records.chain(manifest.unsettled.iter().flatten());
+        let records = records.chain(manifest.unsettled.iter().flatten());
+        let owed = manifest.owed_notes().into_iter().map(|note| note.original);
         records
+            .map(|record| record.destination.clone())
+            .chain(owed)
             .next()
-            .map_or_else(PathBuf::new, |record| PathBuf::from(&record.destination))
+            .map_or_else(PathBuf::new, PathBuf::from)
     }
 
     /// Settles the Save and removes the directory. Answers the versions the Save left beside their files.

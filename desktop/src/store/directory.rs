@@ -17,11 +17,11 @@
 //! does not name, and settles a publish whose outcome is unknown.
 
 use super::installed::{inspection, next};
-use super::kept_notices::{KeptCause, KeptOriginal};
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
-    self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
-    Revision,
+    self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, OwedNote,
+    PendingPublish, Revision,
 };
 use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const COPY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -248,6 +249,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// `Store::with_notices`.
+    notices: Option<Arc<Path>>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
     /// The number under which a running Save writes that work.
@@ -295,6 +298,7 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            notices: store.notices.clone(),
             meanwhile: None,
             running: None,
             drafts_seen: None,
@@ -1546,6 +1550,10 @@ impl DocumentDirectory {
             return Ok(());
         }
         if dir.join(MANIFEST_NAME).is_file() {
+            // It says what the reader has still to hear.
+            if super::meanwhile::read_manifest(&dir).is_ok_and(|manifest| manifest.owes_notes()) {
+                return Ok(());
+            }
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
@@ -1693,6 +1701,8 @@ impl DocumentDirectory {
         self.keep_destination_revision()?;
         let result =
             self.publish_revision(current, destination, expected, original, save_as.is_some());
+        // The caller tells the reader of what this Save kept.
+        self.pay_notes();
         if save_as.is_some() && matches!(result, Ok(SaveResult::Saved { .. })) {
             signed::clear(&self.root, &self.id);
             self.protected = None;
@@ -1881,6 +1891,10 @@ impl DocumentDirectory {
                         )?;
                         progress.borrow_mut().staged = true;
                         Ok(())
+                    },
+                    keep: &mut |source, kept, cause| {
+                        this.borrow_mut()
+                            .owe_note(&destination, source, kept, cause);
                     },
                 },
                 &mut kept_originals,
@@ -2326,6 +2340,7 @@ impl DocumentDirectory {
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
         if pending.is_none() && unsettled.is_empty() {
+            self.pay_and_tell();
             return Ok(());
         }
         let pending_witness = pending.as_ref().and_then(|pending| pending.witness.clone());
@@ -2357,6 +2372,7 @@ impl DocumentDirectory {
             })
             .flatten()
             .map(|revision| (self.dir.join(&revision.file), revision.length));
+        let this = RefCell::new(&mut *self);
         let cached: RefCell<Option<io::Result<String>>> = RefCell::new(None);
         let expected_content = || -> io::Result<String> {
             let (path, length) = expected_source.clone().expect("an expected source");
@@ -2378,8 +2394,11 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
             let destination = Path::new(&record.destination);
+            let settled = publication::settle(record, expected, &mut |source, kept, cause| {
+                this.borrow_mut().owe_note(destination, source, kept, cause);
+            })
+            .ok()?;
             kept_originals.extend(
                 settled
                     .kept_originals
@@ -2407,6 +2426,8 @@ impl DocumentDirectory {
             && expected_source.is_some()
             && witness::same(found.as_deref(), expected_content().ok().as_deref());
         let mut next = manifest.clone();
+        // Settling has written down what it kept.
+        next.owe_notes(&self.manifest.owed_notes());
         if let (Some(pending), Some(found)) = (&pending, &found)
             && (direct || verified)
         {
@@ -2467,14 +2488,127 @@ impl DocumentDirectory {
         if created && let Some(protected) = &self.protected {
             next.end_protection(protected);
         }
-        if next != manifest {
+        if next != self.manifest {
             self.commit(next)?;
         }
         if created {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
+        self.pay_and_tell();
         Ok(())
+    }
+
+    /// Writes down that the version of `original` at the hidden name `source` gets the name `kept`. An earlier
+    /// note of the same file gave it a name that another file has by now. Where the note cannot be written the
+    /// Save goes on: without it the window tells, or nobody does if the app ends before.
+    fn owe_note(&mut self, original: &Path, source: &Path, kept: &Path, cause: KeptCause) {
+        if self.notices.is_none() {
+            return;
+        }
+        let noted = witness::path_fact(source)
+            .map_err(StoreError::from)
+            .and_then(|fact| {
+                let Some(fact) = fact else { return Ok(()) };
+                let text = |path: &Path| path.to_string_lossy().into_owned();
+                let note = OwedNote {
+                    original: text(original),
+                    source: text(source),
+                    kept: text(kept),
+                    fact,
+                    is_foreign: cause == KeptCause::OtherProgram,
+                };
+                let mut owed = self.manifest.owed_notes();
+                owed.retain(|other| other.source != note.source || other.fact != note.fact);
+                owed.push(note);
+                self.owe(&owed)
+            });
+        if let Err(error) = noted {
+            log::warn!("A kept version is not written down before it moves: {error}");
+        }
+    }
+
+    fn owe(&mut self, notes: &[OwedNote]) -> Result<(), StoreError> {
+        let mut next = self.manifest.clone();
+        next.owe_notes(notes);
+        self.commit(next)
+    }
+
+    /// `pay_notes` for versions the reader may not have heard of yet.
+    fn pay_and_tell(&mut self) {
+        for told in self.pay_notes() {
+            if !self.kept_originals.contains(&told) {
+                self.kept_originals.push(told);
+            }
+        }
+    }
+
+    /// Puts what `owe_note` wrote down on the list of kept originals and answers it. One try for each: what
+    /// cannot be told now stays for the next open or Save.
+    fn pay_notes(&mut self) -> Vec<KeptOriginal> {
+        let owed = self.manifest.owed_notes();
+        let Some(profile) = self.notices.clone().filter(|_| !owed.is_empty()) else {
+            return Vec::new();
+        };
+        let mut told = Vec::new();
+        for note in &owed {
+            let paid = match self.pay_note(&profile, note) {
+                Ok(paid) => paid,
+                Err(error) => {
+                    log::warn!("A kept version is told later: {error}");
+                    continue;
+                }
+            };
+            told.extend(paid);
+            // Looking for the file can have given it another name, so the present notes count.
+            let mut left = self.manifest.owed_notes();
+            left.retain(|other| other.source != note.source || other.fact != note.fact);
+            if let Err(error) = self.owe(&left) {
+                log::warn!("A kept version may be told again: {error}");
+            }
+        }
+        told
+    }
+
+    /// None: the version is not there any more, so there is nothing to tell. An error keeps the note.
+    fn pay_note(&mut self, profile: &Path, note: &OwedNote) -> io::Result<Option<KeptOriginal>> {
+        let original = Path::new(&note.original);
+        if reach::is_known_silent(original) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let is_it = |path: &Path| -> io::Result<bool> {
+            let found = witness::path_fact(path)?;
+            Ok(found.is_some_and(|found| witness::is_version(&found, &note.fact)))
+        };
+        let cause = match note.is_foreign {
+            true => KeptCause::OtherProgram,
+            false => KeptCause::FailedSave,
+        };
+        let source = Path::new(&note.source);
+        let mut kept = PathBuf::from(&note.kept);
+        if !is_it(&kept)? {
+            if !is_it(source)? {
+                // While the folder is away, a missing file says nothing.
+                fs::metadata(original.parent().unwrap_or(original))?;
+                log::warn!(
+                    "A version kept beside a file is not there any more, so nothing tells of it"
+                );
+                return Ok(None);
+            }
+            let _lock = lease::lock_destination(original)?;
+            if fsio::entry(original).is_err_and(|error| fsio::is_missing(&error)) {
+                fsio::move_to_missing(source, original, false)?;
+                fsio::sync_parent(original);
+                return Ok(None);
+            }
+            kept = publication::keep_original_beside(source, original, &mut |kept| {
+                self.owe_note(original, source, kept, cause);
+            })?;
+        }
+        fsio::sync_parent(&kept);
+        let kept = KeptOriginal::new(original, kept, cause);
+        kept_notices::note(profile, &kept)?;
+        Ok(Some(kept))
     }
 
     fn longer_than_current(&self) -> Vec<Revision> {
