@@ -1107,7 +1107,7 @@ struct ResourceNames {
     next_suffix: HashMap<Vec<u8>, u32>,
 }
 
-/// Adds the fields of widgets on pages from the other inputs to the output's
+/// Adds data fields and fields of widgets on imported pages to the output's
 /// form; an input's own document scripts stay behind, while imported
 /// `/DR` resources (with colliding font names deterministically renamed and
 /// rewritten in affected `/DA` strings), inherited `/DA`, and conditional
@@ -1126,35 +1126,40 @@ fn add_imported_fields(
     let mut seen_roots: HashSet<ObjectId> = HashSet::new();
     let mut root_nodes: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     let mut seen_root_nodes: HashSet<(ObjectId, ObjectId)> = HashSet::new();
-    let mut retained_widgets: Vec<ObjectId> = Vec::new();
-    let mut seen_widgets: HashSet<ObjectId> = HashSet::new();
+    let mut retained_widgets: HashSet<ObjectId> = HashSet::new();
     let mut imported_fields: BTreeMap<usize, Vec<(ObjectId, ObjectId)>> = BTreeMap::new();
 
+    let mut visited_forms = HashSet::new();
     for page in page_sequence.iter().filter(|page| page.document_index > 0) {
         let source_index = page.document_index;
-        let source = clone_context.source(source_index)?;
-        for entry in crate::split_navigation::source_annotation_entries(source, page.page_id) {
-            let Ok(src_widget_id) = entry.as_reference() else {
+        let source = clone_context.sources[source_index];
+        let widgets = crate::split_navigation::source_annotation_entries(source, page.page_id);
+        let widgets = widgets.iter().filter_map(|entry| {
+            let id = entry.as_reference().ok()?;
+            let field = source.get_dictionary(id).ok()?;
+            (field.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget"))
+                .then_some((id, true))
+        });
+        let data = if visited_forms.insert(source_index) {
+            // Terminal data fields have no annotation in a page's /Annots.
+            form_nodes(source, |field, leaf| {
+                leaf && !field.has(b"Subtype") && field.has(b"T")
+            })
+        } else {
+            Vec::new()
+        };
+        for (id, widget) in widgets.chain(data.into_iter().map(|id| (id, false))) {
+            let Some((src_root_id, chain)) = field_root_chain(source, id) else {
                 continue;
             };
-            let Some((src_root_id, chain)) = field_root_chain(source, src_widget_id) else {
-                continue;
-            };
-            let Some(&cloned_root_id) = clone_context.object_map.get(&(source_index, src_root_id))
-            else {
-                continue;
-            };
-            let Some(&cloned_widget_id) =
-                clone_context.object_map.get(&(source_index, src_widget_id))
-            else {
-                continue;
-            };
+            // Data fields have no annotation to bring them over with a page.
+            let cloned_root_id = clone_context.clone_indirect_object(source_index, src_root_id)?;
             let fields = imported_fields.entry(source_index).or_default();
             if seen_roots.insert(cloned_root_id) {
                 roots.push((source_index, cloned_root_id));
             }
-            if seen_widgets.insert(cloned_widget_id) {
-                retained_widgets.push(cloned_widget_id);
+            if widget {
+                retained_widgets.extend(clone_context.object_map.get(&(source_index, id)).copied());
             }
             let nodes = root_nodes.entry(cloned_root_id).or_default();
             for src_node_id in chain {
@@ -1914,14 +1919,50 @@ pub(crate) fn rewrite_da_font_names(
     Some(out)
 }
 
-/// The top of a widget's /Parent chain when that chain is a field: it ends,
-/// and it sets a field type. Returns `(root_id, chain_from_widget_to_root)`.
-fn field_root_chain(source: &Document, widget: ObjectId) -> Option<(ObjectId, Vec<ObjectId>)> {
-    let annotation = source.get_dictionary(widget).ok()?;
-    if annotation.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Widget") {
-        return None;
+/// Select field nodes in catalog order, visiting shared children only once.
+fn form_nodes(source: &Document, select: impl Fn(&Dictionary, bool) -> bool) -> Vec<ObjectId> {
+    let Some(roots) = source
+        .catalog()
+        .ok()
+        .and_then(|catalog| action_dictionary(source, catalog, b"AcroForm"))
+        .and_then(|form| {
+            deref_local(source, form.get(b"Fields").ok()?)?
+                .as_array()
+                .ok()
+        })
+    else {
+        return Vec::new();
+    };
+    let mut pending: Vec<_> = roots.iter().rev().collect();
+    let mut walk = crate::catalog::CatalogWalkState::new();
+    let mut selected = Vec::new();
+    while let Some(item) = pending.pop() {
+        if !walk.enter(item) {
+            continue;
+        }
+        let Ok(id) = item.as_reference() else {
+            continue;
+        };
+        let Ok(field) = source.get_dictionary(id) else {
+            continue;
+        };
+        let kids = field
+            .get(b"Kids")
+            .ok()
+            .and_then(|v| deref_local(source, v)?.as_array().ok())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if select(field, kids.is_empty()) {
+            selected.push(id);
+        }
+        pending.extend(kids.iter().rev());
     }
-    let (mut id, mut seen, mut chain, mut typed) = (widget, HashSet::new(), Vec::new(), false);
+    selected
+}
+
+/// A field's /Parent chain must end and specify a field type.
+fn field_root_chain(source: &Document, field: ObjectId) -> Option<(ObjectId, Vec<ObjectId>)> {
+    let (mut id, mut seen, mut chain, mut typed) = (field, HashSet::new(), Vec::new(), false);
     loop {
         let field = source.get_dictionary(id).ok().filter(|_| seen.insert(id))?;
         chain.push(id);

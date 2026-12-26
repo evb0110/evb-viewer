@@ -603,3 +603,78 @@ fn a_named_group_and_a_direct_reference_select_only_their_own_children() {
     });
     assert!(lost.is_empty());
 }
+
+/// Rate is data in the form, with no widget in a page annotation list.
+#[test]
+fn fields_without_widgets_keep_their_own_values_and_reset_targets() {
+    let input = |value: &str, button: bool| {
+        let (mut doc, page) = create_test_document();
+        let value = doc.add_object(Object::string_literal(value));
+        let rate = doc.add_object(
+            dictionary! {"FT" => "Tx", "T" => Object::string_literal("Rate"), "V" => value},
+        );
+        let mut fields = vec![Object::Reference(rate)];
+        if button {
+            let action =
+                dictionary! {"S" => "ResetForm", "Fields" => vec![Object::string_literal("Rate")]};
+            let clear = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Widget", "P" => page, "FT" => "Btn", "Ff" => 65536,
+                "T" => Object::string_literal("Clear"), "A" => action,
+                "Rect" => vec![10.into(),20.into(),110.into(),50.into()],
+            });
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![Object::Reference(clear)]);
+            fields.push(Object::Reference(clear));
+        }
+        let fields = doc.add_object(Object::Array(fields));
+        doc.catalog_mut().unwrap().set(
+            "AcroForm",
+            dictionary! {"Fields" => fields, "DA" => Object::string_literal("/Helv 12 Tf 0 g")},
+        );
+        saved(doc)
+    };
+    for button in [false, true] {
+        let first = input("5", button);
+        let next = input("10", button);
+        let (_, _, merged) = merged_with_damage(&[&first, &next]);
+        let inserted = insert_browser_pdf_pages(&first, &next, 0).unwrap().data;
+        for bytes in [merged, inserted] {
+            let out = Document::load_mem(&bytes).unwrap();
+            let form = out
+                .catalog()
+                .unwrap()
+                .get_deref(b"AcroForm", &out)
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let fields = form.get_deref(b"Fields", &out).unwrap().as_array().unwrap();
+            let named = |name: &str| {
+                fields
+                    .iter()
+                    .find(|field| {
+                        let dict = out.get_dictionary(field.as_reference().unwrap()).unwrap();
+                        lopdf::decode_text_string(dict.get(b"T").unwrap()).unwrap() == name
+                    })
+                    .unwrap_or_else(|| panic!("missing field {name}"))
+            };
+            for (suffix, expected) in [("", "5"), ("+1", "10")] {
+                let rate = named(&format!("Rate{suffix}"));
+                let field = out.get_dictionary(rate.as_reference().unwrap()).unwrap();
+                assert_eq!(
+                    field.get_deref(b"V", &out).unwrap().as_str().unwrap(),
+                    expected.as_bytes()
+                );
+                if button {
+                    let clear = named(&format!("Clear{suffix}"));
+                    let field = out.get_dictionary(clear.as_reference().unwrap()).unwrap();
+                    let action = field.get_deref(b"A", &out).unwrap().as_dict().unwrap();
+                    assert_eq!(
+                        action.get(b"Fields").unwrap().as_array().unwrap(),
+                        std::slice::from_ref(rate)
+                    );
+                }
+            }
+        }
+    }
+}
