@@ -218,6 +218,26 @@ pub fn replay<'a>(
     (options, gone)
 }
 
+/// Maps 1-based page numbers forward through structural page changes; deleted pages drop out.
+pub fn map_pages<'a>(
+    mut pages: BTreeSet<u32>,
+    changes: impl IntoIterator<Item = &'a PageMap>,
+) -> BTreeSet<u32> {
+    for map in changes {
+        if pages.is_empty() {
+            break;
+        }
+        pages = (1u32..)
+            .zip(map.slots())
+            .filter_map(|(next, slot)| match slot {
+                Slot::From(old) if pages.contains(&(old + 1)) => Some(next),
+                _ => None,
+            })
+            .collect();
+    }
+    pages
+}
+
 impl EditDelta {
     fn from_pair(before: &Options, after: &Options) -> Option<Self> {
         let mut doc_before = before.clone();
@@ -678,6 +698,8 @@ pub struct OnDisk {
     /// First choices for this generation, before a worker writes edits the review
     /// made while loading. Missing pages belong to Undo, never to the saved file.
     pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
+    /// Unreadable choices discovered when carrying settings across a Save before Scan Cleanup opened.
+    pub carried_unreadable: Arc<std::sync::OnceLock<preferences::UnreadableChoices>>,
     /// Last choices really read from or stored on disk, and which submitted writes remain owed.
     pub stored: StoredChoices,
 }
@@ -690,6 +712,7 @@ impl OnDisk {
             sha256: None,
             before_save: Arc::default(),
             before_edits: Arc::default(),
+            carried_unreadable: Arc::default(),
             stored: StoredChoices::default(),
         }
     }
@@ -809,6 +832,8 @@ pub struct Review {
     pub pending_prefs_patch: preferences::GeneralPatch,
     /// Why the last write left the document's own choices out, until one stores them.
     pub not_stored: Option<preferences::NotStored>,
+    /// Unreadable stored choices waiting to be shown once in the first visible Scan Cleanup panel.
+    pub unreadable_choices: Option<preferences::UnreadableChoices>,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.
@@ -820,6 +845,17 @@ pub struct Review {
 }
 
 impl Review {
+    /// Records unreadable stored choices so the first visible Scan Cleanup panel tells the reader once.
+    pub fn note_unreadable_choices(&mut self, unreadable: preferences::UnreadableChoices) {
+        if unreadable.is_empty() {
+            return;
+        }
+        match &mut self.unreadable_choices {
+            Some(existing) => existing.merge(unreadable),
+            None => self.unreadable_choices = Some(unreadable),
+        }
+    }
+
     /// The reader has closed the notice of the cleanup that made this document, or kept its result.
     pub fn close_notice(&mut self) {
         self.made = None;

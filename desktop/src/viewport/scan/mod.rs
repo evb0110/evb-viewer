@@ -366,6 +366,7 @@ pub(super) struct Workspace {
     /// Active Settings panel tab (`Document` vs `Page`).
     settings_tab: SettingsTab,
     settings_reset_shown: bool,
+    unreadable_choices_shown: Option<crate::scan::preferences::UnreadableChoices>,
     /// Whether all four document/page margin inputs stay linked.
     margins_linked: bool,
     /// Whether the `Advanced` disclosure on the Document tab is expanded.
@@ -444,6 +445,7 @@ impl Default for Workspace {
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
             settings_reset_shown: false,
+            unreadable_choices_shown: None,
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,

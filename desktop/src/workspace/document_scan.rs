@@ -863,14 +863,19 @@ impl SharedDocument {
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                     };
-                    let own = saved.document_options(&sha256);
+                    let own = saved.document_read(&sha256);
                     Some((own, file.map(|file| (file, sha256))))
                 });
             drop(lease);
             let (own, found) = found.unzip();
+            let unreadable = own
+                .as_ref()
+                .map(|read| read.unreadable.clone())
+                .unwrap_or_default();
+            let own = own.and_then(|read| read.options);
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own, unreadable, hashed))
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -894,12 +899,19 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, own, hashed)| {
+                let read = read.map(|(general, own, mut unreadable, hashed)| {
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
                             if found.is_some() {
                                 original = std::mem::take(&mut on_disk.before_edits).get().cloned();
+                                if let Some(carried) =
+                                    std::mem::take(&mut on_disk.carried_unreadable)
+                                        .get()
+                                        .cloned()
+                                {
+                                    unreadable.merge(carried);
+                                }
                             }
                             let loaded_on_disk = original
                                 .as_ref()
@@ -915,6 +927,13 @@ impl SharedDocument {
                             }
                         }
                         document.know_file_hash(&revision, found);
+                    }
+                    if !unreadable.is_empty() {
+                        if let Ok(changes) = document.changes_since(generation) {
+                            unreadable.pages =
+                                review::map_pages(unreadable.pages, changes.map(|(map, _)| map));
+                        }
+                        document.scan.note_unreadable_choices(unreadable);
                     }
                     original
                         .or_else(|| own.map(|own| (own, Gone::new())))
@@ -1308,6 +1327,7 @@ impl SharedDocument {
             .collect();
         let file = destination.file.clone();
         let original = destination.before_edits.clone();
+        let carried_unreadable = destination.carried_unreadable.clone();
         self.scan.carried_from = Some(source.clone());
         let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let to = preferences::DocumentWrite {
@@ -1324,17 +1344,31 @@ impl SharedDocument {
             let saved = preferences::load(&profile, now)?;
             let prior = source.before_edits.get();
             // Only hash a large file when there is a document entry to find.
-            let stored = if saved.has_documents() {
+            let (stored, unreadable) = if saved.has_documents() {
                 source
                     .sha256
                     .as_ref()
                     .or(source.before_save.get())
                     .cloned()
                     .or_else(|| opened.as_ref()?(&source.file.revision))
-                    .and_then(|sha256| saved.document_options(&sha256))
+                    .map(|sha256| saved.document_read(&sha256))
+                    .map(|read| (read.options, read.unreadable))
+                    .unwrap_or_default()
             } else {
-                None
+                (None, preferences::UnreadableChoices::default())
             };
+            if !unreadable.is_empty() {
+                let mapped = preferences::UnreadableChoices {
+                    pages: review::map_pages(unreadable.pages, changes.iter().map(|(map, _)| map)),
+                    other: unreadable.other,
+                };
+                if !mapped.is_empty() {
+                    let _ = carried_unreadable.set(mapped);
+                }
+            }
+            let stored = stored.filter(|options| {
+                preferences::document_choices_differ(options, &saved.preferences)
+            });
             let Some(current) = stored.or_else(|| prior.map(|(options, _)| options.clone())) else {
                 return Ok(None);
             };
@@ -6244,5 +6278,64 @@ mod tests {
         assert!(preserve_now(cx));
         let _ = second.update(cx, |_, window, _| window.remove_window());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn save_carries_good_pages_and_maps_unreadable_page_notice_across_page_move(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::pages::PageMap, workspace::document::FailedSave};
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let pdf = dir.path().join("scan.pdf");
+        let (document, revision, page) = annotated(&profile, &pdf, cx);
+        let old_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        // Page 1 excluded (good), page 2 damaged (rotationDegrees: 45).
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        fs::write(
+            preferences::path(&profile),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{old_hash}":{{"lastUsedAtMs":5,"layoutMode":"force-single","overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let ticket = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                // Move page 1 (0-based 0) to the end: old page 1 -> 3, old page 2 -> 1.
+                doc.commit_moved(PageMap::move_pages(3, &[0], 3).unwrap(), cx);
+                doc.begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        let saved = [fs::read(&pdf).unwrap().as_slice(), b"% a note"].concat();
+        fs::write(&pdf, saved).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+        });
+        cx.run_until_parked();
+
+        // Open Scan Cleanup after Save: good page (moved to 3) survives and unreadable notice names page 1.
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let scan = &document.read(cx).scan;
+            assert_eq!(scan.load_state, LoadState::Loaded);
+            assert!(scan.options.page(3).excluded);
+            assert_eq!(scan.options.layout_mode, LayoutMode::ForceSingle);
+            assert_eq!(
+                scan.unreadable_choices,
+                Some(preferences::UnreadableChoices {
+                    pages: std::collections::BTreeSet::from([1]),
+                    other: false,
+                })
+            );
+        });
+        assert_eq!(stored_exclusions(&profile, &pdf), [3]);
+        // Original file's raw unreadable page 2 stays untouched in the settings file.
+        let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+        assert!(text.contains(raw_bad_page_2), "{text}");
     }
 }
