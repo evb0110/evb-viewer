@@ -1,0 +1,80 @@
+desktop/src/output/log_file.rs
+  s_90bbe477b3f723::t_37cbc70258555e 14,26-37
+desktop/src/output/pdf_copy.rs
+  s_90bbe477b3f723::t_37cbc70258555e 15,34-47
+desktop/src/store/tests.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 4197-4252
+desktop/src/store/fsio.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 252
+  s_90bbe477b3f723::t_68cc19939d6018 6
+  s_90bbe477b3f723::t_f00b7b192daded 232,239-251,253-278
+desktop/src/workspace/session.rs
+  s_90bbe477b3f723::t_37cbc70258555e 1039,1042
+  s_90bbe477b3f723::t_cdfd4d411064ee 2644,2752-2756,2770
+desktop/src/store/replace.rs
+  s_90bbe477b3f723::t_f00b7b192daded 744,768-769
+desktop/src/workspace/document.rs
+  s_90bbe477b3f723::t_f00b7b192daded 668,672-678
+  s_90bbe477b3f723::t_b9768eef860bd9 681
+desktop/src/viewport/export/annotations.rs
+  s_90bbe477b3f723::t_37cbc70258555e 238,240-251
+desktop/src/viewport/editor.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 2248,2259,2262,2268-2270,2281,2283,2286,2291-2292,2305,2386-2387,2391-2393,2404-2438
+desktop/src/workspace/session/tests.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 13374-13408,13413-13418,13422-13453,13455-13462
+  s_90bbe477b3f723::t_d0339abf2f7018 13409-13412,13454
+  s_90bbe477b3f723::t_636a46881995d6 13419-13421
+desktop/src/pilot_edit/page_process_tests.rs
+  s_90bbe477b3f723::t_37cbc70258555e 1032,5922-5926,5954-5956
+desktop/src/store/lease.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 162-163
+  s_90bbe477b3f723::t_f00b7b192daded 15,19,29-32,98-117,139-140,153,161,164-165,240-241,248,282-283
+desktop/src/output/tests.rs
+  s_90bbe477b3f723::t_37cbc70258555e 361-365
+desktop/src/output/extract.rs
+  s_90bbe477b3f723::t_37cbc70258555e 12,38-46
+desktop/src/viewport/editor/save_tests.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 3779-3787,3789
+desktop/src/store/name_locks.rs
+  s_90bbe477b3f723::t_54f1092e782162 113
+  s_90bbe477b3f723::t_f00b7b192daded 26,32,38-40,87-96,99-100,114-127,129-136,138,140-141,144,152-156,165,175
+  s_90bbe477b3f723::t_b9768eef860bd9 21,106-107,274-292
+desktop/src/store/witness.rs
+  s_90bbe477b3f723::t_37cbc70258555e 587-601
+  s_90bbe477b3f723::t_f00b7b192daded 113,304
+desktop/src/viewport/export.rs
+  s_90bbe477b3f723::t_37cbc70258555e 31,295,298,300-317,324-326,335,1138,1141-1157,1162,1174-1175,1595-1637
+desktop/src/viewport/pages.rs
+  s_90bbe477b3f723::t_37cbc70258555e 12,34,966,969-981,988-989,993,1191-1195
+desktop/src/output/publication.rs
+  s_90bbe477b3f723::t_37cbc70258555e 26,111
+desktop/src/viewport/controls/optimize.rs
+  s_90bbe477b3f723::t_37cbc70258555e 17,50,1642,1644,1653,1659,1687-1694,1727,1729,1737-1753,4224,4339,4343-4344,4360,4383,4387-4388,4406,4425,4437,4463,4492,4505,4861-4866,4876-4881,4897,4916,4936,4956
+desktop/src/viewport/controls/extract.rs
+  s_90bbe477b3f723::t_37cbc70258555e 457-459,482-488
+desktop/src/application/grant.rs
+  s_90bbe477b3f723::t_b9768eef860bd9 52-53
+  s_90bbe477b3f723::t_f00b7b192daded 107-115
+desktop/src/application.rs
+  s_90bbe477b3f723::t_f00b7b192daded 303-304,308-309,317-323,325-326,328,779,818,822,825-828
+  s_90bbe477b3f723::t_cdfd4d411064ee 305-307,1142-1145
+  s_90bbe477b3f723::t_b9768eef860bd9 310-316,324,414-427
+desktop/src/output.rs
+  s_90bbe477b3f723::t_37cbc70258555e 23,244-253,397-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "417d9545ba422722c4525444773e7b088f808c38",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
