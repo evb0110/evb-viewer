@@ -44,8 +44,7 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
 # The launcher starts setup without the shell, by a path as Windows itself resolves it.
-# It names the program apart from the command line, which .NET does not: only so can
-# Windows start a program in a folder that ends in a dot.
+# It names the program apart from the command line, which .NET does not.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -1720,26 +1719,9 @@ switch ($Part) {
         $mine = "HKCU:\$record"
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
-        # Windows could not start the entry of this path at a sign-in: a folder that ends in
-        # a dot. Setup leaves the old version alone. The path of a volume by its number is
-        # no case: Windows starts no program from it, so no setup can run there.
-        $dot = "\\?\$root\dot."
-        New-Item -ItemType Directory -Force "$root\dot." | Out-Null
-        [IO.Directory]::CreateDirectory($dot) | Out-Null
-        [IO.File]::Copy($Setup, "$dot\setup.exe")
-        # Without the dot there is another setup.
-        [IO.File]::Copy($old, "$root\dot\setup.exe")
-        $whole = Get-Whole $app
-        $process = Start-Launched "$dot\setup.exe" '--updated /S /currentuser'
-        Assert ($process.WaitForExit(180000)) 'setup in a dot folder did not end'
-        Assert ($process.ExitCode -eq 2) "setup in a dot folder ended with $($process.ExitCode)"
-        Assert-OneWhole $whole $app 'a setup in a dot folder'
-        Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") 'the old version is not in place'
-        Assert ((Get-Leftovers $app).Count -eq 0) 'a setup in a dot folder left a folder'
-        Assert-NoEntry 'A setup in a dot folder'
-        [IO.Directory]::Delete($dot, $true)
-        Write-Host 'ok: no repair that Windows cannot start'
-
+        # No setup can be tried from a path that has no plain form. Windows starts no program
+        # by the number of a volume. From a folder that ends in a dot it does, but it names the
+        # program without the dot, and so the setup of that other folder runs.
         $process = Start-Launched $Setup '--updated /S /currentuser'
         $null = $process.Handle
         $held = $null
