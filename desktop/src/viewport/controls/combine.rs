@@ -2676,6 +2676,11 @@ mod tests {
                 // Chosen files are added normally.
                 viewer.controls.set_picker(true);
                 viewer.finish_combine_pick::<&str>(Ok(Ok(Some(vec![input.clone()]))), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
                 let page = viewer.controls.combine_page.as_ref().unwrap();
                 assert_eq!(page.file_names(), vec!["pick.pdf"]);
 

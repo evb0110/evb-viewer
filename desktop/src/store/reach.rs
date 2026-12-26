@@ -426,10 +426,21 @@ fn watched<T: Send + 'static>(
     if let Some(Ok(pulse)) = &pulse {
         let_go(pulse);
     }
-    // A step can be on another name in the folder of its file.
+    // A step can be on another name in the folder of its file, most of them made from the name of the file.
     let stuck = stuck.and_then(|step| {
-        let mut near = files.iter().filter(|file| file.parent() == step.parent());
-        near.next().cloned()
+        let near = files.iter().filter(|file| file.parent() == step.parent());
+        let name = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        let step = name(&step).unwrap_or_default();
+        // The longest name wins: `a.pdf` is also in `data.pdf`.
+        near.max_by_key(|file| {
+            name(file)
+                .filter(|name| step.contains(name))
+                .map(|name| name.len())
+        })
+        .cloned()
     });
     let is_arriving = stuck.is_none() && unclear.load(Ordering::SeqCst);
     let file = stuck.unwrap_or_else(|| files[asking.load(Ordering::SeqCst)].clone());
@@ -951,7 +962,10 @@ mod tests {
         assert_eq!(while_it_delivers(&file, || 7), Some(7));
         let drive = drills::Dead::in_reads(&file);
         assert_eq!(while_it_delivers(&file, || 7), None);
-        assert!(!is_known_silent(&file), "a later start or a click asks it again");
+        assert!(
+            !is_known_silent(&file),
+            "a later start or a click asks it again"
+        );
         drive.answer();
     }
 
