@@ -367,7 +367,10 @@ impl Linux {
                 libc::minor(file.dev()),
                 file.ino()
             );
-            if locks.lines().any(|line| line.split_ascii_whitespace().nth(5) == Some(id.as_str())) {
+            if locks
+                .lines()
+                .any(|line| line.split_ascii_whitespace().nth(5) == Some(id.as_str()))
+            {
                 return Ok(false);
             }
         }
