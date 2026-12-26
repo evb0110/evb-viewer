@@ -1808,6 +1808,46 @@ fn painted_labels(path: &Path) {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_turns_a_moved_foreign_label_and_undo_saves_its_old_angle() {
+    let mut doc = check_pdf("turned-foreign", |path| {
+        let ink = "BT /Bold 16 Tf 8 20 Td (Label) Tj ET";
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 90 /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /FreeText /P 3 0 R /NM (foreign) /Contents (Label) /Rect [70 120 230 180] /DA (/Bold 16 Tf 0 g) /AP << /N 5 0 R >> >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 60] /Resources << /Font << /Bold 6 0 R >> >> /Length {} >>\nstream\n{ink}\nendstream", ink.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+        ]);
+    });
+    let pages = boxes(&doc);
+    let id = "foreign";
+    let original = doc.edits.get(id).unwrap().fields["rect"].clone();
+    assert!(doc.edits.move_by(id, 0.1, 0.1).unwrap());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let read = || PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    let moved = read();
+    assert_ne!(moved.fields["rect"], original);
+    for (degrees, angle) in [(-90., 0), (90., 180)] {
+        assert!(
+            doc.edits
+                .change_selection([(id, super::AnnotationEdit::Turn(&pages, degrees))])
+                .unwrap()
+        );
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let turned = read();
+        assert_eq!(turned.fields["rotation"], angle);
+        assert_eq!(turned.fields["rect"], moved.fields["rect"]);
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let restored = read();
+        assert_eq!(restored.fields["rotation"], 90);
+        assert_eq!(restored.fields["rect"], moved.fields["rect"]);
+    }
+}
+
+#[test]
 #[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
 fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     use base64::Engine as _;
@@ -3163,7 +3203,7 @@ fn unscanned_annotations_survive_edits_save_delete_and_undo() {
             .unwrap();
     let revision = engine::file_revision(&source).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store));
-    let (entities, inventory, _) =
+    let (entities, _, inventory, _) =
         super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
     assert!(!inventory.complete);
     assert_eq!(entities.len(), 1);
@@ -3232,7 +3272,7 @@ fn large_book_includes_notes_after_page_two_thousand() {
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join("large.pdf");
     numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
-    let (entities, inventory, _) = super::kinds::read_inventory(
+    let (entities, _, inventory, _) = super::kinds::read_inventory(
         &source,
         COUNT,
         1,
@@ -5564,7 +5604,7 @@ fn new_annotations_survive_a_partial_inventory() {
     pdf_with_third_page_notes(&source, &list, "");
     let original = fs::read(&source).unwrap();
     let read = || {
-        let (entities, inventory, metadata) = super::kinds::read_inventory(
+        let (entities, _, inventory, metadata) = super::kinds::read_inventory(
             &source,
             3,
             1,

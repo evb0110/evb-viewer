@@ -1361,14 +1361,21 @@ fn correct_in_both_panes(root: &Path, cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     disk.settle(cx);
+    let original = std::fs::read(root.join("Book.pdf")).unwrap();
     cx.read(|cx| {
         for field in &fields {
             assert_eq!(field.read(cx).text(), "Help Word");
         }
         for tab in workspaces(cx)[0].read(cx).unwrap().agent_tabs().1 {
-            assert!(
-                tab.3.read(cx).has_output_source_for_test(cx),
-                "print and export still find the bytes on screen"
+            let source = tab
+                .3
+                .read(cx)
+                .output_source_for_test(cx)
+                .expect("print and export still find the bytes on screen");
+            assert_eq!(
+                source.snapshot_bytes_for_test().unwrap(),
+                original,
+                "print and export snapshot the exact bytes shown in the pane"
             );
         }
     });

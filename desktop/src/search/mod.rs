@@ -264,16 +264,20 @@ pub struct Window {
 }
 
 /// The engine's account of what an index could not take.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub page_count: u32,
     pub pages_scanned: u32,
+    #[serde(default)]
+    pub pages_written: u32,
     /// The document's text passed the index's total size limit.
     pub truncated: bool,
     /// Some page's text could not be read.
     #[serde(default)]
     pub incomplete_text: bool,
+    #[serde(default)]
+    pub missing_text_page_sample: Vec<u32>,
     /// Every page was read, and none has any text. The worker knows it, not the engine.
     #[serde(skip)]
     pub wordless: bool,
@@ -317,7 +321,7 @@ pub struct Request {
 #[derive(Clone)]
 pub enum Source {
     Pdf {
-        path: PathBuf,
+        grant: Grant,
         pages: u32,
     },
     Djvu {
@@ -337,6 +341,16 @@ pub struct Pool {
 type Subscription = (Search, channel::UnboundedReceiver<Event>);
 
 impl Pool {
+    /// Drops the cached index worker thread and its temporary scratch directory.
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    #[cfg(test)]
+    pub fn has_worker(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Stand in for the index thread so a view test can observe each
     /// submitted job until it is cancelled, without running an engine.
     #[cfg(test)]
@@ -634,6 +648,17 @@ struct Follow<'a> {
 }
 
 impl Index {
+    // A cold tab can outlive the file at its path. Check the original
+    // reader's handle and the path, even for a cached index.
+    fn check_source(&self) -> Result<(), Error> {
+        match &self.source {
+            Source::Pdf { grant, .. } => grant.recheck(),
+            Source::Djvu {
+                grant, components, ..
+            } => djvu::recheck(grant, components),
+        }
+    }
+
     fn run(self, inbox: mpsc::Receiver<Work>) {
         let mut index: Option<(PathBuf, bool)> = None;
         for work in inbox {
@@ -691,7 +716,13 @@ impl Index {
                 continue;
             };
             let generation = request.generation;
-            let answer = worker.lookup(index, request);
+            let answer = self
+                .check_source()
+                .and_then(|()| worker.lookup(index, request))
+                .and_then(|window| {
+                    self.check_source()?;
+                    Ok(window)
+                });
             if worker.cancelled() {
                 continue;
             }
@@ -815,6 +846,7 @@ impl Worker<'_> {
                     "pages": null}}}),
             &mut |_, _| {},
         );
+        self.index.check_source()?;
         follow.searched = committed;
         // A failure only ends the provisional matches: the index answers.
         let Ok(result) = result else {
@@ -866,6 +898,7 @@ impl Worker<'_> {
 
     /// The index, and whether no page of the document has text.
     fn build(&self, follow: &mut Option<Follow>) -> Result<(PathBuf, bool), Error> {
+        self.index.check_source()?;
         let folder = self.index.scratch.path();
         if !folder.is_dir() {
             let mut builder = fs::DirBuilder::new();
@@ -890,8 +923,8 @@ impl Worker<'_> {
             wordless: true,
         };
         let page_count = match &self.index.source {
-            Source::Pdf { path, pages } => {
-                self.read_pdf(path, *pages, &mut file, &records, follow)?;
+            Source::Pdf { grant, pages } => {
+                self.read_pdf(&grant.path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
@@ -1029,6 +1062,7 @@ impl Worker<'_> {
                     }
                 }
             }
+            self.index.check_source()?;
             self.follow(follow, records, file)?;
         }
         Ok(())
@@ -1148,7 +1182,9 @@ impl Worker<'_> {
                     )
                 },
                 |page| {
-                    let reply = session_cell.borrow_mut().next(DJVU_TIMEOUT);
+                    let reply = wait_djvu_page(&self.work.stop, |timeout| {
+                        session_cell.borrow_mut().next(timeout)
+                    })?;
                     djvu_reply(page, reply, || djvu::recheck(grant, components))
                 },
                 |page, text| {
@@ -1243,6 +1279,26 @@ pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
         geometry.page_number,
         text::page_text(text.content.as_ref(), ViewBox::from_view(geometry.view)),
     ))
+}
+
+/// Dropping the independent reader on cancellation kills its in-flight page.
+fn wait_djvu_page<T>(
+    stop: &AtomicBool,
+    mut next: impl FnMut(Duration) -> Option<T>,
+) -> Result<Option<T>, Error> {
+    let deadline = Instant::now() + DJVU_TIMEOUT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "search cancelled"));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        if let Some(reply) = next(left.min(Duration::from_millis(50))) {
+            return Ok(Some(reply));
+        }
+    }
 }
 
 /// The answer to one DjVu page's text request. A page the engine refuses is

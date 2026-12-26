@@ -544,6 +544,98 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
 }
 
 #[test]
+fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
+    for inline in [true, false] {
+        let scratch = Scratch::create().unwrap();
+        let source = scratch.path().join("labels.pdf");
+        std::fs::write(&source, b"%PDF-1.7\nsource").unwrap();
+        let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+        if inline {
+            imported[1]["recoveryData"] = json!("original-appearance");
+        }
+        let label = kinds::from_parse(&imported[1]).unwrap();
+        let id = label.identity.id.clone();
+        let mut edits = PilotEdit::new(source, None);
+        edits.import(vec![label], "1").unwrap();
+        let request = |edits: &PilotEdit| {
+            let label = edits.get(&id).unwrap();
+            let mut request = kinds::text_box(label, page()).unwrap();
+            let scratch = Scratch::create().unwrap();
+            edits
+                .document
+                .restore_labels(
+                    std::iter::once((&mut request, label)),
+                    |_| Some(page()),
+                    &scratch,
+                )
+                .unwrap();
+            request
+        };
+        let before = request(&edits);
+        assert!(before["originalAppearance"].is_object());
+        assert!(edits.move_by(&id, 0.1, -0.2).unwrap());
+        let moved = request(&edits);
+        assert_ne!(moved["rect"], before["rect"]);
+        assert_eq!(moved["originalAppearance"], before["originalAppearance"]);
+        for change in [
+            json!({"text":"Replacement"}),
+            json!({"fontSize":16}),
+            json!({"color":"#cc0011"}),
+            json!({"rect":{"left":0.2,"top":0.5,"width":0.6,"height":0.2}}),
+        ] {
+            edits
+                .update(&id, change.as_object().unwrap().clone())
+                .unwrap();
+            assert!(request(&edits).get("originalAppearance").is_none());
+            assert!(edits.undo());
+            let restored = request(&edits);
+            assert_eq!(restored["rect"], moved["rect"]);
+            assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
+        }
+    }
+}
+
+#[test]
+fn turning_a_moved_imported_label_names_the_page_frame_and_undo_restores_its_paint() {
+    let page = PageBox {
+        rotation: 90,
+        ..page()
+    };
+    let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let label = &mut imported[1];
+    label["rect"] = json!({"left":0.25,"top":0.35,"width":0.4,"height":0.15});
+    label["rotation"] = json!(90);
+    label["recoveryData"] = json!("original");
+    let label = kinds::from_parse(label).unwrap();
+    let id = label.identity.id.clone();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![label], "1").unwrap();
+    let request = |edits: &PilotEdit| kinds::text_box(edits.get(&id).unwrap(), page).unwrap();
+    let original = request(&edits);
+    assert!(edits.move_by(&id, 0.05, 0.1).unwrap());
+    let moved = request(&edits);
+    assert_ne!(moved["rect"], original["rect"]);
+    assert_eq!(moved["originalAppearance"]["recoveryData"], "original");
+    for (degrees, angle) in [(-90., 0), (90., 180)] {
+        assert!(
+            edits
+                .change_selection([(id.as_str(), AnnotationEdit::Turn(&[page], degrees))])
+                .unwrap()
+        );
+        let turned = request(&edits);
+        assert_eq!(turned["pageRotation"], 90);
+        assert_eq!(turned["rotation"], angle);
+        assert_eq!(turned["rect"], moved["rect"]);
+        assert!(turned.get("originalAppearance").is_none());
+        assert!(edits.undo());
+        let restored = request(&edits);
+        assert_eq!(restored["rotation"], 90);
+        assert_eq!(restored["rect"], moved["rect"]);
+        assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
+    }
+}
+
+#[test]
 fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
     let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
     let label = &mut imported[1];
@@ -1812,6 +1904,82 @@ fn copied(edits: &PilotEdit) -> bool {
     let slot = edits.document.directory.lock().unwrap();
     slot.as_ref()
         .is_some_and(|directory| directory.baseline_copy().is_some())
+}
+
+#[test]
+fn two_fitting_copies_do_not_pay_for_allocated_bytes_twice() {
+    fn room(dir: &Path, requested: u64) -> bool {
+        let used: u64 = ["one", "two"]
+            .iter()
+            .filter_map(|name| dir.join(name).metadata().ok())
+            .map(|meta| meta.len())
+            .sum();
+        used + requested <= 41 << 20
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("document");
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("source");
+    File::create_new(&source)
+        .unwrap()
+        .set_len(20 << 20)
+        .unwrap();
+    let fact = store::witness::path_fact(&source).unwrap().unwrap();
+    let one = dir.join("one");
+    let two = dir.join("two");
+    let first = copy_version(&source, &fact, &one, room, || {
+        if one.metadata().unwrap().len() == 8 << 20 {
+            assert!(copy_version(&source, &fact, &two, room, || true).unwrap());
+        }
+        true
+    })
+    .unwrap();
+    assert!(first);
+    for target in [one, two] {
+        assert_eq!(target.metadata().unwrap().len(), 20 << 20);
+    }
+}
+
+#[test]
+fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("private.pdf");
+    let length = 18 << 20;
+    File::create_new(&source).unwrap().set_len(length).unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    // Another writer consumes the spare space as soon as this copy starts.
+    let copied = copy_version(
+        &source,
+        &baseline,
+        &target,
+        |dir, _| !dir.join("private.pdf").exists(),
+        || true,
+    )
+    .unwrap();
+    assert!(!copied);
+    assert!(target.metadata().unwrap().len() < length);
+}
+
+#[test]
+fn a_private_copy_stops_if_two_files_would_spend_the_same_space() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("one-document");
+    let other = root.path().join("another-document");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let source = dir.join("book.pdf");
+    std::fs::write(&source, b"123456").unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    let room = |_: &Path, bytes| bytes <= 10;
+    let second = || copy_version(&source, &baseline, &other.join("two"), room, || true).unwrap();
+    let first = copy_version(&source, &baseline, &dir.join("one"), room, || {
+        assert!(!second(), "both copies consumed the same free space");
+        false
+    })
+    .unwrap();
+    assert!(!first);
+    assert!(second(), "cancellation must return the space");
 }
 
 /// How the first edit's private copy came to be.
@@ -4786,4 +4954,113 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     // A name on another page is no twin, and a name found once needs no object.
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
+}
+
+#[test]
+fn deleting_note_with_locked_reply_refuses_whole_batch() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/locked-reply.pdf"), None);
+    let unlocked = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 10,
+        "generationNumber": 0,
+        "name": "note-unlocked",
+        "contents": "Unlocked note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.1, "top": 0.1, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": []
+    }))
+    .unwrap();
+    let with_locked_reply = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 11,
+        "generationNumber": 0,
+        "name": "note-locked-reply",
+        "contents": "Parent note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": [{
+            "objectNumber": 12,
+            "generationNumber": 0,
+            "contents": "Locked reviewer reply",
+            "author": "Reviewer",
+            "createdAt": null,
+            "modifiedAt": null
+        }]
+    }))
+    .unwrap();
+    let unlocked_id = unlocked.identity.id.clone();
+    let parent_id = with_locked_reply.identity.id.clone();
+    edit.import(vec![unlocked, with_locked_reply], "rev-1")
+        .unwrap();
+    edit.set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+
+    let batch_err = edit
+        .change_selection([
+            (unlocked_id.as_str(), AnnotationEdit::Delete),
+            (parent_id.as_str(), AnnotationEdit::Delete),
+        ])
+        .expect_err("deleting a batch containing a locked reply must fail");
+    assert_eq!(batch_err.code, "read-only");
+    assert_eq!(
+        batch_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(
+        edit.get(&unlocked_id).is_some(),
+        "unlocked sibling must not be partially deleted"
+    );
+    assert!(edit.get(&parent_id).is_some(), "parent note must remain");
+    let remove_err = edit
+        .remove(&parent_id)
+        .expect_err("Assistant remove must also refuse deleting a note with a locked reply");
+    assert_eq!(
+        remove_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(edit.get(&parent_id).is_some());
+
+    // Editing the unlocked parent note itself must still work.
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("Updated parent note"));
+    edit.update(&parent_id, patch)
+        .expect("editing unlocked parent note with a locked reply remains allowed");
+
+    // A partial read also protects unrelated file annotations. Both reasons survive Undo.
+    edit.set_inventory(AnnotationInventory::interrupted(
+        1,
+        InventoryOmission::UnreadablePages,
+    ));
+    assert_eq!(
+        edit.change_selection([(unlocked_id.as_str(), AnnotationEdit::Delete)])
+            .unwrap_err()
+            .user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    // Undo after a page operation restores locked-reply knowledge on the previous side.
+    edit.apply_pages_for_test(crate::history::pages::PageMap::identity(1), Vec::new());
+    assert!(edit.get(&parent_id).is_none());
+    // The synthetic checkpoint has no files on disk. Undo its in-memory history.
+    assert!(Arc::make_mut(&mut edit.history).undo());
+    assert_eq!(
+        edit.remove(&unlocked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    assert!(
+        edit.has_locked_reply_id(&parent_id),
+        "undoing a page operation must restore locked-reply refs for the restored side"
+    );
+    assert_eq!(
+        edit.remove(&parent_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
 }

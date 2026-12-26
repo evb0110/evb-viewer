@@ -250,20 +250,12 @@ export function reviewedPhosphorIcons(directory) {
     return files;
 }
 
-function assetNotices(packages) {
-    const sections = [read(desktop, 'notices/assets.txt'), 'MIT terms for the GPUI adaptations above', mit];
-    const append = (file) => sections.push(`=== ${path.relative(root, file).split(path.sep).join('/')} ===\n\n${read(file)}`);
-    for (const file of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
-        append(path.join(root, file));
-    }
-    append(path.join(native, 'THIRD-PARTY-NOTICES.md'));
-    append(path.join(native, 'DejaVu-source.txt'));
-    for (const name of readdirSync(path.join(native, 'licenses')).sort()) {
-        if (name.endsWith('.txt')) {
-            append(path.join(native, 'licenses', name));
-        }
-    }
+// Built from EVB's own sources by desktop/build.rs, so they need no notice.
+const generatedAssets = new Set(['concat!(env!("OUT_DIR"), "/mcp_contract.json.gz")']);
 
+// Every file the desktop sources embed must be known here. `append` receives
+// the notice files that belong to the reviewed assets.
+export function reviewEmbeddedAssets(append = () => {}) {
     const receipts = new Map([
         ['DejaVuSans.ttf', path.join(native, 'DejaVu-source.txt')],
         ['NotoSansHebrew-Regular.ttf', path.join(fonts, 'NotoSansHebrew-NOTICE.txt')],
@@ -314,13 +306,32 @@ function assetNotices(packages) {
             continue;
         }
         const contents = read(desktop, 'src', source);
-        for (const match of contents.matchAll(/include_bytes!\s*\(\s*([^)]*)\)/gu)) {
+        for (const match of contents.matchAll(/include_bytes!\s*\(\s*(concat!\(env!\("OUT_DIR"\), "[^"]*"\)|[^)]*)\)/gu)) {
+            if (generatedAssets.has(match[1])) {
+                continue;
+            }
             const literal = /^"([^"\\]+)"$/u.exec(match[1].trim());
             if (!literal || !reviewed.has(path.resolve(desktop, 'src', path.dirname(source), literal[1]))) {
                 throw new Error(`Review embedded asset in ${source}: ${match[1]}`);
             }
         }
     }
+}
+
+function assetNotices(packages) {
+    const sections = [read(desktop, 'notices/assets.txt'), 'MIT terms for the GPUI adaptations above', mit];
+    const append = (file) => sections.push(`=== ${path.relative(root, file).split(path.sep).join('/')} ===\n\n${read(file)}`);
+    for (const file of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+        append(path.join(root, file));
+    }
+    append(path.join(native, 'THIRD-PARTY-NOTICES.md'));
+    append(path.join(native, 'DejaVu-source.txt'));
+    for (const name of readdirSync(path.join(native, 'licenses')).sort()) {
+        if (name.endsWith('.txt')) {
+            append(path.join(native, 'licenses', name));
+        }
+    }
+    reviewEmbeddedAssets(append);
     for (const [name, shader] of [
         ['gpui_platform_apple', 'metal'],
         ['gpui_renderer_d3d11', 'hlsl'],
