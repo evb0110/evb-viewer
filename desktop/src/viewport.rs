@@ -3435,10 +3435,16 @@ impl Viewer {
             .chain(&ahead)
             .cloned()
             .collect::<Vec<_>>();
-        let bases = placed
-            .iter()
-            .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
-            .collect::<Vec<_>>();
+        // A zoom underlay takes the whole reader until it finishes. During
+        // a scroll a new row can cancel it and ask for it again every frame.
+        let bases = if self.continuous && self.quiet.scrolling() && !ahead.is_empty() {
+            Vec::new()
+        } else {
+            placed
+                .iter()
+                .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
+                .collect()
+        };
         let changed = wanted != self.planned;
         if changed {
             self.generation += 1;
@@ -3633,19 +3639,12 @@ impl Viewer {
             }
         }
 
-        // 2. Immediate viewport step(s) in the vertical scroll direction (covers
-        // remaining rows of partially visible pages plus incoming pages in that
-        // direction; during slow/medium motion, step 2 viewports ahead when the
-        // tier allows so incoming pages arrive already sharp with 0 blurred stage).
+        // 2. Finish the nearer rows first. Keep the same lead at speed,
+        // when the first row of the next page has the least time to arrive.
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        let step_count = if active_motion && !self.fast_motion() && budget_pages >= 2 {
-            2
-        } else {
-            1
-        };
-        for step in 1..=step_count {
-            let next_top = (self.scroll.top + f64::from(dir_y) * f64::from(step) * viewport.1)
-                .clamp(0.0, max_top);
+        for step in 1..=self.ledger.policy().read_ahead_views() {
+            let next_top =
+                (self.scroll.top + f64::from(dir_y) * step as f64 * viewport.1).clamp(0.0, max_top);
             if (next_top - self.scroll.top).abs() > 1.0 {
                 let mut next_placed = self.place_at(
                     geometry,

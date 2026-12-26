@@ -63,6 +63,10 @@ pub(super) struct Strip {
 }
 
 impl Quiet {
+    pub(super) fn scrolling(&self) -> bool {
+        !self.moves.is_empty()
+    }
+
     /// Notes where the view is in this frame. `driven`: a wheel, trackpad or drag moves it.
     pub(super) fn observe(&mut self, now: Instant, top: f64, height: f64, view: f64, driven: bool) {
         let step = (top - self.last.0).abs();
@@ -115,7 +119,7 @@ impl Viewer {
             // While the view runs out, the next page is there too, so that no empty
             // sheet follows the text.
             self.quiet.hurried >= self.quiet.moved
-                || self.quiet.moves.is_empty()
+                || !self.quiet.scrolling()
                 || self.next_pages_ready()
                 || late(self.quiet.hurried)
         };
@@ -326,6 +330,48 @@ mod tests {
         }
         speeds.extend([0.0; 30]);
         speeds
+    }
+
+    #[gpui::test]
+    fn a_screen_and_a_half_of_wheel_travel_can_cross_into_a_sharp_page(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("scroll-ahead", cx);
+        view.update(cx, |viewer, cx| {
+            let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(2.);
+            viewer.jump(1);
+            viewer.prepare(area, 2., false, cx);
+            wheel(viewer, 120., cx);
+            viewer.prepare(area, 2., false, cx);
+
+            // Finish everything the reader could draw before a long decode.
+            let mut id = 1000;
+            deliver_tiles(viewer, &mut id);
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            while let Some(key) = tiles
+                .next_base_request(id)
+                .or_else(|| tiles.next_ahead_request(id, &viewer.ledger))
+            {
+                tiles.delivered(id, true, &mut viewer.ledger);
+                let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                tiles.uploaded(&key, image, &mut viewer.ledger);
+                id += 1;
+            }
+
+            // No further replies during the burst. The full visible rows of
+            // both the outgoing and the incoming page must already be sharp.
+            wheel(viewer, 1125., cx);
+            let frame = viewer.prepare(area, 2., false, cx);
+            assert!(frame.strip.is_none() && !frame.waiting);
+            assert_eq!(frame.pages.len(), 2);
+            assert!(!frame.images.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
