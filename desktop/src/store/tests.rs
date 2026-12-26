@@ -3479,6 +3479,7 @@ fn a_claim_that_cannot_be_written_stops_no_save_and_no_start() {
     use super::claims;
     let fixture = Fixture::new("no-claim");
     let profile = fixture.base.join("profile-copy");
+    fs::create_dir_all(&profile).unwrap();
     let folder = profile.join(claims::FOLDER);
     let book = fixture.file("Book.pdf", ORIGINAL);
     claims::begin(&profile);
