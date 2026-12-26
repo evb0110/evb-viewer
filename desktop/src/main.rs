@@ -59,6 +59,8 @@ mod layout;
 mod ledger;
 mod local_time;
 mod ocr;
+#[cfg(test)]
+mod open_bench;
 mod output;
 mod page_labels;
 mod page_range;

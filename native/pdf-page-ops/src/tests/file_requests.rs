@@ -24,6 +24,7 @@ struct MemoryHost {
     sources: Rc<Vec<Vec<u8>>>,
     sink: Rc<RefCell<Vec<u8>>>,
     sink_writes: Rc<Cell<usize>>,
+    source_bytes_read: Rc<Cell<u64>>,
     corrupt_sink_read_at: Option<u64>,
 }
 
@@ -33,8 +34,13 @@ impl MemoryHost {
             sources: Rc::new(sources),
             sink: Rc::new(RefCell::new(Vec::new())),
             sink_writes: Rc::new(Cell::new(0)),
+            source_bytes_read: Rc::new(Cell::new(0)),
             corrupt_sink_read_at: None,
         }
+    }
+
+    fn source_bytes_read(&self) -> u64 {
+        self.source_bytes_read.get()
     }
 
     fn sink_bytes(&self) -> Vec<u8> {
@@ -55,7 +61,13 @@ impl FileRequestIo for MemoryHost {
             .sources
             .get(index as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))?;
-        source.as_slice().read_at(offset, buffer)
+        source.as_slice().read_at(offset, buffer)?;
+        self.source_bytes_read.set(
+            self.source_bytes_read
+                .get()
+                .saturating_add(buffer.len() as u64),
+        );
+        Ok(())
     }
 
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()> {
@@ -1446,5 +1458,164 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
         );
         assert!(host.sink_bytes().is_empty());
         assert!(!extract(&bytes, &[2], payload).is_empty());
+    }
+}
+
+fn push_pdf_obj(out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]) -> u32 {
+    use std::io::Write as _;
+    let id = offsets.len() as u32;
+    offsets.push(out.len());
+    let _ = write!(out, "{id} 0 obj\n");
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\nendobj\n");
+    id
+}
+
+fn synthetic_open_pdf_bytes(page_count: usize) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut out = Vec::with_capacity(page_count * 192 + 4096);
+    out.extend_from_slice(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+    let mut offsets: Vec<usize> = vec![0];
+    let catalog_id = 1u32;
+    let root_pages_id = 2u32;
+    offsets.push(0);
+    offsets.push(0);
+    let stream = b"q 0.15 0.25 0.55 rg 36 700 540 48 re f Q";
+    let content_id = push_pdf_obj(
+        &mut out,
+        &mut offsets,
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            stream.len(),
+            std::str::from_utf8(stream).unwrap()
+        )
+        .as_bytes(),
+    );
+    let resources_id = push_pdf_obj(&mut out, &mut offsets, b"<< >>");
+    let mut page_ids = Vec::with_capacity(page_count);
+    let mut top_kids = Vec::new();
+    let fanout = 16usize;
+    if page_count <= fanout {
+        for _ in 0..page_count {
+            let id = push_pdf_obj(
+                &mut out,
+                &mut offsets,
+                format!(
+                    "<< /Type /Page /Parent {root_pages_id} 0 R /MediaBox [0 0 612 792] /CropBox [0 0 612 792] /Resources {resources_id} 0 R /Contents {content_id} 0 R >>"
+                )
+                .as_bytes(),
+            );
+            page_ids.push(id);
+            top_kids.push(id);
+        }
+    } else {
+        let mut remaining = page_count;
+        while remaining > 0 {
+            let batch = remaining.min(fanout);
+            remaining -= batch;
+            let branch_id = offsets.len() as u32;
+            offsets.push(0);
+            let mut kids = Vec::with_capacity(batch);
+            for _ in 0..batch {
+                let id = push_pdf_obj(
+                    &mut out,
+                    &mut offsets,
+                    format!(
+                        "<< /Type /Page /Parent {branch_id} 0 R /MediaBox [0 0 612 792] /CropBox [0 0 612 792] /Resources {resources_id} 0 R /Contents {content_id} 0 R >>"
+                    )
+                    .as_bytes(),
+                );
+                page_ids.push(id);
+                kids.push(id);
+            }
+            let kids_ref = kids
+                .iter()
+                .map(|id| format!("{id} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            offsets[branch_id as usize] = out.len();
+            let _ = write!(
+                &mut out,
+                "{branch_id} 0 obj\n<< /Type /Pages /Parent {root_pages_id} 0 R /Count {batch} /Kids [{kids_ref}] >>\nendobj\n"
+            );
+            top_kids.push(branch_id);
+        }
+    }
+    let top_kids_ref = top_kids
+        .iter()
+        .map(|id| format!("{id} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    offsets[root_pages_id as usize] = out.len();
+    let _ = write!(
+        &mut out,
+        "{root_pages_id} 0 obj\n<< /Type /Pages /Count {page_count} /Kids [{top_kids_ref}] >>\nendobj\n"
+    );
+    let labels_id = if page_count > 1 {
+        push_pdf_obj(
+            &mut out,
+            &mut offsets,
+            b"<< /Nums [0 << /S /r >> 1 << /S /D /St 1 >>] >>",
+        )
+    } else {
+        push_pdf_obj(&mut out, &mut offsets, b"<< /Nums [0 << /S /D /St 1 >>] >>")
+    };
+    let first_page_id = page_ids[0];
+    offsets[catalog_id as usize] = out.len();
+    let _ = write!(
+        &mut out,
+        "{catalog_id} 0 obj\n<< /Type /Catalog /Pages {root_pages_id} 0 R /PageLabels {labels_id} 0 R /OpenAction [{first_page_id} 0 R /Fit] >>\nendobj\n"
+    );
+    let xref_offset = out.len();
+    let total = offsets.len();
+    let _ = write!(&mut out, "xref\n0 {total}\n0000000000 65535 f \n");
+    for &offset in &offsets[1..] {
+        let _ = write!(&mut out, "{offset:010} 00000 n \n");
+    }
+    let _ = write!(
+        &mut out,
+        "trailer\n<< /Size {total} /Root {catalog_id} 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
+    );
+    out
+}
+
+#[test]
+fn open_bench_measures_source_bytes_read_for_metadata() {
+    for pages in [1usize, 200, 2_000] {
+        let bytes = synthetic_open_pdf_bytes(pages);
+        let geo_host = MemoryHost::new(vec![bytes.clone()]);
+        let geo = FileRequestRunner::new(geo_host.clone())
+            .execute(FileRequest {
+                operation: FileOperation::ReadPageSizes,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload: b"",
+            })
+            .unwrap();
+        let geo_json: serde_json::Value = serde_json::from_slice(&geo.data).unwrap();
+        assert_eq!(geo_json["pageCount"].as_u64(), Some(pages as u64));
+
+        let cat_host = MemoryHost::new(vec![bytes.clone()]);
+        let cat = FileRequestRunner::new(cat_host.clone())
+            .execute(FileRequest {
+                operation: FileOperation::ReadOpeningCatalog,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload: b"",
+            })
+            .unwrap();
+        let cat_json: serde_json::Value = serde_json::from_slice(&cat.data).unwrap();
+        assert_eq!(cat_json["openingPageIndex"].as_u64(), Some(0));
+
+        let geo_bytes = geo_host.source_bytes_read();
+        let cat_bytes = cat_host.source_bytes_read();
+        assert!(geo_bytes > 0 && cat_bytes > 0);
+        eprintln!(
+            "NATIVE_OPEN_BYTES|pages={pages}|file_bytes={}|geo_bytes={geo_bytes}|cat_bytes={cat_bytes}|total_meta_bytes={}",
+            bytes.len(),
+            geo_bytes + cat_bytes
+        );
     }
 }

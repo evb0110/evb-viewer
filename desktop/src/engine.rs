@@ -360,6 +360,54 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     })
 }
 
+/// Lets a test count real `evb-engine` spawns (`run` vs `view`).
+#[cfg(test)]
+pub(crate) mod spawn_counter {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RUN_SPAWNS: AtomicUsize = AtomicUsize::new(0);
+    static VIEW_SPAWNS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub(crate) struct Counts {
+        pub run: usize,
+        pub view: usize,
+    }
+
+    impl Counts {
+        pub(crate) fn total(self) -> usize {
+            self.run + self.view
+        }
+    }
+
+    pub(super) fn record(mode: &str) {
+        match mode {
+            "run" => {
+                RUN_SPAWNS.fetch_add(1, Ordering::Relaxed);
+            }
+            "view" => {
+                VIEW_SPAWNS.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn snapshot() -> Counts {
+        Counts {
+            run: RUN_SPAWNS.load(Ordering::Relaxed),
+            view: VIEW_SPAWNS.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn diff(before: Counts) -> Counts {
+        let now = snapshot();
+        Counts {
+            run: now.run.saturating_sub(before.run),
+            view: now.view.saturating_sub(before.view),
+        }
+    }
+}
+
 /// Lets a test see each job of its thread start and answer.
 #[cfg(test)]
 pub mod watch {
@@ -850,6 +898,8 @@ struct Engine {
 impl Engine {
     #[cfg(not(windows))]
     fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+        #[cfg(test)]
+        spawn_counter::record(mode);
         let mut command = Command::new(engine);
         command.arg(mode);
         Ok(Self {
@@ -859,6 +909,8 @@ impl Engine {
 
     #[cfg(windows)]
     fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+        #[cfg(test)]
+        spawn_counter::record(mode);
         let (command, control) = crate::windows_job::command(
             &engine.with_file_name("evb-windows-job-launcher.exe"),
             engine,
