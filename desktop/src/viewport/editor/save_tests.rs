@@ -824,13 +824,9 @@ fn close_after_a_save_that_left_bookmarks(
     };
     // Before any Save the reader is asked.
     assert_eq!(ask(cx), Decision::Prompted);
-    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
-    assert!(
-        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
-            .is_err()
-    );
-    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
     cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     cx.read(|cx| {
         let viewer = a.read(cx);
         let told = viewer.editor.feedback_state().map(|n| n.key());
@@ -840,9 +836,8 @@ fn close_after_a_save_that_left_bookmarks(
         let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
         assert!(shown("viewer-recovered-tab-1"));
         assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
-        // An assistant that waits for a repair Save learns the same.
+        // An assistant that waits for this Save learns the same.
         assert!(viewer.agent_tab(cx).dirty);
-        let answer = viewer.agent_repaired(&before, cx).unwrap();
         assert_eq!(answer["recoveredChangesNotWritten"], true);
     });
     assert_eq!(ask(cx), Decision::Ready);

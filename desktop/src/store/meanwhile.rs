@@ -99,8 +99,13 @@ pub(super) fn adopted(
         .filter(|(number, of, _)| *number > ended && of.is_none_or(|of| of == revision))
         .collect();
     files.sort_unstable();
-    // The latest file that knows this revision.
+    // The latest that knows this revision. An old and a new file can have the same number only where a profile
+    // was put together from two.
+    let mut latest: Option<(u64, &String, Vec<u8>, Option<Value>)> = None;
     for (number, of, name) in files.into_iter().rev() {
+        if latest.as_ref().is_some_and(|(last, ..)| *last != number) {
+            break;
+        }
         let bytes = fs::read(dir.join(name)).map_err(|error| {
             // It was listed, so it must not pass for a document that is gone.
             if fsio::is_missing(&error) {
@@ -109,28 +114,50 @@ pub(super) fn adopted(
                 error
             }
         })?;
-        let states = match of {
-            Some(_) => None,
-            None => crate::bounded_json::from_slice::<serde_json::Map<String, Value>>(&bytes).ok(),
+        let drafts = if of.is_none() {
+            let Some(drafts) = states(&bytes)?.remove(&revision.to_string()) else {
+                continue;
+            };
+            Some(drafts)
+        } else {
+            None
         };
-        let drafts = match states {
-            Some(mut states) => match states.remove(&revision.to_string()) {
-                Some(drafts) => Some(drafts),
-                None => continue,
-            },
-            None => None,
-        };
-        let is_nothing = drafts.as_ref().map_or(bytes == b"null", Value::is_null);
-        // Bytes that no draft can have stay the document's drafts, whose reader refuses them.
-        let mut next = Manifest {
-            drafts: (!is_nothing).then(|| name.clone()),
-            ..manifest.clone()
-        };
-        next.end_meanwhile(number);
-        return Ok(Some(Adopted {
-            manifest: next,
-            drafts: drafts.filter(|_| !is_nothing),
-        }));
+        if let Some((_, _, other, _)) = &latest {
+            let other: Option<Value> = crate::bounded_json::from_slice(other).ok();
+            if other != drafts {
+                return Err(fsio::invalid("two records of one Save differ"));
+            }
+            continue;
+        }
+        latest = Some((number, name, bytes, drafts));
     }
-    Ok(None)
+    let Some((number, name, bytes, drafts)) = latest else {
+        return Ok(None);
+    };
+    let is_nothing = drafts.as_ref().map_or(bytes == b"null", Value::is_null);
+    // Bytes that no draft can have stay the document's drafts, whose reader refuses them.
+    let mut next = Manifest {
+        drafts: (!is_nothing).then(|| name.clone()),
+        ..manifest.clone()
+    };
+    next.end_meanwhile(number);
+    Ok(Some(Adopted {
+        manifest: next,
+        drafts: drafts.filter(|_| !is_nothing),
+    }))
+}
+
+/// The states a file for all revisions holds. One that is damaged in any part is no answer at all: read as
+/// empty, it would end the records before it.
+fn states(bytes: &[u8]) -> io::Result<serde_json::Map<String, Value>> {
+    let states: serde_json::Map<String, Value> =
+        crate::bounded_json::from_slice(bytes).map_err(|error| fsio::invalid(error.to_string()))?;
+    let is_whole = states.iter().all(|(revision, drafts)| {
+        revision.parse::<u64>().is_ok()
+            && (drafts.is_null() || drafts["annotationRecovery"]["payload"].is_object())
+    });
+    if states.is_empty() || !is_whole {
+        return Err(fsio::invalid("damaged record of a Save"));
+    }
+    Ok(states)
 }

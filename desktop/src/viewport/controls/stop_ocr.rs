@@ -4,7 +4,7 @@ use super::{Dialog, Panel, protected::Saving, text};
 use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
-    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveAsReceipt},
+    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveReceipt},
     workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Window};
@@ -21,9 +21,9 @@ pub(in crate::viewport) enum AfterOcr {
     },
     Equalize,
     Optimize,
-    Save(Saving, Option<SaveAsReceipt>),
+    Save(Saving, Option<SaveReceipt>),
     /// A save whose destination is chosen already.
-    Publish(FailedSave, Option<SaveAsReceipt>),
+    Publish(FailedSave, Option<SaveReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {

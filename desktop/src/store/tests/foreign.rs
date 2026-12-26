@@ -1443,6 +1443,11 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
     );
 }
 
+/// Drafts of a document, as the store sees them.
+fn draft(text: &str) -> serde_json::Value {
+    serde_json::json!({"annotationRecovery": {"payload": {"text": text}}})
+}
+
 /// What was edited while a Save ran is the drafts of the next start, for the revision it finds and only until
 /// later drafts replace it.
 #[test]
@@ -1450,7 +1455,6 @@ fn work_written_during_a_save_is_adopted_once() {
     let fixture = Fixture::new("foreign-meanwhile");
     let path = fixture.file("a.pdf", ORIGINAL);
     let mut doc = fixture.open_from(&path);
-    let draft = |text: &str| serde_json::json!({"text": text});
     let set = |doc: &mut DocumentDirectory, text: &str| {
         let expected = doc.state().current.map(|current| current.id);
         doc.set_drafts(expected, Some(draft(text)), DraftGuard::default())
@@ -1497,7 +1501,6 @@ fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
         append(&mut doc, EDIT_A);
         let current = doc.state().current.unwrap().id;
         let next = doc.snapshot().next;
-        let draft = |text: &str| serde_json::json!({"text": text});
         for (number, revision, text) in [
             (1, current, "older"),
             (2, current, "before"),
@@ -1514,6 +1517,62 @@ fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
             let doc = fixture.reopen();
             let text = if made { "after" } else { "before" };
             assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "start {start}");
+        }
+    }
+}
+
+/// The file of a cut Save is damaged, or a profile put together from two has an old and a new file of one Save
+/// that differ. The document is refused, never read as empty, and every record stays.
+#[test]
+fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
+    let whole = |text: &str| serde_json::json!({"1": draft(text)}).to_string();
+    for (case, combined, single, opens) in [
+        ("null", "null".to_owned(), None, false),
+        ("no revision", "{}".to_owned(), None, false),
+        ("cut", whole("later")[..20].to_owned(), None, false),
+        ("no number", r#"{"one": null}"#.to_owned(), None, false),
+        ("no draft", r#"{"1": {}}"#.to_owned(), None, false),
+        ("a list", r#"{"1": [], "2": null}"#.to_owned(), None, false),
+        ("two that differ", whole("later"), Some("older"), false),
+        ("two that agree", whole("later"), Some("later"), true),
+        ("whole", whole("later"), None, true),
+        // The Save did not get to its revision, or the file is of another one.
+        ("another revision", r#"{"2": null}"#.to_owned(), None, true),
+    ] {
+        let fixture = Fixture::new("foreign-meanwhile-damaged");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&path);
+        doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
+            .unwrap();
+        fs::write(doc.path("drafts-meanwhile-1.json"), combined).unwrap();
+        if let Some(text) = single {
+            let name = doc.path("drafts-meanwhile-1-r1.json");
+            fs::write(name, draft(text).to_string()).unwrap();
+        }
+        let id = doc.id().to_owned();
+        drop(doc);
+        let files = || {
+            let names = super::super::fsio::list(&fixture.doc_dir()).unwrap();
+            let read = |name: &String| fs::read(fixture.doc_dir().join(name)).unwrap();
+            let mut files: Vec<_> = names.iter().map(|n| (n.clone(), read(n))).collect();
+            files.sort();
+            files
+        };
+        let before = files();
+        let opened = DocumentDirectory::open(&fixture.store, &id);
+        assert_eq!(opened.is_ok(), opens, "{case}");
+        let read = crate::store::meanwhile::read_manifest(&fixture.doc_dir());
+        assert_eq!(read.is_ok(), opens, "{case}");
+        match opened {
+            Err(_) => assert_eq!(files(), before, "{case}"),
+            Ok(doc) => {
+                let text = if case == "another revision" {
+                    "before"
+                } else {
+                    "later"
+                };
+                assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "{case}");
+            }
         }
     }
 }
@@ -1551,7 +1610,6 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
             let mut doc = fixture.open_from(&path);
             append(&mut doc, EDIT_A);
             let current = doc.state().current.unwrap().id;
-            let draft = |text: &str| serde_json::json!({"text": text});
             let save = |doc: &mut DocumentDirectory, drafts: DraftsAfter| {
                 doc.save(SaveOptions {
                     expected: Some(current),

@@ -951,6 +951,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
         })
     });
     // The document hears of the end only below, as when the last step takes long.
+    let during = ticket.during();
     let done = ticket.run();
     cx.run_until_parked();
     assert!(!is_refused(cx));
@@ -973,6 +974,46 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(31));
     cx.run_until_parked();
     assert!(!is_refused(cx), "the words are on the disk");
+
+    // A write fails, but the reader has typed on, and those words arrive.
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Typed on"), cx);
+            assert!(!during.write());
+            testing::clear();
+            document.set_note(&tab, write("And on"), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!is_refused(cx), "the newest words are on the disk");
+
+    // A picture that no draft can hold is missing on the disk, though the write succeeds.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for refused in [false, true] {
+        let mut picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
+        if refused {
+            // Only a new annotation is accepted.
+            picture.revision = 1;
+        }
+        let lease = cx.update(|cx| {
+            shared.update(cx, |document, cx| {
+                let lease = document.reserve_picture(document.generation, cx).unwrap();
+                document.set_picture(&lease, Some(picture), cx);
+                lease
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(is_refused(cx), refused, "a picture");
+        cx.update(|cx| shared.update(cx, |document, cx| document.set_picture(&lease, None, cx)));
+        cx.run_until_parked();
+        assert!(!is_refused(cx), "without the picture");
+    }
     assert!(cx.read(|cx| shared.read(cx).saving));
 
     cx.update(|cx| shared.update(cx, |document, cx| document.finish_save(done, cx).unwrap()));

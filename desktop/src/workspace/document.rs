@@ -85,11 +85,6 @@ pub struct SharedDocument {
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
     saved_without_waiting: bool,
-    /// How many Saves ended so. A caller that started one knows by it that the Save was written, though
-    /// the document still counts as unsaved.
-    partial_saves: u64,
-    /// Counts the Saves that were written, whatever was edited since they began.
-    saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -155,6 +150,14 @@ struct Drafting {
     removed_by_agent: u32,
 }
 
+/// A state on its way to the disk while a Save runs.
+struct Queued {
+    number: u64,
+    content: Drafting,
+    /// Why what is written lacks a picture of `content`.
+    left_out: Option<Error>,
+}
+
 #[derive(Default)]
 struct Drafts {
     /// Invalidated when a new byte generation, Save or final close takes ownership of the directory.
@@ -166,8 +169,8 @@ struct Drafts {
     retry: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
-    /// The number and the content of the latest state on its way to the disk while a Save runs.
-    queued: Option<(u64, Drafting)>,
+    /// The latest state on its way to the disk while a Save runs.
+    queued: Option<Queued>,
     /// Takes the answers to those writes, until the Save is over.
     receipts: Option<gpui::Task<()>>,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
@@ -178,20 +181,25 @@ struct Drafts {
     flushes: Vec<futures::channel::oneshot::Sender<bool>>,
 }
 
-/// `edits` as a recovery record holds them: a picture being placed is an image already on its page.
-fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (PilotEdit, bool) {
+/// `edits` as a recovery record holds them: a picture being placed is an image already on its page. With why a
+/// picture is not among them, if one is not.
+fn with_pictures(
+    edits: &PilotEdit,
+    pictures: &[Annotation],
+    cx: &App,
+) -> (PilotEdit, Option<Error>) {
     let mut edits = edits.clone();
-    let mut complete = true;
+    let mut left_out = None;
     if !pictures.is_empty() {
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
         for picture in pictures {
             if let Err(error) = edits.accept_image(picture.clone()) {
-                complete = false;
                 stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
+                left_out = Some(error);
             }
         }
     }
-    (edits, complete)
+    (edits, left_out)
 }
 
 /// How long a refused draft write waits: a full disk may have room again.
@@ -252,8 +260,6 @@ impl SharedDocument {
             saving_intent: None,
             during_save: None,
             saved_without_waiting: false,
-            partial_saves: 0,
-            saves: 0,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -660,14 +666,6 @@ impl SharedDocument {
     /// Whether the last Save left out recovered metadata, whatever else was edited since.
     pub fn saved_without_waiting(&self) -> bool {
         self.saved_without_waiting
-    }
-
-    pub fn partial_saves(&self) -> u64 {
-        self.partial_saves
-    }
-
-    pub fn saves(&self) -> u64 {
-        self.saves
     }
 
     /// Whether all that is unsaved is recovered metadata the last Save could not write. A close asks
@@ -1080,7 +1078,7 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let (mut edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
@@ -1096,7 +1094,7 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
-                let proven = prove && complete;
+                let proven = prove && left_out.is_none();
                 document.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
             });
         })
@@ -1111,16 +1109,18 @@ impl SharedDocument {
         };
         let wanted = self.drafting(edits);
         let is_queued = self.drafts.failure.is_none()
-            && matches!(&self.drafts.queued, Some((_, queued)) if *queued == wanted);
+            && matches!(&self.drafts.queued, Some(queued) if queued.content == wanted);
         if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let (state, needs_writer) = during.update(
-            with_pictures(edits, &wanted.pictures, cx).0,
-            wanted.notes.clone(),
-        );
+        let (edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
+        let (number, needs_writer) = during.update(edits, wanted.notes.clone());
         self.drafts.stored = None;
-        self.drafts.queued = Some((state, wanted));
+        self.drafts.queued = Some(Queued {
+            number,
+            content: wanted,
+            left_out,
+        });
         if needs_writer {
             cx.background_executor()
                 .spawn(async move { during.write() })
@@ -1134,17 +1134,14 @@ impl SharedDocument {
         (state, result): crate::pilot_edit::SideWrite,
         cx: &mut Context<Self>,
     ) {
-        match result {
-            Err(error) => {
-                self.drafts.queued = None;
-                self.draft_refused(error, cx);
-            }
+        // A newer state is on its way, and its answer counts.
+        let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
+            return;
+        };
+        match result.and(queued.left_out.map_or(Ok(()), Err)) {
+            Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
-                let Some((_, stored)) = self.drafts.queued.take_if(|(last, _)| *last <= state)
-                else {
-                    return;
-                };
-                self.drafts.stored = Some(stored);
+                self.drafts.stored = Some(queued.content);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
             }
@@ -1307,15 +1304,17 @@ impl SharedDocument {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let (state, _) = during.update(
-                    with_pictures(edits, &wanted.pictures, cx).0,
-                    wanted.notes.clone(),
-                );
+                let (edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
+                let (number, _) = during.update(edits, wanted.notes.clone());
                 if stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
                     self.drafts.stored = stored;
                 } else {
-                    self.drafts.queued = Some((state, wanted));
+                    self.drafts.queued = Some(Queued {
+                        number,
+                        content: wanted,
+                        left_out,
+                    });
                 }
                 let mut receipts = during.receipts();
                 self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
@@ -1352,8 +1351,6 @@ impl SharedDocument {
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
-        self.partial_saves += u64::from(self.saved_without_waiting);
-        self.saves += u64::from(result.is_ok());
         self.failed_save = if result.is_err() {
             intent.or(Some(FailedSave::Save))
         } else {
