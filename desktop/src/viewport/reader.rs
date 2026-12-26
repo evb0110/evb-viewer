@@ -505,6 +505,20 @@ impl Demand {
         !self.urgent && self.work.kind() == Kind::Text
     }
 
+    /// Work only for later: a thumbnail or an underlay. It never joins the
+    /// pipe behind other work, so it cannot hold a place the page in view needs.
+    fn speculative(&self) -> bool {
+        self.optional_base || matches!(&self.work, Work::Pdf(tile, _) if tile.preview)
+    }
+
+    /// Whether this sharp tile goes ahead of `waiting`, which has not started:
+    /// a text read the hand did not ask for, or a thumbnail of another page.
+    fn passes(&self, waiting: &Demand) -> bool {
+        let page = |demand: &Demand| demand.key.as_ref().map(|key| key.page);
+        self.sharp()
+            && (waiting.yields_to_tiles() || (waiting.speculative() && page(waiting) != page(self)))
+    }
+
     /// The PDF page this work reads, unless it is only for a preview.
     fn view_page(&self) -> Option<u32> {
         match &self.work {
@@ -573,11 +587,14 @@ impl Queue {
         }
     }
 
-    /// Whether the next request can join the pipe behind the active ones.
-    fn ready_to_pipeline(&self, session: &Session) -> bool {
+    /// Whether the next request can join the pipe behind `behind` active ones.
+    /// Speculative work goes only into an empty pipe.
+    fn ready_to_pipeline(&self, session: &Session, behind: usize) -> bool {
         self.ready().is_some_and(|index| {
             let batch = &self.pending[index];
-            batch.failures == 0 && can_pipeline(&batch.demand, session)
+            batch.failures == 0
+                && (behind == 0 || !batch.demand.speculative())
+                && can_pipeline(&batch.demand, session)
         })
     }
 
@@ -606,11 +623,10 @@ impl Queue {
             .find(|batch| batch.wanted() && batch.demand.shared_with(&demand))
         {
             batch.views.push(view);
-        } else if demand.sharp()
-            && let Some(index) = self
-                .pending
-                .iter()
-                .position(|batch| batch.demand.yields_to_tiles())
+        } else if let Some(index) = self
+            .pending
+            .iter()
+            .position(|batch| demand.passes(&batch.demand))
         {
             self.pending.insert(index, Batch::new(demand, view));
         } else {
@@ -764,6 +780,25 @@ impl Queue {
         });
         self.wake_active();
     }
+
+    /// The page in view changed. Text the reader's hand did not ask for and the
+    /// engine has not begun leaves the queue, and its view asks again if it still
+    /// wants it. Text the hand asked for stays, and so does a running read, which
+    /// the engine cannot stop.
+    fn part_text(&mut self, sender: &Arc<mpsc::Sender<Message>>) {
+        self.pending.retain_mut(|batch| {
+            if batch.demand.yields_to_tiles() {
+                batch.views.retain(|view| {
+                    let ours = Arc::ptr_eq(&view.sender, sender);
+                    if ours {
+                        view.cancel();
+                    }
+                    !ours
+                });
+            }
+            !batch.views.is_empty()
+        });
+    }
 }
 
 fn same_tile(current: &TileKey, key: &TileKey) -> bool {
@@ -788,6 +823,13 @@ impl Client {
             .lock()
             .unwrap()
             .withdraw(&self.sender, Some(plan));
+    }
+
+    /// A turn: like `plan`, and text the hand did not ask for waits no longer.
+    pub fn turn(&self, plan: &[TileKey]) {
+        let mut queue = self.reader.queue.lock().unwrap();
+        queue.part_text(&self.sender);
+        queue.withdraw(&self.sender, Some(plan));
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
@@ -1181,7 +1223,7 @@ fn run(
                 let next_demand = {
                     let mut guard = queue.lock().unwrap();
                     // A request that lost a process goes alone, so the next loss is its own.
-                    if max_in_flight > 1 && guard.ready_to_pipeline(&session) {
+                    if max_in_flight > 1 && guard.ready_to_pipeline(&session, in_flight.len()) {
                         guard.next()
                     } else {
                         None
@@ -1346,15 +1388,14 @@ fn wait_pipelined(
             }
             let front = in_flight.front().expect("non-empty pipeline");
             let drain = guard.cancel_drain(&front.demand);
-            let room = in_flight.len() < PIPELINE_DEPTH && guard.ready_to_pipeline(session);
+            let room = in_flight.len() < PIPELINE_DEPTH
+                && guard.ready_to_pipeline(session, in_flight.len());
             (pipelined_cancel_serials(in_flight, &guard), drain, room)
         };
         for serial in to_cancel {
             let _ = session.cancel(serial);
         }
-        if room {
-            return Ok(None);
-        }
+        // An overdue engine gets no more work: it is about to be ended.
         let front = in_flight.front().expect("non-empty pipeline");
         if front
             .cancel_sent
@@ -1364,6 +1405,9 @@ fn wait_pipelined(
         }
         if front.started.elapsed() >= TIMEOUT {
             return Err(Error::new("timeout", "The view process did not answer"));
+        }
+        if room {
+            return Ok(None);
         }
     }
 }
@@ -2283,7 +2327,7 @@ mod tests {
     }
 
     /// A sharp tile goes ahead of a text read that has not started, but not
-    /// ahead of one the reader's hand asked for, and not a thumbnail.
+    /// ahead of one the reader's hand asked for. It passes a thumbnail of another page.
     #[test]
     fn sharp_tiles_pass_a_waiting_text_read_unless_the_hand_asked_for_it() {
         let read = |urgent| Demand {
@@ -2311,6 +2355,52 @@ mod tests {
             order.join(" ")
         };
         assert_eq!(order(false), "tile text thumbnail");
-        assert_eq!(order(true), "text thumbnail tile");
+        assert_eq!(order(true), "text tile thumbnail");
+    }
+
+    /// A turn parts text the hand did not ask for from text it did: the first
+    /// leaves the queue and its view hears so, the second stays, and so do a
+    /// running read and the text of another view.
+    #[test]
+    fn a_turn_withdraws_waiting_text_unless_the_hand_asked_for_it() {
+        let read = |urgent| Demand {
+            key: None,
+            work: Work::Text(json!({})),
+            optional_base: false,
+            urgent,
+        };
+        let (sender, replies) = mpsc::channel();
+        let sender = Arc::new(sender);
+        let ours = |generation| Interest {
+            sender: sender.clone(),
+            generation,
+            wanted: true,
+            kind: Kind::Text,
+        };
+        let mut queue = Queue::default();
+        queue.submit(read(false), ours(1));
+        queue.next().unwrap();
+        queue.submit(read(false), ours(2));
+        queue.submit(read(true), ours(3));
+        let (other, _other_replies) = interest(4);
+        let other = Interest {
+            kind: Kind::Text,
+            ..other
+        };
+        queue.submit(read(false), other);
+        queue.part_text(&sender);
+        let waiting: Vec<u64> = (queue.pending.iter())
+            .map(|batch| batch.views[0].generation)
+            .collect();
+        assert_eq!(waiting, [3, 4]);
+        assert_eq!(queue.active.len(), 1, "the running read goes on");
+        let withdrawn: Vec<Option<u64>> = replies
+            .try_iter()
+            .map(|message| match message.reply {
+                Ok(Reply::Failed { generation, .. }) => generation,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(withdrawn, [Some(2)]);
     }
 }

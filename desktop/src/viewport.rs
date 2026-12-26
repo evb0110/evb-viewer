@@ -1758,10 +1758,11 @@ impl Viewer {
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
-            }) if document
-                .idle_preview_in_flight
-                .as_ref()
-                .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
+            }) if kind == reader::Kind::Tile
+                && document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 if health::permanent_refusal(&error.code) {
@@ -2628,7 +2629,7 @@ impl Viewer {
             .filter(|key| row.contains(&key.page))
             .cloned()
             .collect();
-        document.session.plan(&keep);
+        document.session.turn(&keep);
     }
 
     /// A turn made by scrolling arrives at the near edge of the next row.
@@ -4106,12 +4107,13 @@ impl Viewer {
             };
         let page = self.page;
         let send_text = |document: &mut Document, urgent: bool| -> Result<bool, String> {
-            let Some(query) = document.text.request(generation, page) else {
+            let number = Layer::read_number();
+            let Some(query) = document.text.request(number, page) else {
                 return Ok(false);
             };
             match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query, urgent),
-                Source::Djvu(_) => document.session.read_djvu(generation, query, urgent),
+                Source::Pdf(_) => document.session.read_viewer_data(number, query, urgent),
+                Source::Djvu(_) => document.session.read_djvu(number, query, urgent),
             }
             .map(|()| true)
             .map_err(|error| error.to_string())

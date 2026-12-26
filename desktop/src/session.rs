@@ -57,6 +57,8 @@ pub struct Session {
     appearances: Vec<(String, Intern)>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
+    /// A wake is on its way and not yet taken, so another one adds nothing.
+    woken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// How many of the next starts the system refuses.
     #[cfg(test)]
     refused_starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -70,14 +72,20 @@ const WAKE: u64 = 0;
 
 /// Ends the worker's wait for a reply at once, so that a withdrawal or a new
 /// request is seen without waiting for the next poll.
+/// At most one wake is outstanding; the worker takes it back when it reads it.
 #[derive(Clone)]
-pub struct Waker(mpsc::Sender<(u64, Result<Reply, Error>)>);
+pub struct Waker {
+    sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Waker {
     pub fn wake(&self) {
-        let _ = self
-            .0
-            .send((WAKE, Err(Error::new("wake", "Look at the queue"))));
+        if !self.sent.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = self
+                .sender
+                .send((WAKE, Err(Error::new("wake", "Look at the queue"))));
+        }
     }
 }
 
@@ -109,6 +117,7 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            woken: Default::default(),
             #[cfg(test)]
             refused_starts: Default::default(),
             #[cfg(test)]
@@ -134,6 +143,7 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            woken: Default::default(),
             refused_starts: Default::default(),
             on_cancel: None,
         }
@@ -402,7 +412,10 @@ impl Session {
     }
 
     pub fn waker(&self) -> Waker {
-        Waker(self.sender.clone())
+        Waker {
+            sender: self.sender.clone(),
+            sent: self.woken.clone(),
+        }
     }
 
     fn receive(&mut self, timeout: Duration, wakes: bool) -> Option<Result<Reply, Error>> {
@@ -411,13 +424,17 @@ impl Session {
             let left = deadline.saturating_duration_since(Instant::now());
             let (epoch, reply) = self.replies.recv_timeout(left).ok()?;
             if epoch == WAKE {
+                self.woken
+                    .store(false, std::sync::atomic::Ordering::Release);
                 if wakes {
                     return None;
                 }
-                continue;
-            }
-            if let Some(reply) = self.accept(epoch, reply) {
+            } else if let Some(reply) = self.accept(epoch, reply) {
                 return Some(reply);
+            }
+            // Messages nobody wants never stretch the wait past its deadline.
+            if Instant::now() >= deadline {
+                return None;
             }
         }
     }
@@ -553,9 +570,25 @@ mod tests {
             appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
+            woken: Default::default(),
             refused_starts: Default::default(),
             on_cancel: None,
         }
+    }
+
+    /// Many wakes before the worker looks are one; once it has read that one,
+    /// the next wake ends its next wait again.
+    #[test]
+    fn wakes_are_one_until_the_worker_reads_it() {
+        let mut session = Session::from_replies(Vec::new());
+        let waker = session.waker();
+        waker.wake();
+        waker.wake();
+        session.waker().wake();
+        assert!(session.next_or_wake(Duration::from_secs(60)).is_none());
+        assert!(session.replies.try_recv().is_err(), "one wake was sent");
+        waker.wake();
+        assert!(session.next_or_wake(Duration::from_secs(60)).is_none());
     }
 
     #[test]

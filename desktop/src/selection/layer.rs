@@ -519,6 +519,13 @@ impl Layer {
             })
     }
 
+    /// A number no other text read of this process has, so that an answer can
+    /// only ever be taken by the read it belongs to.
+    pub fn read_number() -> u64 {
+        static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
