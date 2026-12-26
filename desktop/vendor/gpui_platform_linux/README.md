@@ -95,3 +95,12 @@ the window appears, and reports the visible frame without the client-side
 shadow. It announces the shadow only after the window has appeared, because a
 window manager that reads the shadow earlier cuts it out of the window. A
 stored frame therefore opens the same window again.
+
+**`ashpd` 0.14 / `zbus` 6 (EVB Viewer).** `Cargo.toml` updates `ashpd` from
+`0.13` to `0.14` (already in `desktop/Cargo.lock` via `gpui-base` and `oo7`),
+removing the duplicate `ashpd 0.13` copy and moving portal and power-profile
+D-Bus calls off unmaintained `zvariant` (`RUSTSEC-2026-0370..0372`).
+`src/linux/platform.rs` updates `InhibitFlags::SUSPEND` for `bitflags`, and
+`src/linux/power.rs` updates `zbus` 6 builder and `Variant` calls. Run
+`cargo test --locked -p gpui_platform_linux --lib power::tests` from `desktop/`
+on Linux.
