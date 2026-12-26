@@ -52,9 +52,9 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
-        TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
-        text_lost_in_files,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
+        resolve_tab_lifecycle, text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -262,6 +262,31 @@ impl WorkspaceHandle {
 /// A root's view is fixed when its window opens.
 fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
+}
+
+/// During key dispatch the window is borrowed, so read its root directly.
+pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let workspace = workspace(root.read(cx));
+    let workspace = workspace.read(cx);
+    workspace.split_menu_open(cx)
+        || workspace.active_viewer().is_some_and(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
+        })
+}
+
+/// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
+pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let Some(viewer) = workspace(root.read(cx)).read(cx).active_viewer().cloned() else {
+        return false;
+    };
+    viewer.update(cx, |viewer, cx| viewer.drop_page_entry(cx))
 }
 
 /// Opens a workspace window whose root wraps the view `build` makes.
@@ -1111,6 +1136,10 @@ impl WorkspaceWindow {
         (self.model.active_tab(), tabs)
     }
 
+    pub(super) fn tab_viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab)
+    }
+
     /// M23: brings a tab to the front as clicking it would.
     pub fn activate_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.tabs.contains_key(tab) {
@@ -1754,6 +1783,7 @@ impl WorkspaceWindow {
         }
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             Action::Reader(crate::shell::catalog::Command::Settings),
@@ -1763,6 +1793,39 @@ impl WorkspaceWindow {
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| viewer.show_about(window, cx));
         }
+    }
+
+    /// Opens About and Acknowledgements, whose Back button leads to what is in front now.
+    pub(super) fn show_acknowledgements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.active_viewer().cloned();
+        let before_tab = self.model.active_tab().cloned();
+        if let Some(viewer) = &before
+            && viewer.read(cx).about_shown()
+        {
+            return;
+        }
+        let in_settings = before
+            .as_ref()
+            .is_some_and(|viewer| viewer.read(cx).is_settings_page());
+        let tabs = self.tabs.len();
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return;
+        };
+        let from = match before {
+            Some(before) if before != viewer => AboutFrom::Tab {
+                tab: before_tab.unwrap_or_default(),
+                viewer: before.downgrade(),
+                opened: self.tabs.len() > tabs,
+            },
+            _ if in_settings => AboutFrom::Settings,
+            _ => AboutFrom::Start,
+        };
+        viewer.update(cx, |viewer, cx| viewer.show_acknowledgements(from, cx));
     }
 
     pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2228,8 +2291,10 @@ impl WorkspaceWindow {
                 continue;
             }
             let view = viewer.read(cx);
+            let extracted = view.extraction_notice().then(|| format!("export-{tab}"));
             for item in view.collect_toasts(tab, viewer, cx) {
-                push_unique(item.visible(false));
+                let shown = extracted.as_deref() == Some(item.id.as_ref());
+                push_unique(item.visible(shown));
             }
         }
         for tab in seen_tabs.iter().chain(self.tabs.keys()) {
@@ -2827,6 +2892,11 @@ impl WorkspaceWindow {
             TabEvent::DjvuTextLost(lost) => {
                 self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
+            TabEvent::DropNotice(text) => {
+                let item =
+                    ui::ToastItem::new("page-list-drop", ui::ToastTone::Warning, text.clone());
+                self.toasts.update(cx, |host, cx| host.push(item, cx));
+            }
             TabEvent::OpenView {
                 document,
                 path,
@@ -2844,6 +2914,38 @@ impl WorkspaceWindow {
                 };
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            TabEvent::LeaveAbout { to, opened } => {
+                let from = tab.to_owned();
+                if self.tabs.contains_key(to) {
+                    self.activate(to, window, cx);
+                } else if let Some((handle, _)) = session::find_tab(to, cx) {
+                    let to = to.clone();
+                    // Last, so the close of this tab does not take the focus back.
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |workspace, window, cx| {
+                            session::activate_if_inactive(window);
+                            workspace.activate_tab(&to, window, cx);
+                        });
+                    });
+                } else {
+                    // Closed since: the settings stay.
+                    return;
+                }
+                if *opened {
+                    self.close_tab(&from, window, cx);
+                }
+            }
+            TabEvent::PagesExtracted(written) => {
+                if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                    && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
+                {
+                    let target = crate::application::OpenTarget {
+                        window: handle,
+                        pane,
+                    };
+                    crate::application::submit_written(target, written.clone(), cx);
+                }
             }
             TabEvent::OpenInNewTab(path) => {
                 if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
@@ -3310,7 +3412,6 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn split_menu_open(&self, cx: &App) -> bool {
         self.split_menu.read(cx).is_open()
     }
@@ -5602,6 +5703,19 @@ impl WorkspaceWindow {
                     first_size.height = first_length;
                     second_size.height = second_length;
                 }
+                // The divider reaches further over a page, but never over the thumb of its bar.
+                let bar_above = !horizontal
+                    && first.panes_at_foot().iter().any(|pane| {
+                        let active = self.model.pane(pane).and_then(|pane| pane.active.as_ref());
+                        active
+                            .and_then(|tab| self.tabs.get(tab))
+                            .is_some_and(|viewer| viewer.read(cx).has_bar_at_foot())
+                    });
+                let above = if bar_above {
+                    ui::SashAdjacent::Scrollbar
+                } else {
+                    ui::SashAdjacent::Page
+                };
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
@@ -5656,8 +5770,7 @@ impl WorkspaceWindow {
                     if horizontal {
                         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel]
                     } else {
-                        // The tabs of a lower pane start right at the divider and keep their full height.
-                        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Tabs]
+                        [above, ui::SashAdjacent::Tabs]
                     },
                     f32::from(first_length),
                     min_px..=max_px,
@@ -5848,7 +5961,12 @@ impl Render for WorkspaceWindow {
         let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
-        let shared_toolbar = (!zen).then(|| {
+        let shared_toolbar = if zen {
+            // In fullscreen `SharedToolbar::render` yields only the active viewer's
+            // deferred menu overlay (or `Empty`) with zero layout height, keeping its
+            // viewer subscription live so command search paints immediately.
+            self.chrome.toolbar().clone().into_any_element()
+        } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
@@ -5866,7 +5984,7 @@ impl Render for WorkspaceWindow {
             } else {
                 self.chrome.toolbar().clone().into_any_element()
             }
-        });
+        };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
             if cache_chrome {
@@ -5968,6 +6086,8 @@ impl Render for WorkspaceWindow {
             commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::FirstPage => Action::FirstPage,
+            commands::LastPage => Action::LastPage,
             commands::PreviousPage => Action::PreviousPage,
             commands::NextPage => Action::NextPage,
             commands::ZoomIn => Action::Reader(Command::Zoom),
@@ -6018,6 +6138,7 @@ impl Render for WorkspaceWindow {
             commands::Ocr => Action::Reader(Command::Ocr),
             commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
             commands::AppMenu => Action::Menu,
+            commands::SearchCommands => Action::SearchCommands,
             commands::NavigateBack => Action::Reader(Command::NavigateBack),
             commands::NavigateForward => Action::Reader(Command::NavigateForward),
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
@@ -6121,7 +6242,7 @@ impl Render for WorkspaceWindow {
         .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
         .child(display_follower())
         .children(top_strip)
-        .children(shared_toolbar)
+        .child(shared_toolbar)
         .child(
             div()
                 .flex_1()

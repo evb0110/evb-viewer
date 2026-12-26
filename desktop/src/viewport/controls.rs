@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
-    bookmarks::BookmarkIdentity,
+    bookmarks::RowTarget,
     context_menu::{BookmarkChoice, CanvasChoice},
     export::annotations::TakeOut,
     pages::Targets,
@@ -36,6 +36,7 @@ mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
+mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -43,6 +44,7 @@ mod optimize;
 mod output;
 mod protected;
 mod settings_page;
+pub(crate) use settings_page::AboutFrom;
 mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
@@ -94,7 +96,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkIdentity, BookmarkChoice),
+    Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
     /// Copy or save the annotations the list shows.
@@ -150,6 +152,8 @@ enum Panel {
     StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// Extract Pages options when document-wide attachments or metadata are present (#3578).
+    Extract(extract::ExtractDialog),
     /// D49 (Next only): Make Pages the Same Size.
     Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
@@ -239,6 +243,9 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
     menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
@@ -310,6 +317,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -367,6 +375,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Extract(_) => "extract",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Unprotected(_) => "unprotected",
@@ -452,7 +461,6 @@ impl Controls {
     }
 
     /// The first open menu row matching `predicate`, as a click on it would choose it.
-    #[cfg(test)]
     pub(super) fn menu_choice_matching(
         &self,
         predicate: impl Fn(&Choice) -> bool,
@@ -1066,6 +1074,13 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
@@ -1094,6 +1109,7 @@ impl Viewer {
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -1153,6 +1169,7 @@ impl Viewer {
                 Panel::Ocr(_)
                 | Panel::ClearRecent
                 | Panel::Crop(_)
+                | Panel::Extract(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
@@ -1359,7 +1376,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1549,7 +1565,9 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 
@@ -2163,6 +2181,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Extract(state) => ("extract", state.rows()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
@@ -2276,15 +2295,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(
@@ -2448,8 +2461,8 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
-        let receipt = if action == Reader(SaveAs) {
-            self.editor.pending_agent_save_as.take()
+        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
+            self.editor.pending_agent_save.take()
         } else {
             None
         };
@@ -2457,7 +2470,10 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors_except(
-            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            matches!(
+                action,
+                Reader(PageNavigation) | FirstPage | LastPage | PreviousPage | NextPage
+            ),
             window,
             cx,
         );
@@ -2498,7 +2514,7 @@ impl Viewer {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save_as = receipt;
+                viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2546,6 +2562,10 @@ impl Viewer {
                 window.focus(&self.focus, cx);
                 self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
+            }
+            FirstPage | LastPage => {
+                self.jump_edge(action == LastPage, cx);
+                self.sync_page_editor_text(Some(window), cx);
             }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
@@ -2662,15 +2682,18 @@ impl Viewer {
             PasteImage => {
                 self.paste_image(cx);
             }
-            Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
+            Reader(Undo | Redo) => {
+                // The Assistant's step does not take the reader away from the page.
+                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+            }
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),
             Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
                 viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
-            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
             }),
             Edit => {
                 if !focus.sidebar {
@@ -2769,7 +2792,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, None, cx);
+                    self.request_extract_pages(targets, None, window, cx);
                 }
             }
             AddWhiteboardPage => {
@@ -2843,6 +2866,19 @@ impl Viewer {
                     );
                 }
             }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
+                }
+            }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
         cx.notify();
@@ -2869,6 +2905,16 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => {
+                return self.confirm_extract_dialog(window, cx);
+            }
+            Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
+            Panel::Extract(_) => {
+                if let Panel::Extract(state) = &mut dialog.panel {
+                    state.toggle(index);
+                    cx.notify();
+                }
+            }
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
@@ -2883,8 +2929,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2944,8 +2990,9 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
+                Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
@@ -3026,7 +3073,9 @@ impl Viewer {
                 return true;
             }
             if self.controls.settings_page.is_some() {
-                self.close_settings_page(window, cx);
+                if !self.leave_about(window, cx) {
+                    self.close_settings_page(window, cx);
+                }
                 return true;
             }
         }

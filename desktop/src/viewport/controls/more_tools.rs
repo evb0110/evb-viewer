@@ -375,16 +375,30 @@ impl Viewer {
                     MoreToolsDialog::filter_menu_entries(&groups, query)
                 }),
             };
-            let anchor = match self.buttons.iter().find(|(id, _)| *id == "menu") {
-                Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
-                None => ui::MenuAnchor::Point(point(window.viewport_size().width, px(0.))),
+            let min_width = tokens::TOOLBAR_APP_MENU_MIN_WIDTH.max(WIDE_MENU_MIN_WIDTH);
+            let anchor = if !crate::shell::fullscreen(window)
+                && !self.scan_open()
+                && let Some((_, bounds)) = self.buttons.iter().find(|(id, _)| *id == "menu")
+                && bounds.size.width > px(0.)
+            {
+                ui::MenuAnchor::BelowEnd(*bounds)
+            } else {
+                let scale = cx.global::<Settings>().active.scale();
+                let viewport_w = f32::from(window.viewport_size().width);
+                let x = ((viewport_w - min_width * scale) / 2.0).max(ui::menu::MENU_MARGIN);
+                let y = if crate::shell::fullscreen(window) {
+                    ui::menu::MENU_MARGIN
+                } else {
+                    (tokens::TOOLBAR_ROW_HEIGHT * scale).round() + ui::menu::MENU_MARGIN
+                };
+                ui::MenuAnchor::Point(point(px(x), px(y)))
             };
             self.open_searchable_menu(
                 text(cx, "toolbar.moreTools"),
                 entries,
                 search,
                 anchor,
-                tokens::TOOLBAR_APP_MENU_MIN_WIDTH.max(WIDE_MENU_MIN_WIDTH),
+                min_width,
                 "menu",
                 window,
                 cx,
@@ -600,6 +614,12 @@ impl Viewer {
             Vec::new()
         };
         let view = vec![
+            // Put page jumps ahead of layout names such as “Facing (First Page Single)”
+            // so Enter on “First Page” navigates in both search surfaces.
+            set(vec![
+                plain(Action::FirstPage, "pageDropdown.firstPage"),
+                plain(Action::LastPage, "pageDropdown.lastPage"),
+            ]),
             set(vec![
                 icon(plain(reader(Command::Zoom), "menu.zoomIn"), "ph:plus"),
                 icon(plain(Action::ZoomOut, "menu.zoomOut"), "ph:minus"),
@@ -1876,6 +1896,8 @@ mod tests {
                 "fit-width",
                 "fit-height",
                 "continuous-scroll",
+                "first-page",
+                "last-page",
             ] {
                 assert!(
                     !choices.contains(&dup),
@@ -1929,9 +1951,52 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
 
-        // Narrow the window below the tasks & history breakpoints (e.g. 760 px): collapsed
-        // controls (Annotate, Scan & OCR, Edit, Save/Save As) must appear in the menu.
+        // At 760 px (half-screen @ 1x), Annotate, Scan & OCR and Save stay on the toolbar,
+        // while Print, Undo/Redo, Settings and Fullscreen fold into the `…` menu.
         cx.simulate_resize(gpui::size(px(760.), px(900.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.menu_opened_by("menu", cx));
+            let (menu, _) = viewer.controls.menu.as_ref().unwrap();
+            let labels = menu.read(cx).active_row_labels(cx);
+            assert!(
+                !labels.iter().any(|l| l == "Annotate >"),
+                "Annotate stays on the toolbar at 760 px: {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|l| l == "Scan & OCR >"),
+                "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l == "Edit >"),
+                "collapsed Edit must appear in ... menu: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l == "Settings"),
+                "collapsed Settings must appear in ... menu: {labels:?}"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Below the tasks icon threshold (650 px @ 1.25x, above the 640 px compact sheet
+        // cutoff), Annotate, Scan & OCR and Save/Save As fold into the wide `…` menu.
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(1.25));
+        });
+        cx.simulate_resize(gpui::size(px(650.), px(900.)));
         cx.refresh().unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1956,13 +2021,14 @@ mod tests {
                 "collapsed Scan & OCR must appear in ... menu: {labels:?}"
             );
             assert!(
-                labels.iter().any(|l| l == "Edit >"),
-                "collapsed Edit must appear in ... menu: {labels:?}"
-            );
-            assert!(
                 labels.iter().any(|l| l == "Save As..."),
                 "collapsed Save As must appear in ... menu: {labels:?}"
             );
+        });
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
         });
 
         let _ = std::fs::remove_dir_all(dir);
@@ -2334,6 +2400,213 @@ mod tests {
             );
             assert!(at("cmd:save") < at("cmd:open-file"), "{rows:?}");
         });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn facing_page_jumps_use_physical_edges_in_toolbar_and_search(cx: &mut gpui::TestAppContext) {
+        use crate::layout::ViewMode::{Facing, FacingFirstSingle};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("facing-jumps", cx);
+        cx.update(|window, _| window.activate_window());
+        // The cover stands alone in FacingFirstSingle. Exercise its first pair,
+        // a paired final spread, and an unpaired final page as well.
+        for (mode, total, first_end, last_start, pages) in [
+            (Facing, 8, 2, 7, &[1, 2, 7, 8][..]),
+            (FacingFirstSingle, 7, 1, 6, &[1, 2, 3, 6, 7][..]),
+            (FacingFirstSingle, 8, 1, 8, &[7, 8][..]),
+        ] {
+            for &page in pages {
+                for search in [false, true] {
+                    cx.simulate_resize(gpui::size(px(if search { 960. } else { 1440. }), px(820.)));
+                    cx.update(|window, cx| {
+                        view.update(cx, |viewer, cx| {
+                            let doc = viewer.document.as_mut().unwrap();
+                            doc.pages.resize(total, doc.pages[0]);
+                            viewer.set_view_mode(mode);
+                            viewer.jump(page);
+                            cx.notify();
+                        });
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    cx.run_until_parked();
+                    let case = format!("{mode:?} page {page}/{total}, search={search}");
+                    cx.update(|window, cx| {
+                        let viewer = view.read(cx);
+                        assert_eq!(viewer.page, page, "{case}");
+                        let focus = viewer.focus_state(window, cx);
+                        assert_eq!(
+                            Action::PreviousPage.state(focus).enabled,
+                            page > first_end,
+                            "{case}"
+                        );
+                        assert_eq!(
+                            Action::NextPage.state(focus).enabled,
+                            page < last_start,
+                            "{case}"
+                        );
+                    });
+                    let to_first = page <= total / 2;
+                    let target = if to_first { 1 } else { total };
+                    let id = if to_first { "first-page" } else { "last-page" };
+                    if search {
+                        cx.update(|window, cx| {
+                            view.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                        });
+                        cx.run_until_parked();
+                        cx.read(|cx| {
+                            let choices = view.read(cx).controls.choices(cx);
+                            assert_eq!(choices.contains(&"first-page"), page != 1, "{case}");
+                            assert_eq!(choices.contains(&"last-page"), page != total, "{case}");
+                        });
+                        if page == target {
+                            cx.simulate_keystrokes("escape");
+                        } else {
+                            cx.simulate_input(if to_first { "First Page" } else { "Last Page" });
+                            cx.simulate_keystrokes("enter");
+                        }
+                    } else {
+                        let button = cx.debug_bounds(id).expect("page edge button");
+                        cx.simulate_click(button.center(), gpui::Modifiers::none());
+                    }
+                    cx.run_until_parked();
+                    assert_eq!(cx.read(|cx| view.read(cx).page), target, "{case}: {id}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn folded_first_and_last_page_appear_in_more_tools_and_command_search(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("folded-page-edges", cx);
+        // 960 px is below the 27 em `page_edges` breakpoint, so First/Last Page fold off the toolbar.
+        cx.simulate_resize(gpui::size(px(960.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("first-page").is_none() && cx.debug_bounds("last-page").is_none(),
+            "First/Last page buttons must fold off the toolbar at 960 px"
+        );
+
+        // Open More tools on page 1: Last Page is enabled in its choices (First Page is disabled on page 1).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let choices = view.read(cx).controls.choices(cx);
+            assert!(
+                choices.contains(&"last-page"),
+                "folded Last Page must appear in More tools: {choices:?}"
+            );
+        });
+
+        // Search and run "Last Page", then reopen and verify First Page is enabled and works.
+        cx.simulate_input("Last Page");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, viewer.pages().len());
+            assert!(viewer.page > 1);
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::SearchCommands, Origin::Keyboard, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let choices = view.read(cx).controls.choices(cx);
+            assert!(
+                choices.contains(&"first-page"),
+                "folded First Page must appear in More tools when past page 1: {choices:?}"
+            );
+        });
+        cx.simulate_input("First Page");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn search_commands_during_scan_cleanup_anchors_below_scan_toolbar(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-cmd-search", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        // Reader toolbar has painted, populating right-edge `"menu"` bounds.
+        let stale_menu_bounds = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "menu")
+                .map(|(_, b)| *b)
+                .expect("reader toolbar must record menu button bounds")
+        });
+
+        // Enter Scan Cleanup (which hides the reader toolbar and its `…` button).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ScanCleanup),
+                    Origin::Toolbar,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.read(|cx| view.read(cx).scan_open()));
+        let scan_bar = cx
+            .debug_bounds("scan-toolbar")
+            .expect("scan-toolbar must paint");
+
+        // Open Command Search during Scan Cleanup.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::SearchCommands, Origin::Keyboard, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let panel = cx
+            .debug_bounds("menu-rich-panel")
+            .expect("command search panel must paint during Scan Cleanup");
+        assert!(
+            panel.top() >= scan_bar.bottom(),
+            "command search ({panel:?}) must sit below scan-toolbar ({scan_bar:?})"
+        );
+        assert!(
+            panel.right() < stale_menu_bounds.left(),
+            "command search ({panel:?}) must be centered, not anchored to stale reader menu bounds ({stale_menu_bounds:?})"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

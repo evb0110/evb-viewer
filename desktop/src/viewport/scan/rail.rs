@@ -733,7 +733,7 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
+        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
 
         let redetect_entity = entity.clone();
         let redetect_btn = ui::IconButton::new(
@@ -906,10 +906,18 @@ impl Viewer {
                     let record = records.as_ref().and_then(|r| r.page(page));
                     let size_review = size_warnings.entry_for(page);
                     let own = options.page(page);
-                    let run_state = viewer
+                    let mut run_state = viewer
                         .shared()
                         .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
                         .unwrap_or(PageRunState::Idle);
+                    // The rail and the preview say the same of the shown page.
+                    if run_state == PageRunState::Idle
+                        && record.is_none()
+                        && page == viewer.scan.page
+                        && viewer.scan_awaits_detection(cx)
+                    {
+                        run_state = PageRunState::Detecting;
+                    }
                     let page_findings = findings::page_findings(record, &own, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;

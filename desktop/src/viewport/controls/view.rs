@@ -301,27 +301,39 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
 /// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
 /// table threshold: below `640 px * scale`, Location and the table header row
 /// collapse into a stacked list so column headers never wrap letter-by-letter.
-fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
-/// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
-/// (`font-size: var(--app-toolbar-control-size)` = 36 px per `em`) and
-/// `PdfPageDropdown.vue` (`max-width: 520px`) breakpoints so Page, Zoom and
-/// More tools stay visible at minimum width while secondary clusters collapse
-/// progressively into `More tools`.
+/// Responsive toolbar cluster visibility (`font-size: var(--app-toolbar-control-size)` =
+/// 36 px per `em`) and `PdfPageDropdown.vue` (`max-width: 520px`) breakpoints so Page, Zoom,
+/// Annotate, Scan & OCR, and More tools stay visible down to half-screen widths while lower-frequency
+/// clusters fold progressively into `More tools`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ToolbarLayout {
+    pub(super) page_total: bool,
     pub(super) page_edges: bool,
     pub(super) edges: bool,
     pub(super) zoom_steps: bool,
-    pub(super) file: bool,
+    pub(super) save: bool,
+    pub(super) print: bool,
     pub(super) history: bool,
+    pub(super) settings: bool,
+    pub(super) fullscreen: bool,
     pub(super) tasks: bool,
+    pub(super) task_labels: bool,
     pub(super) interaction: bool,
     pub(super) fit: bool,
     pub(super) continuous_scroll: bool,
     pub(super) nav_history: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskTriggers {
+    /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
+    Labels,
+    /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
+    Icons,
 }
 
 /// The single owner of which controls the toolbar shows at the current width.
@@ -329,7 +341,7 @@ pub(super) struct ToolbarLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ToolbarState {
     pub(super) layout: ToolbarLayout,
-    pub(super) task_widths: Option<[gpui::Pixels; 2]>,
+    pub(super) tasks: Option<TaskTriggers>,
     pub(super) has_document: bool,
     pub(super) assistant_enabled: bool,
 }
@@ -345,18 +357,22 @@ impl ToolbarState {
                 || (self.assistant_enabled && action == ToggleAssistant);
         }
         match action {
-            Find | Reader(ToggleSidebar | Fullscreen | Settings) => self.layout.edges,
+            Find | Reader(ToggleSidebar) => self.layout.edges,
             ToggleAssistant => self.layout.edges && self.assistant_enabled,
-            Reader(Save | SaveAs | Print) => self.layout.file,
+            Reader(Fullscreen) => self.layout.fullscreen,
+            Reader(Settings) => self.layout.settings,
+            Reader(Save | SaveAs) => self.layout.save,
+            Reader(Print) => self.layout.print,
             Reader(Undo | Redo) => self.layout.history,
+            FirstPage | LastPage => self.layout.page_edges,
             Reader(NavigateBack | NavigateForward) => self.layout.nav_history,
             Reader(Zoom) | ZoomOut => self.layout.zoom_steps,
             Reader(FitWidth | FitHeight) => self.layout.fit,
             Reader(ContinuousScroll) => self.layout.fit && self.layout.continuous_scroll,
             Reader(DragMode | TextSelect) => self.layout.interaction,
-            Reader(QuickNote) => self.layout.interaction || self.task_widths.is_some(),
-            a if super::ANNOTATE_MENU.contains(&a) => self.task_widths.is_some(),
-            a if super::SCAN_OCR_MENU.contains(&a) => self.task_widths.is_some(),
+            Reader(QuickNote) => self.layout.interaction || self.tasks.is_some(),
+            a if super::ANNOTATE_MENU.contains(&a) => self.tasks.is_some(),
+            a if super::SCAN_OCR_MENU.contains(&a) => self.tasks.is_some(),
             _ => false,
         }
     }
@@ -365,18 +381,24 @@ impl ToolbarState {
 impl ToolbarLayout {
     fn for_width(width: f32, scale: f32) -> Self {
         let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
-        let page_edges = width > 520.0;
-        let zoom_steps = width >= 17.0 * em;
+        let page_total = width > 520.0;
+        let zoom_steps = width >= 19.5 * em;
         let wide = width >= 38.0 * em;
         Self {
-            // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides First/Last carets.
-            page_edges,
-            // `PdfToolbar.vue` desktop `@container` breakpoints in `em` (= 36 px at 1x scale).
-            edges: width >= 15.0 * em,
+            // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides `/ total`.
+            page_total,
+            // Fold lower-frequency clusters first so Annotate & Scan & OCR stay on the toolbar
+            // in a half-screen window (switching from text labels to compact icons below 28.5 em).
+            page_edges: width >= 27.0 * em,
+            edges: width >= 16.0 * em,
             zoom_steps,
-            file: width >= 20.0 * em,
+            save: width >= 17.5 * em,
+            print: width >= 23.0 * em,
             history: width >= 22.0 * em,
-            tasks: width >= 28.5 * em,
+            settings: width >= 24.0 * em,
+            fullscreen: width >= 25.0 * em,
+            tasks: width >= 13.5 * em,
+            task_labels: width >= 28.5 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
@@ -450,7 +472,7 @@ struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
     icon: Option<&'static str>,
-    label_width: gpui::Pixels,
+    show_label: bool,
     actions: &'static [Action],
 }
 
@@ -469,8 +491,11 @@ impl Viewer {
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
+        // `Action::Menu` with `Origin::Platform` (`F10`) opens the `≡` application menu,
+        // whereas clicking the `…` toolbar button (`Origin::Toolbar`) opens the searchable
+        // More tools menu (`Action::SearchCommands`, `Cmd/Ctrl+Shift+P`).
         let (label, shortcut) = if action == Action::Menu {
-            (text(cx, "toolbar.moreTools"), String::new())
+            (text(cx, "toolbar.moreTools"), Action::SearchCommands.hint())
         } else {
             (text(cx, key), action.hint())
         };
@@ -717,50 +742,35 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let count = self.pages().len();
-        let enabled = Action::Reader(Command::PageNavigation).state(focus).enabled
-            && count > 0
-            && if last {
-                self.page < count
-            } else {
-                self.page > 1
-            };
-        let (id, key, icon) = if last {
-            (
-                "last-page",
-                "pageDropdown.lastPage",
-                "ph:caret-double-right",
-            )
+        let action = if last {
+            Action::LastPage
         } else {
-            (
-                "first-page",
-                "pageDropdown.firstPage",
-                "ph:caret-double-left",
-            )
+            Action::FirstPage
         };
+        let state = action.state(focus);
+        let (id, key, icon) = action.descriptor();
+        let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        crate::ui::IconButton::new(id, icon, label)
-            .focus_handle(toolbar_button_focus(id, enabled, window, cx))
-            .disabled(!enabled)
-            .width(px((control_h * 0.85).round()))
-            .height(px(control_h))
-            .icon_size(px(15.0 * scale))
-            .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                    window.focus(&viewer.focus, cx);
-                }
-                // Looking around leaves a picture being placed as it is.
-                if viewer.editor.composing() {
-                    viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
-                } else {
-                    viewer.jump_edge(last, cx);
-                }
-            }))
-            .into_any_element()
+        track_button(
+            crate::ui::IconButton::new(id, icon, label)
+                .shortcut(action.hint())
+                .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
+                .disabled(!state.enabled)
+                .width(px((control_h * 0.85).round()))
+                .height(px(control_h))
+                .icon_size(px(15.0 * scale))
+                .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                        window.focus(&viewer.focus, cx);
+                    }
+                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+                })),
+            id,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// Computes stable `(minimum, preferred, group_minimum, group_preferred, current_w)`
@@ -775,18 +785,19 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
         let show_edges = layout.page_edges;
+        let show_total = layout.page_total;
         let count_str = count.to_string();
         let digit_slot = "0".repeat(count_str.len().max(2));
         let digit_w = tabular_text_width(&digit_slot, scale, window);
         let cap_w = tabular_text_width(&"0".repeat(MAX_PAGE_LABEL_CHARS), scale, window);
         let labels = self.document.as_ref().map(|doc| &doc.labels);
         let labels_present = labels.is_some_and(crate::page_labels::PageLabels::present);
-        let ordinal_min_w = if show_edges && labels_present {
+        let ordinal_min_w = if show_total && labels_present {
             tabular_text_width(&format!("… ({count_str})"), scale, window)
         } else {
             digit_w
         };
-        let current_w = if show_edges && labels_present {
+        let current_w = if show_total && labels_present {
             let labels = labels.unwrap();
             let mut cache = self.controls.label_width.borrow_mut();
             let widest = if let Some((ranges, at_scale, width)) = cache.as_ref()
@@ -816,13 +827,13 @@ impl Viewer {
         } else {
             digit_w
         };
-        let min_current_w = if show_edges && labels_present {
+        let min_current_w = if show_total && labels_present {
             ordinal_min_w.min(current_w)
         } else {
             current_w
         };
         let padding = 6.0 * scale;
-        let total_part_w = if show_edges {
+        let total_part_w = if show_total {
             tabular_text_width("/", scale, window)
                 + 2.0 * (4.0 * scale)
                 + tabular_text_width(&count_str, scale, window)
@@ -858,89 +869,85 @@ impl Viewer {
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
-        let task_widths = (has_document && layout.tasks)
-            .then(|| {
-                let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-                let (_, _, _, page_preferred, _) = self.page_control_widths(layout, scale, window);
-                let zoom_w = zoom_field_width(&active.strings, scale, window);
-                let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
-                let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
-                let segmented = (control_h * 0.85).round();
-                let page_zoom_sep = 1.0 + 2.0 * (4.0 * scale);
-                // The tasks breakpoint includes Edges, File, History and zoom steppers.
-                let left = 5. * control_h
-                    + 3. * group_gap
-                    + 2. * section_gap
-                    + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
-                    + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-                let center = f32::from(page_preferred)
-                    + page_zoom_sep
-                    + zoom_w
-                    + 2. * (segmented + group_gap)
-                    + if layout.nav_history {
-                        2. * segmented + group_gap + section_gap
-                    } else {
-                        0.
-                    }
-                    + if layout.fit {
-                        let buttons = if layout.continuous_scroll { 3. } else { 2. };
-                        buttons * control_h + (buttons - 1.) * group_gap + section_gap
-                    } else {
-                        0.
-                    };
-                let edge_count = if focus.assistant_enabled { 5. } else { 4. };
-                let right = edge_count * control_h
-                    + (edge_count - 1.) * group_gap
-                    + if layout.interaction {
-                        3. * control_h + 2. * group_gap + 1. + 2. * section_gap
-                    } else {
-                        0.
-                    };
-                let task_chrome = (42.
-                    + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE
-                    + if layout.fit { 21. } else { 0. })
+        let tasks = if !has_document || !layout.tasks {
+            None
+        } else if !layout.task_labels {
+            Some(TaskTriggers::Icons)
+        } else {
+            let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+            let (_, _, _, page_preferred, _) = self.page_control_widths(layout, scale, window);
+            let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+            let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+            let segmented = (control_h * 0.85).round();
+            // The task_labels breakpoint (>= 28.5 em) includes Edges, Save, Print,
+            // History, Settings, Fullscreen, page edges, and zoom steppers.
+            let left = 5. * control_h
+                + 3. * group_gap
+                + 2. * section_gap
+                + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
+                + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
+            let center = f32::from(page_preferred)
+                + zoom_field_width(&active.strings, scale, window)
+                + 2. * (segmented + group_gap)
+                + 1.
+                + 8. * scale
+                + if layout.nav_history {
+                    2. * segmented + group_gap + section_gap
+                } else {
+                    0.
+                }
+                + if layout.fit {
+                    let buttons = if layout.continuous_scroll { 3. } else { 2. };
+                    buttons * control_h + (buttons - 1.) * group_gap + section_gap
+                } else {
+                    0.
+                };
+            let edge_count = if focus.assistant_enabled { 5. } else { 4. };
+            let right = edge_count * control_h
+                + (edge_count - 1.) * group_gap
+                + if layout.interaction {
+                    3. * control_h + 2. * group_gap + 1. + 2. * section_gap
+                } else {
+                    0.
+                };
+            let task_chrome =
+                (42. + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE + if layout.fit { 21. } else { 0. })
                     * scale
                     + group_gap
                     + 1.
                     + 2. * section_gap;
-                let available = f32::from(toolbar_width)
-                    - 2. * tokens::SPACE_7XL * scale
-                    - left
-                    - center
-                    - right
-                    - task_chrome
-                    - 2. * section_gap;
-                let style = gpui::TextStyle {
-                    font_family: crate::ui::FONT.into(),
-                    font_weight: gpui::FontWeight::MEDIUM,
-                    ..Default::default()
-                };
-                let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
-                    let label = text(cx, key);
-                    let run = style.to_run(label.len());
-                    f32::from(
-                        window
-                            .text_system()
-                            .shape_line(label.into(), px(13. * scale), &[run], None)
-                            .width
-                            .ceil(),
-                    )
-                });
-                if widths.iter().sum::<f32>() <= available {
-                    Some([px(f32::MAX); 2])
-                } else if available >= 2. * 32. * scale {
-                    Some([
-                        px((available - widths[1].min(available / 2.)).floor()),
-                        px((available - widths[0].min(available / 2.)).floor()),
-                    ])
-                } else {
-                    None
-                }
-            })
-            .flatten();
+            let available = f32::from(toolbar_width)
+                - 2. * tokens::SPACE_7XL * scale
+                - left
+                - center
+                - right
+                - task_chrome
+                - 2. * section_gap;
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                font_weight: gpui::FontWeight::MEDIUM,
+                ..Default::default()
+            };
+            let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                let label = text(cx, key);
+                let run = style.to_run(label.len());
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(label.into(), px(13. * scale), &[run], None)
+                        .width
+                        .ceil(),
+                )
+            });
+            if widths.iter().sum::<f32>() <= available {
+                Some(TaskTriggers::Labels)
+            } else {
+                Some(TaskTriggers::Icons)
+            }
+        };
         ToolbarState {
             layout,
-            task_widths,
+            tasks,
             has_document,
             assistant_enabled: focus.assistant_enabled,
         }
@@ -1074,12 +1081,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -1092,6 +1095,7 @@ impl Viewer {
             .unwrap_or_else(|| page.clone());
         let value = format!("{description}{ordinal} / {count}");
         let show_edges = layout.page_edges;
+        let show_total = layout.page_total;
         let padding = 6.0 * scale;
         let (minimum, preferred, group_minimum, _, current_w) =
             self.page_control_widths(layout, scale, window);
@@ -1108,8 +1112,8 @@ impl Viewer {
         #[cfg(not(test))]
         let label_text = page.clone();
         let display = if let Some(field) = self.controls.page_editor_field().cloned() {
-            let input_width = show_edges.then(|| px(current_w));
-            let editor = self.page_editor(field, show_edges, input_width, cx);
+            let input_width = show_total.then(|| px(current_w));
+            let editor = self.page_editor(field, show_total, input_width, cx);
             track_button(editor, "page-navigation", cx)
         } else {
             let mut display = div()
@@ -1137,7 +1141,7 @@ impl Viewer {
                     item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .when(show_edges, |btn| {
+                .when(show_total, |btn| {
                     btn.child(
                         div()
                             .flex_1()
@@ -1169,7 +1173,7 @@ impl Viewer {
                     )
                     .child(page_total(count, theme, scale))
                 })
-                .when(!show_edges, |btn| {
+                .when(!show_total, |btn| {
                     btn.child(
                         div()
                             .text_color(theme.text)
@@ -1719,6 +1723,7 @@ impl Viewer {
         trigger: TaskTrigger,
         active_state: bool,
         enabled: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -1737,17 +1742,20 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
+        let has_label = trigger.show_label;
+        let focus_handle = toolbar_button_focus(trigger.id, enabled, window, cx);
         let mut btn = div()
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_expanded(open)
+            .track_focus(&focus_handle)
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(5.0 * scale))
+            .gap(px((if has_label { 5.0 } else { 4.0 }) * scale))
             .h(px(control_h))
-            .px(px(8.0 * scale))
+            .px(px((if has_label { 8.0 } else { 7.0 }) * scale))
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -1767,32 +1775,13 @@ impl Viewer {
                     .text_color(ink),
             );
         }
-        let mut rendered_label = SharedString::from(label.clone());
-        if trigger.label_width < px(f32::MAX) {
-            // Truncate with the toolbar's font before layout. Intrinsic text
-            // measurement can otherwise leave the full run in the capped box.
-            let style = gpui::TextStyle {
-                font_family: crate::ui::FONT.into(),
-                font_weight: gpui::FontWeight::MEDIUM,
-                ..Default::default()
-            };
-            let run = style.to_run(rendered_label.len());
-            rendered_label = cx
-                .text_system()
-                .line_wrapper(style.font(), px(13. * scale))
-                .truncate_line(
-                    rendered_label,
-                    trigger.label_width,
-                    "…",
-                    &[run],
-                    gpui::TruncateFrom::End,
-                )
-                .0;
+        if has_label {
+            let rendered_label = SharedString::from(label.clone());
+            #[cfg(test)]
+            let rendered_label =
+                chrome_layout_tests::capture_text(trigger.id, &label, rendered_label, cx);
+            btn = btn.child(div().whitespace_nowrap().child(rendered_label));
         }
-        #[cfg(test)]
-        let rendered_label =
-            chrome_layout_tests::capture_text(trigger.id, &label, rendered_label, cx);
-        btn = btn.child(div().whitespace_nowrap().child(rendered_label));
         if let Some(data) = icons::svg("ph:caret-down") {
             btn = btn.child(
                 svg()
@@ -1923,16 +1912,19 @@ impl Viewer {
                         .child(self.control(Find, focus, window, cx)),
                 );
             }
-            if layout.file {
-                left = left.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.save_split_control(focus, window, cx))
-                        .child(self.control(Reader(Print), focus, window, cx)),
-                );
+            if layout.save || layout.print {
+                let mut file = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
+                if layout.save {
+                    file = file.child(self.save_split_control(focus, window, cx));
+                }
+                if layout.print {
+                    file = file.child(self.control(Reader(Print), focus, window, cx));
+                }
+                left = left.child(file);
             }
             // Keep Undo/Redo mounted as long as edit history exists so a
             // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
@@ -2070,7 +2062,8 @@ impl Viewer {
                     .child(toolbar_separator(theme, scale));
             }
 
-            if let Some([annotate_width, scan_width]) = toolbar.task_widths {
+            if let Some(tasks) = toolbar.tasks {
+                let show_label = tasks == TaskTriggers::Labels;
                 right = right
                     .child(
                         div()
@@ -2082,26 +2075,28 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
-                                    icon: layout.fit.then_some("ph:pen-nib"),
-                                    label_width: annotate_width,
+                                    icon: (!show_label || layout.fit).then_some("ph:pen-nib"),
+                                    show_label,
                                     actions: super::ANNOTATE_MENU,
                                 },
                                 focus.tool.is_some_and(|tool| {
                                     tool != Reader(QuickNote) || !layout.interaction
                                 }),
                                 focus.document.is_some(),
+                                window,
                                 cx,
                             ))
                             .child(self.task_menu_trigger(
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: None,
-                                    label_width: scan_width,
+                                    icon: (!show_label).then_some("ph:scan"),
+                                    show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,
                                 focus.document.is_some(),
+                                window,
                                 cx,
                             )),
                     )
@@ -2119,20 +2114,21 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                 .child(self.split_view_control("split-view", window, cx));
-            if layout.edges {
-                edges = edges
-                    .child(self.icon_control(
-                        Reader(Fullscreen),
-                        fullscreen_icon,
-                        false,
-                        focus,
-                        window,
-                        cx,
-                    ))
-                    .when(focus.assistant_enabled, |cluster| {
-                        cluster.child(self.control(ToggleAssistant, focus, window, cx))
-                    })
-                    .child(self.control(Reader(Settings), focus, window, cx));
+            if layout.fullscreen {
+                edges = edges.child(self.icon_control(
+                    Reader(Fullscreen),
+                    fullscreen_icon,
+                    false,
+                    focus,
+                    window,
+                    cx,
+                ));
+            }
+            if layout.edges && focus.assistant_enabled {
+                edges = edges.child(self.control(ToggleAssistant, focus, window, cx));
+            }
+            if layout.settings {
+                edges = edges.child(self.control(Reader(Settings), focus, window, cx));
             }
             edges = edges.child(self.icon_control(
                 Menu,
@@ -2629,7 +2625,10 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if notice_key == Some("noteWindow.writeNote") {
+        let mut item = if matches!(
+            notice_key,
+            Some("noteWindow.writeNote" | "pageOps.canceled")
+        ) {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
             let kept_original = self.editor.feedback_persistent_warning();
@@ -3100,8 +3099,9 @@ impl Viewer {
                         .track_scroll(scroll)
                 });
 
-            if !compact_table {
-                let col_head = div()
+            // Above the list, not in it: the headings stay while the rows scroll.
+            let col_head = (!compact_table).then(|| {
+                div()
                     .id("recent-table-head")
                     .debug_selector(|| "recent-table-head".into())
                     .flex()
@@ -3146,9 +3146,8 @@ impl Viewer {
                             .truncate()
                             .child(text(cx, "emptyState.columnOpened")),
                     )
-                    .child(div().w(px(actions_width)).flex_none());
-                list = list.child(col_head);
-            }
+                    .child(div().w(px(actions_width)).flex_none())
+            });
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
@@ -3445,11 +3444,20 @@ impl Viewer {
                         .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
                         .border_t_1()
                         .border_color(divider)
-                        .child(list);
+                        .children(col_head);
                     if page_scrolls {
-                        frame.into_any_element()
+                        frame.child(list).into_any_element()
                     } else {
-                        crate::ui::vertical_scrollbar(frame, scroll).into_any_element()
+                        let rows = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list);
+                        frame
+                            .child(crate::ui::vertical_scrollbar(rows, scroll))
+                            .into_any_element()
                     }
                 })
                 .when(!compact_table, |d| {
@@ -3515,15 +3523,9 @@ impl Viewer {
         let open_label = text(cx, "emptyState.openFileEllipsis");
         let open_aria = text(cx, action.descriptor().1);
         let subtitle = text(cx, "emptyState.openSubtitle");
-        let pane_width = self.effective_pane_width(window);
-        let start_layout = super::settings_page::start_layout(pane_width, scale);
-        let recent = self.start_recent(
-            theme,
-            scale,
-            start_layout.main_width,
-            !start_layout.side_rail,
-            cx,
-        );
+        let start_layout = self.start_layout(scale, window, cx);
+        let page_scrolls = self.recent_page_scrolls(window, cx);
+        let recent = self.start_recent(theme, scale, start_layout.main_width, page_scrolls, cx);
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -3628,6 +3630,9 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
+        }
+        if let Panel::Extract(extract) = &dialog.panel {
+            return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
             return Some(self.equalize_overlay(cx));
@@ -3837,9 +3842,9 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let stops_job = match &dialog.panel {
+                let without_save = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3854,31 +3859,51 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { changes, .. } if stops_job => {
-                        let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "tabs.keepJobRunning"),
-                                text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
-                    }
                     Panel::ConfirmClose { scope, changes, .. } => {
-                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if !changes.jobs.is_empty() {
-                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "status.saveChanges"),
+                                    text(cx, "tabs.discardChanges"),
+                                ],
+                            )
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
                         }
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
-                            ],
-                        )
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3910,7 +3935,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear || stops_job, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3928,6 +3953,7 @@ impl Viewer {
             }
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Extract(_)
             | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
@@ -4147,6 +4173,71 @@ mod tests {
                     cx.debug_bounds("recent-col-head-name").unwrap().left(),
                     name_left
                 );
+            }
+        }
+    }
+
+    /// The column headings keep their place while the rows move under them, with the rail beside the
+    /// table and above it, and the wheel over the headings moves the rows too.
+    #[gpui::test]
+    fn recent_headings_stay_while_the_rows_scroll(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        for index in 0..40 {
+            let file = dir.path().join(format!("sample-{index}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            assert!(recent.opened(&file).unwrap());
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        for (width, side_rail) in [(1280., true), (900., false)] {
+            assert_eq!(
+                super::super::settings_page::start_layout(width, 1.).side_rail,
+                side_rail
+            );
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            // The page learns its new width in the first frame, then starts from the first row.
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let head = cx.debug_bounds("recent-table-head").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(head.center().x, head.bottom() + px(90.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            assert_eq!(row.top(), head.bottom(), "{width}");
+            for (at, moved) in [
+                (point(row.center().x, row.top() + px(90.)), 60.),
+                (head.center(), 120.),
+            ] {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(cx.debug_bounds("recent-table-head"), Some(head), "{width}");
+                let now = cx.debug_bounds("recent-row-0").unwrap();
+                assert_eq!(now.top(), row.top() - px(moved), "{width}");
             }
         }
     }
@@ -4509,12 +4600,22 @@ mod tests {
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
         let wide = ToolbarLayout::for_width(1920.0, 1.0);
-        assert!(wide.edges && wide.file && wide.history && wide.nav_history);
+        assert!(
+            wide.edges
+                && wide.save
+                && wide.print
+                && wide.history
+                && wide.settings
+                && wide.fullscreen
+                && wide.nav_history
+        );
         assert!(
             wide.tasks
+                && wide.task_labels
                 && wide.interaction
                 && wide.fit
                 && wide.continuous_scroll
+                && wide.page_total
                 && wide.page_edges
                 && wide.zoom_steps
         );
@@ -4524,48 +4625,104 @@ mod tests {
 
         // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
         let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
-        assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
+        assert!(w1280.edges && w1280.save && w1280.print && w1280.history && w1280.task_labels);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
         assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
-        // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
-        // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
-        let w1024 = ToolbarLayout::for_width(1024.0, 1.0);
-        assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
+        // At half-screen widths (900 px inner = 960 px window @ 1x; 740 px inner = 800 px window @ 1x),
+        // Annotate & Scan & OCR stay on the toolbar as compact icons while lower-frequency buttons fold first.
+        let w900 = ToolbarLayout::for_width(900.0, 1.0);
+        assert!(w900.tasks && !w900.task_labels && !w900.page_edges);
+        assert!(w900.fullscreen && w900.settings && w900.print && w900.history && w900.save);
+
+        let w740 = ToolbarLayout::for_width(740.0, 1.0);
+        assert!(w740.tasks && !w740.task_labels && w740.save && w740.zoom_steps && w740.edges);
         assert!(
-            !w1024.tasks
-                && !w1024.interaction
-                && !w1024.fit
-                && !w1024.continuous_scroll
-                && !w1024.nav_history
+            !w740.page_edges && !w740.fullscreen && !w740.settings && !w740.print && !w740.history
         );
 
         // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
         let min = ToolbarLayout::for_width(480.0, 1.0);
-        assert!(!min.page_edges && !min.edges && !min.zoom_steps && !min.file);
+        assert!(!min.page_total && !min.page_edges && !min.edges && !min.zoom_steps && !min.save);
         assert!(
-            !min.history
+            !min.print
+                && !min.history
+                && !min.settings
+                && !min.fullscreen
                 && !min.tasks
+                && !min.task_labels
                 && !min.interaction
                 && !min.fit
                 && !min.continuous_scroll
                 && !min.nav_history
         );
 
-        // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
-        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
+        // Collapse order: nav_history (38em) -> continuous_scroll (36em) -> fit (34em)
+        // -> interaction (31em) -> task_labels (28.5em) -> page_edges (27em) -> fullscreen (25em)
+        // -> settings (24em) -> print (23em) -> history (22em) -> zoom_steps (19.5em)
+        // -> save (17.5em) -> edges (16em) -> tasks (13.5em) -> page_total (520 px).
         let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
-        assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
+        assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.task_labels);
         let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
-        assert!(!w1060.interaction && w1060.tasks && w1060.history);
-        let w840 = ToolbarLayout::for_width(840.0, 1.0);
-        assert!(!w840.tasks && w840.history && w840.file);
+        assert!(!w1060.interaction && w1060.task_labels && w1060.page_edges);
+        let w600 = ToolbarLayout::for_width(600.0, 1.0);
+        assert!(!w600.save && w600.edges && w600.tasks && w600.page_total);
+        let w530 = ToolbarLayout::for_width(530.0, 1.0);
+        assert!(!w530.edges && w530.tasks && w530.page_total);
 
         // Ensure toolbar dropdown labels resolve in the English catalog (never literal keys).
         let strings = crate::shell::catalog::Strings::default();
         assert_eq!(strings.text("mobile.annotate"), "Annotate");
         assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
         assert_eq!(strings.text("zoom.continuousScroll"), "Continuous Scroll");
+    }
+
+    #[gpui::test]
+    fn half_screen_toolbar_keeps_annotate_and_scan_ocr_clickable(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("half-screen-bar", cx);
+        for (width, scale) in [(960., 1.0), (960., 1.25), (720., 1.0), (720., 1.25)] {
+            cx.update(|_, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+            });
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+
+            let annotate = cx
+                .debug_bounds("toolbar-annotate")
+                .unwrap_or_else(|| panic!("Annotate missing at {width}x900 @{scale}x"));
+            let scan = cx
+                .debug_bounds("toolbar-scan-ocr")
+                .unwrap_or_else(|| panic!("Scan & OCR missing at {width}x900 @{scale}x"));
+            assert!(
+                annotate.right() <= scan.left() + px(0.5) && scan.right() <= px(width + 1.0),
+                "task triggers must not overlap or overflow at {width} @{scale}x: {annotate:?} {scan:?}"
+            );
+
+            // Both triggers open their real command menus on pointer click.
+            cx.simulate_click(annotate.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| view.read(cx).menu_opened_by("toolbar-annotate", cx)),
+                "Annotate must open its menu at {width} @{scale}x"
+            );
+            cx.simulate_click(scan.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| view.read(cx).menu_opened_by("toolbar-scan-ocr", cx)),
+                "Scan & OCR must open its menu at {width} @{scale}x"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -5260,6 +5417,58 @@ mod tests {
             assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -7160,7 +7369,11 @@ mod tests {
             window.resize(gpui::size(px(1440.), px(900.)));
             view.update(cx, |viewer, cx| {
                 viewer.status = crate::viewport::Status::Open;
-                // Extract works on the selected pages.
+                // A known plain catalog takes Extract straight to the system picker.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
+                    .reader;
                 viewer
                     .rail
                     .selection
@@ -7383,6 +7596,46 @@ mod tests {
         assert!(!exec_after.modal && !visual_after.modal && !menu_after.0.modal);
         assert_eq!(snapshot_bounds(cx), bounds_before);
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn task_triggers_switch_between_icons_and_labels_and_keep_keyboard_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("task-trigger-focus", cx);
+        // Without zoom steppers, Tab from the zoom field reaches Annotate.
+        cx.simulate_resize(gpui::size(px(720.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let zoom = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&zoom, cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+        for width in [1600., 720.] {
+            cx.simulate_resize(gpui::size(px(width), px(820.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(focused.is_focused(window), "lost focus at {width}px");
+            });
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| view.read(cx).menu_opened_by("toolbar-annotate", cx)),
+                "Enter must open Annotate at {width}px"
+            );
+            cx.simulate_keystrokes("escape");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

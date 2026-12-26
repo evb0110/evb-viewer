@@ -57,7 +57,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let palette = crate::ui::contrast::palette(dark);
     let theme = Theme::new(dark);
     let mono = crate::ui::mono_font(cx);
-    let warning_color: Hsla = rgba(palette.warning).into();
+    let warning_color: Hsla = rgba(palette.warning_ink).into();
 
     let g = &assistant.guide;
     let t = |key: &'static str| text(cx, key);

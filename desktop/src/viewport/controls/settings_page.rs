@@ -30,8 +30,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
-    relative, rgba, svg,
+    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
+    prelude::*, px, relative, rgba, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
@@ -58,8 +58,10 @@ fn start_shell_padding(viewport_width: f32, scale: f32) -> f32 {
     (viewport_width * 0.02).clamp(tokens::SPACE_9XL * scale, tokens::SPACE_16XL * scale)
 }
 
-/// Stable's `--app-start-shell-rail-width: 15rem` (`PdfEmptyState.vue:484`).
+/// Minimum width of the Start/Settings side rail (`PdfEmptyState.vue:484`: `15rem`).
 const START_RAIL_WIDTH: f32 = 240.0;
+/// Maximum width the side rail may grow to fit long localized labels (e.g. German).
+const START_RAIL_MAX_WIDTH: f32 = 360.0;
 /// Stable's `--app-content-width-2xl: 80rem` (`PdfEmptyState.vue:482`).
 const START_SHELL_MAX_WIDTH: f32 = 1280.0;
 /// Stable's `--app-start-rail-item-height: 2.4rem` (`PdfEmptyState.vue:489`).
@@ -69,6 +71,9 @@ const START_RAIL_COLLAPSE_WIDTH: f32 = 880.0;
 /// Stable's `@container (max-width: 34rem)` single-column settings-row threshold
 /// (`settings-panel-shared.css:98`).
 const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
+/// Minimum main-column width preserved when the Settings pane is already single-column
+/// beside a side rail (e.g. `1024 px @ 1.25x` or `1280 px @ 1.5x`).
+const SETTINGS_SINGLE_COL_MIN_WIDTH: f32 = 360.0;
 
 // The destinations of Stable's `about.vue`.
 const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
@@ -126,29 +131,65 @@ pub(super) struct StartLayout {
     pub two_column_rows: bool,
     /// Available logical width inside `start-main` after shell padding and side rail.
     pub main_width: f32,
+    /// Logical width of the side rail when `side_rail` is true.
+    pub rail_width: f32,
 }
 
 /// The shortest pane, beside the side rail, in which the settings list keeps about three rows
 /// below the search box.
 const SETTINGS_LIST_MIN_PANE_HEIGHT: f32 = 320.0;
 
+/// The shortest pane, under the row of the rail, in which the table of recent files keeps about five
+/// rows below its headings.
+const RECENT_TABLE_MIN_PANE_HEIGHT: f32 = 520.0;
+
 /// Responsive layout breakpoints matching `PdfEmptyState.vue`
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
 /// and `settings-panel-shared.css` (`34rem` = `544px`).
 pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
+    start_layout_with_rail(viewport_width, scale, START_RAIL_WIDTH * scale)
+}
+
+pub(super) fn start_layout_with_rail(
+    viewport_width: f32,
+    scale: f32,
+    desired_rail: f32,
+) -> StartLayout {
     let pane_padding = 2.0 * START_PANE_PADDING.1 * scale;
     let side_rail = viewport_width - pane_padding > START_RAIL_COLLAPSE_WIDTH;
     let padding = pane_padding + 2.0 * start_shell_padding(viewport_width, scale);
+    let shell_width = viewport_width.min(START_SHELL_MAX_WIDTH * scale);
+    let min_rail = START_RAIL_WIDTH * scale;
+    let max_rail = START_RAIL_MAX_WIDTH * scale;
+    let rail_width = if side_rail {
+        // Grow for long localized labels while keeping two-column Settings rows whenever
+        // the base rail would fit them. Once the pane is already single-column at `min_rail`
+        // (for instance `1024 px @ 1.25x` or `1280 px @ 1.5x`), allow rail growth while
+        // preserving a comfortable single-column main area.
+        let room_for_two_col =
+            shell_width - padding - (tokens::SPACE_16XL + SETTINGS_TWO_COL_MIN_WIDTH) * scale;
+        let room = if room_for_two_col >= min_rail {
+            room_for_two_col
+        } else {
+            (shell_width - padding - (tokens::SPACE_16XL + SETTINGS_SINGLE_COL_MIN_WIDTH) * scale)
+                .max(min_rail)
+        };
+        let cap = max_rail.min(room);
+        desired_rail.clamp(min_rail, cap)
+    } else {
+        min_rail
+    };
     let rail_overhead = if side_rail {
-        padding + (START_RAIL_WIDTH + tokens::SPACE_16XL) * scale
+        padding + rail_width + tokens::SPACE_16XL * scale
     } else {
         padding
     };
-    let main_width = (viewport_width.min(START_SHELL_MAX_WIDTH * scale) - rail_overhead).max(0.0);
+    let main_width = (shell_width - rail_overhead).max(0.0);
     StartLayout {
         side_rail,
         two_column_rows: main_width >= SETTINGS_TWO_COL_MIN_WIDTH * scale,
         main_width,
+        rail_width,
     }
 }
 
@@ -248,6 +289,21 @@ fn performance_mode_options(cx: &App) -> Vec<SelectOption<PerformanceMode>> {
         .collect()
 }
 
+/// The page About and Acknowledgements was opened from, where its Back button leads.
+#[derive(Clone)]
+pub(crate) enum AboutFrom {
+    Settings,
+    /// The Start page of this same tab.
+    Start,
+    /// The tab in front at the time, which may move to another window since.
+    Tab {
+        tab: String,
+        viewer: WeakEntity<Viewer>,
+        /// The settings tab was opened for this page alone and goes with it.
+        opened: bool,
+    },
+}
+
 pub(super) struct SettingsPage {
     pub search: Entity<ui::SearchField>,
     pub author: Entity<Field>,
@@ -262,9 +318,10 @@ pub(super) struct SettingsPage {
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     pub(super) shortcuts_open: bool,
+    /// About and Acknowledgements is open in place of the settings, from here.
+    pub(super) about: Option<AboutFrom>,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,
-    pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -388,8 +445,8 @@ impl SettingsPage {
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             shortcuts_open: false,
+            about: None,
             show_shortcuts: Cell::new(false),
-            about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -620,7 +677,8 @@ impl Viewer {
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
             crate::default_app::settings_page_opened(cx);
-        } else if let Some(page) = &self.controls.settings_page {
+        } else if let Some(page) = &mut self.controls.settings_page {
+            page.about = None;
             window.focus(&page.search.focus_handle(cx), cx);
         }
         self.record(serde_json::json!({"event": "settings-page", "open": true}));
@@ -628,11 +686,20 @@ impl Viewer {
     }
 
     /// Brings the open Settings page to About, its last section.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about_open = false;
+            page.about = None;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
+            cx.notify();
+        }
+    }
+
+    /// Opens About and Acknowledgements on the open Settings page.
+    pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about = Some(from);
             cx.notify();
         }
     }
@@ -640,12 +707,62 @@ impl Viewer {
     /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
     pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about_open = false;
+            page.about = None;
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_shortcuts.set(true);
             cx.notify();
         }
+    }
+
+    pub(crate) fn about_shown(&self) -> bool {
+        let page = self.controls.settings_page.as_ref();
+        page.is_some_and(|page| page.about.is_some())
+    }
+
+    /// The name of the page Back leads to.
+    fn about_back_name(&self, from: &AboutFrom, cx: &App) -> String {
+        match from {
+            AboutFrom::Start => text(cx, "emptyState.start"),
+            // A window cannot be looked up while it draws, so its own tab is kept at hand.
+            AboutFrom::Tab { tab, viewer, .. } => match viewer
+                .upgrade()
+                .or_else(|| Some(session::find_tab(tab, cx)?.1))
+            {
+                Some(viewer) => {
+                    let title = viewer.read(cx).shown_title(cx);
+                    if title.is_empty() {
+                        text(cx, "emptyState.start")
+                    } else {
+                        format!("\u{2068}{title}\u{2069}")
+                    }
+                }
+                None => text(cx, "toolbar.settings"),
+            },
+            AboutFrom::Settings => text(cx, "toolbar.settings"),
+        }
+    }
+
+    /// Back, or Escape, on About and Acknowledgements. False when it is not open.
+    pub(super) fn leave_about(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(from) = self
+            .controls
+            .settings_page
+            .as_mut()
+            .and_then(|page| page.about.take())
+        else {
+            return false;
+        };
+        match from {
+            AboutFrom::Settings => {}
+            AboutFrom::Start => self.close_settings_page(window, cx),
+            // The settings below stay when that tab is closed.
+            AboutFrom::Tab { tab, opened, .. } => {
+                cx.emit(crate::viewport::TabEvent::LeaveAbout { to: tab, opened });
+            }
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn commit_settings_inline_editors(
@@ -711,10 +828,10 @@ impl Viewer {
         let theme = Theme::new(dark);
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
-        let layout = start_layout(viewport_width, scale);
+        let layout = self.start_layout(scale, window, cx);
         let page_scrolls = !layout.side_rail
             && match active {
-                StartRailSection::Recent => true,
+                StartRailSection::Recent => self.recent_page_scrolls(window, cx),
                 StartRailSection::Combine => {
                     layout.main_width <= super::combine::COMBINE_NARROW_WIDTH
                 }
@@ -828,6 +945,7 @@ impl Viewer {
                 )
                 .child(
                     div()
+                        .debug_selector(move || format!("{id}-label"))
                         .relative()
                         .min_w_0()
                         .flex_1()
@@ -910,7 +1028,7 @@ impl Viewer {
             .flex_none()
             .when(layout.side_rail, |d| {
                 d.flex_col()
-                    .w(px(START_RAIL_WIDTH * scale))
+                    .w(px(layout.rail_width))
                     .gap(px(tokens::SPACE_SM * scale))
                     .pr(px(tokens::SPACE_12XL * scale))
                     .border_r_1()
@@ -1022,18 +1140,101 @@ impl Viewer {
             .py(px(pane_py * scale))
             .px(px(pane_px))
             .bg(start_bg(dark))
+            // The list is only as wide as its column. Beside it, over the rail, the heading or the
+            // margins, no scroll area lies under the pointer, so the page hands the wheel on.
+            .when_some(
+                self.start_scroll(active).filter(|_| !page_scrolls),
+                |el, scroll| {
+                    el.on_scroll(
+                        cx.listener(move |_, event: &gpui::ScrollEvent, window, cx| {
+                            if scroll.bounds().contains(&event.position) {
+                                return;
+                            }
+                            let before = scroll.offset();
+                            let dy = event.delta.pixel_delta(window.line_height()).y;
+                            let y = (before.y + dy).clamp(-scroll.max_offset().y, px(0.));
+                            if y != before.y {
+                                scroll.set_offset(gpui::point(before.x, y));
+                                cx.notify();
+                            }
+                        }),
+                    )
+                },
+            )
             .child(shell)
             .into_any_element()
+    }
+
+    /// Measures the width the side rail needs so long localized section names
+    /// (such as German) fit without clipping. Uses the active Semibold weight for
+    /// all three entries so switching sections never shifts the rail sideways.
+    fn start_rail_desired_width(&self, scale: f32, window: &Window, cx: &App) -> f32 {
+        let style = gpui::TextStyle {
+            font_family: crate::ui::FONT.into(),
+            font_weight: FontWeight::SEMIBOLD,
+            ..Default::default()
+        };
+        let measure = |label: &str, size: f32| -> f32 {
+            let run = style.to_run(label.len());
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(label.to_owned()), px(size), &[run], None)
+                    .width
+                    .ceil(),
+            )
+        };
+        // Reserve a fixed two-digit badge slot regardless of whether recent files are
+        // currently empty or populated, so adding or clearing recents never shifts the rail.
+        let badge_w = tokens::SPACE_8XL * scale
+            + 2.0 * tokens::SPACE_MD * scale
+            + measure("99", tokens::TEXT_SIZE_BADGE * scale);
+        let item_chrome = tokens::SPACE_12XL * scale
+            + 1.0
+            + 2.0 * tokens::SPACE_5XL * scale
+            + tokens::ICON_SIZE_LG * scale
+            + tokens::SPACE_8XL * scale
+            + 2.0;
+        let recent_w = measure(
+            &text(cx, "emptyState.recentFiles"),
+            tokens::TEXT_SIZE_UI * scale,
+        ) + badge_w;
+        let combine_w = measure(
+            &text(cx, "dialogs.combineFiles"),
+            tokens::TEXT_SIZE_UI * scale,
+        );
+        let settings_w = measure(&text(cx, "toolbar.settings"), tokens::TEXT_SIZE_UI * scale);
+        item_chrome + recent_w.max(combine_w).max(settings_w)
+    }
+
+    pub(super) fn start_layout(&self, scale: f32, window: &Window, cx: &App) -> StartLayout {
+        let viewport_width = self.effective_pane_width(window);
+        let desired = self.start_rail_desired_width(scale, window, cx);
+        start_layout_with_rail(viewport_width, scale, desired)
+    }
+
+    /// Without the side rail the recent files scroll with the page when they are a plain stacked
+    /// list or the pane is short. A table with columns scrolls on its own, under its headings.
+    pub(super) fn recent_page_scrolls(&self, window: &Window, cx: &App) -> bool {
+        let scale = cx.global::<Settings>().active.scale();
+        let layout = start_layout(self.effective_pane_width(window), scale);
+        !layout.side_rail
+            && (super::view::recent_table_is_compact(layout.main_width, scale)
+                || self.pane_height(window) < RECENT_TABLE_MIN_PANE_HEIGHT * scale)
+    }
+
+    fn pane_height(&self, window: &Window) -> f32 {
+        match f32::from(self.pane.height) {
+            height if height > 0.0 => height,
+            _ => f32::from(window.viewport_size().height),
+        }
     }
 
     /// On a short pane the rail and the search box leave the settings list no height, so the page
     /// scrolls as a whole instead of the list below them.
     fn settings_page_scrolls(&self, window: &Window, scale: f32) -> bool {
         let width = self.effective_pane_width(window);
-        let height = match f32::from(self.pane.height) {
-            height if height > 0.0 => height,
-            _ => f32::from(window.viewport_size().height),
-        };
+        let height = self.pane_height(window);
         let needed = if start_layout(width, scale).side_rail {
             SETTINGS_LIST_MIN_PANE_HEIGHT
         } else if width <= 448.0 * scale {
@@ -1042,6 +1243,20 @@ impl Viewer {
             SETTINGS_LIST_MIN_PANE_HEIGHT + 2.0 * START_RAIL_ITEM_HEIGHT
         };
         height < needed * scale
+    }
+
+    /// What the wheel moves on this page: the list of settings, or the list of recent files.
+    fn start_scroll(&self, active: StartRailSection) -> Option<ScrollHandle> {
+        match active {
+            StartRailSection::Settings => self
+                .controls
+                .settings_page
+                .as_ref()
+                .filter(|page| page.about.is_none())
+                .map(|page| page.scroll.clone()),
+            StartRailSection::Recent => Some(self.controls.recent_scroll.clone()),
+            StartRailSection::Combine => None,
+        }
     }
 
     pub(super) fn settings_page_element(
@@ -1156,7 +1371,7 @@ impl Viewer {
 
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
         // (`app/pages/about.vue`).
-        if page.about_open {
+        if let Some(from) = &page.about {
             let display_font = ui::display_font(cx);
             let nightly_label = t("updates.nightly");
             let version_row = div()
@@ -1185,7 +1400,7 @@ impl Viewer {
                             ),
                     )
                 });
-            let back_label = t("about.backToViewer");
+            let back_label = t("about.backTo").replace("{name}", &self.about_back_name(from, cx));
             let bleed = ui::focus_ring_bleed(scale);
             let main = div()
                 .id("settings-about-page")
@@ -1198,11 +1413,8 @@ impl Viewer {
                 .mx(-bleed)
                 .px(bleed)
                 .py(bleed)
-                .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
-                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                        page.about_open = false;
-                        cx.notify();
-                    }
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    viewer.leave_about(window, cx);
                     cx.stop_propagation();
                 }))
                 .child(
@@ -1297,11 +1509,9 @@ impl Viewer {
                                         scale,
                                     )
                                     .map(crate::ui::navigation_cursor)
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                        if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                            page.about_open = false;
-                                            cx.notify();
-                                        }
+                                    .max_w_full()
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        viewer.leave_about(window, cx);
                                     }))
                                     .child(
                                         svg()
@@ -1310,7 +1520,7 @@ impl Viewer {
                                             .flex_none()
                                             .text_color(theme.text),
                                     )
-                                    .child(back_label),
+                                    .child(div().min_w_0().truncate().child(back_label)),
                                 ),
                         ),
                 )
@@ -1321,7 +1531,7 @@ impl Viewer {
 
         let query = page.search.read(cx).text(cx).trim().to_owned();
         let editable = can_edit_settings(cx);
-        let layout = start_layout(self.effective_pane_width(window), scale);
+        let layout = self.start_layout(scale, window, cx);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
 
@@ -1709,7 +1919,7 @@ impl Viewer {
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
+                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
@@ -2319,10 +2529,7 @@ impl Viewer {
                 scale,
             )
             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
-                    page.about_open = true;
-                    cx.notify();
-                }
+                viewer.show_acknowledgements(AboutFrom::Settings, cx);
             }))
             .child(open_about_label)
             .child(
@@ -2828,6 +3035,239 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_side_rail_grows_for_long_localized_labels(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-width", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        let de = LANGUAGES
+            .iter()
+            .position(|(code, _)| *code == "de")
+            .expect("German locale");
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(de), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let rail = cx.debug_bounds("start-rail").expect("start-rail");
+        assert!(
+            rail.size.width > px(START_RAIL_WIDTH),
+            "German side rail must grow beyond {START_RAIL_WIDTH} px so long names fit: {rail:?}"
+        );
+        assert!(
+            rail.size.width <= px(START_RAIL_MAX_WIDTH + 1.0),
+            "side rail must stay within its max width: {rail:?}"
+        );
+        for (id, key) in [
+            ("start-rail-recent-label", "emptyState.recentFiles"),
+            ("start-rail-combine-label", "dialogs.combineFiles"),
+            ("start-rail-settings-label", "toolbar.settings"),
+        ] {
+            let box_w = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} missing"))
+                .size
+                .width;
+            cx.update(|window, cx| {
+                let scale = cx.global::<Settings>().active.scale();
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_weight: FontWeight::SEMIBOLD,
+                    ..Default::default()
+                };
+                let label = text(cx, key);
+                let run = style.to_run(label.len());
+                let needed = window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(label.clone()),
+                        px(tokens::TEXT_SIZE_UI * scale),
+                        &[run],
+                        None,
+                    )
+                    .width;
+                assert!(
+                    box_w + px(0.5) >= needed,
+                    "rail item {id} ({label:?}) clipped: box={box_w:?} < needed={needed:?}"
+                );
+            });
+        }
+
+        // Switching between Settings and Combine keeps the exact same rail width.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        });
+        cx.run_until_parked();
+        let combine_rail = cx.debug_bounds("start-rail").expect("combine start-rail");
+        assert_eq!(combine_rail.size.width, rail.size.width);
+
+        // Two-column Settings layout still holds at 1024 px with a wider rail.
+        let layout_1024 = start_layout_with_rail(1024.0, 1.0, 320.0);
+        assert!(layout_1024.side_rail && layout_1024.two_column_rows);
+        assert_eq!(layout_1024.rail_width, 320.0);
+
+        // Single-column high-DPI side-rail viewports must allow rail growth instead of
+        // freezing at `240 * scale`.
+        let hidpi_1024 = start_layout_with_rail(1024.0, 1.25, 420.0);
+        assert!(hidpi_1024.side_rail && !hidpi_1024.two_column_rows);
+        assert!(
+            hidpi_1024.rail_width > START_RAIL_WIDTH * 1.25,
+            "1024 @ 1.25x must allow rail growth: {hidpi_1024:?}"
+        );
+        assert!(hidpi_1024.main_width >= SETTINGS_SINGLE_COL_MIN_WIDTH * 1.25 - 0.5);
+
+        let hidpi_1280 = start_layout_with_rail(1280.0, 1.5, 500.0);
+        assert!(hidpi_1280.side_rail && !hidpi_1280.two_column_rows);
+        assert!(
+            hidpi_1280.rail_width > START_RAIL_WIDTH * 1.5,
+            "1280 @ 1.5x must allow rail growth: {hidpi_1280:?}"
+        );
+        assert!(hidpi_1280.main_width >= SETTINGS_SINGLE_COL_MIN_WIDTH * 1.5 - 0.5);
+
+        // Painted German labels at 1024 @ 1.25x and 1280 @ 1.5x must grow and not clip.
+        for (width, scale) in [(1024.0f32, 1.25f32), (1280.0f32, 1.5f32)] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let rail = cx.debug_bounds("start-rail").expect("hidpi start-rail");
+            assert!(
+                rail.size.width > px(START_RAIL_WIDTH * scale),
+                "German rail at {width} @ {scale}x must grow beyond base width: {rail:?}"
+            );
+            let box_w = cx
+                .debug_bounds("start-rail-recent-label")
+                .expect("start-rail-recent-label")
+                .size
+                .width;
+            cx.update(|window, cx| {
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_weight: FontWeight::SEMIBOLD,
+                    ..Default::default()
+                };
+                let label = text(cx, "emptyState.recentFiles");
+                let run = style.to_run(label.len());
+                let needed = window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(label.clone()),
+                        px(tokens::TEXT_SIZE_UI * scale),
+                        &[run],
+                        None,
+                    )
+                    .width;
+                assert!(
+                    box_w + px(0.5) >= needed,
+                    "German rail label clipped at {width} @ {scale}x: box={box_w:?} < needed={needed:?}"
+                );
+            });
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_side_rail_stays_stable_with_populated_recent_badge_in_german(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        for i in 0..20 {
+            let file = dir.path().join(format!("doc-{i}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            recent.opened(&file).unwrap();
+        }
+        assert_eq!(recent.entries().len(), 20);
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            let de = LANGUAGES
+                .iter()
+                .position(|(code, _)| *code == "de")
+                .expect("German locale");
+            Settings::set_preference(PreferenceEdit::Locale(de), cx);
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                recent,
+                options.clone(),
+                (1200.0, 900.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-rail-badge".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let rail_with_20 = cx.debug_bounds("start-rail").expect("rail with 20 recents");
+        let label_box = cx
+            .debug_bounds("start-rail-recent-label")
+            .expect("recent label with 20 badge")
+            .size
+            .width;
+        cx.update(|window, cx| {
+            let scale = cx.global::<Settings>().active.scale();
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                font_weight: FontWeight::SEMIBOLD,
+                ..Default::default()
+            };
+            let label = text(cx, "emptyState.recentFiles");
+            let run = style.to_run(label.len());
+            let needed = window
+                .text_system()
+                .shape_line(
+                    SharedString::from(label.clone()),
+                    px(tokens::TEXT_SIZE_UI * scale),
+                    &[run],
+                    None,
+                )
+                .width;
+            assert!(
+                label_box + px(0.5) >= needed,
+                "German Recent Files label clipped beside 2-digit badge: box={label_box:?} < needed={needed:?}"
+            );
+        });
+
+        // Clearing recent files must keep the exact same rail width (no sideways shift).
+        cx.update(|window, cx| {
+            session::clear_recent(cx);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let rail_with_0 = cx.debug_bounds("start-rail").expect("rail with 0 recents");
+        assert_eq!(
+            rail_with_0.size.width, rail_with_20.size.width,
+            "clearing recent files must not shift the side rail width"
+        );
+        let _ = view;
+    }
+
+    #[gpui::test]
     fn recent_and_settings_share_the_stacked_rail(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-rail", cx);
         cx.simulate_resize(gpui::size(px(420.), px(760.)));
@@ -3130,6 +3570,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn wheel(at: gpui::Point<gpui::Pixels>, dy: f32, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The settings fill one column of a wide window. The wheel works all over the page, and moves
+    /// the page only once where the list itself takes it.
+    #[gpui::test]
+    fn the_wheel_beside_the_settings_scrolls_them(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-wheel", cx);
+        cx.simulate_resize(gpui::size(px(1700.), px(700.)));
+        open_on_empty_tab(&view, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let scroll = cx.read(|cx| {
+            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            page.scroll.clone()
+        });
+        let grid = cx.debug_bounds("settings-grid").unwrap();
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        let filter = cx.debug_bounds("settings-filter").unwrap();
+        assert!(grid.right() < px(1690.), "{grid:?}");
+        for (place, at) in [
+            ("list", grid.center()),
+            ("right margin", gpui::point(px(1690.), grid.center().y)),
+            (
+                "rail",
+                gpui::point(rail.center().x, grid.bottom() - px(40.)),
+            ),
+            ("search band", filter.center()),
+        ] {
+            scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            wheel(at, -60., cx);
+            assert_eq!(scroll.offset().y, px(-60.), "{place}");
+        }
+        // It stops at the ends like the list does.
+        wheel(gpui::point(px(1690.), grid.center().y), 500., cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        wheel(gpui::point(px(1690.), grid.center().y), -90000., cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn shortcuts_disclosure_starts_collapsed_toggles_and_expands_on_search(
         cx: &mut gpui::TestAppContext,
@@ -3286,7 +3774,7 @@ mod tests {
             "settings.shortcutsDescription",
             "about.eyebrow",
             "about.title",
-            "about.backToViewer",
+            "about.backTo",
             "about.legalHeading",
             "about.licenseLinkLabel",
             "about.thirdPartyNoticesLinkLabel",

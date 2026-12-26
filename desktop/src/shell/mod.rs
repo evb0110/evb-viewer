@@ -54,7 +54,7 @@ pub fn install(cx: &mut App) {
         session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::show_about(cx);
+        session::show_acknowledgements(cx);
     });
     cx.on_action(|_: &commands::Guide, cx| {
         let language = catalog::LANGUAGES[cx.global::<Settings>().active.strings.language].0;
@@ -102,16 +102,21 @@ pub fn install(cx: &mut App) {
     .detach();
     menus(cx);
     // A native text field handles Escape as an action before key-down
-    // bubbles. In Zen mode the first Escape belongs to the window instead.
+    // bubbles. In Zen mode Escape closes an open popup menu or dialog first,
+    // and otherwise leaves fullscreen.
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke;
         if key.key == "escape"
             && !key.modifiers.modified()
             && fullscreen(window)
             && window.is_window_active()
+            && !crate::workspace::window::has_open_menu_or_dialog(window, cx)
         {
             cx.stop_propagation();
-            toggle_fullscreen(window);
+            // A page number being typed takes the first one.
+            if !crate::workspace::window::drop_page_entry(window, cx) {
+                toggle_fullscreen(window);
+            }
         }
     })
     .detach();

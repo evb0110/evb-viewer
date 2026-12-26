@@ -53,6 +53,8 @@ actions!(
         CombineFiles,
         Find,
         PageNavigation,
+        FirstPage,
+        LastPage,
         PreviousPage,
         NextPage,
         ZoomIn,
@@ -103,6 +105,7 @@ actions!(
         Ocr,
         ToggleTextReview,
         AppMenu,
+        SearchCommands,
         NewTab,
         ReopenClosedTab,
         NextTab,
@@ -133,6 +136,8 @@ actions!(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Reader(Command),
+    FirstPage,
+    LastPage,
     PreviousPage,
     NextPage,
     ZoomOut,
@@ -165,6 +170,7 @@ pub enum Action {
     Close,
     CloseWindow,
     Menu,
+    SearchCommands,
     ClearRecent,
     Copy,
     /// Copies the selected text with its broken lines joined into paragraphs.
@@ -326,6 +332,16 @@ impl Action {
     pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Reader(command) => command.descriptor(),
+            Self::FirstPage => (
+                "first-page",
+                "pageDropdown.firstPage",
+                "ph:caret-double-left",
+            ),
+            Self::LastPage => (
+                "last-page",
+                "pageDropdown.lastPage",
+                "ph:caret-double-right",
+            ),
             Self::PreviousPage => (
                 "previous-page",
                 "pageDropdown.previousPage",
@@ -379,6 +395,11 @@ impl Action {
             Self::Close => ("close", "menu.closeTab", "ph:x"),
             Self::CloseWindow => ("close-window", "menu.closeWindow", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
+            Self::SearchCommands => (
+                "search-commands",
+                "menu.searchCommands",
+                "ph:magnifying-glass",
+            ),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::CopyAsParagraphs => ("copy-as-paragraphs", "textReview.paragraphs", "ph:copy"),
@@ -546,6 +567,8 @@ impl Action {
             Reader(OpenFile) => mod_key(false, "O"),
             Reader(Print) => mod_key(false, "P"),
             Reader(PageNavigation) => mod_key(false, "G"),
+            Action::FirstPage => "Home".into(),
+            Action::LastPage => "End".into(),
             Action::PreviousPage => "PageUp".into(),
             Action::NextPage => "PageDown".into(),
             Reader(Settings) => mod_key(false, ","),
@@ -583,7 +606,10 @@ impl Action {
             }
             Action::Image => mod_key(true, "I"),
             Action::PasteImage => mod_key(true, "V"),
+            // `F10` opens the `≡` application menu (`Origin::Platform` / `Origin::Menu`);
+            // `SearchCommands` (`Cmd/Ctrl+Shift+P`) opens the searchable `…` More tools menu.
             Action::Menu => "F10".into(),
+            Action::SearchCommands => mod_key(true, "P"),
             _ => String::new(),
         }
     }
@@ -597,6 +623,7 @@ impl Action {
             self,
             Reader(ScanCleanup | OpenFile | Settings | Fullscreen)
                 | Menu
+                | SearchCommands
                 | CopyPath
                 | Close
                 | CloseWindow
@@ -643,7 +670,9 @@ impl Action {
                     | ToggleTextReview
                     | ScanCleanup
                     | CaptureRegion
-            ) | PreviousPage
+            ) | FirstPage
+                | LastPage
+                | PreviousPage
                 | NextPage
                 | ViewModeSingle
                 | ViewModeFacing
@@ -699,7 +728,9 @@ impl Action {
                     | ViewMode
                     | NavigateBack
                     | NavigateForward
-            ) | PreviousPage
+            ) | FirstPage
+                | LastPage
+                | PreviousPage
                 | NextPage
                 | ViewModeSingle
                 | ViewModeFacing
@@ -758,10 +789,16 @@ impl Action {
             _ => None,
         };
         let (visible, available) = match self {
-            Reader(OpenFile | Settings) | Menu => (true, true),
+            Reader(OpenFile | Settings) | Menu | SearchCommands => (true, true),
             // As in Stable, only a document enters it, and anything leaves it.
             Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
+            // First and Last target physical pages, even within the current spread.
+            FirstPage => (open, focus.here > 0 && !composing),
+            LastPage => (
+                open,
+                (focus.here as usize) < focus.total_pages.saturating_sub(1) && !composing,
+            ),
             PreviousPage => (open, focus.has_previous_page && !composing),
             NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
@@ -899,6 +936,8 @@ impl Action {
             Self::Reader(Command::NavigateBack) => Box::new(NavigateBack),
             Self::Reader(Command::NavigateForward) => Box::new(NavigateForward),
             Self::Reader(Command::ToggleSidebar) => Box::new(ToggleSidebar),
+            Self::FirstPage => Box::new(FirstPage),
+            Self::LastPage => Box::new(LastPage),
             Self::PreviousPage => Box::new(PreviousPage),
             Self::NextPage => Box::new(NextPage),
             Self::ZoomOut => Box::new(ZoomOut),
@@ -924,6 +963,7 @@ impl Action {
             Self::Close => Box::new(Close),
             Self::CloseWindow => Box::new(CloseWindow),
             Self::Menu => Box::new(AppMenu),
+            Self::SearchCommands => Box::new(SearchCommands),
             Self::ClearRecent => Box::new(ClearRecent),
             Self::Copy => Box::new(field::Copy),
             Self::CopyAsParagraphs => Box::new(CopyAsParagraphs),
@@ -1034,6 +1074,10 @@ impl Action {
             Some(Self::Reader(Command::NavigateForward))
         } else if any.is::<ToggleSidebar>() {
             Some(Self::Reader(Command::ToggleSidebar))
+        } else if any.is::<FirstPage>() {
+            Some(Self::FirstPage)
+        } else if any.is::<LastPage>() {
+            Some(Self::LastPage)
         } else if any.is::<PreviousPage>() {
             Some(Self::PreviousPage)
         } else if any.is::<NextPage>() {
@@ -1084,6 +1128,8 @@ impl Action {
             Some(Self::CloseWindow)
         } else if any.is::<AppMenu>() {
             Some(Self::Menu)
+        } else if any.is::<SearchCommands>() {
+            Some(Self::SearchCommands)
         } else if any.is::<ClearRecent>() {
             Some(Self::ClearRecent)
         } else if any.is::<field::Copy>() {
@@ -1177,6 +1223,7 @@ const SHORTCUT_ORDER: &[&str] = &[
     "toolbar.save",
     "toolbar.saveAs",
     "documentSourceSidebar.searchPlaceholder",
+    "menu.searchCommands",
     "toolbar.navigateBack",
     "toolbar.navigateForward",
     "zoom.fitWidth",
@@ -1368,6 +1415,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("shift-i"), InsertImage, context, cx),
         load_binding(secondary!("shift-v"), PasteImage, context, cx),
         load_binding(secondary!("f"), Find, context, cx),
+        load_binding(secondary!("shift-p"), SearchCommands, context, cx),
         load_binding(secondary!("w"), Close, context, cx),
         load_binding(secondary!("m"), Minimize, context, cx),
         // Text-aware Edit shortcuts: bound here for document/viewer dispatch
@@ -1414,7 +1462,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
         load_binding("f1", Guide, context, cx),
-        // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
+        // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
@@ -1617,6 +1665,8 @@ mod tests {
             redo: true,
             back: true,
             forward: true,
+            here: 1,
+            total_pages: 3,
             has_previous_page: true,
             has_next_page: true,
             has_selection: true,
@@ -1680,6 +1730,8 @@ mod tests {
 
         // Non-conflicting navigation, zoom, sidebar, search and fullscreen commands keep working.
         for non_conflicting in [
+            FirstPage,
+            LastPage,
             PreviousPage,
             NextPage,
             Reader(PageNavigation),
@@ -1710,6 +1762,7 @@ mod tests {
             Reader(Settings),
             Reader(OpenFile),
             Menu,
+            SearchCommands,
         ] {
             assert!(
                 non_conflicting.state(saving_pdf).enabled,
@@ -1770,6 +1823,7 @@ mod tests {
                 (secondary!(","), Action::Reader(Command::Settings)),
                 (secondary!("b"), Action::Reader(Command::ToggleSidebar)),
                 (secondary!("f"), Action::Find),
+                (secondary!("shift-p"), Action::SearchCommands),
                 (secondary!("w"), Action::Close),
                 (secondary!("t"), Action::NewTab),
                 (secondary!("shift-t"), Action::ReopenClosedTab),
@@ -1881,7 +1935,7 @@ mod tests {
                 // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
                 assert_eq!(resolve("ctrl-alt-left", &workspace), None);
                 assert_eq!(resolve("ctrl-alt-right", &workspace), None);
-                // BookmarkTree (Edit mode only) reserves Alt+Left/Right for promote/demote.
+                // BookmarkTree reserves Alt+Left/Right for moving bookmarks out/in.
                 let bookmark_tree = [
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("BookmarkTree").unwrap(),
@@ -2023,6 +2077,8 @@ mod tests {
         use Action::*;
         let mut actions: Vec<Action> = Command::ALL.iter().copied().map(Reader).collect();
         let others = [
+            FirstPage,
+            LastPage,
             PreviousPage,
             NextPage,
             ZoomOut,
@@ -2048,6 +2104,7 @@ mod tests {
             Close,
             CloseWindow,
             Menu,
+            SearchCommands,
             ClearRecent,
             Copy,
             CopyAsParagraphs,
@@ -2095,6 +2152,8 @@ mod tests {
         for &action in &others {
             match action {
                 Reader(_)
+                | FirstPage
+                | LastPage
                 | PreviousPage
                 | NextPage
                 | ZoomOut
@@ -2120,6 +2179,7 @@ mod tests {
                 | Close
                 | CloseWindow
                 | Menu
+                | SearchCommands
                 | ClearRecent
                 | Copy
                 | CopyAsParagraphs
@@ -2290,6 +2350,14 @@ mod tests {
                 find_keys("documentSourceSidebar.searchPlaceholder"),
                 Some(format!("{primary}+F"))
             );
+            assert_eq!(
+                find_keys("menu.searchCommands"),
+                Some(if cfg!(target_os = "macos") {
+                    format!("{shift}+{primary}+P")
+                } else {
+                    format!("{primary}+{shift}+P")
+                })
+            );
             assert_eq!(find_keys("zoom.actualSize"), Some(format!("{primary}+0")));
             assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
             assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
@@ -2364,7 +2432,7 @@ mod tests {
 
         // Every distinct command/trigger rendered in the reader toolbar (`viewport/controls/view.rs`)
         // paired with the exact icon that `controls/view.rs` draws (descriptor icon or override).
-        let toolbar_icons: [(&str, &str); 23] = [
+        let toolbar_icons: [(&str, &str); 26] = [
             ("toggle-sidebar", Reader(ToggleSidebar).descriptor().2),
             ("find", Action::Find.descriptor().2),
             ("save", Reader(Save).descriptor().2),
@@ -2373,8 +2441,10 @@ mod tests {
             ("redo", Reader(Redo).descriptor().2),
             ("navigate-back", Reader(NavigateBack).descriptor().2),
             ("navigate-forward", Reader(NavigateForward).descriptor().2),
+            ("first-page", Action::FirstPage.descriptor().2),
             ("previous-page", "ph:caret-left"),
             ("next-page", "ph:caret-right"),
+            ("last-page", Action::LastPage.descriptor().2),
             ("zoom-out", "ph:minus"),
             ("zoom-in", "ph:plus"),
             ("fit-width", Reader(FitWidth).descriptor().2),
@@ -2384,6 +2454,7 @@ mod tests {
             ("text-select", "ph:cursor-text"),
             ("quick-note", Reader(QuickNote).descriptor().2),
             ("toolbar-annotate", "ph:pen-nib"),
+            ("toolbar-scan-ocr", "ph:scan"),
             ("fullscreen", Reader(Fullscreen).descriptor().2),
             ("toggle-assistant", Action::ToggleAssistant.descriptor().2),
             ("settings", Reader(Settings).descriptor().2),

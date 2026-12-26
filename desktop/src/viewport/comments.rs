@@ -28,7 +28,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
-    canvas, div, list, prelude::*, px, rgba,
+    canvas, div, list, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::{
@@ -264,20 +264,42 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
-    let ranges = match_byte_ranges(&text, query);
-    if ranges.is_empty() {
+fn search_highlights(
+    text: &str,
+    query: &str,
+    highlight: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    match_byte_ranges(text, query)
+        .into_iter()
+        .map(|range| (range, highlight))
+        .collect()
+}
+
+fn highlighted_text(text: String, query: &str, highlight: HighlightStyle) -> AnyElement {
+    let runs = search_highlights(&text, query, highlight);
+    if runs.is_empty() {
         return text.into_any_element();
     }
-    let style = HighlightStyle {
-        background_color: Some(rgba(highlight_bg).into()),
-        ..Default::default()
-    };
-    let runs: Vec<(Range<usize>, HighlightStyle)> =
-        ranges.into_iter().map(|r| (r, style)).collect();
     StyledText::new(text)
         .with_highlights(runs)
         .into_any_element()
+}
+
+fn highlighted_wrapped_text(
+    text: String,
+    query: &str,
+    highlight: HighlightStyle,
+    max_lines: Option<usize>,
+) -> AnyElement {
+    if !crate::ui::bidi_text::has_rtl(&text) {
+        return highlighted_text(text, query, highlight);
+    }
+    let runs = search_highlights(&text, query, highlight);
+    let mut bidi = crate::ui::bidi_text::BidiText::new(text).with_highlights(runs);
+    if let Some(lines) = max_lines {
+        bidi = bidi.max_lines(lines);
+    }
+    bidi.into_any_element()
 }
 
 /// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
@@ -517,6 +539,50 @@ impl super::Document {
     }
 }
 
+/// Compact one-based page list for the incomplete-inventory notice (e.g. `2, 4–6`).
+fn format_unreadable_pages(pages: &[u32], compact: bool) -> String {
+    let mut sorted: Vec<u32> = pages.iter().map(|page| page.saturating_add(1)).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = sorted[i];
+        let mut end = start;
+        while i + 1 < sorted.len() && sorted[i + 1] == end.saturating_add(1) {
+            i += 1;
+            end = sorted[i];
+        }
+        runs.push(if start == end {
+            start.to_string()
+        } else {
+            format!("{start}\u{2013}{end}")
+        });
+        i += 1;
+    }
+    if compact && runs.len() > 8 {
+        return format!("{} … ({})", runs[..8].join(", "), sorted.len());
+    }
+    runs.join(", ")
+}
+
+pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings, compact: bool) -> String {
+    if pages.is_empty() {
+        return strings
+            .text("annotations.inventoryIncompleteUnreadablePages")
+            .to_owned();
+    }
+    let key = if pages.len() == 1 {
+        "annotations.inventoryIncompleteUnreadablePageAt"
+    } else {
+        "annotations.inventoryIncompleteUnreadablePagesAt"
+    };
+    let formatted = format_unreadable_pages(pages, compact);
+    strings
+        .text(key)
+        .replace("{pages}", &format!("\u{2068}{formatted}\u{2069}"))
+}
+
 impl super::tab::Sidebar {
     pub(super) fn notes_filter(
         &mut self,
@@ -680,7 +746,11 @@ impl Viewer {
             !filter.read(cx).text(cx).trim().is_empty()
         });
         let strings = cx.global::<Settings>().active.strings.clone();
-        let copy = if filtered {
+        let copy = if filtered
+            || self
+                .shared()
+                .is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete))
+        {
             strings.count("annotations.copyShown", count)
         } else {
             strings.text("annotations.copyAll").to_owned()
@@ -851,8 +921,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let highlight_bg = palette.search_highlight_bg;
+        let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
@@ -988,19 +1057,33 @@ impl Viewer {
         }
         if let Some(inv) = inventory {
             let capped = inv.omissions.contains(&InventoryOmission::RecordCap);
-            let detail = if capped {
-                format!(
-                    "{} ({}/{})",
-                    strings.text("annotations.inventoryIncompleteScanLimit"),
-                    crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                    inv.total_records
-                )
-            } else if inv.omissions.contains(&InventoryOmission::Cancelled) {
-                strings.text("annotations.replyStatus.cancelled").to_owned()
-            } else {
-                strings
-                    .text("annotations.inventoryIncompleteDocumentParseFailure")
-                    .to_owned()
+            let unreadable = inv.omissions.contains(&InventoryOmission::UnreadablePages);
+            let detail = |compact| {
+                let mut message = Vec::new();
+                if unreadable {
+                    message.push(unreadable_pages_detail(
+                        &inv.unreadable_pages,
+                        &strings,
+                        compact,
+                    ));
+                }
+                if capped {
+                    message.push(format!(
+                        "{} ({}/{})",
+                        strings.text("annotations.inventoryIncompleteScanLimit"),
+                        crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+                        inv.total_records
+                    ));
+                }
+                if message.is_empty() {
+                    let key = if inv.omissions.contains(&InventoryOmission::Cancelled) {
+                        "annotations.replyStatus.cancelled"
+                    } else {
+                        "annotations.inventoryIncompleteDocumentParseFailure"
+                    };
+                    return strings.text(key).to_owned();
+                }
+                message.join(" ")
             };
             panel = panel.child(
                 div()
@@ -1018,7 +1101,7 @@ impl Viewer {
                             .path("ph:warning-circle")
                             .flex_none()
                             .size(px(16.))
-                            .text_color(rgba(palette.warning)),
+                            .text_color(theme.warning),
                     )
                     .child(
                         div()
@@ -1026,8 +1109,9 @@ impl Viewer {
                             .message(
                                 Voice::Status,
                                 format!(
-                                    "{} · {detail}",
-                                    strings.text("annotations.inventoryIncompleteTitle")
+                                    "{} · {}",
+                                    strings.text("annotations.inventoryIncompleteTitle"),
+                                    detail(false)
                                 ),
                             )
                             .flex_1()
@@ -1042,9 +1126,9 @@ impl Viewer {
                                         .to_owned(),
                                 ),
                             )
-                            .child(div().text_color(theme.muted).child(detail)),
+                            .child(div().text_color(theme.muted).child(detail(true))),
                     )
-                    .when(!capped, |d| {
+                    .when(!capped && !unreadable, |d| {
                         d.child(
                             ui::IconButton::new(
                                 "notes-retry",
@@ -1247,7 +1331,7 @@ impl Viewer {
                         } else {
                             theme.text
                         })
-                        .child(highlighted_text(page, &query_for_rows, highlight_bg)),
+                        .child(highlighted_text(page, &query_for_rows, highlight)),
                 )
                 .child(
                     div()
@@ -1259,7 +1343,7 @@ impl Viewer {
                                 .text_color(theme.bar.on_ink)
                         })
                         .when(!selected, |d| d.text_color(theme.muted))
-                        .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
+                        .child(highlighted_text(kind, &query_for_rows, highlight)),
                 )
                 .children(chip)
                 .children(delete);
@@ -1313,11 +1397,7 @@ impl Viewer {
                                 .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
                                 .text_color(theme.text)
                                 .truncate()
-                                .child(highlighted_text(
-                                    style_label,
-                                    &query_for_rows,
-                                    highlight_bg,
-                                )),
+                                .child(highlighted_text(style_label, &query_for_rows, highlight)),
                         ),
                 );
             }
@@ -1337,10 +1417,11 @@ impl Viewer {
                 if marked {
                     row.decorate_preview(preview.text_style(), theme.text);
                 }
-                body = body.child(preview.child(highlighted_text(
+                body = body.child(preview.child(highlighted_wrapped_text(
                     text.clone(),
                     &query_for_rows,
-                    highlight_bg,
+                    highlight,
+                    Some(lines),
                 )));
             }
             let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
@@ -1356,7 +1437,7 @@ impl Viewer {
                     meta = meta.child(div().truncate().child(highlighted_text(
                         row.author.clone(),
                         &query_for_rows,
-                        highlight_bg,
+                        highlight,
                     )));
                 }
                 if !row.author.is_empty() && !time_label.is_empty() {
@@ -1388,14 +1469,15 @@ impl Viewer {
                                 .child(highlighted_text(
                                     author.clone(),
                                     &query_for_rows,
-                                    highlight_bg,
+                                    highlight,
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
-                        .child(highlighted_text(
+                        .child(highlighted_wrapped_text(
                             text.clone(),
                             &query_for_rows,
-                            highlight_bg,
+                            highlight,
+                            None,
                         )),
                 );
             }
@@ -2272,6 +2354,7 @@ mod tests {
                         total_page_count: 2280,
                         scanned_page_count: 2280,
                         total_records: 10001,
+                        unreadable_pages: Vec::new(),
                     });
                 });
                 for action in ["annotation.list", "annotation.list_notes"] {
@@ -2304,6 +2387,7 @@ mod tests {
                         total_page_count: 2280,
                         scanned_page_count: 2280,
                         total_records: 10001,
+                        unreadable_pages: Vec::new(),
                     });
                     cx.notify();
                 });
@@ -2930,6 +3014,107 @@ mod tests {
     }
 
     #[gpui::test]
+    fn rtl_comment_in_annotations_panel_renders_wrapped_rows_top_to_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rtl-comment-order", cx);
+        let words = [
+            "ראשון",
+            "שני",
+            "שלישי",
+            "רביעי",
+            "חמישי",
+            "שישי",
+            "שביעי",
+            "שמיני",
+            "תשיעי",
+            "עשירי",
+            "אחרון",
+        ];
+        let hebrew = words.join(" ");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = entity(
+                    "rtl-note",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": hebrew,
+                        "replies": [{"author": "Reviewer", "contents": hebrew}],
+                    }),
+                );
+                note.identity.pdf_ref = Some("5 0 R".into());
+                edits.import(vec![note], "rev-rtl").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (_, lines) = crate::ui::bidi_text::capture_painted_lines(|| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        });
+        // Comment preview (clamped to 3 rows) + reply (unclamped).
+        let split = lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| line.text.contains(words[0]))
+            .map(|(idx, _)| idx)
+            .expect(
+                "expected both the Hebrew comment preview and Hebrew reply to paint via BidiText",
+            );
+        let (preview_lines, reply_lines) = lines.split_at(split);
+        assert_eq!(preview_lines.len(), 3, "comment preview must stay clamped");
+        for (label, group, expect_last) in [
+            ("comment preview", preview_lines, false),
+            ("reply", reply_lines, true),
+        ] {
+            assert!(
+                group.len() >= 3,
+                "{label}: expected at least 3 wrapped rows, got {group:#?}"
+            );
+            for pair in group.windows(2) {
+                assert!(
+                    pair[0].y < pair[1].y,
+                    "{label}: rows must advance top-to-bottom: {group:#?}"
+                );
+            }
+            assert!(
+                group[0].text.contains(words[0]),
+                "{label}: row 0 (smallest y) must hold the first Hebrew word: {group:#?}"
+            );
+            assert!(
+                !group[0].text.contains(*words.last().unwrap()),
+                "{label}: row 0 must not hold the last Hebrew word: {group:#?}"
+            );
+            let first_positions: Vec<usize> = group
+                .iter()
+                .map(|line| {
+                    words
+                        .iter()
+                        .position(|w| line.text.contains(w))
+                        .unwrap_or_else(|| panic!("{label}: unexpected row text {:?}", line.text))
+                })
+                .collect();
+            for pair in first_positions.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{label}: words must progress in reading order across rows: {first_positions:?} ({group:#?})"
+                );
+            }
+            if expect_last {
+                assert!(
+                    group.last().unwrap().text.contains(*words.last().unwrap()),
+                    "{label}: bottom row (largest y) must hold the last Hebrew word: {group:#?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn comments_panel_controls_stay_stable_across_every_frame_on_page_turn(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2960,6 +3145,439 @@ mod tests {
             frames[0][0] && frames.last().unwrap()[0],
             "expected Comments filter control present across every frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn unreadable_page_still_lists_other_pages_enables_editing_and_names_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stream = concat!(
+            "{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1,\"unreadablePages\":[1]}\n",
+            "{\"entries\":[{\"kind\":\"note\",\"objectNumber\":5,\"generationNumber\":0,\"name\":\"good-page-note\",\"pageIndex\":0,\"contents\":\"Readable note on page one\",\"position\":{\"x\":0.1,\"y\":0.2},\"color\":\"#ffeb3b\",\"open\":false}]}\n",
+        );
+        let (entities, inventory) = crate::pilot_edit::kinds::parse_bounded_stream(
+            std::io::Cursor::new(stream.as_bytes()),
+            2,
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            &crate::jobs::Stop::default(),
+        )
+        .expect("partial stream must succeed when only page 2 is unreadable");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].identity.id, "good-page-note");
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            vec![InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, vec![1]);
+        assert_eq!(inventory.scanned_page_count, 1);
+
+        let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("unreadable-ui", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities.clone(), "rev-partial").unwrap();
+                edits.set_inventory(inventory.clone());
+                let before = edits.generation();
+                assert!(edits.remove("good-page-note").is_err());
+                assert!(
+                    edits
+                        .change_selection([(
+                            "good-page-note",
+                            crate::pilot_edit::AnnotationEdit::Delete
+                        )])
+                        .is_err()
+                );
+                assert_eq!(edits.generation(), before);
+                assert!(edits.get("good-page-note").is_some());
+                viewer.commit_edits(edits, cx);
+                let request = json!({"stableKey": "good-page-note"});
+                assert!(
+                    viewer
+                        .agent_action(
+                            "annotation.delete",
+                            request.as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .edits
+                        .as_ref()
+                        .unwrap()
+                        .ready()
+                );
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("notes-inventory-incomplete"), "{tree}");
+            assert!(
+                !tree.contains("notes-retry")
+                    && tree.contains("page \u{2068}2\u{2069} could not be read"),
+                "expected unreadable page number in notice: {tree}"
+            );
+            assert!(
+                tree.contains("Readable note on page one"),
+                "other readable page's comment must still be listed: {tree}"
+            );
+        });
+        let many = [0, 2, 4, 6, 8, 10, 12, 14, 16];
+        assert_eq!(
+            format_unreadable_pages(&many, true),
+            "1, 3, 5, 7, 9, 11, 13, 15 … (9)"
+        );
+        assert!(format_unreadable_pages(&many, false).ends_with(", 17"));
+        assert_eq!(
+            format_unreadable_pages(&[1, 3, 4, 5], true),
+            "2, 4\u{2013}6"
+        );
+        let _ = std::fs::remove_dir_all(_tab_dir);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn unreadable_page_reads_partial_inventory_through_real_engine() {
+        let dir = crate::store::testing::scratch("unreadable-page-engine");
+        let path = dir.join("partial.pdf");
+        // Page 1 has a readable note; page 2 has an unreadable /Annots value.
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>\nendobj\n",
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /Annots 42 >>\nendobj\n",
+            "5 0 obj\n<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /NM (good-page-note) /Contents (Readable note on page one) >>\nendobj\n",
+        ];
+        for obj in objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+            &path,
+            2,
+            1,
+            &crate::jobs::Stop::default(),
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+        )
+        .expect("partial read must succeed when only page 2 is unreadable");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].identity.id, "good-page-note");
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            vec![InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, vec![1]);
+        assert_eq!(inventory.scanned_page_count, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn inline_keys_refuse_wrong_targets_and_stale_names(cx: &mut gpui::TestAppContext) {
+        let indirect = json!({"kind":"note","name":"ordinary","pageIndex":0,"contents":"untouched","position":{"x":0.2,"y":0.3},"objectNumber":5,"generationNumber":0});
+        let inline = json!({"kind":"note","name":"5 0 R","pageIndex":1,"contents":"inline","position":{"x":0.2,"y":0.3},"inlineKey":"inline:1:0","readOnly":true});
+        let read = |rows: Value| {
+            let data = format!(
+                "{}\n{}\n",
+                json!({"format":"evb-pdf-annotation-parse","schemaVersion":1}),
+                json!({"entries":rows})
+            );
+            kinds::parse_bounded_stream(
+                std::io::Cursor::new(data),
+                2,
+                10,
+                &crate::jobs::Stop::default(),
+            )
+        };
+        assert!(read(json!([indirect, indirect])).is_err());
+        for rows in [json!([indirect, inline]), json!([inline, indirect])] {
+            let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-keys", cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (entities, _) = read(rows).unwrap();
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    edits.import(entities.clone(), "initial").unwrap();
+                    viewer.commit_edits(edits, cx);
+                    let crate::viewport::agent::Run::Done(reply) = viewer
+                        .agent_action(
+                            "annotation.list_notes",
+                            &serde_json::Map::new(),
+                            false,
+                            window,
+                            cx,
+                        )
+                        .unwrap()
+                    else {
+                        panic!()
+                    };
+                    let notes = reply["notes"].as_array().unwrap();
+                    let direct = notes.iter().find(|n| n["id"] == "5 0 R").unwrap();
+                    assert_eq!(direct["readOnly"], true);
+                    assert_eq!(direct["source"], "pdf");
+                    assert!(direct["saveMode"].is_null());
+                    let key = &notes.iter().find(|n| n["id"] == "ordinary").unwrap()["stableKey"];
+                    for bad in [json!("5 0 R"), direct["stableKey"].clone()] {
+                        for op in ["annotation.update_note", "annotation.delete"] {
+                            let request = json!({"stableKey":bad,"text":"changed"});
+                            assert!(
+                                viewer
+                                    .agent_action(
+                                        op,
+                                        request.as_object().unwrap(),
+                                        false,
+                                        window,
+                                        cx
+                                    )
+                                    .is_err()
+                            );
+                        }
+                    }
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    assert_eq!(
+                        edits.get("ordinary").unwrap().fields["contents"],
+                        "untouched"
+                    );
+                    edits.apply_pages_for_test(
+                        crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
+                        entities,
+                    );
+                    viewer.commit_edits(edits, cx);
+                    for bad in [key.clone(), json!("ordinary")] {
+                        let request = json!({"stableKey":bad});
+                        assert!(
+                            viewer
+                                .agent_action(
+                                    "annotation.delete",
+                                    request.as_object().unwrap(),
+                                    false,
+                                    window,
+                                    cx
+                                )
+                                .is_err()
+                        );
+                    }
+                })
+            });
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
+    fn inline_page_list_comment_shows_on_page_and_in_list_as_read_only(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stream = concat!(
+            "{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1}\n",
+            "{\"entries\":[{\"kind\":\"note\",\"inlineKey\":\"inline:0:0\",\"readOnly\":true,\"name\":\"inline-direct-note\",\"pageIndex\":0,\"contents\":\"Direct comment in page list\",\"position\":{\"x\":0.1,\"y\":0.2},\"color\":\"#ffeb3b\",\"open\":false,\"author\":\"Alice\"}]}\n",
+        );
+        let (entities, inventory) = crate::pilot_edit::kinds::parse_bounded_stream(
+            std::io::Cursor::new(stream.as_bytes()),
+            1,
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            &crate::jobs::Stop::default(),
+        )
+        .expect("parsing inline /Text annotation must succeed");
+        assert!(inventory.complete);
+        assert_eq!(entities.len(), 1);
+        let inline = &entities[0];
+        assert_eq!(inline.kind, Kind::Note);
+        assert_eq!(inline.identity.id, "inline-direct-note");
+        assert_eq!(inline.identity.pdf_ref, None);
+        assert_eq!(
+            inline.fields.get("contents").and_then(Value::as_str),
+            Some("Direct comment in page list")
+        );
+        assert!(crate::pilot_edit::locked(inline));
+        assert!(!crate::pilot_edit::kinds::movable(inline));
+
+        let found_row = row(inline, &Strings::default());
+        assert_eq!(found_row.text, "Direct comment in page list");
+        assert!(!found_row.deletable);
+
+        let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-ui", cx);
+        cx.simulate_accessibility_activation();
+        let id = inline.identity.id.clone();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities.clone(), "rev-inline").unwrap();
+                assert_eq!(edits.saved_count(), 1);
+                assert!(edits.note_icons().any(|note| note.identity.id == id));
+                assert_eq!(
+                    edits
+                        .update(
+                            &id,
+                            json!({"contents": "Changed"}).as_object().unwrap().clone(),
+                        )
+                        .unwrap_err()
+                        .code,
+                    "read-only"
+                );
+                assert_eq!(edits.remove(&id).unwrap_err().code, "read-only");
+                assert_eq!(edits.move_by(&id, 0.1, 0.1).unwrap_err().code, "read-only");
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(
+                tree.contains("Direct comment in page list"),
+                "inline comment must appear in Annotations list: {tree}"
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.activate_note_row(id.clone(), true, window, cx);
+                let controls = viewer.style_controls(cx).expect("read-only popup opens");
+                assert!(controls.read_only);
+                assert!(!controls.has_color);
+            });
+        });
+        let _ = std::fs::remove_dir_all(_tab_dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn inline_page_list_comment_reads_through_real_engine(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::{PageOp, PilotEdit};
+        use crate::viewport::agent::Run;
+        let dir = crate::store::testing::scratch("inline-annot-engine");
+        let path = dir.join("inline-note.pdf");
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (inline-direct-note) /Contents (Direct comment in page list) /T (Alice) >>] >>\nendobj\n",
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>\nendobj\n",
+            "5 0 obj\n<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (ordinary) /Contents (Indirect note) >>\nendobj\n",
+        ];
+        for obj in objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+            &path,
+            2,
+            1,
+            &crate::jobs::Stop::default(),
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+        )
+        .expect("reading inline /Text annotation must succeed");
+        assert!(inventory.complete);
+        assert_eq!(entities.len(), 2);
+        assert_eq!(entities[0].kind, Kind::Note);
+        assert_eq!(entities[0].identity.id, "inline-direct-note");
+        assert_eq!(entities[0].identity.pdf_ref, None);
+        assert!(crate::pilot_edit::locked(&entities[0]));
+
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store));
+        edits.import(entities, &revision).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 200., 200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let move_page = PageOp::Move {
+            pages: vec![1],
+            insert_at: 0,
+        };
+        let ticket = edits
+            .begin_pages(move_page, &revision, [page; 2].into())
+            .unwrap();
+        edits.finish_pages(ticket.run()).unwrap();
+        assert_ne!(edits.bytes(), 0);
+
+        let (tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("moved-notes", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.commit_edits(edits, cx);
+                let Run::Done(reply) = viewer
+                    .agent_action(
+                        "annotation.list_notes",
+                        &serde_json::Map::new(),
+                        false,
+                        window,
+                        cx,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected notes");
+                };
+                let notes = reply["notes"].as_array().unwrap();
+                let moved = notes.iter().find(|note| note["id"] == "ordinary").unwrap();
+                assert_eq!(moved["pageIndex"], 0);
+                let key = &moved["stableKey"];
+                let id = &moved["annotationId"];
+                let mut focus = |request: Value| {
+                    viewer.agent_action(
+                        "annotation.focus",
+                        request.as_object().unwrap(),
+                        false,
+                        window,
+                        cx,
+                    )
+                };
+                assert!(focus(json!({"annotationId": id})).is_err());
+                assert!(
+                    focus(json!({"stableKey": key, "annotationId": "inline-direct-note"})).is_err()
+                );
+                let Run::Done(focused) =
+                    focus(json!({"stableKey": key, "annotationId": id})).unwrap()
+                else {
+                    panic!("expected focused note");
+                };
+                assert_eq!(focused["comment"]["stableKey"], *key);
+                assert_eq!(focused["comment"]["text"], "Indirect note");
+            });
+        });
+        let _ = std::fs::remove_dir_all(tab_dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

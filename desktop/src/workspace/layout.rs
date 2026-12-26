@@ -54,6 +54,20 @@ impl Node {
         }
     }
 
+    /// The panes whose foot is the foot of this node.
+    pub fn panes_at_foot(&self) -> Vec<&str> {
+        match self {
+            Self::Leaf { pane_id } => vec![pane_id.as_str()],
+            Self::Split {
+                orientation: Orientation::Horizontal,
+                first,
+                second,
+                ..
+            } => [first.panes_at_foot(), second.panes_at_foot()].concat(),
+            Self::Split { second, .. } => second.panes_at_foot(),
+        }
+    }
+
     /// Pane ids in reading order (`collectLayoutPaneOrder`).
     pub fn panes(&self) -> Vec<String> {
         match self {
@@ -377,6 +391,7 @@ mod tests {
             .split("a", "b", Direction::Right, "s1")
             .split("b", "c", Direction::Down, "s2");
         assert_eq!(tree.panes(), ["a", "b", "c"]);
+        assert_eq!(tree.panes_at_foot(), ["a", "c"]);
         assert_eq!(
             serde_json::to_value(&tree).unwrap(),
             json!({"type":"split","id":"s1","orientation":"horizontal","ratio":0.5,

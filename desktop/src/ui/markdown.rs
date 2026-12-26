@@ -6,12 +6,12 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{mono_font, tokens};
+use crate::ui::{bidi_text, mono_font, tokens};
 use gpui::{
-    App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText, UnderlineStyle,
-    Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
+    AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText,
+    UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
 };
 use gpui_component::{
     highlighter::HighlightTheme,
@@ -586,7 +586,7 @@ fn code_highlights(
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let palette = crate::ui::contrast::palette(dark);
-    let warning: gpui::Hsla = rgba(palette.warning).into();
+    let warning: gpui::Hsla = rgba(palette.warning_ink).into();
     tokenize_code(code, language)
         .into_iter()
         .filter_map(|(range, kind)| {
@@ -636,6 +636,7 @@ struct ParsedInline {
     /// In text order, side by side and covering the whole text, as
     /// [`StyledText::with_highlights`] needs: it adds up their lengths.
     runs: Vec<(Range<usize>, InlineStyle)>,
+    links: Vec<(Range<usize>, SharedString)>,
 }
 
 #[derive(Clone, Debug)]
@@ -690,11 +691,19 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
                 collect_inline(&d.children, style, inline);
             }
             markdown_ast::Node::Link(l) => {
-                let link = style.link || approved_url(&l.url).is_some();
+                let approved = approved_url(&l.url).map(|url| SharedString::from(url.to_string()));
+                let start = inline.text.len();
+                let link = style.link || approved.is_some();
                 collect_inline(&l.children, InlineStyle { link, ..style }, inline);
+                let end = inline.text.len();
+                if let Some(url) = approved
+                    && end > start
+                {
+                    inline.links.push((start..end, url));
+                }
             }
             markdown_ast::Node::Image(img) => inline.push(&img.alt, style),
-            markdown_ast::Node::Break(_) => inline.push(" ", style),
+            markdown_ast::Node::Break(_) => inline.push("\n", style),
             markdown_ast::Node::Html(h) => inline.push(&h.value, style),
             _ => {
                 if let Some(children) = node.children() {
@@ -709,6 +718,7 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
 struct InlineBuilder {
     text: String,
     runs: Vec<(Range<usize>, InlineStyle)>,
+    links: Vec<(Range<usize>, SharedString)>,
 }
 
 impl InlineBuilder {
@@ -727,32 +737,50 @@ fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
     ParsedInline {
         text: SharedString::from(inline.text),
         runs: inline.runs,
+        links: inline.links,
     }
 }
 
-fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> StyledText {
+fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> AnyElement {
     let palette = crate::ui::contrast::palette(dark);
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
-    let highlights = inline.runs.iter().map(|(range, style)| {
-        let highlight = HighlightStyle {
-            color: style.link.then_some(theme.primary),
-            font_weight: (style.bold || base_bold).then_some(FontWeight::SEMIBOLD),
-            font_style: style.italic.then_some(FontStyle::Italic),
-            background_color: style.code.then_some(code_bg),
-            underline: style.link.then_some(UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(theme.primary),
-                wavy: false,
-            }),
-            strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(theme.muted),
-            }),
-            ..Default::default()
-        };
-        (range.clone(), highlight)
-    });
-    StyledText::new(inline.text.clone()).with_highlights(highlights)
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = inline
+        .runs
+        .iter()
+        .map(|(range, style)| {
+            let highlight = HighlightStyle {
+                color: style.link.then_some(theme.primary),
+                font_weight: (style.bold || base_bold).then_some(FontWeight::SEMIBOLD),
+                font_style: style.italic.then_some(FontStyle::Italic),
+                background_color: style.code.then_some(code_bg),
+                underline: style.link.then_some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.primary),
+                    wavy: false,
+                }),
+                strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.muted),
+                }),
+                ..Default::default()
+            };
+            (range.clone(), highlight)
+        })
+        .collect();
+    if bidi_text::has_rtl(&inline.text) {
+        let mut el = bidi_text::BidiText::new(inline.text.clone()).with_highlights(highlights);
+        if !inline.links.is_empty() {
+            el = el.with_links(inline.links.clone(), |url, _, cx| {
+                if let Some(valid) = approved_url(url.as_str()) {
+                    cx.open_url(valid.as_str());
+                }
+            });
+        }
+        return el.selectable().into_any_element();
+    }
+    StyledText::new(inline.text.clone())
+        .with_highlights(highlights)
+        .into_any_element()
 }
 
 fn parse_custom_block(
@@ -812,6 +840,7 @@ fn parse_custom_block(
                             _ => ParsedInline {
                                 text: SharedString::default(),
                                 runs: Vec::new(),
+                                links: Vec::new(),
                             },
                         })
                         .collect::<Vec<_>>(),
@@ -1237,23 +1266,99 @@ pub fn markdown(
             };
             render_heading_block(data, cx).into_any_element()
         })
-        .parser_revision(1);
+        .parser_revision(2);
 
-    TextView::markdown(element_id, source)
-        .selectable(true)
-        .markdown_extensions(extensions)
-        .style(text_view_style(dark, mono))
-        .inline_code_style(inline_code)
-        .blockquote_style(blockquote)
+    let native = |id: ElementId, text: SharedString| {
+        TextView::markdown(id, text)
+            .selectable(true)
+            .markdown_extensions(extensions.clone())
+            .style(text_view_style(dark, mono))
+            .inline_code_style(inline_code.clone())
+            .blockquote_style(blockquote.clone())
+            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+            .text_color(theme.text)
+            .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
+            .on_link_click(|url, _, _, cx| {
+                if let Some(valid) = approved_url(url.as_str()) {
+                    cx.open_url(valid.as_str());
+                }
+            })
+            .into_any_element()
+    };
+
+    // A custom TextView block is an atomic selection. Keep its selection
+    // participant and a selectable RTL paragraph as siblings instead.
+    let source: SharedString = source.into();
+    let paragraphs = rtl_paragraphs(&source);
+    if paragraphs.is_empty() {
+        return native(element_id, source);
+    }
+    let mut column = div()
+        .id(element_id)
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
         .text_size(px(tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
-        .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
-        .on_link_click(|url, _, _, cx| {
-            if let Some(valid) = approved_url(url.as_str()) {
-                cx.open_url(valid.as_str());
+        .gap(px(tokens::SPACE_SM));
+    let mut start = 0;
+    for (range, inline) in paragraphs {
+        let before = source[start..range.start].trim_end();
+        if !before.trim().is_empty() {
+            column = column.child(native(("markdown", start).into(), before.to_owned().into()));
+        }
+        column = column.child(
+            div()
+                .id(("rtl", range.start))
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(styled_inline(&inline, theme, dark, false)),
+        );
+        start = range.end;
+    }
+    let after = source[start..].trim_start_matches(['\r', '\n']);
+    if !after.is_empty() {
+        column = column.child(native(("markdown", start).into(), after.to_owned().into()));
+    }
+    column.into_any_element()
+}
+
+fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>, ParsedInline)> {
+    use markdown_ast::Node;
+    if !bidi_text::has_rtl(source) {
+        return vec![];
+    }
+    let Ok(Node::Root(root)) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return vec![];
+    };
+    // Keep document-scoped definitions, footnotes and complex embedded
+    // content in the original view, which owns their reference resolution.
+    if root
+        .children
+        .iter()
+        .any(|node| matches!(node, Node::Definition(_) | Node::FootnoteDefinition(_)))
+    {
+        return vec![];
+    }
+    root.children
+        .into_iter()
+        .filter_map(|node| {
+            let Node::Paragraph(p) = node else {
+                return None;
+            };
+            let pos = p.position?;
+            let range = pos.start.offset..pos.end.offset;
+            if !bidi_text::has_rtl(&source[range.clone()]) {
+                return None;
             }
+            let inline = parse_inline(&p.children);
+            bidi_text::has_rtl(&inline.text).then_some((range, inline))
         })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1528,6 +1633,61 @@ mod tests {
         assert_eq!(
             after, before,
             "toggling copy/check icon must not reflow the code block header"
+        );
+    }
+
+    #[test]
+    fn rtl_markdown_keeps_hard_breaks_links_and_reference_resolution() {
+        let paragraphs = rtl_paragraphs("שלום  \n[עולם 123](https://example.org)");
+        assert_eq!(paragraphs[0].1.text.as_str(), "שלום\nעולם 123");
+        assert_eq!(paragraphs[0].1.links[0].1.as_str(), "https://example.org/");
+        assert!(rtl_paragraphs("[שלום][ref]\n\n[ref]: https://example.org").is_empty());
+    }
+
+    #[test]
+    fn rtl_markdown_answer_renders_wrapped_rows_in_reading_order() {
+        use gpui::AppContext as _;
+
+        let source = SharedString::from(
+            "الأول الثاني الثالث الرابع الخامس السادس السابع الثامن التاسع العاشر الأخير",
+        );
+        let mut cx = gpui::HeadlessAppContext::new(crate::field::test_text_system());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+        });
+        let window = cx
+            .open_window(gpui::size(px(140.), px(400.)), |_, cx| {
+                cx.new(|_| Host {
+                    source,
+                    copied_block: None,
+                    on_copy: None,
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (_, lines) = bidi_text::capture_painted_lines(|| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        });
+        assert!(
+            lines.len() >= 3,
+            "expected at least 3 wrapped rows in narrow Arabic markdown view, got {lines:#?}"
+        );
+        for pair in lines.windows(2) {
+            assert!(
+                pair[0].y < pair[1].y,
+                "markdown rows must advance top-to-bottom: {lines:#?}"
+            );
+        }
+        assert!(
+            lines[0].text.contains("الأول"),
+            "row 0 (smallest y) must hold the first Arabic word: {lines:#?}"
+        );
+        assert!(
+            lines.last().unwrap().text.contains("الأخير"),
+            "last row (largest y) must hold the last Arabic word: {lines:#?}"
         );
     }
 }

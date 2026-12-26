@@ -165,6 +165,11 @@ impl Viewer {
         }
     }
 
+    /// Whether a scrollbar lies along the foot of the pane.
+    pub(crate) fn has_bar_at_foot(&self) -> bool {
+        self.scrollbar(Axis::Horizontal).is_some()
+    }
+
     pub(super) fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Axis, Bar, f64)> {
         let x = f64::from(f32::from(position.x) - self.origin.0);
         let y = f64::from(f32::from(position.y) - self.origin.1);
@@ -250,7 +255,7 @@ impl Viewer {
             return None;
         }
         let page = match &self.geometry {
-            Some(geometry) if self.continuous => geometry.page_indicator(self.scroll, self.page),
+            Some(geometry) if self.continuous => self.indicated_page(geometry, self.scroll),
             _ => self.page,
         }
         .clamp(1, total);

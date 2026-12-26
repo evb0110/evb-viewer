@@ -175,7 +175,7 @@ describe('browser OCR progress', () => {
             await options.click();
             await dialog.getByRole('combobox', { name: 'Mode', exact: true }).click();
             await page.getByRole('option', { name: 'Poor scan', exact: true }).click();
-            expect(await dialog.getByRole('combobox', { name: 'Preprocessing' }).textContent()).toContain('Clean scan');
+            expect(await dialog.getByRole('combobox', { name: 'Image cleanup' }).textContent()).toContain('Clean scan');
             await done.click();
             expect(await options.textContent()).toContain('Poor scan · Clean scan');
             await options.click();

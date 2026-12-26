@@ -371,8 +371,18 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// Back on About and Acknowledgements leads to the tab `to`, in whichever window it is now.
+    /// `opened`: this tab was opened for that page alone.
+    LeaveAbout {
+        to: String,
+        opened: bool,
+    },
+    /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
+    PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// What became of files dropped on the page list, when not all of them went in.
+    DropNotice(String),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -490,6 +500,9 @@ pub(super) struct Tab {
     pub history: History,
     pending_view: Option<ViewState>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
+    /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
+    /// and has gone there.
+    pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
@@ -804,6 +817,7 @@ impl Viewer {
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
             self.tab.whiteboard_append = None;
+            self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
     }
@@ -811,6 +825,10 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        // What this tab will read or bring back is not known yet.
+        if grant.written().is_some() {
+            return false;
         }
         if let Some(cold) = &self.tab.cold {
             return crate::store::fsio::leads_to_one_file(&cold.path, &grant.path);
@@ -1446,6 +1464,15 @@ impl Viewer {
             }
             document.project(edits);
         }
+        if let Some(super::controls::Choice::Bookmark(target, _)) =
+            self.controls.menu_choice_matching(
+                |choice| matches!(choice, super::controls::Choice::Bookmark(..)),
+                cx,
+            )
+            && self.bookmark_target_path(&target, cx).is_none()
+        {
+            self.controls.mark_menu_stale();
+        }
         if matches!(moved, Ok(None)) {
             self.follow_note_draft(None, cx);
         } else {
@@ -1718,13 +1745,18 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.whiteboard_append = None;
+        self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
         }
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
-            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+            let view = cx.weak_entity();
+            shared.update(cx, |shared, cx| {
+                shared.leave_scan(&view, cx);
+                shared.detach(discarded, cx);
+            });
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;
@@ -1854,16 +1886,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        self.hold_for_jump(target.page);
-        self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.rested = false;
+        self.position_anchor(target);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -1935,13 +1958,18 @@ impl Viewer {
 
     /// A link's destination: an explicit jump that Back returns from (AT02).
     pub(super) fn follow_link(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    /// A jump to the top of `page` that Back returns from.
+    pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             let rows = self.navigation_rows();
             self.tab.history.explicit_jump(key, live, rows);
         }
         self.jump(page);
-        cx.notify();
     }
 
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
@@ -2116,10 +2144,13 @@ impl Viewer {
                 .child(
                     div()
                         .id("sidebar-number-pages-toggle")
+                        .debug_selector(|| "sidebar-number-pages-toggle".into())
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .aria_expanded(open)
                         .keyboard_control(theme)
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .gap_1p5()
@@ -2160,39 +2191,23 @@ impl Viewer {
                                 .text_color(theme.muted),
                         ),
                 )
-                // Only the fields scroll, and only in a window too low for them: Apply
-                // and the opening page stay in sight.
-                .when_some(inline_form, |d, form| {
-                    d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .child(
-                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
-                                    .debug_selector(|| "sidebar-number-pages-body".into())
-                                    .pt(crate::ui::focus_ring_bleed(scale))
-                                    .track_scroll(&scroll)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-number-pages-form".into())
-                                            .child(form),
-                                    ),
-                            )
-                            .child(scroll_hint(scroll.clone(), theme.muted)),
-                    )
-                })
-                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
+                // Opening Page applies immediately on Enter/blur, so it sits above the
+                // numbering section; only the numbering fields scroll on a short window,
+                // keeping Opening Page and Apply numbering in sight, with Apply numbering
+                // directly below its fields.
                 .when(open, |d| {
+                    let has_numbering = inline_form.is_some();
                     d.child(
                         div()
+                            .debug_selector(|| "sidebar-opening-page-row".into())
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .gap_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .px_1()
+                            .when(has_numbering, |d| {
+                                d.pb_1p5().border_b_1().border_color(theme.border)
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2245,11 +2260,31 @@ impl Viewer {
                                     cx,
                                 )
                                 .compact()
-                            }))
-                            .flex_none()
-                            .px_1(),
+                            })),
                     )
                 })
+                .when_some(inline_form, |d, form| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .child(
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
+                                    .track_scroll(&scroll)
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
+                            )
+                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                    )
+                })
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }
@@ -2280,7 +2315,8 @@ impl Viewer {
                 Axis::Horizontal,
                 width,
                 ui::SashPanel::Before,
-                [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+                // No panel has a control in these 8 px; the scrollbar of the page list ends before them.
+                [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
                 width,
                 min_px..=max_px,
                 default_px,
@@ -2361,7 +2397,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, cx),
+                self.results_element(ring, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
