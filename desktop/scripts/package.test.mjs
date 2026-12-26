@@ -643,6 +643,11 @@ test('a second try that fails keeps the way back to the complete old version', (
         inOrder(macros.customSectionStart, [
             'evbReturn:',
             'Push "$R1"\n      Push "$R1"\n      Call evbRunsIn',
+            // It has to be the recorded version at that moment too.
+            'Call evbJudge',
+            '${if} $R4 != "same"',
+            '!insertmacro evbLeaveToPerson',
+            'Goto evbStaysAside',
             'Rename "$R1" "$R0"',
             '!insertmacro evbAskToClose evbReturn',
         ]);
@@ -867,6 +872,8 @@ test('an earlier repair cannot find the record of a new setup', () => {
         ]);
         inOrder(macros.evbTakeEntry, ['${if} $R1 != ""', 'evbArm']);
         inOrder(macros.evbRetireOther, ['Call evbSameFolder', 'evbDropEntries HKU', 'evbArm HKU', 'evbFlushKey 0x80000003']);
+        // Without a person there is no notice, and then setup does not begin.
+        inOrder(macros.evbRetireOther, ['Call evbPersonSid', '${if} $R0 != ""', 'evbArm HKU', '${else}\n    StrCpy $evbFlushed "false"']);
         inOrder(macros.evbDropEntries, ['DeleteRegValue', 'ReadRegStr', '${if} "$R3$R4" != ""', 'StrCpy $evbFlushed "false"']);
     }
 });

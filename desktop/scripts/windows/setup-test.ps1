@@ -1900,6 +1900,28 @@ switch ($Part) {
         Remove-Item -LiteralPath $shared, $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host 'ok: a repair completes its own version'
 
+        # Cut between the two moves, and the older version has lost a file since, as to a virus
+        # scanner. It does not return to its place, and nothing takes it away.
+        Set-Cut '/currentuser' $mine
+        $entry = Value $runOnce "!$id-setup"
+        Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup left no repair beside the older version'
+        $repair, $arguments = $Matches[1], $Matches[2]
+        Remove-Item -LiteralPath $shared -Recurse -Force
+        Remove-Item -LiteralPath "$older\ffmpeg.dll"
+        $before = Get-Names $older
+        Invoke-LastRepair $repair $arguments 2
+        Assert (-not (Test-Path -LiteralPath $shared)) 'a repair put an incomplete version back'
+        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert (Test-Path -LiteralPath $engine) 'a setup by hand beside an incomplete older version installed nothing'
+        Assert (-not (Compare-Object $before (Get-Names $older))) 'a setup by hand moved an incomplete older version'
+        Remove-Item -LiteralPath $older -Recurse -Force
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'The setup after an incomplete older version'
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+        Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host 'ok: an incomplete older version stays aside'
+
         # The very first setup is cut while it unpacks. Nothing is there to return.
         $process = Start-Launched $Setup "/S /currentuser /D=$shared"
         $watch = [Diagnostics.Stopwatch]::StartNew()

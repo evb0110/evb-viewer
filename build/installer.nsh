@@ -2250,6 +2250,20 @@
       Call evbRunsIn
       Pop $R3
       ${if} $R3 != "true"
+        ; It can have lost a file since the cut. Then it stays aside, and only a setup that a
+        ; person has started goes on, with its own version.
+        ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+        Push "$R1"
+        Push "$R4"
+        Call evbJudge
+        Pop $R4
+        ${if} $R4 != "same"
+          ${if} $evbRepair == "true"
+            !insertmacro evbForgetEntries
+            !insertmacro evbLeaveToPerson
+          ${endIf}
+          Goto evbStaysAside
+        ${endIf}
         Rename "$R1" "$R0"
       ${endIf}
       IntOp $R2 $R2 + 1
@@ -2264,6 +2278,7 @@
     ${andIf} ${FileExists} "$R1\*.*"
       !insertmacro evbAskToClose evbReturn
     ${endIf}
+    evbStaysAside:
     !insertmacro evbProve "$R0"
   ${endIf}
   ; An unproven version in place: its record and every folder stay until the new
@@ -2537,7 +2552,8 @@
 
 ; Before a setup for all users writes its record. A repair of the person at the computer for
 ; the same folder can be one of 0.2.0, which would act without looking. And Windows shows
-; this person after a cut that a setup for all users is not finished.
+; this person after a cut that a setup for all users is not finished. If nobody can say who
+; that is, setup ends before it changes anything.
 !macro evbRetireOther
   Call evbPersonSid
   Pop $R0
@@ -2552,6 +2568,8 @@
     ${endIf}
     !insertmacro evbArm HKU "$R0\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"
     !insertmacro evbFlushKey 0x80000003 "$R0\Software"
+  ${else}
+    StrCpy $evbFlushed "false"
   ${endIf}
 !macroend
 
