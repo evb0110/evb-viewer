@@ -61,7 +61,7 @@ pub(crate) struct Phrase {
 
 /// Page text as the search index reads it, with line breaks as spaces.
 fn one_line(text: &str) -> String {
-    crate::search::text::normalize(text)
+    crate::search::text::joined(&crate::search::text::normalize(text))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
