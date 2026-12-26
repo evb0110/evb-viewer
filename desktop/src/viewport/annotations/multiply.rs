@@ -4,7 +4,7 @@
 use super::*;
 use crate::viewport::Frame as Painted;
 use gpui::RenderImage;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 /// How far a corner may lie from where a copy has it, in picture pixels: window positions are `f32`.
 const SAME_CORNER: f32 = 0.125;
@@ -67,6 +67,17 @@ impl PageMark {
         mark.lines
             .retain(|line| span(line, 0, size[0]).is_some() && span(line, 1, size[1]).is_some());
         (!mark.lines.is_empty()).then_some(mark)
+    }
+
+    fn touches(&self, bounds: Bounds<Pixels>) -> bool {
+        let bounds = bounds.intersect(&self.page);
+        if bounds.is_empty() {
+            return false;
+        }
+        self.mark.lines.iter().any(|line| {
+            let rect = placement::enclosing(line.map(|[x, y]| point(px(x), px(y))));
+            !rect.intersect(&bounds).is_empty()
+        })
     }
 }
 
@@ -196,6 +207,11 @@ impl Multiplied {
     pub(in crate::viewport) fn clear(&mut self) {
         self.0.clear();
     }
+
+    #[cfg(test)]
+    pub(in crate::viewport) fn contains(&self, image: &RenderImage) -> bool {
+        self.0.iter().any(|copy| copy.pixels.id == image.id)
+    }
 }
 
 /// Whether the view shows `entity` by multiplying it into the page.
@@ -237,7 +253,9 @@ impl Viewer {
         frame: &mut Painted,
         window: &Window,
     ) {
-        frame.highlights = self.highlights(frame.held, window);
+        let (marks, overlaid) = self.highlights(frame.held, window);
+        frame.highlights = marks;
+        frame.overlaid_highlights = overlaid;
         let images = frame.images.iter_mut();
         let fading = frame.fading.iter_mut().flat_map(|(_, images)| images);
         let pictures = images
@@ -247,20 +265,42 @@ impl Viewer {
             .extend(self.multiplied.apply(&frame.highlights, pictures));
     }
 
-    /// The highlights `paint_annotations` or, on a held picture, `paint_held_annotations` leaves out.
-    fn highlights(&self, held: bool, window: &Window) -> Vec<PageMark> {
+    fn separately_painted_bounds(
+        &self,
+        doc: &Document,
+        entity: &Entity,
+        held: Option<&[Placement]>,
+        scale_factor: f32,
+    ) -> Option<Bounds<Pixels>> {
+        match entity.kind {
+            Kind::TextBox => self.label_pictures.bounds(doc, entity, held, scale_factor),
+            Kind::PlacedImage => {
+                if !doc.pictures.borrow().holds(entity) {
+                    return None;
+                }
+                let placed = Placed::on(doc, entity, held)?;
+                let frame = Frame::of(entity, placed.page)?;
+                Some(placement::enclosing(frame_corners(&placed, frame)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The highlights `paint_annotations` or, on a held picture, `paint_held_annotations` leaves out,
+    /// and the IDs of highlights that touch a preceding separately painted picture and stay as overlays.
+    fn highlights(&self, held: bool, window: &Window) -> (Vec<PageMark>, HashSet<String>) {
         let Some(doc) = &self.document else {
-            return Vec::new();
+            return Default::default();
         };
         let Some(edits) = &doc.edits else {
-            return Vec::new();
+            return Default::default();
         };
         let hold = self
             .page_turn_hold
             .as_ref()
             .filter(|hold| held && !self.quiet.on && hold.frame.document_id == doc.id);
         if held && hold.is_none() {
-            return Vec::new();
+            return Default::default();
         }
         let places = hold.map(|hold| hold.frame.places.as_slice());
         let carry = self
@@ -268,33 +308,69 @@ impl Viewer {
             .carry
             .as_ref()
             .filter(|carry| !held && carry.press.is_none() && carry.movable);
+        let erasing = self
+            .editor
+            .eraser
+            .as_ref()
+            .map_or(&[][..], |s| s.ids.as_slice());
         let selected = &self.editor.selected;
         let shown: Vec<usize> = places.map_or_else(
             || doc.text.placed_pages().collect(),
             |places| places.iter().map(|place| place.number).collect(),
         );
-        let mut marks: Vec<PageMark> = shown
+        let mut marks = Vec::new();
+        let mut overlaid = HashSet::new();
+        let mut rasters: Vec<(u32, Bounds<Pixels>)> = Vec::new();
+        let sf = window.scale_factor();
+        let mut record = |entity: &Entity, alpha: f32, held_places: Option<&[Placement]>| {
+            if is_highlight(entity) {
+                if let Some(mark) = page_mark(doc, entity, held_places, alpha) {
+                    if rasters
+                        .iter()
+                        .any(|(page, bounds)| *page == entity.page_index && mark.touches(*bounds))
+                    {
+                        overlaid.insert(entity.identity.id.clone());
+                    } else {
+                        marks.push(mark);
+                    }
+                }
+            } else if let Some(bounds) =
+                self.separately_painted_bounds(doc, entity, held_places, sf)
+            {
+                rasters.push((entity.page_index, bounds));
+            }
+        };
+        for entity in shown
             .into_iter()
             .flat_map(|number| doc.painted_on(number as u32 - 1))
-            .filter(|entity| is_highlight(entity))
-            .filter(|entity| carry.is_none() || !selected.contains(&entity.identity.id))
-            .filter_map(|entity| page_mark(doc, entity, places, 1.))
-            .collect();
-        if let Some(carry) = carry {
-            let carried = selected.iter().filter_map(|id| edits.get(id));
-            marks.extend(
-                carried
-                    .filter(|entity| is_highlight(entity))
-                    .filter_map(|entity| {
-                        let mut moved = entity.clone();
-                        if let Some(patch) = carry.selection_patch(entity, doc, window) {
-                            moved.fields.extend(patch);
-                        }
-                        page_mark(doc, &moved, None, 0.7)
-                    }),
-            );
+        {
+            if self.editor.editing_label() == Some(entity.identity.id.as_str())
+                || erasing.contains(&entity.identity.id)
+                || (carry.is_some() && selected.contains(&entity.identity.id))
+            {
+                continue;
+            }
+            record(entity, 1., places);
         }
-        marks
+        if let Some(carry) = carry {
+            for entity in self
+                .editor
+                .image
+                .iter()
+                .chain(selected.iter().filter_map(|id| edits.get(id)))
+                .filter(|entity| {
+                    self.editor.editing_label() != Some(entity.identity.id.as_str())
+                        && !erasing.contains(&entity.identity.id)
+                })
+            {
+                let mut moved = entity.clone();
+                if let Some(patch) = carry.selection_patch(entity, doc, window) {
+                    moved.fields.extend(patch);
+                }
+                record(&moved, 0.7, None);
+            }
+        }
+        (marks, overlaid)
     }
 }
 
@@ -404,5 +480,184 @@ mod tests {
         let (bare, retired) = shown(&mut cache, &[]);
         assert_eq!(at(&bare, 3, 2), [255; 4]);
         assert_eq!(retired, 1);
+    }
+
+    #[gpui::test]
+    fn a_highlight_over_a_separately_painted_picture_or_label_is_painted_after_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::settling::tests::deliver_drawn;
+        use crate::viewport::tab::tests::{PAGE, editable_tab};
+        use base64::Engine as _;
+        use gpui::{Modifiers, MouseButton, VisualTestContext};
+
+        let (dir, view, cx) = editable_tab("highlight-over-picture", cx);
+        let draw_and_deliver = |view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                view.update(cx, |viewer, _| {
+                    deliver_drawn(viewer, |_, key| {
+                        image::RgbaImage::from_pixel(
+                            key.rect[2],
+                            key.rect[3],
+                            image::Rgba([255, 255, 255, 255]),
+                        )
+                    });
+                });
+            }
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 220, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+
+        // Highlight first (at top of page), unsaved picture below it (disjoint, both in viewport).
+        let (highlight_id, picture_id, picture_bounds_in_page, highlight_start) =
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let line = [72., 720., 300., 720., 72., 680., 300., 680.];
+                let highlight_id = edits
+                    .markup("Highlight", 0, PAGE, &[line], "#ffdf40", 0.5)
+                    .unwrap();
+                let picture = serde_json::json!({
+                    "rect": {"left": 0.1, "top": 0.3, "width": 0.4, "height": 0.18},
+                    "rotation": 0,
+                    "image": {"sha256": "blue-square", "byteLength": 64, "dataBase64": data_base64},
+                });
+                let picture_id = edits.create(Kind::PlacedImage, 0, picture).unwrap();
+                viewer.commit_edits(edits, cx);
+                let page = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
+                let b = page.bounds;
+                let pic_rect = Bounds::new(
+                    b.origin + point(b.size.width * 0.1, b.size.height * 0.3),
+                    size(b.size.width * 0.4, b.size.height * 0.18),
+                );
+                let hl_center = b.origin + point(b.size.width * 0.30, b.size.height * 0.116);
+                (highlight_id, picture_id, pic_rect, hl_center)
+            });
+        draw_and_deliver(&view, cx);
+
+        // Add a label drawn as a picture on the right side of the same page.
+        let (label_id, label_bounds) = view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let label = serde_json::json!({
+                "text": "Painted label",
+                "fontSize": 14,
+                "color": "#111827",
+                "rotation": 0,
+                "rect": {"left": 0.6, "top": 0.3, "width": 0.25, "height": 0.08},
+            });
+            let label_id = edits.create(Kind::TextBox, 0, label).unwrap();
+            viewer.commit_edits(edits, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            let entity = doc.edits.as_ref().unwrap().get(&label_id).unwrap().clone();
+            viewer.label_pictures.insert_for_test(doc, &entity);
+            let page = doc.text.placement(1).unwrap().bounds;
+            (
+                label_id,
+                Bounds::new(
+                    page.origin + point(page.size.width * 0.6, page.size.height * 0.3),
+                    size(px(20.), px(20.)),
+                ),
+            )
+        });
+
+        let draw_order = |view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.read_with(cx, |viewer, _| viewer.painted_order.clone())
+        };
+        let pos = |items: &[PaintedItem], needle: &PaintedItem| {
+            items.iter().position(|item| item == needle)
+        };
+
+        // Disjoint on the page: highlight stays multiplied into the page tile, no overlay path.
+        let order = draw_order(&view, cx);
+        assert!(
+            order.contains(&PaintedItem::PageTile { multiplied: true }),
+            "disjoint highlight must stay multiplied in the page tile: {order:?}"
+        );
+        assert!(
+            pos(&order, &PaintedItem::HighlightOverlay(highlight_id.clone())).is_none(),
+            "disjoint highlight must not paint as an overlay: {order:?}"
+        );
+
+        // Drag the highlight across the unsaved picture: carried highlight must paint AFTER the picture.
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(highlight_id.clone()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_down(highlight_start, MouseButton::Left, Modifiers::none());
+        let drag_to = picture_bounds_in_page.center();
+        cx.simulate_mouse_move(drag_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let order = draw_order(&view, cx);
+        let pic_at = pos(&order, &PaintedItem::Picture(picture_id.clone()));
+        let hl_at = pos(&order, &PaintedItem::HighlightOverlay(highlight_id.clone()));
+        assert!(
+            matches!((pic_at, hl_at), (Some(p), Some(h)) if h > p),
+            "carried highlight must paint after the picture: {order:?}"
+        );
+        assert!(
+            !order.contains(&PaintedItem::PageTile { multiplied: true }),
+            "overlaid highlight must not also be multiplied into the page tile: {order:?}"
+        );
+
+        // Continue dragging the highlight onto the label drawn as a picture: must paint AFTER the label.
+        let onto_label = label_bounds.center();
+        cx.simulate_mouse_move(onto_label, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let order = draw_order(&view, cx);
+        let label_at = pos(&order, &PaintedItem::LabelPicture(label_id.clone()));
+        let hl_at = pos(&order, &PaintedItem::HighlightOverlay(highlight_id.clone()));
+        assert!(
+            matches!((label_at, hl_at), (Some(l), Some(h)) if h > l),
+            "carried highlight must paint after the label picture: {order:?}"
+        );
+        cx.simulate_mouse_up(onto_label, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        // A second highlight created after the picture and overlapping it must also paint after it at rest.
+        let resting_id = view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let line = [100., 500., 280., 500., 100., 460., 280., 460.];
+            let id = edits
+                .markup("Highlight", 0, PAGE, &[line], "#ffdf40", 0.5)
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            id
+        });
+        draw_and_deliver(&view, cx);
+        let order = draw_order(&view, cx);
+        let pic_at = pos(&order, &PaintedItem::Picture(picture_id.clone()));
+        let rest_at = pos(&order, &PaintedItem::HighlightOverlay(resting_id.clone()));
+        assert!(
+            matches!((pic_at, rest_at), (Some(p), Some(h)) if h > p),
+            "resting highlight after picture must paint after it: {order:?}"
+        );
+
+        // On a 90-degree rotated view, the resting highlight over the picture still paints after it.
+        view.update(cx, |viewer, cx| {
+            viewer.rotation = 90;
+            cx.notify();
+        });
+        draw_and_deliver(&view, cx);
+        let order = draw_order(&view, cx);
+        let pic_at = pos(&order, &PaintedItem::Picture(picture_id));
+        let rest_at = pos(&order, &PaintedItem::HighlightOverlay(resting_id));
+        assert!(
+            matches!((pic_at, rest_at), (Some(p), Some(h)) if h > p),
+            "rotated resting highlight after picture must paint after it: {order:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

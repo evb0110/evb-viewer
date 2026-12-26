@@ -166,6 +166,42 @@ impl LabelPictures {
         Some((shown, shown.look.enlarged(&Look::of(label, placed))?))
     }
 
+    fn placed(
+        &self,
+        doc: &Document,
+        label: &Entity,
+        held: Option<&[Placement]>,
+        scale_factor: f32,
+    ) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Arc<RenderImage>)> {
+        if label.kind != Kind::TextBox {
+            return None;
+        }
+        let placed = Placed::on(doc, label, held)?;
+        let (frame, (picture, scale)) =
+            (Frame::of(label, placed.page)?, self.find(label, &placed)?);
+        let place = placement::enclosing(frame_corners(&placed, frame));
+        let scale = scale as f32;
+        // On whole device pixels the text stays as sharp as on the page.
+        let snap = |at: Pixels| px((f32::from(at) * scale_factor).round() / scale_factor);
+        let origin = point(
+            snap(place.origin.x + picture.offset.x * scale),
+            snap(place.origin.y + picture.offset.y * scale),
+        );
+        let bounds = Bounds::new(origin, picture.size.map(|edge| edge * scale));
+        Some((bounds, placed.placement.bounds, picture.pixels.clone()))
+    }
+
+    pub(super) fn bounds(
+        &self,
+        doc: &Document,
+        label: &Entity,
+        held: Option<&[Placement]>,
+        scale_factor: f32,
+    ) -> Option<Bounds<Pixels>> {
+        self.placed(doc, label, held, scale_factor)
+            .map(|(bounds, _, _)| bounds)
+    }
+
     /// Paints `label` where it stands now; false without a picture of it.
     pub(super) fn paint(
         &self,
@@ -174,33 +210,13 @@ impl LabelPictures {
         label: &Entity,
         held: Option<&[Placement]>,
     ) -> bool {
-        if label.kind != Kind::TextBox {
-            return false;
-        }
-        let Some(placed) = Placed::on(doc, label, held) else {
-            return false;
-        };
-        let (Some(frame), Some((picture, scale))) =
-            (Frame::of(label, placed.page), self.find(label, &placed))
+        let Some((bounds, clip, pixels)) = self.placed(doc, label, held, window.scale_factor())
         else {
             return false;
         };
-        let place = placement::enclosing(frame_corners(&placed, frame));
-        let scale = scale as f32;
-        let sf = window.scale_factor();
-        // On whole device pixels the text stays as sharp as on the page.
-        let snap = |at: Pixels| px((f32::from(at) * sf).round() / sf);
-        let origin = point(
-            snap(place.origin.x + picture.offset.x * scale),
-            snap(place.origin.y + picture.offset.y * scale),
-        );
-        let bounds = Bounds::new(origin, picture.size.map(|edge| edge * scale));
-        let clip = ContentMask {
-            bounds: placed.placement.bounds,
-        };
+        let clip = ContentMask { bounds: clip };
         window
             .with_content_mask(Some(clip), |window| {
-                let pixels = picture.pixels.clone();
                 window.paint_image(bounds, bounds, gpui::Corners::default(), pixels, 0, false)
             })
             .is_ok()
@@ -215,6 +231,24 @@ impl LabelPictures {
 
     pub(in crate::viewport) fn clear(&mut self) {
         self.labels.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_for_test(&mut self, doc: &Document, label: &Entity) {
+        let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        let placed = Placed::of(doc, label).expect("label placed");
+        self.labels.insert(
+            label.identity.id.clone(),
+            Label {
+                shown: Some(Picture {
+                    look: Look::of(label, &placed),
+                    offset: Point::default(),
+                    size: gpui::size(px(20.), px(20.)),
+                    pixels: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                }),
+                asked: None,
+            },
+        );
     }
 }
 
