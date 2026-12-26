@@ -2101,6 +2101,18 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
             window.remove_window();
         });
     }
+    abandon_ocr_checks(&answers, cx);
+}
+
+// A forced quit or update can keep the windows' documents alive through exit.
+// Revoke a read only after every view agreed and directory retirement is over.
+fn abandon_ocr_checks(answers: &Confirmations, cx: &mut App) {
+    for document in documents(cx) {
+        let doc = document.read(cx);
+        if doc.ocr.checking_discard() && doc.ocr_job().is_some_and(|job| answers.covers_job(&job)) {
+            document.update(cx, |doc, _| doc.ocr.abandon_check());
+        }
+    }
 }
 
 fn quit_stopped(cx: &mut App) {
@@ -2378,6 +2390,7 @@ pub fn finish_update_restart(cx: &mut App) {
             workspace.discard_for_update_restart(&restarting.answers, window, cx);
         });
     }
+    abandon_ocr_checks(&restarting.answers, cx);
     write_checkpoints(cx);
 }
 

@@ -3267,15 +3267,20 @@ mod tests {
 
     #[gpui::test]
     fn stale_stop_question_cannot_discard_an_uncertain_result(cx: &mut gpui::TestAppContext) {
-        uncertain_close(true, cx);
+        uncertain_close(true, false, cx);
     }
 
     #[gpui::test]
     fn unresolved_ocr_can_close_without_erasing_the_directory(cx: &mut gpui::TestAppContext) {
-        uncertain_close(false, cx);
+        uncertain_close(false, false, cx);
     }
 
-    fn uncertain_close(stale: bool, cx: &mut gpui::TestAppContext) {
+    #[gpui::test]
+    fn close_abandons_a_held_ocr_comparison_without_applying_it(cx: &mut gpui::TestAppContext) {
+        uncertain_close(false, true, cx);
+    }
+
+    fn uncertain_close(stale: bool, held: bool, cx: &mut gpui::TestAppContext) {
         use crate::{
             ocr::{chooser::Pages, run, session::KeptOcr},
             pilot_edit::PilotEdit,
@@ -3323,7 +3328,7 @@ mod tests {
         if stale {
             assert_eq!(ask(cx), Decision::Prompted);
         }
-        let restore = hooks::lose_change(directory.join("manifest.json"), false);
+        let restore = hooks::lose_change(directory.join("manifest.json"), held);
         assert!(
             edits
                 .adopt_ocr(&basis, &revision, &path, &Default::default(), &|| false)
@@ -3360,6 +3365,13 @@ mod tests {
             assert_eq!(ask(cx), Decision::Prompted);
             answer(0, cx);
         } else {
+            let release = held.then(hooks::hold_comparison);
+            let restore = if held {
+                restore();
+                None
+            } else {
+                Some(restore)
+            };
             assert_eq!(ask(cx), Decision::Prompted);
             answer(1, cx);
             assert!(path.exists() && answers.borrow().is_empty());
@@ -3383,9 +3395,25 @@ mod tests {
             assert_eq!(ask(cx), Decision::Prompted);
             answer(1, cx);
             assert_eq!(ask(cx), Decision::Ready);
-            edits.retire(true).unwrap();
-            assert!(directory.join("manifest.away").exists());
-            restore();
+            if let Some(release) = release {
+                let manifest = directory.join("manifest.json");
+                let bytes = fs::read(&manifest).unwrap();
+                let other = cx.read(|cx| pair.read(cx).b.clone());
+                other.update(cx, |v, cx| v.close_confirmed(cx));
+                assert!(cx.read(|cx| doc.read(cx).ocr.has_kept()));
+                view.update(cx, |v, cx| v.close_confirmed(cx));
+                assert!(path.exists(), "the reader still owns the scratch");
+                release.send(()).unwrap();
+                cx.run_until_parked();
+                assert!(edits.uncertain() && !edits.can_undo());
+                assert!(run.outcome().is_none() && !path.exists());
+                assert_eq!(fs::read(manifest).unwrap(), bytes);
+                assert!(directory.join("r2.pdf").exists());
+            } else {
+                edits.retire(true).unwrap();
+                assert!(directory.join("manifest.away").exists());
+                restore.unwrap()();
+            }
         }
         fs::remove_dir_all(dir).unwrap();
     }

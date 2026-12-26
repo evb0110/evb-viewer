@@ -429,7 +429,7 @@ impl SharedDocument {
             kind,
             run,
         };
-        let ocr = if self.ocr.active() && !self.ocr.stopping {
+        let ocr = if self.ocr.active() && !self.ocr.stopping && !self.ocr.checking_discard() {
             let pages = match self.ocr.status {
                 Status::Running(Phase::Processing { done, total }) => Some((done, total)),
                 _ => None,
@@ -717,6 +717,11 @@ impl SharedDocument {
             self.ocr.cancel();
             self.scan.stop_all();
             self.flush_scan_preferences_sync(cx);
+            if self.ocr.checking_discard() {
+                self.ocr.abandon_check();
+                session::forget(cx.entity_id(), cx);
+                return;
+            }
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
@@ -759,7 +764,7 @@ impl SharedDocument {
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
-        if self.leaves_waiting() {
+        if self.ocr.checking_discard() || self.leaves_waiting() {
             return;
         }
         self.cancel_import(cx);

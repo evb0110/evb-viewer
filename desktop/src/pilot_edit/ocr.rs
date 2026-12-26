@@ -11,7 +11,9 @@ use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_erro
 use crate::{
     engine,
     store::{
-        directory::{Change, DraftsAfter, Mutation, MutationResult, Reconciled, Source},
+        directory::{
+            Change, CheckedRewrite, DraftsAfter, Mutation, MutationResult, Reconciled, Source,
+        },
         lease::ReadLease,
     },
 };
@@ -113,33 +115,45 @@ impl PilotEdit {
             })
     }
 
-    /// Discard must learn what the earlier write did without ever issuing a new rewrite.
+    /// Comparing a lost rewrite is read-only. A closing window can abandon
+    /// this worker without waiting for it or letting it start a later change.
+    pub(crate) async fn check_ocr(&self, candidate: &Path) -> Result<CheckedRewrite, Error> {
+        let check = {
+            let slot = self.document.directory.lock().unwrap();
+            slot.as_ref()
+                .ok_or_else(super::changed)?
+                .check_rewrite(candidate)
+                .map_err(store_error)?
+        };
+        #[cfg(test)]
+        crate::store::drill::testing::wait_for_comparison().await;
+        check.read().map_err(store_error)
+    }
+
     pub(crate) fn settle_ocr(
         &self,
         basis: &OcrBasis,
-        candidate: &Path,
+        checked: CheckedRewrite,
     ) -> Result<Option<Adopted>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
         let directory = slot.as_mut().ok_or_else(super::changed)?;
-        self.reconcile_ocr(directory, basis, candidate)
+        let outcome = checked.settle(directory).map_err(store_error)?;
+        Ok(self.reconciled_ocr(directory, basis, outcome))
     }
 
-    fn reconcile_ocr(
+    fn reconciled_ocr(
         &self,
         directory: &mut super::DocumentDirectory,
         basis: &OcrBasis,
-        candidate: &Path,
-    ) -> Result<Option<Adopted>, Error> {
-        match directory
-            .reconcile_uncertain(candidate)
-            .map_err(|error| store_error(error).with_reason(engine::UserReason::ChangeUncertain))?
-        {
-            Reconciled::NotApplied => Ok(None),
+        outcome: Reconciled,
+    ) -> Option<Adopted> {
+        match outcome {
+            Reconciled::NotApplied => None,
             Reconciled::Applied(after) => {
                 let mut kept = self.history.file_revisions();
                 kept.extend([basis.revision(), after]);
                 self.document.keep_revisions(directory, kept);
-                Ok(Some(Adopted { after }))
+                Some(Adopted { after })
             }
         }
     }
@@ -163,7 +177,10 @@ impl PilotEdit {
         {
             return Err(changed());
         }
-        if let Some(adopted) = self.reconcile_ocr(document, basis, candidate)? {
+        let outcome = document
+            .reconcile_uncertain(candidate)
+            .map_err(|error| store_error(error).with_reason(engine::UserReason::ChangeUncertain))?;
+        if let Some(adopted) = self.reconciled_ocr(document, basis, outcome) {
             return Ok(adopted);
         }
         // The run can have read the destination before its private copy became revision 1.

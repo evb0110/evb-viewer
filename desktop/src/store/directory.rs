@@ -378,18 +378,21 @@ impl DocumentDirectory {
             });
             return Ok(());
         }
-        self.check_drafts(&next)?;
+        Self::check_drafts(&self.dir, &next)?;
         // This file was there before, as the only copy of that work: a commit that fails leaves it.
         let adopted = next.drafts.clone();
         self.commit_with(next, false, adopted.as_deref())
     }
 
     /// The name and hash of the drafts `manifest` names, which must be readable.
-    fn check_drafts(&self, manifest: &Manifest) -> Result<Option<(String, [u8; 32])>, StoreError> {
+    fn check_drafts(
+        dir: &Path,
+        manifest: &Manifest,
+    ) -> Result<Option<(String, [u8; 32])>, StoreError> {
         let Some(drafts) = &manifest.drafts else {
             return Ok(None);
         };
-        let bytes = fs::read(self.dir.join(drafts))?;
+        let bytes = fs::read(dir.join(drafts))?;
         crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
             .map_err(unreadable_drafts)?;
         Ok(Some((drafts.clone(), Sha256::digest(&bytes).into())))
@@ -716,7 +719,7 @@ impl DocumentDirectory {
         self.adopt_meanwhile(found)?;
         if self.opening.is_none() {
             self.retire_unused(names)?;
-            self.drafts_seen = self.check_drafts(&self.manifest)?;
+            self.drafts_seen = Self::check_drafts(&self.dir, &self.manifest)?;
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -1606,56 +1609,30 @@ impl DocumentDirectory {
         self.lost.is_some()
     }
 
-    /// Reconciles an uncertain commit against the manifest on disk before a retry.
-    ///
-    /// When the disk holds the prior manifest, discards new-only files from the unlanded manifest
-    /// and clears the uncertain state (`Reconciled::NotApplied`). When the disk holds the new
-    /// manifest, adopts it without rewriting (`Reconciled::Applied`). While neither version is
-    /// readable, keeps the directory refusing mutations with `StoreError::Uncertain`.
-    pub fn reconcile_uncertain(&mut self, source: &Path) -> Result<Reconciled, StoreError> {
+    /// A lost rewrite freezes the directory. Snapshot its two possible manifests
+    /// so Discard can compare a large PDF without holding the document lock.
+    pub(crate) fn check_rewrite(&self, source: &Path) -> Result<RewriteCheck, StoreError> {
         let Some(lost) = &self.lost else {
-            return Ok(Reconciled::NotApplied);
+            return Err(StoreError::Uncertain("No pending rewrite".into()));
         };
         if lost.rewrite.as_deref() != Some(source) {
             return Err(StoreError::Uncertain(lost.reason.clone()));
         }
-        let on_disk = fs::read(self.dir.join(MANIFEST_NAME)).ok();
-        if on_disk.as_deref() == Some(manifest::encode_bytes(&lost.next).as_slice()) {
-            let revision = lost
-                .next
-                .current
-                .as_ref()
-                .ok_or_else(|| StoreError::Uncertain(lost.reason.clone()))?;
-            let path = self.path(&revision.file);
-            if file_len(&path)? != revision.length
-                || file_len(source)? != revision.length
-                || !witness::same_bytes(&path, source, revision.length)?
-            {
-                return Err(StoreError::Uncertain(lost.reason.clone()));
-            }
-            // As for commit_change after a failed folder sync, follow the confirmed
-            // revision but leave all files named by the older manifest intact.
-            let id = revision.id;
-            let lost = self.lost.take().expect("checked");
-            let before = std::mem::replace(&mut self.manifest, lost.next);
-            self.see_new_files();
-            self.record_revision_change(&before);
-            return Ok(Reconciled::Applied(id));
-        }
-        if on_disk.as_deref() == Some(manifest::encode_bytes(&self.manifest).as_slice()) {
-            let previous = self.check_drafts(&self.manifest)?;
-            let lost = self.lost.take().expect("checked");
-            self.drafts_seen = previous;
-            for file in lost
-                .next
-                .named_files()
-                .difference(&self.manifest.named_files())
-            {
-                self.discard_copy(file);
-            }
+        Ok(RewriteCheck {
+            dir: self.dir.clone(),
+            source: source.to_owned(),
+            before: self.manifest.clone(),
+            after: lost.next.clone(),
+            reason: lost.reason.clone(),
+        })
+    }
+
+    /// Retry already has exclusive access and needs the same proof as Discard.
+    pub fn reconcile_uncertain(&mut self, source: &Path) -> Result<Reconciled, StoreError> {
+        if self.lost.is_none() {
             return Ok(Reconciled::NotApplied);
         }
-        Err(StoreError::Uncertain(lost.reason.clone()))
+        self.check_rewrite(source)?.read()?.settle(self)
     }
 
     /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
@@ -3045,6 +3022,83 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
         target.write_all(&buffer[..read])?;
     }
     target.write_all(bytes)
+}
+
+pub(crate) struct RewriteCheck {
+    dir: PathBuf,
+    source: PathBuf,
+    before: Manifest,
+    after: Manifest,
+    reason: String,
+}
+
+pub(crate) struct CheckedRewrite {
+    check: RewriteCheck,
+    landed: bool,
+    previous_drafts: Option<(String, [u8; 32])>,
+}
+
+impl RewriteCheck {
+    pub(crate) fn read(self) -> Result<CheckedRewrite, StoreError> {
+        let unknown = || StoreError::Uncertain(self.reason.clone());
+        let raw = fs::read(self.dir.join(MANIFEST_NAME)).map_err(|_| unknown())?;
+        let landed = raw == manifest::encode_bytes(&self.after);
+        if landed {
+            let revision = self.after.current.as_ref().ok_or_else(unknown)?;
+            let path = self.dir.join(&revision.file);
+            if file_len(&path)? != revision.length
+                || file_len(&self.source)? != revision.length
+                || !witness::same_bytes(&path, &self.source, revision.length)?
+            {
+                return Err(unknown());
+            }
+        } else if raw != manifest::encode_bytes(&self.before) {
+            return Err(unknown());
+        }
+        let previous_drafts = if landed {
+            None
+        } else {
+            DocumentDirectory::check_drafts(&self.dir, &self.before)?
+        };
+        Ok(CheckedRewrite {
+            check: self,
+            landed,
+            previous_drafts,
+        })
+    }
+}
+
+impl CheckedRewrite {
+    pub(crate) fn settle(self, doc: &mut DocumentDirectory) -> Result<Reconciled, StoreError> {
+        let check = self.check;
+        if doc.dir != check.dir
+            || doc.manifest != check.before
+            || !doc.lost.as_ref().is_some_and(|lost| {
+                lost.next == check.after && lost.rewrite.as_ref() == Some(&check.source)
+            })
+        {
+            return Err(StoreError::Uncertain(check.reason));
+        }
+        if self.landed {
+            // As after a failed folder sync, leave the older manifest's files intact.
+            let id = check.after.current.as_ref().expect("verified revision").id;
+            doc.lost = None;
+            let before = std::mem::replace(&mut doc.manifest, check.after);
+            doc.see_new_files();
+            doc.record_revision_change(&before);
+            return Ok(Reconciled::Applied(id));
+        }
+        doc.drafts_seen = self.previous_drafts;
+        doc.lost = None;
+        for file in check
+            .after
+            .named_files()
+            .difference(&doc.manifest.named_files())
+        {
+            doc.discard_copy(file);
+        }
+        Ok(Reconciled::NotApplied)
+    }
 }
 
 /// Outcome of reconciling an uncertain manifest against the disk before a retry.

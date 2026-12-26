@@ -548,7 +548,7 @@ impl Viewer {
                 doc.saving
                     || doc.paging
                     || doc.correcting
-                    || doc.ocr.active()
+                    || (doc.ocr.active() && !doc.ocr.checking_discard())
                     || doc.scan.detecting.is_some()
                     || doc.scan.run.is_some()
             })
@@ -1071,7 +1071,11 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving
+                            || doc.paging
+                            || doc.correcting
+                            || (doc.ocr.applying() && !doc.ocr.checking_discard()))
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -2958,12 +2962,9 @@ impl Viewer {
                     if let Some(shared) = self.shared().cloned()
                         && let Some(job) = shared.read(cx).ocr_job()
                         && changes.jobs.contains(&job)
-                        && shared
-                            .read(cx)
-                            .ocr
-                            .pending
-                            .as_ref()
-                            .is_some_and(|p| p.uncertain && !p.discard_unresolved)
+                        && shared.read(cx).ocr.pending.as_ref().is_some_and(|p| {
+                            p.uncertain && p.discard == crate::ocr::session::Discard::NotAsked
+                        })
                     {
                         self.dismiss(window, cx);
                         shared.update(cx, |doc, cx| doc.discard_kept_ocr(cx));

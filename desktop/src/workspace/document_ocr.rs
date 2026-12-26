@@ -8,7 +8,7 @@ use crate::{
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
-        session::{self as ocr_session, KeptOcr, Outcome, Run, Status},
+        session::{self as ocr_session, Discard, KeptOcr, Outcome, Run, Status},
     },
     pilot_edit::{Committed, PilotEdit},
 };
@@ -265,7 +265,7 @@ impl SharedDocument {
         if self.ocr.active() || self.saving || self.paging || self.correcting {
             return;
         }
-        let Some(pending) = &self.ocr.pending else {
+        let Some(pending) = &mut self.ocr.pending else {
             return;
         };
         if !pending.uncertain {
@@ -279,14 +279,40 @@ impl SharedDocument {
             return;
         };
         let run = pending.run.clone();
+        pending.discard = Discard::Checking;
         self.ocr.status = Status::Applying;
         cx.notify();
+        let folder = edits.store_root();
         let task = cx.background_executor().spawn(async move {
-            let settled = edits.settle_ocr(&result.basis, result.candidate.path());
-            (settled, result, edits.store_root())
+            let checked = edits.check_ocr(result.candidate.path()).await;
+            (checked, result, edits)
         });
         cx.spawn(async move |this, cx| {
-            let (settled, result, folder) = task.await;
+            let (checked, result, edits) = task.await;
+            // Claim this exact read on the application thread before allowing
+            // any mutation. A confirmed close revokes it, Cancel does not.
+            let accepted = this.update(cx, |doc, _| {
+                let Some(pending) = &mut doc.ocr.pending else {
+                    return false;
+                };
+                if pending.discard != Discard::Checking || !Arc::ptr_eq(&pending.run, &run) {
+                    return false;
+                }
+                pending.discard = Discard::NotAsked;
+                true
+            });
+            if !matches!(accepted, Ok(true)) {
+                return;
+            }
+            let settled = match checked {
+                Ok(checked) => {
+                    let basis = result.basis.clone();
+                    cx.background_executor()
+                        .spawn(async move { edits.settle_ocr(&basis, checked) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |doc, cx| match settled {
                 Ok(Some(adopted)) => {
                     doc.ocr.pending = None;
@@ -302,7 +328,7 @@ impl SharedDocument {
                     };
                     doc.ocr.hold_kept(&run, Some(result), outcome);
                     if let Some(pending) = &mut doc.ocr.pending {
-                        pending.discard_unresolved = true;
+                        pending.discard = Discard::Unresolved;
                     }
                     cx.notify();
                 }

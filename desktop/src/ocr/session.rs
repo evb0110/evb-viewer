@@ -59,8 +59,16 @@ pub struct Pending {
     pub checked: Option<Arc<KeptOcr>>,
     /// A changed view must not turn an unknown commit into an ordinary discard.
     pub uncertain: bool,
-    /// The last explicit discard could not tell which manifest landed.
-    pub discard_unresolved: bool,
+    pub discard: Discard,
+}
+
+/// Only a read can be abandoned. Once accepted, settlement has the same
+/// close barrier as any other commit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Discard {
+    NotAsked,
+    Checking,
+    Unresolved,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -136,6 +144,21 @@ impl Session {
         self.pending.is_some()
     }
 
+    pub fn checking_discard(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.discard == Discard::Checking)
+    }
+
+    /// Called only after the last close, Quit or restart is irrevocable.
+    pub fn abandon_check(&mut self) {
+        if self.checking_discard() {
+            self.pending = None;
+            self.run = None;
+            self.status = Status::Idle;
+        }
+    }
+
     /// Consent to stop the reader cannot also discard its finished pages.
     /// Retry and the transition to a checked PDF keep the same decision.
     pub fn pending_job(&self) -> Option<u64> {
@@ -205,11 +228,11 @@ impl Session {
             run: run.clone(),
             checked: None,
             uncertain: false,
-            discard_unresolved: false,
+            discard: Discard::NotAsked,
         });
         if let Outcome::Kept { uncertain, .. } = &outcome {
             pending.uncertain = *uncertain;
-            pending.discard_unresolved = false;
+            pending.discard = Discard::NotAsked;
         }
         if checked.is_some() {
             pending.checked = checked;

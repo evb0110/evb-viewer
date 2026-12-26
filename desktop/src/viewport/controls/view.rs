@@ -3914,7 +3914,7 @@ impl Viewer {
                         .ocr
                         .pending
                         .as_ref()
-                        .is_some_and(|p| p.discard_unresolved)
+                        .is_some_and(|p| p.discard != crate::ocr::session::Discard::NotAsked)
                 }) =>
             {
                 ("ocr.keptClosingTitle", "ocr.unresolvedClosingDescription")
