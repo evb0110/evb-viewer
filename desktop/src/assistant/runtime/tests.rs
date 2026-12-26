@@ -1008,7 +1008,6 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
             document: None,
         };
         let assistant = cx.global_mut::<Assistant>();
-        assistant.panels.insert(owner.clone(), Panel::default());
         assistant
             .tab_choices
             .insert((owner, "codex".into()), models::Choice::default());
@@ -1021,11 +1020,10 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
     cx.read(|cx| {
         let assistant = cx.global::<Assistant>();
         assert_eq!(
-            assistant.panels.len(),
+            assistant.tab_choices.len(),
             1,
             "idle clock advance should not poll retire_documents"
         );
-        assert_eq!(assistant.tab_choices.len(), 1);
     });
 
     // Reactive retirement clears dead document state immediately with zero timer wait.
@@ -1033,7 +1031,6 @@ fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
     cx.run_until_parked();
     cx.read(|cx| {
         let assistant = cx.global::<Assistant>();
-        assert!(assistant.panels.is_empty());
         assert!(assistant.tab_choices.is_empty());
     });
     cx.update(shutdown);
