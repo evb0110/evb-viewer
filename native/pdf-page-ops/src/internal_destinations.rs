@@ -59,6 +59,7 @@ pub(crate) enum ResolvedDestinationMode {
         bottom: f64,
         right: f64,
         top: f64,
+        anchor: (f64, Option<f64>),
     },
     FitB,
     FitBH(Option<f64>),
@@ -92,6 +93,7 @@ impl ResolvedLocalDestination {
                 bottom,
                 right,
                 top,
+                ..
             } => out.extend([
                 "FitR".into(),
                 number_object(left),
@@ -116,62 +118,77 @@ fn parse_nullable_coordinate(source: &Document, object: &Object) -> Option<Optio
     value.is_finite().then_some(Some(value))
 }
 
-fn parse_required_coordinate(source: &Document, object: &Object) -> Option<f64> {
-    parse_nullable_coordinate(source, object)?
-}
-
-fn parse_optional_coordinate(source: &Document, object: Option<&Object>) -> Option<Option<f64>> {
-    match object {
-        None => Some(None),
-        Some(object) => parse_nullable_coordinate(source, object),
-    }
-}
-
-fn parse_destination_mode(source: &Document, array: &[Object]) -> Option<ResolvedDestinationMode> {
+fn parse_destination_mode(
+    source: &Document,
+    page_id: ObjectId,
+    array: &[Object],
+) -> Option<ResolvedDestinationMode> {
     if array.len() == 1 {
         return Some(ResolvedDestinationMode::Fit);
     }
     let mode = deref_local(source, array.get(1)?)?.as_name().ok()?;
-    match mode {
-        b"XYZ" => Some(ResolvedDestinationMode::Xyz {
-            left: parse_optional_coordinate(source, array.get(2))?,
-            top: parse_optional_coordinate(source, array.get(3))?,
-            zoom: parse_optional_coordinate(source, array.get(4))?,
-        }),
-        b"Fit" => Some(ResolvedDestinationMode::Fit),
-        b"FitB" => Some(ResolvedDestinationMode::FitB),
-        b"FitH" => Some(ResolvedDestinationMode::FitH(parse_optional_coordinate(
-            source,
-            array.get(2),
-        )?)),
-        b"FitBH" => Some(ResolvedDestinationMode::FitBH(parse_optional_coordinate(
-            source,
-            array.get(2),
-        )?)),
-        b"FitV" => Some(ResolvedDestinationMode::FitV(parse_optional_coordinate(
-            source,
-            array.get(2),
-        )?)),
-        b"FitBV" => Some(ResolvedDestinationMode::FitBV(parse_optional_coordinate(
-            source,
-            array.get(2),
-        )?)),
+    let mut operands = array[2..].iter();
+    let mut optional = || {
+        operands
+            .next()
+            .map_or(Some(None), |item| parse_nullable_coordinate(source, item))
+    };
+    let result = match mode {
+        b"XYZ" => ResolvedDestinationMode::Xyz {
+            left: optional()?,
+            top: optional()?,
+            zoom: optional()?,
+        },
+        b"Fit" => ResolvedDestinationMode::Fit,
+        b"FitB" => ResolvedDestinationMode::FitB,
+        b"FitH" => ResolvedDestinationMode::FitH(optional()?),
+        b"FitBH" => ResolvedDestinationMode::FitBH(optional()?),
+        b"FitV" => ResolvedDestinationMode::FitV(optional()?),
+        b"FitBV" => ResolvedDestinationMode::FitBV(optional()?),
+        b"FitR" if array.len() == 2 => ResolvedDestinationMode::Fit,
         b"FitR" => {
-            if array.len() < 6 {
-                for item in &array[2..] {
-                    parse_nullable_coordinate(source, item)?;
-                }
-                return Some(ResolvedDestinationMode::Fit);
+            // Only omitted edges can be recovered. Explicit nulls are invalid in a rectangle.
+            let left = parse_nullable_coordinate(source, operands.next()?)??;
+            let visible = if array.len() < 6 {
+                Some(crate::ocr_layer::visibility::resolve_visible_page_rect(
+                    source, page_id,
+                )?)
+            } else {
+                None
+            };
+            let mut edge = |fallback: fn(PdfRect) -> f64| match operands.next() {
+                Some(item) => parse_nullable_coordinate(source, item)?,
+                None => visible.map(fallback),
+            };
+            let bottom = edge(|rect| rect.y1)?;
+            let right = edge(|rect| rect.x2)?;
+            let top = edge(|rect| rect.y2)?;
+            // Recovered edges complete the output rectangle but must not steer the split.
+            let x = if array.len() >= 5 {
+                (left + right) / 2.0
+            } else {
+                left
+            };
+            let y = match array.len() {
+                3 => None,
+                4 | 5 => Some(bottom),
+                _ => Some((bottom + top) / 2.0),
+            };
+            ResolvedDestinationMode::FitR {
+                left,
+                bottom,
+                right,
+                top,
+                anchor: (x, y),
             }
-            Some(ResolvedDestinationMode::FitR {
-                left: parse_required_coordinate(source, &array[2])?,
-                bottom: parse_required_coordinate(source, &array[3])?,
-                right: parse_required_coordinate(source, &array[4])?,
-                top: parse_required_coordinate(source, &array[5])?,
-            })
         }
-        _ => None,
+        _ => return None,
+    };
+    // Some writers pad destinations with extra numbers or nulls.
+    for item in operands {
+        parse_nullable_coordinate(source, item)?;
     }
+    Some(result)
 }
 
 /// Whole-page targets choose the first surviving output. Coordinates select
@@ -184,12 +201,7 @@ pub(crate) fn split_destination_in_view(
         ResolvedDestinationMode::Xyz { left, top, .. } => (left, top),
         ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => (None, top),
         ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => (left, None),
-        ResolvedDestinationMode::FitR {
-            left,
-            bottom,
-            right,
-            top,
-        } => (Some((left + right) / 2.0), Some((bottom + top) / 2.0)),
+        ResolvedDestinationMode::FitR { anchor: (x, y), .. } => (Some(x), y),
         ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => (None, None),
     };
     if page.2.unmapped_geometry {
@@ -321,6 +333,7 @@ pub(crate) fn remap_resolved_destination(
             bottom,
             right,
             top,
+            ..
         } => {
             let rect = PdfRect {
                 x1: left,
@@ -448,7 +461,7 @@ impl<'a> NamedDestinations<'a> {
             resolve_destination_with(self.source, destination, |name| self.lookup_named(name))?;
         let target = array.first()?;
         let page_id = self.resolve_local_page_target(target)?;
-        let mode = parse_destination_mode(self.source, &array)?;
+        let mode = parse_destination_mode(self.source, page_id, &array)?;
         Some(ResolvedLocalDestination { page_id, mode })
     }
 
