@@ -5739,6 +5739,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 v.scan.drag = Some(Drag {

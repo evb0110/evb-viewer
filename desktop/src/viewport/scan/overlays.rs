@@ -1112,6 +1112,12 @@ impl Viewer {
 
     pub(super) fn scan_selected_zone(&self, cx: &App) -> Option<(ZoneKind, usize)> {
         let selected = self.scan.selected_zone.as_ref()?;
+        if self
+            .scan_current_preview(cx)
+            .is_some_and(|shown| shown.source_box_pending)
+        {
+            return None;
+        }
         let current = self.scan_zone_at(selected.kind, selected.index, cx)?;
         (&current == selected).then_some((selected.kind, selected.index))
     }
@@ -1304,7 +1310,8 @@ impl Viewer {
     pub(super) fn scan_geometry_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
         self.scan.shown_rendered().is_none()
             || self.scan_current_preview(cx).is_some_and(|sh| {
-                sh.rotation == page.rotation_degrees
+                !sh.source_box_pending
+                    && sh.rotation == page.rotation_degrees
                     && sh.layout.1 == page.layout_override
                     && self.shared().is_some_and(|shared| {
                         shared.read(cx).scan.options.layout_mode == sh.layout.0

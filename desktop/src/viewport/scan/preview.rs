@@ -474,6 +474,7 @@ impl Rendered {
             rotation,
             outputs,
             detected,
+            source_box_pending: !detected && page_metadata["sourceBoxPending"] == true,
             layout_known: detected
                 || layout != Default::default()
                 || job::layout_proven(page_metadata),

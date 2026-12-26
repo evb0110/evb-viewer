@@ -179,6 +179,8 @@ pub(super) struct Rendered {
     /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
     /// Otherwise only the whole document can tell whether this sheet is a spread.
     pub(super) layout_known: bool,
+    /// A wider MediaBox may still replace the displayed CropBox.
+    pub(super) source_box_pending: bool,
     /// Layout choices that determined the regions of this picture.
     pub(super) layout: (LayoutMode, PageLayout, Option<crate::scan::settings::Split>),
 }
@@ -1791,6 +1793,7 @@ mod tests {
                 outputs: Vec::new(),
                 detected: true,
                 layout_known: true,
+                source_box_pending: false,
                 layout: Default::default(),
             })
         };
@@ -2759,6 +2762,7 @@ mod tests {
                     ],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 };
                 let mut page_override = PageOverride::default();
@@ -3140,6 +3144,7 @@ mod tests {
                     }],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 });
                 viewer.scan.set_shown_rendered(shown);
@@ -3250,6 +3255,7 @@ mod tests {
             }],
             detected: true,
             layout_known: true,
+            source_box_pending: false,
             layout: Default::default(),
         };
         let needed = [(
@@ -3616,6 +3622,7 @@ mod tests {
                     }],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 viewer.scan.image = Some(fitted);
@@ -3846,6 +3853,7 @@ mod tests {
                 outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
                 detected: true,
                 layout_known: true,
+                source_box_pending: false,
                 layout: (LayoutMode::Auto, PageLayout::Auto, split),
             }));
         };
@@ -4249,6 +4257,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 viewer.scan.image = Some(Bounds::new(
@@ -4422,6 +4431,7 @@ mod tests {
                     outputs,
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
 
@@ -5098,6 +5108,7 @@ mod tests {
                 }],
                 detected: false,
                 layout_known,
+                source_box_pending: false,
                 layout: Default::default(),
             })
         };
@@ -5209,6 +5220,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 assert!(viewer.scan_geometry_matches(&viewer.scan_options(cx).page(1), cx));
@@ -5246,6 +5258,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
@@ -5433,6 +5446,7 @@ mod tests {
                         }],
                         detected: true,
                         layout_known: true,
+                        source_box_pending: false,
                         layout: Default::default(),
                     })
                 };

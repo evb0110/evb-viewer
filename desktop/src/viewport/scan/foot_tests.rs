@@ -462,6 +462,10 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
 
 /// A finished preview of page 1, so its picture can be looked at and edited.
 fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    show_sheet(view, cx, false);
+}
+
+fn show_sheet(view: &Entity<Viewer>, cx: &mut VisualTestContext, source_box_pending: bool) {
     let whole = Area {
         x: 0.0,
         y: 0.0,
@@ -499,8 +503,9 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                     fold_clip: (0.0, 0.0),
                     margin_geometry: None,
                 }],
-                detected: true,
+                detected: !source_box_pending,
                 layout_known: true,
+                source_box_pending,
                 layout: Default::default(),
             }));
             cx.notify();
@@ -682,6 +687,28 @@ fn interaction_compare_waits_for_the_crop_release(cx: &mut TestAppContext) {
         .manual_content_boxes
         .full
         .is_some()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn interaction_crop_waits_for_the_source_box_even_with_a_known_layout(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-unsettled-box", PAGES, cx);
+    show_sheet(&view, cx, true);
+    click(cx, "scan-preview-view-mode-0");
+    let pull = |cx: &mut VisualTestContext| {
+        let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
+        let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
+        cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
+        draw(cx);
+        review(&view, cx, |r| {
+            r.options.page(1).manual_content_boxes.full.is_some()
+        })
+    };
+    assert!(!pull(cx));
+    preview(&view, cx);
+    assert!(pull(cx));
     let _ = std::fs::remove_dir_all(dir);
 }
 
