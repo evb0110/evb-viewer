@@ -62,8 +62,29 @@ pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
 
 /// Reveals `path` in the OS file manager when it is a valid on-disk file, or tells the reader it could not.
 pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
+    reveal_checked(path, validate(path), cx)
+}
+
+/// A recovered export may be on a drive that has stopped answering since startup.
+pub(crate) fn reveal_when_ready(path: PathBuf, cx: &mut App) {
+    let check = crate::jobs::files::run(path.clone(), cx.background_executor(), move || {
+        let valid = validate(&path);
+        (path, valid)
+    });
+    cx.spawn(async move |cx| {
+        let (path, valid) = check.await;
+        let _ = cx.update(|cx| reveal_checked(&path, valid, cx));
+    })
+    .detach();
+}
+
+fn reveal_checked(
+    path: &Path,
+    valid: Result<PathBuf, RevealError>,
+    cx: &mut App,
+) -> Result<(), RevealError> {
     let has_session = cx.has_global::<session::Session>();
-    match validate(path) {
+    match valid {
         Ok(valid) => {
             if has_session {
                 session::log(

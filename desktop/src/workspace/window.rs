@@ -2042,7 +2042,7 @@ impl WorkspaceWindow {
             let strings = &cx.global::<Settings>().active.strings;
             let show = strings.text("status.showInFolder").to_owned();
             item = item.action(ui::ToastAction::new("show-export", show, move |_, cx| {
-                let _ = crate::shell::reveal::reveal_in_folder(&folder, cx);
+                crate::shell::reveal::reveal_when_ready(folder.clone(), cx);
             }));
         }
         self.toasts.update(cx, |host, cx| host.push(item, cx));
