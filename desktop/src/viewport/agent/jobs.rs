@@ -250,9 +250,9 @@ fn ocr_snapshot(
             (Value::from("no-pages-to-process"), Value::Null)
         }
         Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
-        Status::Finished(Outcome::Changed) => (
+        Status::Finished(changed @ (Outcome::Changed | Outcome::FileChanged)) => (
             Value::from("document-changed"),
-            strings.text("errors.ocr.incomplete").into(),
+            ocr_session::outcome(changed, strings).0.into(),
         ),
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
@@ -273,6 +273,17 @@ fn ocr_snapshot(
         Some(run) if shown => form(&run.settings),
         _ => Value::Null,
     };
+    let model_download = match status {
+        Status::Running(crate::ocr::run::Phase::Models(Some(download))) => json!({
+            "languageCode": download.model,
+            "receivedBytes": download.received,
+            "totalBytes": download.total,
+            "attempt": download.attempt,
+            "maxAttempts": download.max_attempts,
+            "retrying": download.retrying,
+        }),
+        _ => Value::Null,
+    };
     let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
     let mut out = draft.clone();
     let extra = json!({
@@ -281,7 +292,7 @@ fn ocr_snapshot(
         "processedCount": done, "progressCurrentPage": done, "progressTotalPages": total,
         "draftSettings": draft, "activeRunSettings": settings_of(active),
         "lastCompletedRunSettings": settings_of(applied),
-        "hasWorkingCopy": true, "error": error, "modelDownload": null, "outcome": outcome,
+        "hasWorkingCopy": true, "error": error, "modelDownload": model_download, "outcome": outcome,
         "lastRun": null, "hasResults": applied,
     });
     if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), extra) {
@@ -507,8 +518,8 @@ impl Viewer {
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
                     }
-                    Outcome::Failed { code, .. } => {
-                        json!({"ok": false, "error": code, "ocr": ocr})
+                    Outcome::Failed { .. } | Outcome::Changed | Outcome::FileChanged => {
+                        json!({"ok": false, "error": ocr["error"], "ocr": ocr})
                     }
                     _ => {
                         json!({"ok": false, "error": strings.text("errors.ocr.incomplete"), "ocr": ocr})
@@ -831,6 +842,98 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn ocr_status_shares_the_readers_advice_for_each_conflict(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |_, _, cx| {
+            for (conflict, key) in [
+                (Outcome::Changed, "errors.ocr.documentChanged"),
+                (Outcome::FileChanged, "errors.ocr.fileChanged"),
+            ] {
+                let status = ocr_snapshot(
+                    &Status::Finished(conflict),
+                    &OcrSettings::default(),
+                    None,
+                    (1, 1),
+                    cx,
+                );
+                assert_eq!(status["outcome"], "document-changed");
+                assert_eq!(status["error"], strings(cx).text(key));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn ocr_snapshot_reports_model_download_progress(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::{models::Progress, run::Phase};
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let settings = OcrSettings::default();
+            let active = ocr_snapshot(
+                &Status::Running(Phase::Models(Some(Progress {
+                    model: "fra",
+                    received: 2_500_000,
+                    total: 10_000_000,
+                    attempt: 1,
+                    max_attempts: 3,
+                    retrying: false,
+                }))),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(active["isRunning"], true);
+            assert_eq!(active["phase"], "models");
+            assert_eq!(
+                active["modelDownload"],
+                json!({
+                    "languageCode": "fra",
+                    "receivedBytes": 2_500_000,
+                    "totalBytes": 10_000_000,
+                    "attempt": 1,
+                    "maxAttempts": 3,
+                    "retrying": false,
+                })
+            );
+
+            let retrying = ocr_snapshot(
+                &Status::Running(Phase::Models(Some(Progress {
+                    model: "fra",
+                    received: 0,
+                    total: 10_000_000,
+                    attempt: 2,
+                    max_attempts: 3,
+                    retrying: true,
+                }))),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(retrying["modelDownload"]["attempt"], 2);
+            assert_eq!(retrying["modelDownload"]["retrying"], true);
+
+            let preparing = ocr_snapshot(
+                &Status::Running(Phase::Models(None)),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(preparing["modelDownload"], Value::Null);
+
+            let processing = ocr_snapshot(
+                &Status::Running(Phase::Processing { done: 2, total: 5 }),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(processing["modelDownload"], Value::Null);
+        });
     }
 
     #[gpui::test]

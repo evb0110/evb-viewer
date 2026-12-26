@@ -271,9 +271,9 @@ fn a_result_for_bytes_that_changed_is_refused() {
         fs::read(edits.working().unwrap().path.clone()).unwrap(),
         before
     );
-    // A file changed by another program before the first commit is refused the same way.
+    // A file changed by another program before the first commit is refused too, and told apart.
     let external = check_external();
-    assert_eq!(external, "revision");
+    assert_eq!(external, "file-changed");
 }
 
 fn check_external() -> String {
@@ -443,12 +443,15 @@ fn review_corrections_apply_to_the_layer_and_undo() {
         .position(|p| p.source.contains("Hello"))
         .unwrap();
     let corrected = draft.paragraphs[index].source.replace("Hello", "Hallo");
-    draft.edit(index, corrected, Choice::Auto);
+    draft.edit(index, corrected, Choice::Rtl);
     let words = correction(&page, &draft.paragraphs).expect("a word-for-word edit");
+    edits.review.put(&page, draft);
     let basis = edits.ocr_basis().unwrap();
-    let applied = edits
-        .correct_ocr(&basis, &revision, &words, &Default::default())
+    let (applied, review) = edits
+        .clone()
+        .correct_ocr(&basis, &revision, &page, &words, &Default::default())
         .unwrap();
+    edits.review = review;
     edits.ocr_adopted(applied);
     let after = edits.working().unwrap().path.clone();
     let read = text_of(&after);
@@ -460,6 +463,12 @@ fn review_corrections_apply_to_the_layer_and_undo() {
         panic!("the corrected page reads as text");
     };
     assert_ne!(again.digest, page.digest);
+    assert_eq!(
+        edits.review.get(&again).paragraphs[index].direction,
+        Choice::Rtl
+    );
+    assert!(edits.review.correction(&again).is_none());
+    assert!(edits.review.pending().is_some());
     // Undo returns to the OCR result as recognized.
     assert!(edits.undo());
     let back = text_of(&edits.working().unwrap().path);

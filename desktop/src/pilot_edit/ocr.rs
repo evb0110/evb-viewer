@@ -97,8 +97,19 @@ impl PilotEdit {
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
+        let file_changed = || {
+            Error::new(
+                "file-changed",
+                "Could not confirm that the file on disk is the same one.",
+            )
+        };
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        // The first view may have opened a different file even before OCR started.
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)
+            .map_err(|error| match error.code.as_str() {
+                "revision" => file_changed(),
+                _ => error,
+            })?;
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
@@ -111,10 +122,10 @@ impl PilotEdit {
                 .map_or_else(|| self.source.clone(), PathBuf::from);
             // OCR can reopen this mutable path between preflight, recognition and writing.
             // Equal destination bytes at adoption do not establish what the engine read.
-            if engine::file_revision(&destination)? != *read
+            if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
                 || self.document.destination(document)?.is_none()
             {
-                return Err(changed());
+                return Err(file_changed());
             }
             self.document.describe_opened(document)?;
         }
@@ -154,12 +165,13 @@ impl PilotEdit {
     /// A25: writes the review's word corrections into the OCR layer of the bytes `basis` read, then
     /// commits the result as `adopt_ocr` does. Runs the engine and the store: call it on a worker.
     pub fn correct_ocr(
-        &self,
+        mut self,
         basis: &OcrBasis,
         revision: &str,
+        page: &crate::ocr::review::Page,
         correction: &serde_json::Value,
         notes: &NoteDrafts,
-    ) -> Result<Adopted, Error> {
+    ) -> Result<(Adopted, crate::ocr::review::Drafts), Error> {
         let job = serde_json::json!({"kind": "pdf-operation", "options": {
             "operation": "saveMutations", "payload": {"ocrCorrection": correction}
         }});
@@ -172,7 +184,11 @@ impl PilotEdit {
         if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
             return Err(Error::new("protocol", "Incomplete OCR correction result"));
         }
-        self.adopt_ocr(basis, revision, &output, notes, &|| false)
+        self.review.applied(page, || {
+            crate::ocr::catalog::read_page(&output, page.number)
+        })?;
+        let adopted = self.adopt_ocr(basis, revision, &output, notes, &|| false)?;
+        Ok((adopted, self.review))
     }
 
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working

@@ -85,7 +85,6 @@ describe('browser image combine into a stored document', () => {
             saveKind: 'pdf',
         });
         expect(storeMock.rewrite).toHaveBeenCalledWith(ref, `token-of-${ref}`, expect.any(Function), {
-            imported: true,
             combineScratch: true,
         });
         expect(engineMock.run).toHaveBeenCalledOnce();
