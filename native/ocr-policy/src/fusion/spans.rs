@@ -316,6 +316,12 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// A number the chosen passes of a line did not read. A single digit is no
+/// evidence: other scripts' models read commas and specks as one.
+fn amount(p: &Piece) -> bool {
+    p.word.confidence >= 60. && p.word.text.chars().filter(|&c| number(c)).count() > 1
+}
+
 fn neutral(s: &Span, anchor: usize, syr: bool, isolated: bool, has_run: bool) -> Option<usize> {
     if let [p] = s.pieces.as_slice() {
         if syr
@@ -332,7 +338,7 @@ fn neutral(s: &Span, anchor: usize, syr: bool, isolated: bool, has_run: bool) ->
     let first = s
         .pieces
         .iter()
-        .filter(|p| !has_run || p.word.text.chars().any(letter))
+        .filter(|p| !has_run || p.word.text.chars().any(letter) || amount(p))
         .min_by_key(|p| (p.pass != anchor, p.pass))?;
     if isolated
         && s.pieces.len() == 2

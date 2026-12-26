@@ -142,7 +142,8 @@ pub(crate) use page_tree_repair::*;
 pub use pdf_source::viewer::{
     appearances::page_slice,
     dpi::{
-        export_page_is_mixed, page_export_dpi, page_source_dpi, ExportPageCoverage, ExportPageDpi,
+        export_page_is_mixed, page_export_dpi, page_image_dpi, ExportPageCoverage, ExportPageDpi,
+        PageImageDpi,
     },
     evb_read_viewer_data, evb_read_viewer_slice_with_prefix,
 };
