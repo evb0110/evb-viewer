@@ -1088,19 +1088,37 @@ fn automatic_repair_on_save_refuses_to_resurrect_freed_annotation() {
     );
     fs::write(&source, &pdf).unwrap();
 
-    // Opening reads zero live annotations (freed annotation 8 is not shown).
+    // Opening reads zero live annotations (freed annotation 8 is not shown), and repair_open
+    // refuses to publish a rebuild that would resurrect freed annotation 8.
     let existing = PilotEdit::read_annotations(&source).unwrap();
     assert!(existing.is_empty(), "freed annotation must not be read");
+    let open_err = match PilotEdit::repair_open(&source, &store) {
+        Ok(_) => panic!("repair_open must refuse a rebuild that resurrects freed annotation 8"),
+        Err(err) => err,
+    };
+    assert_eq!(open_err.code, "corrupt-xref", "repair_open: {open_err:?}");
     let (mut edits, revision, pages) = open_with_page1_highlight_pages(&source, &store, 1);
 
-    // Neither plain Save (automatic repair) nor explicit Repair PDF and Save may publish a
-    // rebuild that resurrects freed annotation 8; original stays intact and drafts survive.
-    for repair in [false, true] {
+    // In-place Save / Repair PDF and Save refuse without touching the original (unreadable
+    // object 9 makes signature inspection fail closed -> "save-as"), and Save As to a new path
+    // under both automatic repair (repair=false) and explicit Repair PDF and Save (repair=true)
+    // refuses with "corrupt-xref" rather than publishing a rebuild that resurrects annotation 8.
+    let copy = docs.join("freed-annot-copy.pdf");
+    for (target, repair, expected_code) in [
+        (None, false, "save-as"),
+        (None, true, "save-as"),
+        (Some(copy.as_path()), false, "corrupt-xref"),
+        (Some(copy.as_path()), true, "corrupt-xref"),
+    ] {
         let ticket = edits
-            .begin_save(None, &revision, pages.clone(), repair)
+            .begin_save(target, &revision, pages.clone(), repair)
             .unwrap();
         let err = edits.finish_save(ticket.run()).unwrap_err();
-        assert_eq!(err.code, "corrupt-xref", "repair={repair}: {err:?}");
+        assert_eq!(
+            err.code, expected_code,
+            "target={target:?} repair={repair}: {err:?}"
+        );
+        assert!(!copy.exists(), "must not publish {copy:?}");
         assert_eq!(fs::read(&source).unwrap(), pdf);
         assert!(edits.dirty());
         assert_eq!(edits.live().count(), 1);
