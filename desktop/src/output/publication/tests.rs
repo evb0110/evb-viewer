@@ -70,7 +70,11 @@ impl Drop for Batch {
 fn settled(store: &Path) -> Vec<Kept> {
     let recovered = recover([store]);
     assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
-    recovered.kept
+    recovered
+        .kept
+        .into_iter()
+        .chain(recovered.stopped.into_iter().flat_map(|export| export.kept))
+        .collect()
 }
 
 fn fail_second() {
@@ -565,6 +569,92 @@ fn assert_original_beside(batch: &Batch) {
     assert_eq!(fs::read(copy).unwrap(), b"old one.png");
 }
 
+#[test]
+fn a_stopped_export_names_the_folder_and_counts_only_the_finished_files() {
+    let strings = crate::shell::catalog::Strings::default();
+    let (batch, files, _) = abandoned();
+    let recovery = recover([batch.store.as_path()]);
+    let notices = recovery.stopped_notices(&strings);
+    let [(text, folder)] = &notices[..] else {
+        panic!("{notices:?}")
+    };
+    assert_eq!(Some(folder.as_path()), files[0].target.parent());
+    assert!(text.contains(&folder.display().to_string()));
+    assert!(text.contains("Finished files: 1 of 2."), "{text}");
+    assert!(text.contains("The new one.png is in place"));
+    assert!(text.contains("one (original).png"));
+    assert!(!text.contains("two.png"));
+    assert!(recovery.notices(&strings).is_empty());
+    recovery.told();
+    assert!(recover([batch.store.as_path()]).stopped.is_empty());
+}
+
+#[test]
+fn several_kept_originals_have_one_notice_without_a_list() {
+    let (batch, files, _) = abandoned();
+    files[1].install().unwrap();
+    let strings = crate::shell::catalog::Strings::default();
+    let recovery = recover([batch.store.as_path()]);
+    assert!(recovery.notices(&strings).is_empty());
+    let [export] = &recovery.stopped[..] else {
+        panic!("{recovery:?}")
+    };
+    let text = export.notice(&strings);
+    assert!(
+        text.contains("2 of 2") && text.contains("(original)"),
+        "{text}"
+    );
+    assert!(!text.contains(".png"));
+    assert_original_beside(&batch);
+    assert_eq!(
+        fs::read(batch.path("two (original).png")).unwrap(),
+        b"old two.png"
+    );
+}
+
+#[test]
+fn a_batch_of_new_files_still_reports_progress_and_a_late_drive_failure_loses_no_file() {
+    let batch = Batch::new();
+    let folder = batch.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    let mut files = Vec::new();
+    for i in 0..=WATCHED {
+        let mut entry = Entry::reserve(batch.select(&format!("{i}.png"))).unwrap();
+        entry.write(|out| out.write_all(b"new")).unwrap();
+        files.push(entry);
+    }
+    record(&folder, &files).unwrap();
+    for file in &files[..WATCHED] {
+        file.install().unwrap();
+    }
+    // Recovery starts at the last entry. Even outside the sample its failure keeps the plan.
+    let mut last = true;
+    testing::on("export-settle", move || {
+        if std::mem::take(&mut last) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    });
+    let waiting = recover([batch.store.as_path()]);
+    testing::clear();
+    assert_eq!(waiting.problems.len(), 1);
+    assert!(waiting.stopped.is_empty() && folder.join(PLAN).exists());
+    assert_eq!(fs::read(&files[WATCHED].temp).unwrap(), b"new");
+    let recovered = recover([batch.store.as_path()]);
+    assert!(recovered.problems.is_empty());
+    assert_eq!(recovered.stopped.len(), 1);
+    let text = recovered.stopped[0].notice(&crate::shell::catalog::Strings::default());
+    assert!(
+        text.contains(&format!("{WATCHED} of {}", WATCHED + 1)),
+        "{text}"
+    );
+    assert!(!files[WATCHED].target.exists());
+    for file in &files[..WATCHED] {
+        assert_eq!(fs::read(&file.target).unwrap(), b"new");
+    }
+}
+
 /// What the reader is told when a new export to `path` is refused, or `None` when it is not.
 fn refusal(batch: &Batch, path: &Path) -> Option<String> {
     let strings = crate::shell::catalog::Strings::default();
@@ -591,8 +681,8 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     let strings = crate::shell::catalog::Strings::default();
     let waits = strings.text("errors.export.restoredOnNextStart");
     // The other one tells of the file it kept.
-    assert_eq!(recovered.kept.len(), 1);
-    assert_eq!(recovered.notices(&strings)[1..], [waits]);
+    assert_eq!(recovered.stopped[0].kept.len(), 1);
+    assert_eq!(recovered.notices(&strings), [waits]);
     recovered.told();
 
     drive.answer();
@@ -607,7 +697,7 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     reach::drills::next_start(target);
     let recovered = recover([silent.store.as_path()]);
     assert!(recovered.problems.is_empty());
-    assert_eq!(recovered.kept.len(), 1);
+    assert_eq!(recovered.stopped[0].kept.len(), 1);
     assert_original_beside(&silent);
     assert!(!record.exists());
     assert_eq!(refusal(&silent, target), None);
@@ -870,7 +960,7 @@ fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
         let store = store.as_ref().map(|batch| batch.store.as_path());
         let recovered = recover(store.into_iter().chain([profile.store.as_path()]));
         assert_eq!(recovered.problems.len(), problems);
-        assert_eq!(recovered.kept.len(), 1);
+        assert_eq!(recovered.stopped[0].kept.len(), 1);
         assert_original_beside(&profile);
         assert!(!files[0].backup.exists() && !folder.exists());
     }
@@ -905,6 +995,10 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
         let notices = recovered.notices(&strings);
         assert_eq!(notices.len(), 2, "{failure}: {notices:?}");
         assert!(notices[0].contains(&copy.display().to_string()));
+        assert!(notices[0].contains("changed during the export"));
+        let stopped = recovered.stopped[0].notice(&strings);
+        assert!(stopped.contains("may be incomplete"));
+        assert!(!stopped.contains("Finished files") && !stopped.contains("is in place"));
         assert_eq!(
             notices[1],
             strings.text("errors.export.restoredOnNextStart")
@@ -1350,10 +1444,15 @@ fn a_waiting_export_is_told_once_for_each_reason() {
         recovered.told();
     }
     testing::clear();
-    assert_eq!(
-        start().notices(&strings),
-        [strings.text("errors.export.settledOnStart")]
+    let settled = start();
+    assert!(settled.notices(&strings).is_empty());
+    assert_eq!(settled.stopped.len(), 1);
+    assert!(
+        settled.stopped[0]
+            .notice(&strings)
+            .contains("stopped before it ended")
     );
+    settled.told();
     assert_eq!(cut.files(), cut.settled());
     assert_eq!(Cut::record(&b.store), None);
     assert!(start().notices(&strings).is_empty());
@@ -1370,8 +1469,7 @@ fn a_record_without_contents_is_settled_and_removes_no_visible_file() {
         let kept = settled(&b.store);
         assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
         assert_eq!(kept.len(), usize::from(at != "s4-displaced"), "{at}");
-        let is_committed = at == "export-committed";
-        assert!(kept.iter().all(|kept| kept.exported == is_committed));
+        assert!(kept.iter().all(|kept| kept.exported));
         assert_eq!(Cut::record(&b.store), None);
         assert!(settled(&b.store).is_empty());
         assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");

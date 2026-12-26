@@ -886,17 +886,18 @@ enum Progress {
         total: usize,
     },
     Unclear,
-    /// Every file is there, or the record still waits.
+    /// The record still waits.
     Unsaid,
 }
 
 impl Progress {
     fn of(found: &[Found]) -> Self {
-        let count = |state| found.iter().filter(|found| **found == state).count();
-        let (finished, total) = (count(Found::Export), found.len());
-        if finished == total {
-            Self::Unsaid
-        } else if count(Found::Unclear) > 0 {
+        let finished = found
+            .iter()
+            .filter(|state| **state == Found::Export)
+            .count();
+        let total = found.len();
+        if found.contains(&Found::Unclear) {
             Self::Unclear
         } else {
             Self::Of { finished, total }

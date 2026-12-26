@@ -8545,6 +8545,45 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
+#[gpui::test]
+fn a_stopped_export_offers_to_reveal_its_folder(cx: &mut gpui::TestAppContext) {
+    let export = crate::output::Interrupted::new();
+    let recovery = crate::output::recover([export.root.as_path()]);
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        set_next_exports(recovery, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let folder = export.target.parent().unwrap().display().to_string();
+    let show = handle
+        .update(cx, |workspace, _, cx| {
+            let toasts = workspace.toasts();
+            let host = toasts.read(cx);
+            let item = host
+                .ids()
+                .iter()
+                .filter_map(|id| host.item_for_test(id))
+                .find(|item| item.title.contains(&folder))
+                .unwrap();
+            assert!(item.title.contains("1 of 2"));
+            assert_eq!(item.actions.len(), 1);
+            assert_eq!(item.actions[0].label.to_string(), "Reveal in Folder");
+            item.actions[0].on_click.clone()
+        })
+        .unwrap();
+    cx.update_window(handle.window(), |_, window, cx| show(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| handle.read(cx).unwrap().notice_texts()).len(),
+        1
+    );
+}
+
 /// A drive that stops answering while an interrupted export is settled holds back only its own notice.
 #[gpui::test]
 fn the_window_does_not_wait_for_interrupted_exports(cx: &mut gpui::TestAppContext) {

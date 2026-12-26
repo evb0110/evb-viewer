@@ -1194,7 +1194,11 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             for told in [1, 0] {
                 let mut exports = Recovered::default();
                 pair.run_exports(plenty, &mut exports).unwrap();
-                assert_eq!(exports.notices(&strings).len(), told, "{at}");
+                assert_eq!(
+                    exports.notices(&strings).len() + exports.stopped_notices(&strings).len(),
+                    told,
+                    "{at}"
+                );
                 assert!(exports.problems.is_empty(), "{:?}", exports.problems);
                 assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
                 assert_eq!(Cut::record(&store), None);
