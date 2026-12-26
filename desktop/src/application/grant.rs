@@ -8,15 +8,16 @@ use crate::{
 };
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
 pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
+    read_lock: Arc<Mutex<()>>,
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
@@ -46,6 +47,7 @@ impl Grant {
         Ok(Self {
             path,
             handle,
+            read_lock: Arc::new(Mutex::new(())),
             source,
             version,
         })
@@ -90,6 +92,37 @@ impl Grant {
                 "The document was replaced or modified. Reopen it before continuing.",
             ));
         }
+        Ok(())
+    }
+
+    /// Streams the granted file handle from byte 0 into `on_chunk`, failing with
+    /// `InvalidData` if the handle or its path no longer matches this grant
+    /// before or after the read.
+    pub(crate) fn read_verified(&self, mut on_chunk: impl FnMut(&[u8])) -> io::Result<()> {
+        let changed = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "document changed before preview cache hash completed",
+            )
+        };
+        self.recheck().map_err(|_| changed())?;
+        let _guard = self.read_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = &*self.handle;
+        file.seek(SeekFrom::Start(0))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            on_chunk(&buf[..n]);
+        }
+        if total != self.source.size {
+            return Err(changed());
+        }
+        self.recheck().map_err(|_| changed())?;
         Ok(())
     }
 }

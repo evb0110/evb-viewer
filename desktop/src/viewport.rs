@@ -1405,7 +1405,7 @@ impl Viewer {
             && self.options.cycles.is_none()
             && !self.options.pilot
         {
-            let doc_path = search_path.clone();
+            let preview_grant = grant.clone();
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
@@ -1415,7 +1415,7 @@ impl Viewer {
                         let root = crate::preview_cache::cache_root(profile.as_deref())?;
                         crate::preview_cache::open_document(
                             &root,
-                            &doc_path,
+                            &preview_grant,
                             page_count,
                             crate::preview_cache::now_ms(),
                         )
