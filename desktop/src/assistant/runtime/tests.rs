@@ -10,34 +10,40 @@ fn profile_with(dir: &std::path::Path, assistant: bool, mcp: bool) {
     std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
 }
 
-/// A free port: `EVB_MCP_PORT` follows Electron's rule, which refuses 0.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn reserve_port() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
 }
 
 #[gpui::test]
 fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestAppContext) {
-    let free = free_port();
     let empty = tempfile::tempdir().unwrap();
-    // No CLI on PATH: turning External MCP off needs no confirmation.
-    let env: Vec<(OsString, OsString)> = vec![
-        ("TERM".into(), "xterm".into()),
-        ("EVB_MCP_PORT".into(), free.to_string().into()),
-        ("PATH".into(), empty.path().into()),
-    ];
     for (assistant, mcp) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (reserved, port) = reserve_port();
         let profile = tempfile::tempdir().unwrap();
         profile_with(profile.path(), assistant, mcp);
+        // No CLI on PATH: turning External MCP off needs no confirmation.
+        let env: Vec<(OsString, OsString)> = vec![
+            ("TERM".into(), "xterm".into()),
+            ("EVB_MCP_PORT".into(), port.to_string().into()),
+            ("PATH".into(), empty.path().into()),
+        ];
         cx.update(|cx| {
             cx.set_global(Settings::load(Some(profile.path())));
-            install_with(Some(profile.path().to_owned()), false, env.clone(), cx);
+            install_with_reserved_listener(
+                Some(profile.path().to_owned()),
+                false,
+                env,
+                reserved,
+                cx,
+            );
+            if mcp {
+                refresh_guide(cx);
+            }
         });
         cx.run_until_parked();
-        let port = cx.update(|cx| {
+        cx.read(|cx| {
             let state = cx.global::<Assistant>();
             assert_eq!(enabled(cx), assistant, "{assistant} {mcp}");
             assert_eq!(
@@ -49,10 +55,16 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
             // Reading never starts a provider or the embedded server.
             assert!(state.chats.is_none());
             assert!(state.embedded.lock().unwrap().is_none());
-            state.external.as_ref().map(|r| r.server.port())
+            if mcp {
+                assert_eq!(state.guide.url, format!("http://127.0.0.1:{port}"));
+                assert_eq!(
+                    state.external.as_ref().unwrap().server.port(),
+                    port,
+                    "external server must bind the configured port"
+                );
+            }
         });
-        assert!(port.is_none_or(|p| p == free));
-        if let Some(port) = port {
+        if mcp {
             assert!(serves_http(port));
             assert!(
                 profile
@@ -68,6 +80,11 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
             assert!(cx.read(|cx| cx.global::<Assistant>().external.is_none()));
             assert!(!serves_http(port));
         } else {
+            assert!(cx.read(|cx| {
+                let state = cx.global::<Assistant>();
+                state.reserved_listener.lock().unwrap().is_some()
+                    && state.opened_ports.lock().unwrap().is_empty()
+            }));
             assert!(!profile.path().join("agent-mcp").exists());
         }
         cx.update(shutdown);
@@ -119,17 +136,33 @@ struct Rig {
     codex_home: tempfile::TempDir,
     home: tempfile::TempDir,
     port: u16,
+    externally_occupied: bool,
     window: AnyWindowHandle,
 }
 
 #[cfg(unix)]
 impl Rig {
     fn new(behavior: &str, cx: &mut gpui::TestAppContext) -> Self {
+        let (reserved, port) = reserve_port();
+        Self::setup(behavior, port, Some(reserved), cx)
+    }
+
+    fn new_on_port(behavior: &str, port: u16, cx: &mut gpui::TestAppContext) -> Self {
+        Self::setup(behavior, port, None, cx)
+    }
+
+    fn setup(
+        behavior: &str,
+        port: u16,
+        reserved: Option<std::net::TcpListener>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         let rig = Self {
             profile: tempfile::tempdir().unwrap(),
             codex_home: tempfile::tempdir().unwrap(),
             home: tempfile::tempdir().unwrap(),
-            port: free_port(),
+            port,
+            externally_occupied: reserved.is_none(),
             window: cx.add_window(|_, _| gpui::Empty).into(),
         };
         std::fs::write(
@@ -140,13 +173,47 @@ impl Rig {
         profile_with(rig.profile.path(), false, false);
         let mut env = crate::assistant::providers::double::npm(rig.home.path());
         env.push(("CODEX_HOME".into(), rig.codex_home.path().into()));
-        env.push(("EVB_MCP_PORT".into(), rig.port.to_string().into()));
+        env.push(("EVB_MCP_PORT".into(), port.to_string().into()));
         env.push(("FAKE_PROVIDER_BEHAVIOR".into(), behavior.into()));
         cx.update(|cx| {
             cx.set_global(Settings::load(Some(rig.profile.path())));
-            install_with(Some(rig.profile.path().to_owned()), false, env, cx);
+            if let Some(listener) = reserved {
+                install_with_reserved_listener(
+                    Some(rig.profile.path().to_owned()),
+                    false,
+                    env,
+                    listener,
+                    cx,
+                );
+            } else {
+                install_with(Some(rig.profile.path().to_owned()), false, env, cx);
+            }
         });
         rig
+    }
+
+    fn opened_ports(&self, cx: &gpui::TestAppContext) -> Vec<u16> {
+        cx.read(|cx| {
+            cx.global::<Assistant>()
+                .opened_ports
+                .lock()
+                .unwrap()
+                .clone()
+        })
+    }
+
+    fn serves(&self, cx: &gpui::TestAppContext) -> bool {
+        let (reserved_held, opened) = cx.read(|cx| {
+            let state = cx.global::<Assistant>();
+            (
+                state.reserved_listener.lock().unwrap().is_some(),
+                state.opened_ports.lock().unwrap().clone(),
+            )
+        });
+        if opened.iter().any(|&p| serves_http(p)) {
+            return true;
+        }
+        !self.externally_occupied && !reserved_held && serves_http(self.port)
     }
 
     /// What the next start would take from the settings file.
@@ -173,20 +240,34 @@ impl Rig {
     fn ask(&self, cx: &mut gpui::TestAppContext) {
         self.enable(cx);
         cx.run_until_parked();
+        let expected_url = format!("http://127.0.0.1:{}", self.port);
         cx.read(|cx| {
             let state = cx.global::<Assistant>();
             let window = self.window.window_id().as_u64();
             assert_eq!(state.pending, Some((window, Pending::Enable)));
             assert!(state.external.is_none());
             assert!(!cx.global::<Settings>().active.agent_mcp);
+            assert_eq!(state.guide.url, expected_url);
+            assert!(
+                state
+                    .guide
+                    .snippets
+                    .iter()
+                    .any(|(_, snippet)| snippet.contains(&expected_url)),
+                "pre-consent guide snippets must reference {expected_url}: {:?}",
+                state.guide.snippets
+            );
         });
         assert!(!self.stored(), "nothing is saved before the yes");
-        assert!(!serves_http(self.port), "nothing listens before the yes");
+        assert!(!self.serves(cx), "nothing listens before the yes");
     }
 
-    fn assert_off(&self) {
+    fn assert_off(&self, cx: &gpui::TestAppContext) {
         assert!(!self.stored());
-        assert!(!serves_http(self.port));
+        for port in self.opened_ports(cx) {
+            assert!(!serves_http(port), "opened port {port} must be closed");
+        }
+        assert!(!self.serves(cx));
     }
 }
 
@@ -206,7 +287,7 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     cx.update(|cx| answer(false, cx));
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.global::<Assistant>().pending.is_none()));
-    rig.assert_off();
+    rig.assert_off(cx);
     assert_eq!(rig.codex_config(), before);
 
     rig.ask(cx);
@@ -215,13 +296,33 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     cx.update(|cx| {
         answer(true, cx);
         assert!(!rig.token().exists(), "no file on the UI thread");
-        assert!(!serves_http(rig.port), "no socket on the UI thread");
+        let state = cx.global::<Assistant>();
+        assert!(
+            state.external.is_none()
+                && state.reserved_listener.lock().unwrap().is_some()
+                && state.opened_ports.lock().unwrap().is_empty(),
+            "no socket on the UI thread"
+        );
     });
     cx.run_until_parked();
+    let expected_url = format!("http://127.0.0.1:{}", rig.port);
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert_eq!(
+            state.external.as_ref().unwrap().server.port(),
+            rig.port,
+            "external server must bind the configured port"
+        );
+        assert_eq!(state.guide.url, expected_url);
+    });
     let config = rig.codex_config();
     assert!(
         config.contains("[mcp_servers.evb_viewer_dev]") && config.contains("[mcp_servers.github]"),
         "{config}"
+    );
+    assert!(
+        config.contains(&expected_url),
+        "Codex registration must reference {expected_url}: {config}"
     );
     assert!(
         config.contains("--mcp-proxy")
@@ -245,7 +346,7 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
         assert!(cx.global::<Assistant>().pending.is_none());
     });
     cx.run_until_parked();
-    rig.assert_off();
+    rig.assert_off(cx);
     let config = rig.codex_config();
     assert!(
         !config.contains("evb_viewer_dev") && config.contains("[mcp_servers.github]"),
@@ -266,12 +367,23 @@ fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppConte
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
     assert!(rig.stored() && serves_http(rig.port));
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Assistant>()
+                .external
+                .as_ref()
+                .unwrap()
+                .server
+                .port(),
+            rig.port
+        );
+    });
     let config_path = rig.codex_home.path().join("config.toml");
     std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o400)).unwrap();
     cx.update(end_external);
     cx.run_until_parked();
     std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    rig.assert_off();
+    rig.assert_off(cx);
     assert!(rig.codex_config().contains("evb_viewer_dev"));
     let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone().unwrap());
     assert!(
@@ -294,7 +406,7 @@ fn an_entry_changed_by_hand_is_named_when_external_mcp_goes_off(cx: &mut gpui::T
     std::fs::write(rig.codex_home.path().join("config.toml"), &changed).unwrap();
     cx.update(end_external);
     cx.run_until_parked();
-    rig.assert_off();
+    rig.assert_off(cx);
     assert_eq!(rig.codex_config(), changed);
     let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
     let error = error.expect("the guide says that it is still there");
@@ -344,42 +456,81 @@ fn the_question_stays_with_the_window_that_asked(cx: &mut gpui::TestAppContext) 
 #[cfg(unix)]
 #[gpui::test]
 fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::TestAppContext) {
-    let rig = Rig::new("", cx);
     let handed_over =
         |cx: &gpui::TestAppContext| cx.read(|cx| cx.global::<Assistant>().external.is_some());
     // Before it listens, before the app has it, and after.
     for (listens, handed) in [(false, false), (true, false), (true, true)] {
+        let rig = Rig::new("", cx);
         rig.ask(cx);
         cx.update(|cx| answer(true, cx));
-        while listens != serves_http(rig.port) || handed != handed_over(cx) {
+        while listens != rig.serves(cx) || handed != handed_over(cx) {
             assert!(cx.executor().tick(), "the server never started");
         }
         cx.update(|cx| {
             assert!(cx.global::<Assistant>().registering);
             end_external(cx);
-            assert!(!serves_http(rig.port));
             assert!(!cx.global::<Settings>().active.agent_mcp);
         });
+        assert!(!rig.serves(cx));
         cx.run_until_parked();
-        rig.assert_off();
+        rig.assert_off(cx);
         assert!(!rig.codex_config().contains("evb_viewer_dev"));
         cx.read(|cx| {
             let state = cx.global::<Assistant>();
             assert!(state.external.is_none());
             assert!(!state.guide.busy && state.guide.error.is_none());
         });
+        cx.update(shutdown);
     }
 
     // The port is free for the next yes, which comes while the server before it still closes.
+    let rig = Rig::new("", cx);
     rig.ask(cx);
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
+    assert!(
+        rig.stored(),
+        "initial enable was not stored (guide.error={error:?})"
+    );
+    assert!(
+        serves_http(rig.port),
+        "initial enable did not serve on {} (guide.error={error:?})",
+        rig.port
+    );
     cx.update(|cx| {
         cx.global_mut::<Assistant>().close_external();
         register_external(cx);
     });
     cx.run_until_parked();
-    assert!(rig.stored() && serves_http(rig.port));
+    let (has_external, error) = cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        (state.external.is_some(), state.guide.error.clone())
+    });
+    assert!(
+        rig.stored(),
+        "re-enable after close_external was not stored (guide.error={error:?})"
+    );
+    assert!(
+        has_external,
+        "re-enable after close_external left external server absent (guide.error={error:?})"
+    );
+    assert!(
+        serves_http(rig.port),
+        "re-enable after close_external did not serve on {} (guide.error={error:?})",
+        rig.port
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Assistant>()
+                .external
+                .as_ref()
+                .unwrap()
+                .server
+                .port(),
+            rig.port
+        );
+    });
     cx.update(shutdown);
 }
 
@@ -387,9 +538,10 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
 #[cfg(unix)]
 #[gpui::test]
 fn external_mcp_that_cannot_start_stays_off(cx: &mut gpui::TestAppContext) {
-    let rig = Rig::new("", cx);
+    let owner = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = owner.local_addr().unwrap().port();
+    let rig = Rig::new_on_port("", port, cx);
     rig.ask(cx);
-    let owner = std::net::TcpListener::bind(("127.0.0.1", rig.port)).unwrap();
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
     assert!(!rig.stored());
@@ -759,7 +911,7 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
         }
     }
 
-    let port = free_port();
+    let (reserved, port) = reserve_port();
     let profile = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
     profile_with(profile.path(), false, true);
@@ -770,7 +922,7 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
     ];
     cx.update(|cx| {
         cx.set_global(Settings::load(Some(profile.path())));
-        install_with(Some(profile.path().to_owned()), false, env, cx);
+        install_with_reserved_listener(Some(profile.path().to_owned()), false, env, reserved, cx);
     });
     cx.run_until_parked();
     assert!(serves_http(port));

@@ -111,7 +111,10 @@ pub fn install(cx: &mut App) {
             && window.is_window_active()
         {
             cx.stop_propagation();
-            toggle_fullscreen(window);
+            // A page number being typed takes the first one.
+            if !crate::workspace::window::drop_page_entry(window, cx) {
+                toggle_fullscreen(window);
+            }
         }
     })
     .detach();
