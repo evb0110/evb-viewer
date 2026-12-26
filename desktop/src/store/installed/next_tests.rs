@@ -756,6 +756,40 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
     }
 }
 
+/// Next saved the switch when its question opened, so there it is no yes. An older Next also leaves
+/// the yes of a newer one in the file when it changes the switch.
+#[test]
+fn external_mcp_of_next_is_taken_over_only_with_its_yes() {
+    crate::assistant::consent::IS_NEXT.set(true);
+    for (settings, taken) in [
+        (json!({"version": 2, "agentMcpEnabled": true}), false),
+        (json!({"version": 2, "agentMcpAllowed": true}), true),
+        (
+            json!({"version": 2, "agentMcpEnabled": true, "agentMcpAllowed": true}),
+            false,
+        ),
+        (
+            json!({"version": 2, "agentMcpEnabled": false, "agentMcpAllowed": true}),
+            false,
+        ),
+    ] {
+        let pair = Pair::new();
+        write(
+            &pair.next.join("settings.json"),
+            settings.to_string().as_bytes(),
+        );
+        // An update of Next itself takes it the same way.
+        let started = crate::shell::settings::Settings::load(Some(&pair.next));
+        assert_eq!(started.active.agent_mcp, taken, "{settings}");
+        pair.run().unwrap();
+        // Without a choice to take over there is no file.
+        let merged = fs::read_to_string(pair.profile.join("settings.json")).unwrap_or_default();
+        let merged: Value = serde_json::from_str(&merged).unwrap_or_default();
+        assert_eq!(merged["agentMcpEnabled"] == true, taken, "{settings}");
+    }
+    crate::assistant::consent::IS_NEXT.set(false);
+}
+
 #[test]
 fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     let pair = Pair::new();
@@ -1083,6 +1117,8 @@ fn a_running_next_is_left_alone() {
     );
     assert_eq!(files(&pair.next), before);
     assert!(pair.records().is_empty());
+    // A child that another test starts just now shares the file until its exec.
+    lock.unlock().unwrap();
     drop(lock);
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
@@ -1226,6 +1262,8 @@ fn a_cut_export_waits_while_next_runs() {
         assert_eq!(notice, Some(Notice::Later));
         assert!(exports.kept.is_empty() && exports.problems.is_empty());
         assert_eq!((files(&pair.next), cut.files()), (before, exported), "{at}");
+        // A child that another test starts just now shares the file until its exec.
+        lock.unlock().unwrap();
         drop(lock);
         assert!(pair.run().unwrap());
         assert_eq!(cut.files(), cut.settled(), "{at}");

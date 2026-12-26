@@ -1,6 +1,6 @@
 //! System tools with a deadline, and which processes run from a bundle.
 
-use std::ffi::{OsStr, c_int, c_void};
+use std::ffi::{OsStr, c_int, c_uint, c_void};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -83,6 +83,14 @@ unsafe extern "C" {
     // libproc.h, part of libSystem.
     fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: c_uint,
+        old: *mut c_void,
+        old_size: *mut usize,
+        new: *mut c_void,
+        new_size: usize,
+    ) -> c_int;
 }
 
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4 * 1024;
@@ -128,6 +136,64 @@ pub(crate) fn processes_inside(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
         }
     }
     Ok(found)
+}
+
+/// The processes that keep the app at `bundle` busy: itself and its workers, but
+/// not the MCP proxies, which other programs start and hold. Those run on when
+/// the bundle is replaced, as they do in an update by Squirrel, and serve the new
+/// version. One whose arguments cannot be read, such as another user's, counts.
+pub(crate) fn app_processes(bundle: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
+    let mut found = processes_inside(bundle)?;
+    found.retain(|(pid, _)| !arguments(*pid).is_ok_and(|text| runs_proxy(&text)));
+    Ok(found)
+}
+
+/// The kernel's copy of the command line: the count, the image, padding, then the
+/// arguments and the environment.
+fn arguments(pid: u32) -> io::Result<Vec<u8>> {
+    const CTL_KERN: c_int = 1;
+    const KERN_PROCARGS2: c_int = 49;
+    const ARG_MAX: usize = 1024 * 1024;
+    let mut name = [CTL_KERN, KERN_PROCARGS2, pid as c_int];
+    let mut text = vec![0u8; ARG_MAX];
+    let mut size = text.len();
+    // SAFETY: `name` has the stated length, and `text` holds `size` bytes.
+    let status = unsafe {
+        sysctl(
+            name.as_mut_ptr(),
+            name.len() as c_uint,
+            text.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    text.truncate(size);
+    Ok(text)
+}
+
+fn runs_proxy(text: &[u8]) -> bool {
+    let Some((count, rest)) = text.split_first_chunk() else {
+        return false;
+    };
+    let Some(image) = rest.iter().position(|&byte| byte == 0) else {
+        return false;
+    };
+    let rest = &rest[image..];
+    let Some(start) = rest.iter().position(|&byte| byte != 0) else {
+        return false;
+    };
+    let count = usize::try_from(c_int::from_ne_bytes(*count)).unwrap_or(0);
+    let arguments: Vec<&OsStr> = rest[start..]
+        .split(|&byte| byte == 0)
+        .take(count)
+        .skip(1)
+        .map(OsStr::from_bytes)
+        .collect();
+    crate::mcp_proxy::is_invocation(&arguments)
 }
 
 /// Whether Squirrel.Mac's ShipIt is installing into `bundle_id`, from
@@ -225,6 +291,29 @@ mod tests {
         let mut sibling = dir_path.as_os_str().to_owned();
         sibling.push("-other");
         assert!(processes_inside(Path::new(&sibling)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_exact_command_line_is_a_proxy() {
+        let script = "/Applications/A.app/Contents/Resources/app.asar/scripts/evb-mcp-proxy.mjs";
+        for (arguments, proxy) in [
+            (&["--mcp-proxy"][..], true),
+            (&[script], true),
+            (&[], false),
+            (&["/Users/a/--mcp-proxy"], false),
+            (&["--mcp-proxy", "a.pdf"], false),
+            (&["/Users/a/evb-mcp-proxy.mjs"], false),
+        ] {
+            let mut text = (arguments.len() as c_int + 1).to_ne_bytes().to_vec();
+            text.extend(b"/Applications/A.app/Contents/MacOS/A\0\0\0\0A\0");
+            for argument in arguments {
+                text.extend(argument.as_bytes());
+                text.push(0);
+            }
+            text.extend(b"HOME=/Users/a\0--mcp-proxy\0");
+            assert_eq!(runs_proxy(&text), proxy, "{arguments:?}");
+        }
+        assert!(!runs_proxy(b""));
     }
 
     #[test]

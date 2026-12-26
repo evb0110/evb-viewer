@@ -2377,6 +2377,7 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2467,7 +2468,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
         installStillRunning:
-            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+            'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:
             'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installChanged:
@@ -2890,7 +2891,7 @@ export default {
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
             refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
             refusalNotKept:
-                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+                'Vous avez désactivé les rapports d’erreur, le comptage d’utilisation ou le MCP externe, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
             quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',

@@ -32,9 +32,12 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
     for (assistant, mcp) in [(false, false), (true, false), (false, true), (true, true)] {
         let profile = tempfile::tempdir().unwrap();
         profile_with(profile.path(), assistant, mcp);
-        let port = cx.update(|cx| {
+        cx.update(|cx| {
             cx.set_global(Settings::load(Some(profile.path())));
             install_with(Some(profile.path().to_owned()), false, env.clone(), cx);
+        });
+        cx.run_until_parked();
+        let port = cx.update(|cx| {
             let state = cx.global::<Assistant>();
             assert_eq!(enabled(cx), assistant, "{assistant} {mcp}");
             assert_eq!(
@@ -108,59 +111,104 @@ fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
     cx.update(shutdown);
 }
 
-/// Enabling and disabling External MCP from Settings: confirmed in the guide,
-/// registered in a disposable `CODEX_HOME` through the CLI double, removed
-/// only when it is EVB's, and put back when the user cancels.
+/// A profile with External MCP off, and the Codex double with its own disposable `CODEX_HOME`: the
+/// owner's ~/.codex is never read or written.
+#[cfg(unix)]
+struct Rig {
+    profile: tempfile::TempDir,
+    codex_home: tempfile::TempDir,
+    home: tempfile::TempDir,
+    port: u16,
+}
+
+#[cfg(unix)]
+impl Rig {
+    fn new(behavior: &str, cx: &mut gpui::TestAppContext) -> Self {
+        let rig = Self {
+            profile: tempfile::tempdir().unwrap(),
+            codex_home: tempfile::tempdir().unwrap(),
+            home: tempfile::tempdir().unwrap(),
+            port: free_port(),
+        };
+        std::fs::write(
+            rig.codex_home.path().join("config.toml"),
+            "[mcp_servers.github]\ncommand = \"gh\"\n",
+        )
+        .unwrap();
+        profile_with(rig.profile.path(), false, false);
+        let mut env = crate::assistant::providers::double::npm(rig.home.path());
+        env.push(("CODEX_HOME".into(), rig.codex_home.path().into()));
+        env.push(("EVB_MCP_PORT".into(), rig.port.to_string().into()));
+        env.push(("FAKE_PROVIDER_BEHAVIOR".into(), behavior.into()));
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(rig.profile.path())));
+            install_with(Some(rig.profile.path().to_owned()), false, env, cx);
+        });
+        rig
+    }
+
+    /// What the next start would take from the settings file.
+    fn stored(&self) -> bool {
+        Settings::load(Some(self.profile.path())).active.agent_mcp
+    }
+
+    fn token(&self) -> PathBuf {
+        crate::assistant::token::path(self.profile.path())
+    }
+
+    fn codex_config(&self) -> String {
+        std::fs::read_to_string(self.codex_home.path().join("config.toml")).unwrap()
+    }
+
+    /// Presses Enable. Until the answer everything stays as it was.
+    fn ask(&self, cx: &mut gpui::TestAppContext) {
+        cx.update(ask_external);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = cx.global::<Assistant>();
+            assert_eq!(state.pending, Some(Pending::Enable));
+            assert!(state.external.is_none());
+            assert!(!cx.global::<Settings>().active.agent_mcp);
+        });
+        assert!(!self.stored(), "nothing is saved before the yes");
+        assert!(!serves_http(self.port), "nothing listens before the yes");
+    }
+
+    fn assert_off(&self) {
+        assert!(!self.stored());
+        assert!(!serves_http(self.port));
+    }
+}
+
+/// Enabling External MCP is confirmed in the guide and registered with Codex; a no changes nothing.
+/// Switching it off asks nothing, and removes only EVB's own entry.
 #[cfg(unix)]
 #[gpui::test]
-fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::TestAppContext) {
-    let codex_home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        "[mcp_servers.github]\ncommand = \"gh\"\n",
-    )
-    .unwrap();
-    let free = free_port();
-    let empty = tempfile::tempdir().unwrap();
-    // Only the double: the owner's ~/.codex is never read or written.
-    let mut env = crate::assistant::providers::double::npm(empty.path());
-    env.push(("CODEX_HOME".into(), codex_home.path().into()));
-    env.push(("EVB_MCP_PORT".into(), free.to_string().into()));
-    let profile = tempfile::tempdir().unwrap();
-    profile_with(profile.path(), false, false);
-    cx.update(|cx| {
-        cx.set_global(Settings::load(Some(profile.path())));
-        install_with(Some(profile.path().to_owned()), false, env, cx);
-        assert!(!empty.path().join("invocations").exists());
-        Settings::set_agent_mcp(true, cx);
-        assert!(
-            !empty.path().join("invocations").exists(),
-            "no shell on the UI thread"
-        );
-    });
+fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    let invocations = rig.home.path().join("invocations");
+    assert!(!invocations.exists());
+    cx.update(ask_external);
+    assert!(!invocations.exists(), "no shell on the UI thread");
     cx.run_until_parked();
-    cx.read(|cx| {
-        let state = cx.global::<Assistant>();
-        assert_eq!(state.pending, Some(Pending::Enable));
-        assert!(
-            state.external.is_none(),
-            "nothing starts before the user allows it"
-        );
-    });
-    assert!(!serves_http(free));
-    // Cancel puts the setting back.
+    rig.ask(cx);
+    let before = rig.codex_config();
     cx.update(|cx| answer(false, cx));
     cx.run_until_parked();
-    cx.read(|cx| {
-        assert!(!cx.global::<Settings>().active.agent_mcp);
-        assert!(cx.global::<Assistant>().pending.is_none());
+    assert!(cx.read(|cx| cx.global::<Assistant>().pending.is_none()));
+    rig.assert_off();
+    assert_eq!(rig.codex_config(), before);
+
+    rig.ask(cx);
+    // The guide has read it for its commands.
+    std::fs::remove_file(rig.token()).unwrap();
+    cx.update(|cx| {
+        answer(true, cx);
+        assert!(!rig.token().exists(), "no file on the UI thread");
+        assert!(!serves_http(rig.port), "no socket on the UI thread");
     });
-    // Allow starts the server and registers EVB's entry.
-    cx.update(|cx| Settings::set_agent_mcp(true, cx));
     cx.run_until_parked();
-    cx.update(|cx| answer(true, cx));
-    cx.run_until_parked();
-    let config = std::fs::read_to_string(codex_home.path().join("config.toml")).unwrap();
+    let config = rig.codex_config();
     assert!(
         config.contains("[mcp_servers.evb_viewer_dev]") && config.contains("[mcp_servers.github]"),
         "{config}"
@@ -172,30 +220,112 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
             && !config.contains("PLACEHOLDER"),
         "{config}"
     );
-    assert!(serves_http(free));
+    assert!(serves_http(rig.port));
+    assert!(rig.stored(), "the next start takes the yes over");
     cx.read(|cx| {
         assert_eq!(
             cx.global::<Assistant>().guide.registration,
             Some(Registration::Configured)
         )
     });
-    // Disable, confirmed: the entry goes, the user's server stays, the port closes.
-    cx.update(|cx| Settings::set_agent_mcp(false, cx));
+
+    cx.update(|cx| {
+        end_external(cx);
+        assert!(!serves_http(rig.port), "the access ends at once");
+        assert!(cx.global::<Assistant>().pending.is_none());
+    });
     cx.run_until_parked();
-    cx.read(|cx| assert_eq!(cx.global::<Assistant>().pending, Some(Pending::Disable)));
-    assert!(serves_http(free), "the server runs until the user confirms");
-    cx.update(|cx| answer(true, cx));
-    cx.run_until_parked();
-    let config = std::fs::read_to_string(codex_home.path().join("config.toml")).unwrap();
+    rig.assert_off();
+    let config = rig.codex_config();
     assert!(
         !config.contains("evb_viewer_dev") && config.contains("[mcp_servers.github]"),
         "{config}"
     );
-    assert!(!serves_http(free));
-    assert_eq!(
-        std::fs::read(empty.path().join("invocations")).unwrap(),
-        b"x"
+    assert_eq!(std::fs::read(&invocations).unwrap(), b"x");
+    cx.update(shutdown);
+}
+
+/// Codex keeps the entry: External MCP is off all the same, and the guide says what stayed.
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("keep-entry", cx);
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert!(rig.stored() && serves_http(rig.port));
+    cx.update(end_external);
+    cx.run_until_parked();
+    rig.assert_off();
+    assert!(rig.codex_config().contains("evb_viewer_dev"));
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone().unwrap());
+    assert!(
+        error.starts_with("External MCP is off") && error.contains("config.toml is locked"),
+        "{error}"
     );
+    cx.update(shutdown);
+}
+
+/// Switched off while the server still starts, and while Codex still takes the entry: the later
+/// answer counts, and the entry goes as well.
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    let handed_over =
+        |cx: &gpui::TestAppContext| cx.read(|cx| cx.global::<Assistant>().external.is_some());
+    // Before it listens, before the app has it, and after.
+    for (listens, handed) in [(false, false), (true, false), (true, true)] {
+        rig.ask(cx);
+        cx.update(|cx| answer(true, cx));
+        while listens != serves_http(rig.port) || handed != handed_over(cx) {
+            assert!(cx.executor().tick(), "the server never started");
+        }
+        cx.update(|cx| {
+            assert!(cx.global::<Assistant>().registering);
+            end_external(cx);
+            assert!(!serves_http(rig.port));
+            assert!(!cx.global::<Settings>().active.agent_mcp);
+        });
+        cx.run_until_parked();
+        rig.assert_off();
+        assert!(!rig.codex_config().contains("evb_viewer_dev"));
+        cx.read(|cx| {
+            let state = cx.global::<Assistant>();
+            assert!(state.external.is_none());
+            assert!(!state.guide.busy && state.guide.error.is_none());
+        });
+    }
+
+    // The port is free for the next yes, which comes while the server before it still closes.
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.global_mut::<Assistant>().close_external();
+        register_external(cx);
+    });
+    cx.run_until_parked();
+    assert!(rig.stored() && serves_http(rig.port));
+    cx.update(shutdown);
+}
+
+/// The port belongs to another program: the yes is put back, and the guide says why.
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_that_cannot_start_stays_off(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    rig.ask(cx);
+    let owner = std::net::TcpListener::bind(("127.0.0.1", rig.port)).unwrap();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert!(!rig.stored());
+    assert!(!rig.codex_config().contains("evb_viewer_dev"));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert!(!guide.busy && guide.error.is_some());
+    });
+    drop(owner);
     cx.update(shutdown);
 }
 

@@ -2,6 +2,7 @@
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
 use crate::{
+    assistant::consent,
     crash_report::{self, Consent},
     store::fsio,
 };
@@ -563,6 +564,8 @@ pub struct Preferences {
     pub agent_mcp: bool,
     /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
     pub suppress_unencrypted_save_notice: bool,
+    /// `suppressUnencryptedCopyNotice`: the same for a save that leaves the protected PDF alone.
+    pub suppress_unencrypted_copy_notice: bool,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
     /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
@@ -674,8 +677,9 @@ impl Preferences {
                 .unwrap_or_default(),
             optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
-            agent_mcp: data["agentMcpEnabled"] == true,
+            agent_mcp: consent::given(data),
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            suppress_unencrypted_copy_notice: data["suppressUnencryptedCopyNotice"] == true,
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
@@ -821,7 +825,7 @@ impl Preferences {
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
             5 => data["rememberDocumentView"] = self.remember_view.into(),
             6 => data["assistantPanelEnabled"] = self.assistant.into(),
-            7 => data["agentMcpEnabled"] = self.agent_mcp.into(),
+            7 => consent::record(data, self.agent_mcp),
             _ => {}
         }
     }
@@ -893,6 +897,7 @@ pub enum StartupNotice {
 struct Refused {
     usage_count: bool,
     error_reports: bool,
+    agent_mcp: bool,
 }
 
 pub struct Settings {
@@ -1132,13 +1137,15 @@ impl Settings {
         Refused {
             usage_count: self.pending && !self.active.usage_count,
             error_reports: self.pending && self.active.error_reports == Consent::Denied,
+            agent_mcp: self.pending && !self.active.agent_mcp,
         }
     }
 
     /// Whether the user refused something that the file would allow again at the next start.
     pub fn refusal_unsaved(&self) -> bool {
         if !self.writable {
-            return self.refused.usage_count || self.refused.error_reports;
+            let refused = self.refused;
+            return refused.usage_count || refused.error_reports || refused.agent_mcp;
         }
         if self.path.is_none() || (!self.pending && !self.saving) {
             return false;
@@ -1151,6 +1158,7 @@ impl Settings {
         (!self.active.usage_count && counts)
             || (self.active.error_reports == Consent::Denied
                 && Consent::from_settings(&on_disk) != Consent::Denied)
+            || (!self.active.agent_mcp && consent::given(&on_disk))
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1162,7 +1170,8 @@ impl Settings {
         }
         let usage_count = refused.usage_count && self.active.usage_count;
         let error_reports = refused.error_reports && self.active.error_reports != Consent::Denied;
-        if !usage_count && !error_reports {
+        let agent_mcp = refused.agent_mcp && self.active.agent_mcp;
+        if !usage_count && !error_reports && !agent_mcp {
             return;
         }
         Preferences::migrate(&mut self.data);
@@ -1173,6 +1182,10 @@ impl Settings {
         if error_reports {
             self.active.error_reports = Consent::Denied;
             self.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+        }
+        if agent_mcp {
+            self.active.agent_mcp = false;
+            consent::record(&mut self.data, false);
         }
         self.pending = true;
     }
@@ -1282,8 +1295,8 @@ impl Settings {
         Self::flush(cx);
     }
 
-    /// M23: sets `agentMcpEnabled`, as the row does; used when the user
-    /// cancels a change or Codex registration fails.
+    /// M23: saves whether External MCP is on. Only `assistant::runtime` calls it: with `true` after
+    /// the user's yes, never while the question is open.
     pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if store.active.agent_mcp == enabled {
@@ -1292,28 +1305,42 @@ impl Settings {
         store.active.agent_mcp = enabled;
         if store.writable && store.path.is_some() {
             Preferences::migrate(&mut store.data);
-            store.data["agentMcpEnabled"] = enabled.into();
+            consent::record(&mut store.data, enabled);
             store.pending = true;
+        } else if !store.writable {
+            // It holds for this session.
+            store.refused.agent_mcp = !enabled;
+            let key = store.error.unwrap_or("errors.settings.save");
+            let notice = store.active.strings.text(key).to_owned();
+            crate::workspace::session::add_notice(notice, cx);
         }
         Self::flush(cx);
         cx.refresh_windows();
     }
 
-    /// `suppressUnencryptedSaveNotice`: a Save of a protected PDF does not ask first (M18).
-    pub fn suppresses_unencrypted_notice(&self) -> bool {
+    /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
+    /// leaves the protected one alone.
+    pub fn suppresses_unencrypted_notice(&self, copy: bool) -> bool {
         self.active.suppress_unencrypted_save_notice
+            || copy && self.active.suppress_unencrypted_copy_notice
     }
 
-    /// The reader asked not to see the unencrypted-save notice again. A settings file that cannot be
-    /// written keeps it on, as `unencryptedSaveNoticeGate` does.
-    pub fn suppress_unencrypted_notice(cx: &mut App) {
+    /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
+    /// they saved. A settings file that cannot be written keeps it on, as `unencryptedSaveNoticeGate`
+    /// does.
+    pub fn suppress_unencrypted_notice(copy: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice() {
+        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice(copy) {
             return;
         }
-        store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
-        store.data["suppressUnencryptedSaveNotice"] = true.into();
+        if copy {
+            store.active.suppress_unencrypted_copy_notice = true;
+            store.data["suppressUnencryptedCopyNotice"] = true.into();
+        } else {
+            store.active.suppress_unencrypted_save_notice = true;
+            store.data["suppressUnencryptedSaveNotice"] = true.into();
+        }
         store.pending = true;
         Self::flush(cx);
     }
@@ -1436,6 +1463,9 @@ impl Settings {
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
                 store.active.suppress_unencrypted_save_notice = suppress;
                 store.data["suppressUnencryptedSaveNotice"] = suppress.into();
+                // The switch speaks for every save, so an answer for copies alone ends here.
+                store.active.suppress_unencrypted_copy_notice = false;
+                store.data["suppressUnencryptedCopyNotice"] = false.into();
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
@@ -2040,7 +2070,7 @@ mod tests {
     fn a_refusal_survives_a_retry_while_the_file_cannot_be_read(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted","agentMcpEnabled":true}"#;
         fs::write(&file, allows).unwrap();
         cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
         // A folder in place of the file can be neither read nor written.
@@ -2049,6 +2079,7 @@ mod tests {
         cx.update(|cx| {
             Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
             Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+            Settings::set_agent_mcp(false, cx);
         });
         cx.run_until_parked();
         cx.update(Settings::reload);
@@ -2058,13 +2089,67 @@ mod tests {
         fs::remove_dir(&file).unwrap();
         fs::write(&file, allows).unwrap();
         cx.update(Settings::reload);
-        let refuses =
-            |active: &Preferences| (!active.usage_count, active.error_reports == Consent::Denied);
+        let refuses = |active: &Preferences| {
+            (
+                !active.usage_count,
+                active.error_reports == Consent::Denied,
+                !active.agent_mcp,
+            )
+        };
         let shown = cx.read(|cx| refuses(&cx.global::<Settings>().active));
-        assert_eq!(shown, (true, true));
+        assert_eq!(shown, (true, true, true));
         cx.run_until_parked();
         let stored = refuses(&Settings::load(Some(dir.path())).active);
-        assert_eq!(stored, (true, true));
+        assert_eq!(stored, (true, true, true));
+    }
+
+    /// The older Next changes `agentMcpEnabled` alone and keeps what it does not know.
+    #[gpui::test]
+    fn an_older_next_that_changed_the_switch_leaves_no_yes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        consent::IS_NEXT.set(true);
+        let set = |yes: bool, cx: &mut gpui::TestAppContext| -> Value {
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                Settings::set_agent_mcp(yes, cx);
+            });
+            cx.run_until_parked();
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
+        };
+        let on = || Settings::load(Some(dir.path())).active.agent_mcp;
+        let yes = set(true, cx);
+        assert!(on());
+        assert!(yes["agentMcpEnabled"] != true, "an older Next stays off");
+        for changes in [&[true][..], &[true, false], &[true, false, true]] {
+            let mut older = yes.clone();
+            for change in changes {
+                older["agentMcpEnabled"] = (*change).into();
+            }
+            fs::write(dir.path().join("settings.json"), older.to_string()).unwrap();
+            assert!(!on(), "{older}");
+        }
+        set(true, cx);
+        assert!(on(), "asked again, the yes counts");
+        set(false, cx);
+        assert!(!on());
+        consent::IS_NEXT.set(false);
+    }
+
+    /// Switched off, but the file still says on: that holds a quit as the other refusals do.
+    #[gpui::test]
+    fn external_mcp_switched_off_without_a_save_is_an_unsaved_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, r#"{"agentMcpEnabled":true}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // The writer never replaces what another program has put there.
+        fs::write(&file, b"foreign write").unwrap();
+        cx.update(|cx| Settings::set_agent_mcp(false, cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
     }
 
     #[gpui::test]

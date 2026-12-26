@@ -1,5 +1,6 @@
 //! One owner for default-app status, setting EVB Viewer Next as default for PDF and DjVu,
-//! the non-intrusive offer toast policy, and (on macOS) unregistering stale app copies.
+//! the non-intrusive offer toast policy, unregistering stale app copies (on macOS) and
+//! removing the Explorer command that an older version left in this account (on Windows).
 //!
 //! All OS probes and registration calls run off the UI thread, never block the first window,
 //! and never panic. Failures are logged to the application log and shown to the user in words.
@@ -207,6 +208,10 @@ pub fn install(interactive: bool, cx: &mut App) {
     refresh_status(cx);
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new()
+        .name("evb-old-combine".into())
+        .spawn(windows::remove_old_combine_command);
 }
 
 #[cfg(target_os = "macos")]

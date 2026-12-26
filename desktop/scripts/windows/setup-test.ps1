@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)]
     [ValidateSet('update', 'blocked', 'redirect', 'another-folder', 'failing-uninstaller',
-        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'mcp-proxy', 'all-cut', 'all-open-folder', 'both-scopes')]
+        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'mcp-proxy', 'second-try', 'all-cut', 'all-open-folder', 'both-scopes', 'records')]
     [string]$Part)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
@@ -43,6 +43,13 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
+# The launcher starts setup without the shell, by a path as Windows itself resolves it.
+function Start-Launched($file, $arguments) {
+    if (-not $file.StartsWith('\\?\')) { $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file" }
+    $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
+    $start.UseShellExecute = $false
+    [Diagnostics.Process]::Start($start)
+}
 function Invoke-Setup($file, $arguments, $expected = 0) {
     $process = Start-Setup $file $arguments
     $null = $process.Handle
@@ -104,6 +111,21 @@ function Assert-NoEntry($when) {
             Assert ($null -eq (Value $key $name)) "$when left $name in $key"
         }
     }
+}
+# Windows itself runs the entries, as in a session without Explorer. It treats their
+# paths as Explorer does at a sign-in: with \\?\ in front the entry goes and nothing starts.
+function Invoke-Entry($entry) {
+    Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup'
+    $repair = $null
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $repair -and $watch.Elapsed.TotalSeconds -lt 30) {
+        $found = Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--evb-repair%'" | Select-Object -First 1
+        if ($found) { $repair = Get-Process -Id $found.ProcessId -ErrorAction SilentlyContinue }
+    }
+    Assert $repair "Windows did not start $entry"
+    $null = $repair.Handle
+    if (-not $repair.WaitForExit(180000)) { $repair.Kill($true); throw "The repair did not end: $entry" }
+    Assert ($repair.ExitCode -eq 0) "the repair ended with $($repair.ExitCode): $entry"
 }
 function Assert-Installed($folder, $when, $hive = 'HKCU:') {
     foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'vcruntime140.dll', 'Uninstall EVB Viewer.exe', 'resources\THIRD-PARTY-NOTICES.txt') {
@@ -201,12 +223,61 @@ public static class Scanner {
 }
 '@
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+// Another program that keeps a proxy running, and starts it again after a pause in
+// milliseconds, or at once.
+// While setup replaces the app, there is nothing to start.
+public static class Client {
+    // Beside: a proxy ran from the new version before setup cleared the old one.
+    public static volatile bool Stop, Running, Beside;
+    public static volatile int Starts;
+    static Process proxy;
+    static Thread thread;
+    public static void Start(string file, string argument, int pause) {
+        Stop = Running = Beside = false;
+        Starts = 0;
+        var folder = System.IO.Path.GetDirectoryName(file);
+        thread = new Thread(() => {
+            while (!Stop) try {
+                if (Starts > 0) Thread.Sleep(pause);
+                var start = new ProcessStartInfo(file, argument) { UseShellExecute = false, RedirectStandardInput = true };
+                start.Environment["ELECTRON_RUN_AS_NODE"] = "1";
+                start.Environment["EVB_MCP_URL"] = "http://127.0.0.1:9/mcp";
+                start.Environment["EVB_MCP_TOKEN"] = "none";
+                proxy = Process.Start(start);
+                Starts++;
+                Running = true;
+                if (System.IO.Directory.GetDirectories(System.IO.Path.GetDirectoryName(folder),
+                    System.IO.Path.GetFileName(folder) + ".old-*").Length > 0) Beside = true;
+                proxy.WaitForExit();
+                Running = false;
+            } catch (System.ComponentModel.Win32Exception) { }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void End() {
+        Stop = true;
+        while (!thread.Join(100)) try { proxy.Kill(); } catch (InvalidOperationException) { }
+    }
+}
+'@
+
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
+# Only from the new version: the old uninstaller deletes the files of the user.
 function Reset-Old {
+    Assert (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe')) 'the new version is not in place before the next step'
     Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
     Assert-UserFiles $app 'The removal before the next step'
-    Remove-Item -LiteralPath $app -Recurse -Force
+    # Windows can hold a program for a moment after it has ended.
+    for ($try = 1; Test-Path -LiteralPath $app; $try++) {
+        Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction ($try -lt 10 ? 'SilentlyContinue' : 'Stop')
+        if (Test-Path -LiteralPath $app) { Start-Sleep -Seconds 1 }
+    }
     Invoke-Setup $old "/S /currentuser /D=$app"
     Add-UserFiles $app
 }
@@ -215,7 +286,7 @@ function Reset-Old {
 # before, in this or another folder, must still be whole.
 function Stop-Setup($arguments, $folder, $kind, $installed = $folder) {
     $whole = Get-Whole $installed
-    $process = Start-Setup $Setup $arguments
+    $process = Start-Launched $Setup $arguments
     $parent, $filter = (Split-Path $folder), "$(Split-Path $folder -Leaf).$kind-*"
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $seen = $false
@@ -284,6 +355,7 @@ function Invoke-VisibleSetup($arguments, $text, $picture, $button = 1, $expected
     $null = $process.Handle
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $found = $null
+    $before = ''
     while (-not $found -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
         Start-Sleep -Milliseconds 500
         $process.Refresh()
@@ -291,6 +363,9 @@ function Invoke-VisibleSetup($arguments, $text, $picture, $button = 1, $expected
         if ($window -eq 0) { continue }
         $texts = [Windows]::Texts($window)
         $found = $texts.Values | Where-Object { $_.Contains($text) } | Select-Object -First 1
+        # A page can still be without its texts, while the button already works.
+        $now = $texts.Values -join ' | '
+        if (-not $found -and $now -ne $before) { $before = $now; continue }
         # The last page has a checkbox to start the app. Its button would end setup.
         $last = $texts.Values | Where-Object { $_ -match '^&?Run EVB Viewer' }
         if ($last -and -not $found) { break }
@@ -363,10 +438,10 @@ function Close-Notice($when, $picture) {
 }
 
 # On the hosted computer Set-Acl reports that such a key does not exist.
-function Edit-Rights($path, $change) {
+function Edit-Rights($path, $change, $hive = 'CurrentUser') {
     $deny = [Security.AccessControl.RegistryAccessRule]::new(
         [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path,
+    $key = [Microsoft.Win32.Registry]::$hive.OpenSubKey($path,
         [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
         [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions')
     Assert $key "there is no key $path"
@@ -402,6 +477,32 @@ function Test-AnotherFolder {
         Assert ($target -eq (Join-Path $second 'EVB Viewer.exe')) "setup in another folder left a shortcut to $target"
     }
     Write-Host 'ok: another folder'
+}
+
+# The old version is back in $app, where $whole and $oldSize were taken from it.
+function Assert-Old($when) {
+    foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
+        Assert (Test-Path -LiteralPath (Join-Path $app $name)) "$when has no $name of the old version"
+    }
+    Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe'))) "$when kept the new version"
+    Assert-OneWhole $whole $app $when
+    Assert-UserFiles $app $when
+    Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when is not registered as $oldVersion"
+    Assert ((Value "HKCU:\$uninstall" DisplayName) -eq "EVB Viewer $oldVersion") "$when is not named as $oldVersion"
+    Assert ((Value "HKCU:\$uninstall" EstimatedSize) -eq $oldSize) "$when has the size of another version"
+    Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $app) "$when is registered in another folder"
+    $link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EVB Viewer.lnk'
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    Assert ($target -eq (Join-Path $app 'EVB Viewer.exe')) "$when has a shortcut to $target"
+    Assert ((Get-Leftovers $app).Count -eq 0) "$when left a folder behind"
+    Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) "$when left its record"
+    Assert-NoEntry $when
+}
+function Start-Other {
+    $other = Join-Path $root 'other'
+    New-Item -ItemType Directory -Force $other | Out-Null
+    Copy-Item -Force -LiteralPath (Get-Command node.exe).Source (Join-Path $other 'EVB Viewer.exe')
+    Start-Process -FilePath (Join-Path $other 'EVB Viewer.exe') -ArgumentList '-e "setTimeout(()=>{},170000)"' -PassThru
 }
 
 # Explorer starts the part that removes the version of the user. With the rights of
@@ -442,13 +543,20 @@ switch ($Part) {
         Write-Host "ok: update from $oldVersion"
 
         # Killed when the new folder, the repair entry and the moved old folder appear.
-        # The first and the last start from the old version.
-        foreach ($moment in 'new folder', 'entry', 'old folder') {
+        # The first and the last start from the old version. The setup lies on a drive, in
+        # a share, or so deep that Windows can start it at a sign-in only by its short name.
+        fsutil.exe 8dot3name set $root.Substring(0, 2) 0 | Out-Null
+        $deep = Join-Path $root ((@('deep' * 20) * 3 + 'setup.exe') -join '\')
+        New-Item -ItemType Directory -Force (Split-Path $deep) | Out-Null
+        Copy-Item -LiteralPath $Setup $deep
+        $share = "\\localhost\$($Setup.Replace(':', '$'))"
+        foreach ($case in ('new folder', $Setup), ('entry', $share), ('entry', $deep), ('old folder', $Setup)) {
+            $moment, $path = $case
             if ($moment -ne 'entry') {
                 Reset-Old
             }
             $whole = Get-Whole $app
-            $process = Start-Setup $Setup '--updated /S /currentuser'
+            $process = Start-Launched $path '--updated /S /currentuser'
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $seen = $false
             while (-not $seen -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
@@ -473,9 +581,9 @@ switch ($Part) {
             # What Windows does at the next sign-in. Without the entry the user updates again.
             $entry = Value $runOnce "!$id-setup"
             if ($entry) {
-                Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
-                Invoke-Setup $Matches[1] $Matches[2]
-                Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+                Write-Host "entry: $entry"
+                Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair ') "unexpected repair entry $entry"
+                Invoke-Entry $entry
             } else {
                 Assert ($moment -eq 'new folder') "no repair entry at '$moment'"
                 Invoke-Setup $Setup '--updated /S /currentuser'
@@ -946,12 +1054,143 @@ switch ($Part) {
         Assert-UserFiles $app 'The update beside a proxy'
         Write-Host 'ok: the proxies of the old version'
 
+        # A client that starts its proxy again one second after it has ended.
+        Reset-Old
+        [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script, 1000)
+        Start-Sleep -Seconds 3
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        $starts = [Client]::Starts
+        Start-Sleep -Seconds 3
+        Assert ([Client]::Running) 'the client has no proxy after setup'
+        [Client]::End()
+        Assert ($starts -gt 1) 'setup ended no proxy of the client'
+        Assert-Installed $app 'The update beside a client'
+        Assert-UserFiles $app 'The update beside a client'
+        Write-Host "ok: a client that starts its proxy again after a second ($starts times, beside the old version: $([Client]::Beside))"
+
+        # The same from the native version. A proxy that starts right before the move runs on
+        # in the folder set aside, which then stays for the next setup.
+        [Client]::Start((Join-Path $app 'EVB Viewer.exe'), '--mcp-proxy', 1000)
+        Start-Sleep -Seconds 3
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        $running = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | ForEach-Object Path)
+        Write-Host "running: $($running -join ', '), entry: $($null -ne (Value $runOnce "!$id-setup"))"
+        foreach ($folder in Get-Leftovers $app) {
+            Assert ($folder.Name -match '\.old-' -and $running -contains (Join-Path $folder.FullName 'EVB Viewer.exe')) "setup left $($folder.Name), and nothing runs in it"
+        }
+        [Client]::End()
+        Assert (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe')) 'the update of the native version beside a client left no app'
+        if ((Get-Leftovers $app).Count) {
+            Write-Host "beside the app: $((Get-Leftovers $app).Name -join ', ')"
+            Invoke-Setup $Setup '--updated /S /currentuser'
+        }
+        Assert-Installed $app 'The update of the native version beside a client'
+        Assert-UserFiles $app 'The update of the native version beside a client'
+        Write-Host 'ok: a client that starts the proxy of the native version again'
+
+        # One without any pause can win every try. Then setup gives up and changes nothing.
+        # With a file of the old version held, no try can succeed, so it surely gives up.
+        foreach ($held in $true, $false) {
+            Reset-Old
+            $whole = Get-Whole $app
+            [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script, 0)
+            $lock = if ($held) { [IO.File]::Open((Join-Path $app 'ffmpeg.dll'), 'Open', 'Read', 'ReadWrite') }
+            Start-Sleep -Seconds 3
+            $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+            $null = $setupRun.Handle
+            Assert ($setupRun.WaitForExit(180000)) 'setup beside a client without a pause did not end'
+            $code = $setupRun.ExitCode
+            if ($code -eq 32) {
+                $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                do { Start-Sleep -Milliseconds 500; $window.Refresh() } while (-not $window.HasExited -and $window.MainWindowHandle -eq 0 -and $watch.Elapsed.TotalSeconds -lt 60)
+                Assert (-not $window.HasExited -and $window.MainWindowHandle -ne 0) 'the old app opens no window beside the client'
+                $window.Kill($true)
+                $window.WaitForExit()
+            }
+            [Client]::End()
+            if ($lock) { $lock.Dispose() }
+            Assert ($code -eq 32 -or ($code -eq 0 -and -not $held)) "setup beside a client without a pause ended with $code"
+            if ($code -eq 32) {
+                Assert (-not (Compare-Object @($whole.Keys) @((Get-Whole $app).Keys))) 'setup that gave up changed the old version'
+                Assert-OneWhole $whole $app 'setup that gave up'
+                Assert-UserFiles $app 'Setup that gave up'
+                Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) 'setup that gave up registered itself'
+                Assert ((Get-Leftovers $app).Count -eq 0) 'setup that gave up left a folder behind'
+                Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) 'setup that gave up left its record'
+                Assert-NoEntry 'Setup that gave up'
+                $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+                Start-Sleep -Seconds 5
+                Assert (-not $window.HasExited) 'the old version does not run after setup gave up'
+                $window.Kill($true)
+                $window.WaitForExit()
+                Start-Sleep -Seconds 2
+            }
+            # Without the client the next one succeeds.
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The update after a client without a pause'
+            Assert-UserFiles $app 'The update after a client without a pause'
+            Write-Host "$(if ($code -eq 32) { 'gave up cleanly' } else { 'installed' }): a client without a pause, a file held: $held"
+        }
+
         # The new version knows both arguments.
         $proxy = Start-Proxy $script
         $second = Start-Proxy '--mcp-proxy'
         Invoke-Setup $Setup '/S /currentuser'
         Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the new version outlived setup'
         Assert-Installed $app 'Setup beside a proxy'
+
+        # A proxy that starts right as the folder moves runs on in the folder set aside.
+        # Windows does not delete a program that runs. Nothing may lead there.
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $aside = [IO.Directory]::GetDirectories($root, 'app.old-*')
+            if ($aside.Length) { break }
+            Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) 'setup did not move the folder'
+        }
+        $aside = $aside[0]
+        $late = Start-Proxy '--mcp-proxy' $aside
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside a late proxy did not end'
+        Assert ($setupRun.ExitCode -eq 0) "setup beside a late proxy ended with $($setupRun.ExitCode)"
+        Assert (-not $late.HasExited -and (Test-Path -LiteralPath $aside)) 'the late proxy did not keep its folder'
+        function Assert-NothingLeadsAside($when) {
+            foreach ($menu in 'Desktop', 'Programs') {
+                $link = Join-Path ([Environment]::GetFolderPath($menu)) 'EVB Viewer.lnk'
+                $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+                Assert ($target -eq (Join-Path $app 'EVB Viewer.exe')) "$when has a shortcut to $target"
+            }
+            $windows = 'HKCU\Software\Microsoft\Windows\CurrentVersion'
+            foreach ($key in 'HKCU\Software\Classes', "HKCU\Software\$id", "HKCU\$uninstall", "$windows\Run", "$windows\RunOnce", "$windows\App Paths") {
+                $place = ''
+                foreach ($line in reg.exe query $key /s /f 'app.old-' 2>$null) {
+                    if ($line -match '^HKEY_') { $place = $line }
+                    # Windows notes the names of programs that ran in its own list.
+                    elseif ($line -match 'app\.old-' -and $place -notmatch 'Local Settings') { throw "Failed: $when leads aside in $place`: $line" }
+                }
+            }
+            # reg.exe ends with 1 if it finds nothing.
+            $global:LASTEXITCODE = 0
+        }
+        Assert-NothingLeadsAside 'Setup beside a late proxy'
+
+        # Two updates that give up beside the open app leave the folder to the next one.
+        $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+        foreach ($try in 1, 2) {
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            Assert (-not $window.HasExited) 'setup ended the open app'
+            Assert-NothingLeadsAside "Update $try that gave up"
+        }
+        $window.Kill($true)
+        $window.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host "the late proxy runs before the last setup: $(-not $late.HasExited)"
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert $late.HasExited 'the late proxy outlived the last setup'
+        Assert-Installed $app 'The setup after two that gave up'
+        Write-Host 'ok: a proxy in the folder set aside'
+
         $proxy = Start-Proxy '--mcp-proxy'
         Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
         Assert $proxy.HasExited 'a proxy outlived the uninstaller'
@@ -971,30 +1210,6 @@ switch ($Part) {
         $whole = Get-Whole $app
         $oldSize = Value "HKCU:\$uninstall" EstimatedSize
         Assert $oldSize 'the old version is registered without its size'
-        function Assert-Old($when) {
-            foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
-                Assert (Test-Path -LiteralPath (Join-Path $app $name)) "$when has no $name of the old version"
-            }
-            Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe'))) "$when kept the new version"
-            Assert-OneWhole $whole $app $when
-            Assert-UserFiles $app $when
-            Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when is not registered as $oldVersion"
-            Assert ((Value "HKCU:\$uninstall" DisplayName) -eq "EVB Viewer $oldVersion") "$when is not named as $oldVersion"
-            Assert ((Value "HKCU:\$uninstall" EstimatedSize) -eq $oldSize) "$when has the size of another version"
-            Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $app) "$when is registered in another folder"
-            $link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EVB Viewer.lnk'
-            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
-            Assert ($target -eq (Join-Path $app 'EVB Viewer.exe')) "$when has a shortcut to $target"
-            Assert ((Get-Leftovers $app).Count -eq 0) "$when left a folder behind"
-            Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) "$when left its record"
-            Assert-NoEntry $when
-        }
-        function Start-Other {
-            $other = Join-Path $root 'other'
-            New-Item -ItemType Directory -Force $other | Out-Null
-            Copy-Item -Force -LiteralPath (Get-Command node.exe).Source (Join-Path $other 'EVB Viewer.exe')
-            Start-Process -FilePath (Join-Path $other 'EVB Viewer.exe') -ArgumentList '-e "setTimeout(()=>{},170000)"' -PassThru
-        }
         $engine = Join-Path $app 'evb-engine.exe'
         [Scanner]::Start($engine, '', '', '')
         Invoke-Setup $Setup '--updated /S /currentuser' 2
@@ -1114,6 +1329,196 @@ switch ($Part) {
         Write-Host 'ok: a full disk is 112'
     }
 
+    'second-try' {
+        # A damaged version is in place, and the whole old one is set aside.
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        $whole = Get-Whole $app
+        $oldSize = Value "HKCU:\$uninstall" EstimatedSize
+        $engine = Join-Path $app 'evb-engine.exe'
+        function Set-Damaged {
+            [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'), '', '')
+            Invoke-Setup $Setup '--updated /S /currentuser' 2
+            Close-Notice 'A held version' 'notice-second-try'
+            Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
+            Assert-OneWhole $whole $app 'a setup whose damaged version was held'
+        }
+        # Starts the app of a folder, runs a setup beside it, and ends it.
+        function Invoke-BesideApp($folder, $when) {
+            $aside = Value "HKCU:\$record" Aside
+            $before = @(Get-Names $app) + @(Get-Names $aside)
+            $running = Start-Process -FilePath (Join-Path $folder 'EVB Viewer.exe') -PassThru
+            Start-Sleep -Seconds 5
+            Assert (-not $running.HasExited) "$when does not run"
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            Close-Notice $when 'notice-second-try'
+            Assert (-not $running.HasExited) "setup ended $when"
+            Assert (-not (Compare-Object $before (@(Get-Names $app) + @(Get-Names $aside)))) "setup moved a folder beside $when"
+            Assert ((Value "HKCU:\$record" Aside) -eq $aside) "setup beside $when forgot the old version"
+            Assert ((Value "HKCU:\$record" Folder) -eq $app) "setup beside $when forgot its folder"
+            $running.Kill($true)
+            $running.WaitForExit()
+            Start-Sleep -Seconds 2
+            Assert-OneWhole $whole $app $when
+        }
+
+        Set-Damaged
+        [Scanner]::End()
+        Invoke-BesideApp $app 'the damaged version in its place'
+        Write-Host 'ok: the app runs in its place'
+        Invoke-BesideApp (Value "HKCU:\$record" Aside) 'the old version set aside'
+        Write-Host 'ok: the app runs in the folder set aside'
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after the app was closed'
+        Assert-UserFiles $app 'The setup after the app was closed'
+
+        # The second setup cannot move the damaged version either, and perhaps cannot read
+        # a file of the old one. The third one is damaged at once, and still brings the
+        # old version back.
+        # Or it cannot even ask what is in a folder of the old one.
+        foreach ($unreadable in 'nothing', 'a file', 'a folder') {
+            Reset-Old
+            Set-Damaged
+            $aside = Value "HKCU:\$record" Aside
+            $known = Value "HKCU:\$record" OldApp
+            Assert $known 'the first try recorded nothing that proves the old version'
+            $lock = if ($unreadable -eq 'a file') { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /deny "*${person}:(OI)(CI)(RX)" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder was not denied'
+                Assert (-not [IO.File]::Exists((Join-Path $aside 'resources\app.asar'))) 'the denied folder can be read'
+            }
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            if ($lock) { $lock.Dispose() }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /remove:d "*$person" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder stayed denied'
+            }
+            [Scanner]::End()
+            Close-Notice 'A second try' 'notice-second-try'
+            Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
+            Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'the second try forgot what proves the old version'
+            Assert-OneWhole $whole $app 'a second try'
+            [Scanner]::Start($engine, '', '', '')
+            Invoke-Setup $Setup '--updated /S /currentuser' 2
+            [Scanner]::End()
+            Assert-Old 'The third try'
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The setup after three tries'
+            Assert-UserFiles $app 'The setup after three tries'
+            Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
+        }
+
+        # The damaged version has moved away, but the old one is held and cannot return.
+        # Somebody opens the damaged one where it is: it is not moved under the open app.
+        Reset-Old
+        Set-Damaged
+        [Scanner]::End()
+        $aside = Value "HKCU:\$record" Aside
+        $known = Value "HKCU:\$record" OldApp
+        $lock = [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'ReadWrite')
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ([IO.Directory]::Exists($app)) {
+            Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) 'setup did not move the damaged version'
+        }
+        $away = [IO.Directory]::GetDirectories($root, 'app.new-*')[0]
+        $running = Start-Process -FilePath (Join-Path $away 'EVB Viewer.exe') -PassThru
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside the damaged app did not end'
+        Assert ($setupRun.ExitCode -eq 32) "setup beside the damaged app ended with $($setupRun.ExitCode)"
+        Close-Notice 'A damaged app that is open' 'notice-second-try'
+        Assert (-not $running.HasExited) 'the damaged app does not run'
+        Assert (Test-Path -LiteralPath (Join-Path $away 'EVB Viewer.exe')) 'setup moved the damaged app while it was open'
+        Assert (-not (Test-Path -LiteralPath $app)) 'something is in the place of the damaged app'
+        Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'setup beside the damaged app forgot the old version'
+        Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'setup beside the damaged app forgot what proves the old version'
+        $lock.Dispose()
+        Assert-OneWhole $whole $app 'the damaged app was open'
+        $running.Kill($true)
+        $running.WaitForExit()
+        Start-Sleep -Seconds 2
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after the damaged app was open'
+        Assert-UserFiles $app 'The setup after the damaged app was open'
+        Write-Host 'ok: the damaged app is open where it was moved'
+
+        # The first setup cannot read a file while it records the old version. The file is
+        # free again before the move, and the new version is damaged: the old one returns.
+        foreach ($name in 'ffmpeg.dll', 'EVB Viewer.exe') {
+            Reset-Old
+            [Scanner]::Start($engine, '', '', '')
+            $lock = [IO.File]::Open((Join-Path $app $name), 'Open', 'Read', 'None')
+            $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+            $null = $setupRun.Handle
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            while (-not [IO.Directory]::GetDirectories($root, 'app.new-*').Length) {
+                Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) "setup did not unpack beside an unreadable $name"
+            }
+            $known = Value "HKCU:\$record" OldApp
+            $lock.Dispose()
+            Assert ($known -like "*|$name|*") "the record does not call $name unknown: $known"
+            Assert ($setupRun.WaitForExit(180000)) 'setup after an unreadable file did not end'
+            [Scanner]::End()
+            Assert ($setupRun.ExitCode -eq 2) "setup after an unreadable file ended with $($setupRun.ExitCode)"
+            Assert ([Scanner]::Taken) 'no file of the new version was taken'
+            Assert-Old "A setup that could not read $name at first"
+            Write-Host "ok: the old version returns although $name was unknown"
+            # The uninstaller of the old version would delete the files of the user.
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app "The setup after an unknown $name"
+            Assert-UserFiles $app "The setup after an unknown $name"
+        }
+
+        # A cut between the two moves: no app is in its place, and somebody has opened the
+        # native one in the folder set aside. It is not moved under the open app.
+        Stop-Setup '--updated /S /currentuser' $app 'old'
+        $aside = Value "HKCU:\$record" Aside
+        $known = Value "HKCU:\$record" OldApp
+        if (Test-Path -LiteralPath $app) { [IO.Directory]::Move($app, $aside.Replace('.old-', '.new-')) }
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'evb-engine.exe')) 'the native version is not set aside'
+        # Started under a short name, if this disk has any.
+        fsutil.exe 8dot3name set $aside.Substring(0, 2) 0 | Out-Null
+        fsutil.exe file setshortname $aside 'EVBOLD~1' | Out-Null
+        $global:LASTEXITCODE = 0
+        $short = Join-Path $root 'EVBOLD~1'
+        $from = if (Test-Path -LiteralPath $short) { $short } else { $aside }
+        $running = Start-Process -FilePath (Join-Path $from 'EVB Viewer.exe') -PassThru
+        Start-Sleep -Seconds 5
+        Assert (-not $running.HasExited) 'the app in the folder set aside does not run'
+        Write-Host "the app in the folder set aside runs as $($running.Path)"
+        Invoke-Setup $Setup '--updated /S /currentuser' 32
+        Close-Notice 'A native app in the folder set aside' 'notice-second-try'
+        Assert (-not $running.HasExited) 'setup ended the app in the folder set aside'
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'evb-engine.exe')) 'setup moved the folder of an open app'
+        Assert (-not (Test-Path -LiteralPath $app)) 'setup put something in the place of an open app'
+        Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'setup forgot the folder of an open app'
+        Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'setup forgot what proves an open app'
+        $running.Kill($true)
+        $running.WaitForExit()
+        Start-Sleep -Seconds 2
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after a native app in the folder set aside'
+        Assert-UserFiles $app 'The setup after a native app in the folder set aside'
+        Write-Host 'ok: a native app in the folder set aside'
+
+        # A file of the old version that stays unreadable does not stop the update.
+        Reset-Old
+        Set-Damaged
+        [Scanner]::End()
+        $aside = Value "HKCU:\$record" Aside
+        $lock = [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None')
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert (Test-Path -LiteralPath $engine) 'an unreadable old file stopped the update'
+        Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $Version) 'the update beside an unreadable old file is not registered'
+        Assert ((Value "HKCU:\$record\Folders" $aside) -eq $app) 'the folder with an unreadable file lost its record'
+        $lock.Dispose()
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after an unreadable file'
+        Assert-UserFiles $app 'The setup after an unreadable file'
+        Write-Host 'ok: an unreadable old file does not stop the update'
+    }
+
     'all-cut' {
         # All users, cut between the two renames: there is no app. Windows starts nothing,
         # and a setup started by hand is enough, without a scope and without a removal. An
@@ -1220,5 +1625,216 @@ switch ($Part) {
         Assert ((Value $combine '') -eq $elsewhere) 'the removal for all users changed the Combine command of another version'
         Assert (-not (Test-Path -LiteralPath $combine.Replace('HKCU:', 'HKLM:'))) 'the removal left the Combine command for all users'
         Write-Host 'ok: all users'
+    }
+
+    'records' {
+        # The app reads the record: "Whole" beside the same "Folder" means that only the
+        # record is left to clear. The uninstaller cannot be written through, as with a
+        # virus scanner, so setup keeps the record of a version it has proven.
+        $mine = "HKCU:\$record"
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        # Windows could not start the entry of either path at a sign-in: a volume by its
+        # number, and a folder that ends in a dot. Setup leaves the old version alone.
+        $drive = $root.Substring(0, 3)
+        $volume = "$(mountvol.exe $drive /L)".Trim()
+        Assert ($volume -match '^\\\\\?\\Volume\{.+\}\\$') "the drive has no volume path: $volume"
+        $dot = "\\?\$root\dot."
+        New-Item -ItemType Directory -Force "$root\dot." | Out-Null
+        [IO.Directory]::CreateDirectory($dot) | Out-Null
+        [IO.File]::Copy($Setup, "$dot\setup.exe")
+        # Without the dot there is another setup.
+        [IO.File]::Copy($old, "$root\dot\setup.exe")
+        $whole = Get-Whole $app
+        foreach ($path in "$volume$($Setup.Substring(3))", "$dot\setup.exe") {
+            $process = Start-Launched $path '--updated /S /currentuser'
+            $null = $process.Handle
+            Assert ($process.WaitForExit(180000)) "setup did not end: $path"
+            Assert ($process.ExitCode -eq 2) "setup ended with $($process.ExitCode): $path"
+            Assert-OneWhole $whole $app "a setup started as $path"
+            Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") "the old version is not in place: $path"
+            Assert ((Get-Leftovers $app).Count -eq 0) "a folder is left: $path"
+            Assert-NoEntry "A setup started as $path"
+        }
+        [IO.Directory]::Delete($dot, $true)
+        Write-Host 'ok: no repair that Windows cannot start'
+
+        $process = Start-Launched $Setup '--updated /S /currentuser'
+        $null = $process.Handle
+        $held = $null
+        while (-not $held -and -not $process.HasExited) {
+            if ([IO.File]::Exists("$app\evb-engine.exe")) {
+                try { $held = [IO.File]::Open("$app\Uninstall EVB Viewer.exe", 'Open', 'Read', 'Read') } catch { }
+            }
+        }
+        Assert $held 'the uninstaller could not be held'
+        Assert ($process.WaitForExit(180000)) 'setup beside a held uninstaller did not end'
+        $held.Dispose()
+        Assert ((Value $mine Folder) -eq $app) 'setup forgot a record that is not on the disk'
+        Assert ((Value $mine Whole) -ceq (Value $mine Folder)) 'the record does not call a proven version whole'
+        Assert ([long](Value $mine WholeAt) -gt [long](Value $mine Since)) 'the proof is not later than the replacement'
+        Assert ($null -eq (Value $mine NewApp)) 'the proven version is still called new'
+        Write-Host 'ok: a proven version is called whole'
+        # The next setup is cut while it unpacks.
+        Stop-Setup '--updated /S /currentuser' $app 'new'
+        Assert ((Value $mine Folder) -eq $app) 'a cut setup has no record'
+        Assert ($null -eq (Value $mine Whole)) 'the record of a cut setup calls the version whole'
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after a cut'
+        Assert-UserFiles $app 'The setup after a cut'
+        Write-Host 'ok: a cut setup calls nothing whole'
+
+        # A setup for all users was cut, and one for the user goes into the same folder.
+        $shared = Join-Path $root 'shared'
+        Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
+        Invoke-Setup $old "/S /allusers /D=$shared"
+        Add-UserFiles $shared
+        Stop-Setup '--updated /S /allusers' $shared 'old'
+        Assert ((Value $machine Folder) -eq $shared) 'the cut setup for all users has no record'
+        # What earlier test builds wrote as well.
+        Set-ItemProperty -LiteralPath $machine -Name Setup -Value 'a hash'
+        Set-ItemProperty -LiteralPath $machine -Name User -Value $person
+        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
+        Invoke-Setup $Setup "/S /currentuser /D=$shared"
+        Assert-Installed $shared 'A setup for the user after one for all users'
+        Assert-UserFiles $shared 'A setup for the user after one for all users'
+        Assert (-not (Test-Path -LiteralPath $machine)) 'the record for all users stayed'
+        Write-Host 'ok: a setup for the user settles the one for all users'
+
+        # Without the right to change that record, its own one gives the answer.
+        New-Item -Force $machine | Out-Null
+        Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
+        Edit-Rights $record 'AddAccessRule' 'LocalMachine'
+        # The answer comes while the own record is still there, and a cut leaves it.
+        $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
+        $whole = $folder = $null
+        while (-not $whole -and -not $process.HasExited) {
+            $whole = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Whole', $null)
+            if ($whole) { $folder = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Folder', $null) }
+        }
+        $process.Kill($true)
+        $process.WaitForExit()
+        Assert ($folder -eq $shared) 'the own record went before the answer was there'
+        Assert ((Value $mine Whole) -ceq $shared) 'a cut after the answer lost it'
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
+        Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
+        Assert ((Value $mine Whole) -ceq $shared) 'nothing says that the folder is whole'
+        Assert ($null -eq (Value $mine Folder)) 'the setup for the user left its own record'
+        Assert-NoEntry 'A setup without the right to change the other record'
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'The setup with the right to change both records'
+        Assert (-not (Test-Path -LiteralPath $machine)) 'the record for all users stayed for ever'
+        Write-Host 'ok: a record that has to stay is answered'
+
+        # A record of another folder stays.
+        New-Item -Force $machine | Out-Null
+        Set-ItemProperty -LiteralPath $machine -Name Folder -Value $third
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'A setup beside a record of another folder'
+        Assert ((Value $machine Folder) -eq $third) 'the record of another folder is gone'
+        Remove-Item -LiteralPath $machine -Recurse
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+
+        # A setup for all users is cut beside a version that is older than its own. Later
+        # the user gets a version there that this setup cannot judge, like a newer one. It
+        # must not go back to the older one, unless the answer is older than the record.
+        foreach ($newer in $true, $false) {
+            Invoke-Setup $old "/S /allusers /D=$shared"
+            Stop-Setup '--updated /S /allusers' $shared 'old'
+            $older = Value $machine Aside
+            Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version is not set aside'
+            if (-not (Test-Path -LiteralPath $shared)) {
+                $stage = @((Get-Item -LiteralPath "$machine\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+                Move-Item -LiteralPath $stage[0] $shared
+            }
+            # One file is changed and has the right size: the record knows the version, and
+            # the setup finds that it is not its own.
+            $engine = Join-Path $shared 'evb-engine.exe'
+            [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
+            if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
+            Set-ItemProperty -LiteralPath $mine -Name Whole -Value $shared
+            Set-ItemProperty -LiteralPath $mine -Name WholeAt -Value "$([long](Value $machine Since) + ($newer ? 1 : -1))"
+            # Written later, and no proof of anything.
+            Set-ItemProperty -LiteralPath $machine -Name Tries -Value '1'
+            $process = Start-Launched $Setup "--updated /S /allusers /D=$shared"
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $stages = 0
+            while ($stages -eq 0 -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
+                $stages = @([IO.Directory]::GetDirectories($root, 'shared.new-*') | Where-Object { $_ -notin $stage }).Length
+            }
+            $process.Kill($true)
+            $process.WaitForExit()
+            Assert ($stages -gt 0) 'the setup for all users never unpacked'
+            if ($newer) {
+                Assert (Test-Path -LiteralPath $engine) 'the older version took the place of the proven one'
+                Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'files of the older version are back'
+                Assert ((Value $machine Aside) -ne $older) 'the older version is still the way back'
+            } else {
+                Assert (Test-Path -LiteralPath "$shared\ffmpeg.dll") 'an answer from before the cut kept a damaged version'
+            }
+            Invoke-Setup $Setup "--updated /S /allusers /D=$shared"
+            Assert-Installed $shared 'The setup for all users after it' 'HKLM:'
+            Remove-Item -LiteralPath $mine -Recurse -ErrorAction SilentlyContinue
+            Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /allusers _?=$shared"
+            Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Host "ok: an answer that is newer than the record: $newer"
+        }
+
+        # A repair of the user is cut after it has counted itself, and a setup for all users
+        # has proven the folder since. The next repair only clears its record.
+        Invoke-Setup $old "/S /currentuser /D=$shared"
+        Stop-Setup '--updated /S /currentuser' $shared 'old'
+        $older = Value $mine Aside
+        if (-not (Test-Path -LiteralPath $shared)) {
+            $stage = @((Get-Item -LiteralPath "$mine\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+            Move-Item -LiteralPath $stage[0] $shared
+        }
+        $engine = Join-Path $shared 'evb-engine.exe'
+        [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
+        New-Item -Force $machine | Out-Null
+        # A short name of the same folder.
+        fsutil.exe file setshortname $shared 'SHARED~1' | Out-Null
+        $short = Join-Path $root 'SHARED~1'
+        Assert (Test-Path -LiteralPath (Join-Path $short 'evb-engine.exe')) 'the folder has no short name'
+        Set-ItemProperty -LiteralPath $machine -Name Whole -Value $short
+        Set-ItemProperty -LiteralPath $machine -Name WholeAt -Value "$([long](Value $mine Since) + 1)"
+        Set-ItemProperty -LiteralPath $mine -Name Tries -Value '1'
+        $entry = Value $runOnce "!$id-setup"
+        Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup of the user left no repair'
+        Invoke-Setup $Matches[1] $Matches[2]
+        Assert ((Get-Item -LiteralPath $engine).Length -gt 0 -and [IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the repair replaced a version that is proven'
+        Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the repair brought the older version back'
+        Assert (-not (Test-Path -LiteralPath $mine)) 'the repair left its record'
+        Assert (-not (Test-Path -LiteralPath $older)) 'the repair left the older version'
+        Assert-NoEntry 'A repair that is not needed'
+        Remove-Item -LiteralPath $machine -Recurse
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'The setup after a repair that is not needed'
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+        Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host 'ok: a repair after a proof of the other scope'
+
+        # The other way round. An administrator does not follow a record of a user to
+        # other folders: what it names stays, and stays recorded.
+        $aside = "$shared.old-0000BEEF"
+        New-Item -ItemType Directory -Force $aside | Out-Null
+        Set-Content -LiteralPath "$aside\My notes.txt" -Value 'set aside'
+        New-Item -Force "$mine\Folders" | Out-Null
+        Set-ItemProperty -LiteralPath $mine -Name Folder -Value $shared
+        Set-ItemProperty -LiteralPath $mine -Name Aside -Value $aside
+        Set-ItemProperty -LiteralPath "$mine\Folders" -Name $aside -Value $shared
+        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -Value 'cmd.exe /c exit'
+        Invoke-Setup $Setup "/S /allusers /D=$shared"
+        Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $shared) 'the setup for all users took another folder'
+        Assert (Test-Path -LiteralPath (Join-Path $shared 'evb-engine.exe')) 'the setup for all users left no app'
+        Assert ((Get-Item -LiteralPath $mine).ValueCount -eq 0) 'the record of the user stayed'
+        Assert ((Value "$mine\Folders" $aside) -eq $shared) 'the folder of the user lost its record'
+        Assert ((Get-Content -LiteralPath "$aside\My notes.txt") -eq 'set aside') 'the setup for all users moved a file of the user'
+        Assert-NoEntry 'A setup for all users after one for the user'
+        Write-Host 'ok: a setup for all users settles the one for the user'
     }
 }
