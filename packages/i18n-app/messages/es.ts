@@ -1163,6 +1163,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',
         inventoryIncompleteDocumentParseFailure: 'No se pudieron leer las anotaciones existentes de este PDF.',
         inventoryIncompleteUnreadablePages: 'Algunas páginas no se pudieron leer, por lo que sus anotaciones no aparecen en esta lista.',
+        incompleteThread: 'No se puede eliminar este comentario porque podrían faltar respuestas.',
+        inventoryIncompleteUnreadablePageAt: 'No se pudieron leer algunas anotaciones de la página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'No se pudieron leer algunas anotaciones de las páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento es demasiado grande para analizarlo por completo, por lo que faltan algunas anotaciones en esta lista.',
         noAnnotationsFound: 'No se encontraron anotaciones.',
@@ -2278,6 +2281,17 @@ export default {
         canceled: 'Operación de páginas cancelada. El documento no ha cambiado.',
         elapsed: 'Tiempo transcurrido: {time}',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
+        extractPageItems: 'Los elementos propios de cada página se conservan.',
+        extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
+        extractIncludesBoth:
+            'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractIncludesAttachments: 'Los archivos adjuntos de todo el documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractIncludesMetadata:
+            'Los metadatos del documento (como título, autor y fechas) se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractOmitAttachments: 'Omitir los archivos adjuntos de todo el documento',
+        extractOmitMetadata: 'Omitir los metadatos del documento',
+        extractAction: 'Extraer…',
     },
     activity: {
         regionLabel: 'Tareas en curso',
@@ -2310,6 +2324,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceros',
         privacyPolicyLinkLabel: 'Política de privacidad',
         backToViewer: 'Volver al visor',
+        backTo: 'Volver a «{name}»',
     },
     settings: {
         search: 'Buscar en los ajustes',
