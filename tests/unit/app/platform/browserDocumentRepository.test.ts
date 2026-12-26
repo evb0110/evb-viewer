@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { BrowserDocumentSourceChangedError, BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { browserPublication, fileFact, rememberFileHandle } from '@app/platform/browser/browserPublication';
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
@@ -30,8 +30,8 @@ afterEach(async () => {
 });
 
 /** The repository over a store in a temporary directory, through the core's Node port: Node has no origin private file system. */
-async function repository() {
-    const repo = new BrowserDocumentStore();
+async function repository(options?: { baselineVerificationTimeoutMs?: number }) {
+    const repo = new BrowserDocumentStore(undefined, undefined, options);
     repositories.push(repo);
     const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'browser-repository-'));
     roots.push(root);
@@ -988,19 +988,278 @@ it('resolves opening while the deferred baseline hash is held back, cancels it o
     expect(decode(race.disk.bytes)).toBe('BBBB-2222');
     expect(decode(await repo.read(raceWorking))).toBe('USER-EDITED-9999');
 
-    // 3. If the deferred hash fails or metadata changed while hashing, Save refuses with conflict (never silent overwrite).
+    // 3. Metadata change while hashing refuses Save with conflict (never silent overwrite).
     startSpy.mockReset();
-    startSpy.mockImplementation(() => ({
-        promise: Promise.reject(new DOMException('File changed mid-read', 'NotReadableError')),
+    const metaChangeGate = Promise.withResolvers<void>();
+    startSpy.mockImplementation((blob, options) => {
+        const inner = realStart(blob, options);
+        return {
+            promise: metaChangeGate.promise.then(() => inner.promise),
+            promote: () => inner.promote(),
+            cancel: () => inner.cancel(),
+        };
+    });
+    const metaChanged = pickedFile('meta-changed-hash.pdf', '1234');
+    const metaChangedWorking = await repo.cloneAsWorkingCopy(
+        await repo.registerFile(metaChanged.file(), { saveHandle: metaChanged.handle }),
+    );
+    const metaChangedEntry = await repo.requireEntry(metaChangedWorking);
+    await repo.write(metaChangedWorking, encode('9999'), { expectedDocumentRevisionToken: repo.tokenOf(metaChangedEntry) });
+    const metaSavePromise = repo.save(metaChangedWorking, repo.tokenOf(metaChangedEntry));
+    metaChanged.disk.bytes = encode('5678-longer');
+    metaChanged.disk.lastModified += 5;
+    metaChangeGate.resolve();
+    expect(await metaSavePromise).toEqual({ status: 'conflict' });
+    expect(decode(metaChanged.disk.bytes)).toBe('5678-longer');
+});
+
+it('stages manifest before the final destination check and catches both mtime and same-metadata writes landing during a delayed manifest commit', async () => {
+    const { repo, store } = await repository();
+
+    // Case 1: Another program writes newer bytes (with updated mtime) while manifest staging is delayed.
+    const delayedMtime = pickedFile('delayed-stage-mtime.pdf', '1234');
+    const delayedMtimeWorking = await repo.cloneAsWorkingCopy(
+        await repo.registerFile(delayedMtime.file(), { saveHandle: delayedMtime.handle }),
+    );
+    const delayedMtimeEntry = await repo.requireEntry(delayedMtimeWorking);
+    const delayedMtimeEdit = await stageText(repo, delayedMtimeWorking, repo.tokenOf(delayedMtimeEntry), '9');
+    const originalWriteAtomic = store.port.writeAtomic.bind(store.port);
+    let injectedMtimeRace = false;
+    vi.spyOn(store.port, 'writeAtomic').mockImplementation(async (path, bytes) => {
+        if (!injectedMtimeRace && path.endsWith('/manifest.json') && decode(bytes).includes('"pendingPublish"')) {
+            injectedMtimeRace = true;
+            // External write lands while manifest staging is in flight.
+            delayedMtime.disk.bytes = encode('EXTERNAL-NEWER');
+            delayedMtime.disk.lastModified += 10;
+        }
+        return originalWriteAtomic(path, bytes);
+    });
+    expect(await repo.save(delayedMtimeWorking, repo.tokenOf(delayedMtimeEntry), { commit: delayedMtimeEdit })).toEqual({
+        status: 'conflict',
+    });
+    expect(injectedMtimeRace).toBe(true);
+    expect(decode(delayedMtime.disk.bytes)).toBe('EXTERNAL-NEWER');
+    expect(delayedMtimeEntry.doc!.snapshot().pendingPublish).toBeUndefined();
+
+    // Case 2: Another program replaces the destination with same size and identical mtime while manifest staging is delayed.
+    const delayedSameMeta = pickedFile('delayed-stage-same-meta.pdf', 'AAAA');
+    const delayedSameMetaWorking = await repo.cloneAsWorkingCopy(
+        await repo.registerFile(delayedSameMeta.file(), { saveHandle: delayedSameMeta.handle }),
+    );
+    const delayedSameMetaEntry = await repo.requireEntry(delayedSameMetaWorking);
+    const delayedSameMetaEdit = await stageText(repo, delayedSameMetaWorking, repo.tokenOf(delayedSameMetaEntry), '1');
+    let injectedSameMetaRace = false;
+    vi.spyOn(store.port, 'writeAtomic').mockImplementation(async (path, bytes) => {
+        if (!injectedSameMetaRace && path.endsWith('/manifest.json') && decode(bytes).includes('"pendingPublish"')) {
+            injectedSameMetaRace = true;
+            const sameMtime = delayedSameMeta.disk.lastModified;
+            delayedSameMeta.disk.bytes = encode('BBBB');
+            delayedSameMeta.disk.lastModified = sameMtime;
+        }
+        return originalWriteAtomic(path, bytes);
+    });
+    expect(await repo.save(delayedSameMetaWorking, repo.tokenOf(delayedSameMetaEntry), { commit: delayedSameMetaEdit })).toEqual({
+        status: 'conflict',
+    });
+    expect(injectedSameMetaRace).toBe(true);
+    expect(decode(delayedSameMeta.disk.bytes)).toBe('BBBB');
+    expect(delayedSameMetaEntry.doc!.snapshot().pendingPublish).toBeUndefined();
+});
+
+it('keeps the opened-bytes content proof across a failed atomic manifest commit, reuses it on retry, and catches a same-metadata substitution between attempts', async () => {
+    const { repo, store } = await repository();
+    const originalWriteAtomic = store.port.writeAtomic.bind(store.port);
+
+    // 1. Failed atomic manifest commit during first revision creation -> retry succeeds reusing proof without re-hashing.
+    const retryDoc = pickedFile('commit-retry.pdf', 'OPEN-1234');
+    const retrySource = await repo.registerFile(retryDoc.file(), { saveHandle: retryDoc.handle });
+    const retryWorking = await repo.cloneAsWorkingCopy(retrySource);
+    const retryEntry = await repo.requireEntry(retryWorking);
+    const retryManifestPath = `documents/${retryEntry.doc!.id}/manifest.json`;
+    const startSpy = vi.spyOn(browserStorePort.browserWitnessPort, 'start');
+    let failOnce = true;
+    const writeAtomicSpy = vi.spyOn(store.port, 'writeAtomic').mockImplementation(async (path, bytes) => {
+        if (failOnce && path === retryManifestPath) {
+            failOnce = false;
+            throw new DOMException('Disk full during atomic manifest commit', 'QuotaExceededError');
+        }
+        return originalWriteAtomic(path, bytes);
+    });
+
+    await expect(stageText(repo, retryWorking, repo.tokenOf(retryEntry), '-edit')).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    expect(startSpy).toHaveBeenCalledOnce();
+    // Manifest still holds only metadata; proof was NOT retired before commit succeeded.
+    expect(retryEntry.doc!.state().baseline).toBe(fileFact(retryDoc.file()));
+    expect(retryEntry.doc!.state().current).toBeNull();
+    expect(retryEntry.deferredBaseline).toBeDefined();
+
+    // Retry after disk space returns: reuses the settled proof without re-hashing, commits content-v2, and Save succeeds.
+    const lease = await stageText(repo, retryWorking, repo.tokenOf(retryEntry), '-edit');
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(retryEntry.doc!.state().baseline).toContain('content-v2:');
+    expect(retryEntry.deferredBaseline).toBeUndefined();
+    expect(await repo.save(retryWorking, repo.tokenOf(retryEntry), { commit: lease })).toMatchObject({ status: 'saved' });
+    expect(decode(retryDoc.disk.bytes)).toBe('OPEN-1234-edit');
+
+    // 2. Failed atomic manifest commit followed by a same-size, same-mtime substitution between attempts -> retry detects conflict.
+    const swapDoc = pickedFile('commit-swap.pdf', 'AAAA-1111');
+    const swapSource = await repo.registerFile(swapDoc.file(), { saveHandle: swapDoc.handle });
+    const swapWorking = await repo.cloneAsWorkingCopy(swapSource);
+    const swapEntry = await repo.requireEntry(swapWorking);
+    const swapManifestPath = `documents/${swapEntry.doc!.id}/manifest.json`;
+    startSpy.mockClear();
+    let failSwapOnce = true;
+    writeAtomicSpy.mockImplementation(async (path, bytes) => {
+        if (failSwapOnce && path === swapManifestPath) {
+            failSwapOnce = false;
+            throw new DOMException('Disk full during atomic manifest commit', 'QuotaExceededError');
+        }
+        return originalWriteAtomic(path, bytes);
+    });
+
+    await expect(stageText(repo, swapWorking, repo.tokenOf(swapEntry), '-edit')).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(swapEntry.doc!.state().baseline).toBe(fileFact(swapDoc.file()));
+    expect(swapEntry.doc!.state().current).toBeNull();
+
+    // Same-size, same-mtime external substitution lands between the failed commit and retry.
+    const sameMtime = swapDoc.disk.lastModified;
+    swapDoc.disk.bytes = encode('BBBB-2222');
+    expect(swapDoc.disk.bytes.byteLength).toBe(encode('AAAA-1111').byteLength);
+    swapDoc.disk.lastModified = sameMtime;
+
+    await expect(stageText(repo, swapWorking, repo.tokenOf(swapEntry), '-edit')).rejects.toBeInstanceOf(BrowserDocumentSourceChangedError);
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(swapEntry.doc!.state().current).toBeNull();
+    expect(decode(swapDoc.disk.bytes)).toBe('BBBB-2222');
+
+    // 3. Rewrite + failed enrichment commit on Save + same-metadata swap between attempts -> Save retry returns conflict.
+    const saveSwap = pickedFile('save-commit-swap.pdf', 'CCCC-3333');
+    const saveSwapWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(saveSwap.file(), { saveHandle: saveSwap.handle }));
+    const saveSwapEntry = await repo.requireEntry(saveSwapWorking);
+    writeAtomicSpy.mockImplementation(originalWriteAtomic);
+    await repo.write(saveSwapWorking, encode('USER-EDITED'), { expectedDocumentRevisionToken: repo.tokenOf(saveSwapEntry) });
+    const saveSwapManifestPath = `documents/${saveSwapEntry.doc!.id}/manifest.json`;
+    startSpy.mockClear();
+    let failSaveEnrichOnce = true;
+    writeAtomicSpy.mockImplementation(async (path, bytes) => {
+        if (failSaveEnrichOnce && path === saveSwapManifestPath) {
+            failSaveEnrichOnce = false;
+            throw new DOMException('Disk full during baseline enrichment commit', 'QuotaExceededError');
+        }
+        return originalWriteAtomic(path, bytes);
+    });
+    await expect(repo.save(saveSwapWorking, repo.tokenOf(saveSwapEntry))).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(saveSwapEntry.doc!.state().baseline).toBe(fileFact(saveSwap.file()));
+
+    const saveSwapMtime = saveSwap.disk.lastModified;
+    saveSwap.disk.bytes = encode('DDDD-4444');
+    saveSwap.disk.lastModified = saveSwapMtime;
+    expect(await repo.save(saveSwapWorking, repo.tokenOf(saveSwapEntry))).toEqual({ status: 'conflict' });
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(decode(saveSwap.disk.bytes)).toBe('DDDD-4444');
+});
+
+it('cancels hung verification immediately on close, expires on timeout, ignores late answers, and keeps transient access failures retryable', async () => {
+    const { repo } = await repository();
+    const { repo: expiringRepo } = await repository({ baselineVerificationTimeoutMs: 30 });
+    const realStart = browserStorePort.browserWitnessPort.start.bind(browserStorePort.browserWitnessPort);
+
+    // 1. Hung Blob read: closing cancels immediately without waiting for the hung promise, and late replies are ignored.
+    const hungBlob = pickedFile('hung-blob.pdf', 'HUNG-1111');
+    const lateBlobAnswer = Promise.withResolvers<string>();
+    const startSpy = vi.spyOn(browserStorePort.browserWitnessPort, 'start').mockImplementation(() => ({
+        promise: lateBlobAnswer.promise,
         promote: vi.fn(),
         cancel: vi.fn(),
     }));
-    const failed = pickedFile('failed-hash.pdf', '1234');
-    const failedWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(failed.file(), { saveHandle: failed.handle }));
-    const failedEntry = await repo.requireEntry(failedWorking);
-    await repo.write(failedWorking, encode('9999'), { expectedDocumentRevisionToken: repo.tokenOf(failedEntry) });
-    expect(await repo.save(failedWorking, repo.tokenOf(failedEntry))).toEqual({ status: 'conflict' });
-    expect(decode(failed.disk.bytes)).toBe('1234');
+    const hungBlobWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(hungBlob.file(), { saveHandle: hungBlob.handle }));
+    const hungBlobEntry = await repo.requireEntry(hungBlobWorking);
+    await repo.write(hungBlobWorking, encode('EDITED-1111'), { expectedDocumentRevisionToken: repo.tokenOf(hungBlobEntry) });
+
+    const hungBlobSave = repo.save(hungBlobWorking, repo.tokenOf(hungBlobEntry));
+    void hungBlobSave.catch(() => undefined);
+    await expect.poll(() => startSpy.mock.calls.length).toBe(1);
+    // `lateBlobAnswer` is still unresolved; `release` must settle without waiting for it.
+    await repo.release(hungBlobWorking);
+    await expect(hungBlobSave).rejects.toMatchObject({ code: 'STALE_REVISION' });
+    lateBlobAnswer.resolve('content-v2:9:deadbeef');
+    await Promise.resolve();
+    expect(decode(hungBlob.disk.bytes)).toBe('HUNG-1111');
+
+    // 2. Hung handle.getFile() after hash completes: closing cancels immediately and late handle replies are ignored.
+    startSpy.mockImplementation((blob, options) => realStart(blob, options));
+    const hungHandle = pickedFile('hung-handle.pdf', 'HUNG-2222');
+    const hungHandleWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(hungHandle.file(), { saveHandle: hungHandle.handle }));
+    const hungHandleEntry = await repo.requireEntry(hungHandleWorking);
+    await repo.write(hungHandleWorking, encode('EDITED-2222'), { expectedDocumentRevisionToken: repo.tokenOf(hungHandleEntry) });
+
+    const lateHandleFile = Promise.withResolvers<File>();
+    const getFileSpy = vi.spyOn(hungHandle.handle, 'getFile').mockImplementation(() => lateHandleFile.promise);
+    const hungHandleSave = repo.save(hungHandleWorking, repo.tokenOf(hungHandleEntry));
+    void hungHandleSave.catch(() => undefined);
+    await expect.poll(() => getFileSpy.mock.calls.length).toBe(1);
+    // `lateHandleFile` is still unresolved; `release` must settle without waiting for it.
+    await repo.release(hungHandleWorking);
+    await expect(hungHandleSave).rejects.toMatchObject({ code: 'STALE_REVISION' });
+    lateHandleFile.resolve(hungHandle.file());
+    await Promise.resolve();
+    expect(decode(hungHandle.disk.bytes)).toBe('HUNG-2222');
+
+    // 3. Expiring verification times out cleanly without writing, ignores late answers, and retries cleanly once responsive.
+    const slowHandle = pickedFile('timeout-handle.pdf', 'TIME-3333');
+    const slowHandleWorking = await expiringRepo.cloneAsWorkingCopy(
+        await expiringRepo.registerFile(slowHandle.file(), { saveHandle: slowHandle.handle }),
+    );
+    const slowHandleEntry = await expiringRepo.requireEntry(slowHandleWorking);
+    await expiringRepo.write(slowHandleWorking, encode('EDITED-3333'), {
+        expectedDocumentRevisionToken: expiringRepo.tokenOf(slowHandleEntry),
+    });
+
+    const neverFile = Promise.withResolvers<File>();
+    const slowGetFileSpy = vi.spyOn(slowHandle.handle, 'getFile').mockImplementationOnce(() => neverFile.promise);
+    startSpy.mockClear();
+    await expect(expiringRepo.save(slowHandleWorking, expiringRepo.tokenOf(slowHandleEntry))).rejects.toMatchObject({
+        name: 'TimeoutError',
+    });
+    expect(decode(slowHandle.disk.bytes)).toBe('TIME-3333');
+    expect(startSpy).toHaveBeenCalledOnce();
+    // Late answer from the timed-out getFile() is ignored, and proof from the completed hash is retained for retry.
+    neverFile.resolve(slowHandle.file());
+    await Promise.resolve();
+    slowGetFileSpy.mockRestore();
+    expect(await expiringRepo.save(slowHandleWorking, expiringRepo.tokenOf(slowHandleEntry))).toMatchObject({ status: 'saved' });
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(decode(slowHandle.disk.bytes)).toBe('EDITED-3333');
+
+    // 4. Transient access failures (NotReadableError on Blob read, NotAllowedError on handle.getFile()) are retryable,
+    //    NOT cached forever and NOT coerced into conflict; original File and proof stay valid and still catch swaps.
+    const transient = pickedFile('transient-access.pdf', 'TRAN-4444');
+    const transientWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(transient.file(), { saveHandle: transient.handle }));
+    const transientEntry = await repo.requireEntry(transientWorking);
+    await repo.write(transientWorking, encode('EDITED-4444'), { expectedDocumentRevisionToken: repo.tokenOf(transientEntry) });
+
+    startSpy.mockImplementationOnce(() => ({
+        promise: Promise.reject(new DOMException('Cloud drive temporarily disconnected', 'NotReadableError')),
+        promote: vi.fn(),
+        cancel: vi.fn(),
+    }));
+    await expect(repo.save(transientWorking, repo.tokenOf(transientEntry))).rejects.toMatchObject({ name: 'NotReadableError' });
+    expect(decode(transient.disk.bytes)).toBe('TRAN-4444');
+
+    // Next attempt hashes successfully, then handle.getFile() transiently throws NotAllowedError: proof is kept and retryable.
+    vi.spyOn(transient.handle, 'getFile').mockRejectedValueOnce(new DOMException('Permission temporarily suspended', 'NotAllowedError'));
+    await expect(repo.save(transientWorking, repo.tokenOf(transientEntry))).rejects.toMatchObject({ name: 'NotAllowedError' });
+    expect(decode(transient.disk.bytes)).toBe('TRAN-4444');
+
+    // Once rights return, retry reuses the retained proof and STILL catches a same-size, same-mtime swap.
+    const swapMtime = transient.disk.lastModified;
+    transient.disk.bytes = encode('SWAPPED-4');
+    expect(transient.disk.bytes.byteLength).toBe(encode('TRAN-4444').byteLength);
+    transient.disk.lastModified = swapMtime;
+    expect(await repo.save(transientWorking, repo.tokenOf(transientEntry))).toEqual({ status: 'conflict' });
+    expect(decode(transient.disk.bytes)).toBe('SWAPPED-4');
 });
 
 it('keeps distinct same-name same-size durable imports in Recent and only merges proven equal content', async () => {
@@ -1056,4 +1315,45 @@ it('keeps distinct same-name same-size durable imports in Recent and only merges
     // After the first page paints, deferred reconciliation proves refA3 === refA2 and merges them while keeping refB.
     repo.notifyFirstPageRendered([refA3Working, refA3]);
     await expect.poll(() => repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refA3, refB]);
+
+    // Deferred Recent candidate hashing uses background scheduling and cancels immediately if the document closes.
+    const rawRecent2 = JSON.parse(storage.getItem(BROWSER_RECENT_FILES_STORAGE_KEY)!) as
+        Array<Record<string, unknown>> | { files: Array<Record<string, unknown>> };
+    const recentItems2 = Array.isArray(rawRecent2) ? rawRecent2 : rawRecent2.files;
+    for (const item of recentItems2) {
+        delete item.contentIdentity;
+    }
+    storage.setItem(BROWSER_RECENT_FILES_STORAGE_KEY, JSON.stringify(rawRecent2));
+
+    const cancelRecentHash = vi.fn();
+    const recentHashGate = Promise.withResolvers<string>();
+    const recentStartSpy = vi.spyOn(browserStorePort.browserWitnessPort, 'start').mockImplementation(() => ({
+        promise: recentHashGate.promise,
+        promote: vi.fn(),
+        cancel: cancelRecentHash,
+    }));
+    const refC = await repo.registerFile(new File([encode('AAAA-1111')], 'report.pdf', { type: 'application/pdf' }), {
+        retention: 'durable',
+    });
+    const entryC = await repo.requireEntry(refC);
+    // Clear stored baseline witness on refC to force candidate content hashing during deferred reconciliation.
+    const docCManifestPath = `documents/${entryC.doc!.id}/manifest.json`;
+    const docCManifest = JSON.parse(decode(await store.port.read(docCManifestPath))) as Record<string, unknown>;
+    delete docCManifest.baseline;
+    if (docCManifest.current && typeof docCManifest.current === 'object') {
+        delete (docCManifest.current as Record<string, unknown>).witness;
+    }
+    await store.port.writeAtomic(docCManifestPath, encode(JSON.stringify(docCManifest)));
+    await repo.release(refC);
+    const refCHydrated = await repo.requireEntry(refC);
+    await repo.touchRecentFile(refC);
+    expect(recentStartSpy).not.toHaveBeenCalled();
+
+    repo.notifyFirstPageRendered([refC]);
+    await expect.poll(() => recentStartSpy.mock.calls.length).toBe(1);
+    expect(recentStartSpy).toHaveBeenCalledWith(expect.any(Blob), { background: true });
+    // Closing the document aborts the background Recent hash without merging unverified entries.
+    await repo.release(refCHydrated.ref);
+    expect(cancelRecentHash).toHaveBeenCalledOnce();
+    expect(repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refC, refA3, refB]);
 });

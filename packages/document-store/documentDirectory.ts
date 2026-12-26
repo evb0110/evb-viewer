@@ -268,6 +268,7 @@ export class DocumentDirectory {
     private file: IStoreFile | null;
     private openedSource?: { baseline: string; write: TRevisionWriter; close: () => Promise<void> };
     private baselinePreparer: (() => Promise<TBaselinePreparationResult>) | undefined;
+    private onBaselineCommitted: (() => void) | undefined;
     private drafts: unknown;
     readonly damaged: boolean;
     private tail: Promise<unknown> = Promise.resolve();
@@ -724,8 +725,19 @@ export class DocumentDirectory {
     }
 
     /** Registers the owner of deferred baseline content hashing for this open document. */
-    setBaselinePreparer(preparer: (() => Promise<TBaselinePreparationResult>) | undefined) {
+    setBaselinePreparer(preparer: (() => Promise<TBaselinePreparationResult>) | undefined, onCommitted?: () => void) {
         this.baselinePreparer = preparer;
+        this.onBaselineCommitted = preparer ? onCommitted : undefined;
+    }
+
+    private acknowledgeCommittedBaseline() {
+        if (contentOf(this.manifest.baseline) === undefined) {
+            return;
+        }
+        const callback = this.onBaselineCommitted;
+        this.baselinePreparer = undefined;
+        this.onBaselineCommitted = undefined;
+        callback?.();
     }
 
     /** Enriches a metadata-only baseline with its deferred `content-v2:` fact once background hashing finishes. */
@@ -739,7 +751,7 @@ export class DocumentDirectory {
             return false;
         }
         if (contentOf(manifest.baseline) !== undefined) {
-            this.baselinePreparer = undefined;
+            this.acknowledgeCommittedBaseline();
             return false;
         }
         if (manifest.baseline !== expectedMetadata) {
@@ -759,14 +771,14 @@ export class DocumentDirectory {
             ...(nextCurrent ? { current: nextCurrent } : {}),
             history: nextHistory,
         });
-        this.baselinePreparer = undefined;
+        this.acknowledgeCommittedBaseline();
         return true;
     }
 
     private async resolvePreparedBaselineInQueue(): Promise<TBaselinePreparationResult> {
         const { manifest } = this;
         if (manifest.baseline !== undefined && contentOf(manifest.baseline) !== undefined) {
-            this.baselinePreparer = undefined;
+            this.acknowledgeCommittedBaseline();
             return { status: 'noop' };
         }
         if (!this.baselinePreparer || manifest.baseline === undefined) {
@@ -939,6 +951,9 @@ export class DocumentDirectory {
             drafts.value,
             { onCommitted: mutation.onCommitted },
         );
+        if (contentOf(this.manifest.baseline) !== undefined) {
+            this.acknowledgeCommittedBaseline();
+        }
         return { status: 'committed', revision };
     }
 
@@ -1165,6 +1180,7 @@ export class DocumentDirectory {
                 baseline: published.witness,
                 pendingPublish: undefined,
             });
+            this.acknowledgeCommittedBaseline();
         } catch (acknowledgmentError) {
             const pendingPublish = this.manifest.pendingPublish;
             // For Save As, returning `saved` while the manifest still names an earlier destination would let the UI
@@ -1223,13 +1239,20 @@ export class DocumentDirectory {
             ...(latestKept.textIdentity === undefined ? {} : { textIdentity: latestKept.textIdentity }),
         };
         const applyEnriched = created.enrichedBaseline !== undefined && latest.baseline === created.enrichedBaseline.expectedMetadata;
-        await this.commit({
-            ...latest,
-            ...(applyEnriched ? { baseline: created.enrichedBaseline!.baseline } : {}),
-            history: latest.history.map((other) => (other === latestKept ? revision : other)),
-        });
+        try {
+            await this.commit({
+                ...latest,
+                ...(applyEnriched ? { baseline: created.enrichedBaseline!.baseline } : {}),
+                history: latest.history.map((other) => (other === latestKept ? revision : other)),
+            });
+        } catch (error) {
+            if (!this.manifest.history.some((other) => hasFile(other) && other.file === name)) {
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw error;
+        }
         if (applyEnriched) {
-            this.baselinePreparer = undefined;
+            this.acknowledgeCommittedBaseline();
         }
     }
 
@@ -1269,16 +1292,23 @@ export class DocumentDirectory {
                   revision.witness === enriched.expectedMetadata ? { ...revision, witness: enriched.baseline } : revision,
               )
             : latest.history;
-        await this.commit(
-            {
-                ...latest,
-                ...(enriched ? { baseline: enriched.baseline, history: nextHistory } : {}),
-                current,
-            },
-            created.file,
-        );
+        try {
+            await this.commit(
+                {
+                    ...latest,
+                    ...(enriched ? { baseline: enriched.baseline, history: nextHistory } : {}),
+                    current,
+                },
+                created.file,
+            );
+        } catch (error) {
+            if (this.manifest.current?.file !== name) {
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw error;
+        }
         if (enriched) {
-            this.baselinePreparer = undefined;
+            this.acknowledgeCommittedBaseline();
         }
         return current;
     }
@@ -1321,16 +1351,27 @@ export class DocumentDirectory {
             await preparePromise.catch(() => undefined);
             throw error;
         }
-        const [prepared, createdResult] = await Promise.all([
-            preparePromise,
+        const [preparedResult, createdResult] = await Promise.all([
+            preparePromise.then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+            ),
             this.createRevisionFile(name, source, needContentBaseline).then(
                 (value) => ({ ok: true as const, value }),
                 (error: unknown) => ({ ok: false as const, error }),
             ),
         ]);
+        if (!preparedResult.ok) {
+            if (createdResult.ok) {
+                await createdResult.value.file.close().catch(() => undefined);
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw preparedResult.error;
+        }
         if (!createdResult.ok) {
             throw createdResult.error;
         }
+        const prepared = preparedResult.value;
         const created = createdResult.value;
         const discard = async () => {
             await created.file.close().catch(() => undefined);
@@ -1356,7 +1397,7 @@ export class DocumentDirectory {
             return { ...created, witness: unchanged ? baseline : undefined, enrichedBaseline };
         }
         if (enrichedBaseline) {
-            await this.enrichBaselineInQueue(enrichedBaseline.expectedMetadata, enrichedBaseline.baseline);
+            await this.enrichBaselineInQueue(enrichedBaseline.expectedMetadata, enrichedBaseline.baseline).catch(() => undefined);
         }
         await discard();
         return null;

@@ -79,6 +79,7 @@ const MANIFEST_WITNESS_SCHEMA = v.object({
 });
 
 const DOCUMENT_LOCK_WAIT_MS = 10_000;
+const DEFAULT_BASELINE_VERIFICATION_TIMEOUT_MS = 60_000;
 const BROWSER_REVISION_CODEC = createRevisionTokenCodec('browser');
 export const browserDocumentLockName = (id: string) => `evb-document:${id}`;
 
@@ -93,15 +94,115 @@ interface IRevisionOptions {
     allowStagedBase?: boolean;
 }
 
+interface IDeferredBaselineProof {
+    readonly expectedMetadata: string;
+    readonly baseline: string;
+}
+
+interface IDeferredBaselineAttempt {
+    readonly token: symbol;
+    promise: Promise<TBaselinePreparationResult>;
+    task: IBlobWitnessTask | null;
+    background: boolean;
+    readonly abort: () => void;
+    readonly promoteDeadline: (timeoutMs: number) => void;
+}
+
 interface IDeferredBaseline {
     readonly file: File;
     readonly metadataWitness: string;
     readonly handle: FileSystemFileHandle;
     cancelled: boolean;
-    settled: boolean;
-    task: IBlobWitnessTask | null;
-    promise: Promise<TBaselinePreparationResult> | null;
+    proof: IDeferredBaselineProof | null;
+    inFlight: IDeferredBaselineAttempt | null;
     waitingCount: number;
+}
+
+export interface IBrowserDocumentStoreOptions {
+    baselineVerificationTimeoutMs?: number;
+}
+
+function createVerificationAbortError() {
+    return new DOMException('Baseline verification was canceled', 'AbortError');
+}
+
+function createVerificationTimeoutError(timeoutMs: number) {
+    return new DOMException(`Baseline verification timed out after ${timeoutMs}ms`, 'TimeoutError');
+}
+
+interface IRaceControl<T> {
+    readonly promise: Promise<T>;
+    readonly armTimeout: (timeoutMs: number) => void;
+    readonly cancel: (reason?: Error) => void;
+}
+
+function raceCancellable<T>(
+    work: Promise<T>,
+    signal: AbortSignal,
+    options?: { timeoutMs?: number; onTimeout?: (error: Error) => void },
+): IRaceControl<T> {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    };
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const cleanup = () => {
+        clearTimer();
+        signal.removeEventListener('abort', onAbort);
+    };
+    const finishResolve = (value: T) => {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        cleanup();
+        resolve(value);
+    };
+    const finishReject = (error: unknown) => {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        cleanup();
+        reject(error);
+    };
+    const onAbort = () => {
+        finishReject(signal.reason instanceof Error ? signal.reason : createVerificationAbortError());
+    };
+    if (signal.aborted) {
+        onAbort();
+    } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const armTimeout = (ms: number) => {
+        if (settled || !Number.isFinite(ms) || ms <= 0) {
+            return;
+        }
+        clearTimer();
+        timer = setTimeout(() => {
+            if (settled) {
+                return;
+            }
+            const timeoutError = createVerificationTimeoutError(ms);
+            options?.onTimeout?.(timeoutError);
+            finishReject(timeoutError);
+        }, ms);
+    };
+    if (!settled && options?.timeoutMs !== undefined) {
+        armTimeout(options.timeoutMs);
+    }
+    void work.then(finishResolve, finishReject);
+    return {
+        promise,
+        armTimeout,
+        cancel(reason?: Error) {
+            finishReject(reason ?? createVerificationAbortError());
+        },
+    };
 }
 
 export interface IBrowserDocumentEntry {
@@ -198,6 +299,7 @@ export class BrowserDocumentStore {
     private readonly removalListeners = new Set<(ref: string) => void>();
     private readonly baselineCheckWaitListeners = new Set<(event: IDocumentBaselineCheckWaitEvent) => void>();
     private readonly pendingRecentReconciles = new Set<TDocumentRef>();
+    private readonly recentReconcileControllers = new Map<TDocumentRef, AbortController>();
     private storesPromise: Promise<{ durable: IDocumentStore | null; memory: IDocumentStore }> | null = null;
     private memoryStore: IDocumentStore | null = null;
     private hadDurable = false;
@@ -205,11 +307,17 @@ export class BrowserDocumentStore {
     private readonly recentFiles = new BrowserRecentFilesStore();
     public onDirectoryEdited: (id: string) => Promise<boolean | undefined> = async () => false;
     private readonly createStoreWorker: (() => Worker) | undefined;
+    private readonly baselineVerificationTimeoutMs: number;
 
     private readonly publication: IDocumentStore['publication'] | undefined;
-    public constructor(createStoreWorker?: () => Worker, publication?: IDocumentStore['publication']) {
+    public constructor(
+        createStoreWorker?: () => Worker,
+        publication?: IDocumentStore['publication'],
+        options?: IBrowserDocumentStoreOptions,
+    ) {
         this.publication = publication;
         this.createStoreWorker = createStoreWorker;
+        this.baselineVerificationTimeoutMs = options?.baselineVerificationTimeoutMs ?? DEFAULT_BASELINE_VERIFICATION_TIMEOUT_MS;
     }
 
     private async openDurableStore(onFault: () => void) {
@@ -377,8 +485,16 @@ export class BrowserDocumentStore {
             next.current?.length === prev.current?.length &&
             next.baseline === prev.baseline;
         Object.assign(entry, { doc, session, store, byteRevisionOffset: sameBytes ? prevEpoch : prevEpoch + 1 });
-        if (entry.deferredBaseline && !entry.deferredBaseline.cancelled && contentOf(doc.state().baseline) === undefined) {
-            doc.setBaselinePreparer(() => this.prepareDeferredBaseline(entry));
+        if (entry.deferredBaseline && !entry.deferredBaseline.cancelled) {
+            if (contentOf(doc.state().baseline) !== undefined) {
+                this.retireDeferredBaseline(entry, entry.deferredBaseline);
+            } else {
+                const deferred = entry.deferredBaseline;
+                doc.setBaselinePreparer(
+                    () => this.prepareDeferredBaseline(entry),
+                    () => this.retireDeferredBaseline(entry, deferred),
+                );
+            }
         }
         this.commitEntry(entry, next.current?.length ?? 0, previous, sameBytes ? undefined : 'write');
     }
@@ -738,11 +854,53 @@ export class BrowserDocumentStore {
             }
             const parsed = parseDocumentRef(ref);
             if (parsed && this.pendingRecentReconciles.delete(parsed)) {
+                this.cancelRecentReconcile(parsed, false);
+                const controller = new AbortController();
+                this.recentReconcileControllers.set(parsed, controller);
                 void this.recentFiles
-                    .reconcileSameNameSizeDuplicates(parsed, (candidateRef) => this.resolveRecentContentIdentityByRef(candidateRef))
-                    .catch((error: unknown) =>
-                        BrowserLogger.warn('documents', 'Deferred Recent Files duplicate reconciliation failed', { ref: parsed, error }),
-                    );
+                    .reconcileSameNameSizeDuplicates(
+                        parsed,
+                        (candidateRef) =>
+                            this.resolveRecentContentIdentityByRef(candidateRef, { background: true, signal: controller.signal }),
+                        { signal: controller.signal },
+                    )
+                    .catch((error: unknown) => {
+                        if (!controller.signal.aborted && !isErrorName(error, 'AbortError')) {
+                            BrowserLogger.warn('documents', 'Deferred Recent Files duplicate reconciliation failed', {
+                                ref: parsed,
+                                error,
+                            });
+                        }
+                    })
+                    .finally(() => {
+                        if (this.recentReconcileControllers.get(parsed) === controller) {
+                            this.recentReconcileControllers.delete(parsed);
+                        }
+                    });
+            }
+        }
+    }
+
+    private cancelRecentReconcile(ref: TDocumentRef, requeue = false) {
+        const controller = this.recentReconcileControllers.get(ref);
+        if (controller) {
+            this.recentReconcileControllers.delete(ref);
+            controller.abort();
+            if (requeue && this.entries.has(ref)) {
+                this.pendingRecentReconciles.add(ref);
+            }
+        }
+    }
+
+    private deferActiveRecentReconciles() {
+        if (this.recentReconcileControllers.size === 0) {
+            return;
+        }
+        for (const [ref, controller] of [...this.recentReconcileControllers.entries()]) {
+            this.recentReconcileControllers.delete(ref);
+            controller.abort();
+            if (this.entries.has(ref)) {
+                this.pendingRecentReconciles.add(ref);
             }
         }
     }
@@ -785,13 +943,26 @@ export class BrowserDocumentStore {
             metadataWitness,
             handle,
             cancelled: false,
-            settled: false,
-            task: null,
-            promise: null,
+            proof: null,
+            inFlight: null,
             waitingCount: 0,
         };
         entry.deferredBaseline = deferred;
-        entry.doc?.setBaselinePreparer(() => this.prepareDeferredBaseline(entry));
+        entry.doc?.setBaselinePreparer(
+            () => this.prepareDeferredBaseline(entry),
+            () => this.retireDeferredBaseline(entry, deferred),
+        );
+    }
+
+    private retireDeferredBaseline(entry: IBrowserDocumentEntry, deferred: IDeferredBaseline) {
+        if (entry.deferredBaseline !== deferred) {
+            return;
+        }
+        if (deferred.waitingCount > 0) {
+            deferred.waitingCount = 0;
+            this.emitBaselineCheckWait(entry.ref, false);
+        }
+        entry.deferredBaseline = undefined;
     }
 
     private cancelDeferredBaseline(entry: IBrowserDocumentEntry) {
@@ -800,8 +971,8 @@ export class BrowserDocumentStore {
             return;
         }
         deferred.cancelled = true;
-        deferred.task?.cancel();
-        deferred.task = null;
+        deferred.inFlight?.abort();
+        deferred.inFlight = null;
         if (deferred.waitingCount > 0) {
             deferred.waitingCount = 0;
             this.emitBaselineCheckWait(entry.ref, false);
@@ -813,39 +984,105 @@ export class BrowserDocumentStore {
     private startDeferredBaseline(entry: IBrowserDocumentEntry, options: { background: boolean }): Promise<TBaselinePreparationResult> {
         const deferred = entry.deferredBaseline;
         if (!deferred || deferred.cancelled || entry.closed) {
-            return Promise.resolve({ status: 'conflict' });
+            return Promise.reject(createVerificationAbortError());
         }
-        if (deferred.promise) {
-            if (!options.background) {
-                deferred.task?.promote();
+        if (deferred.inFlight) {
+            if (!options.background && deferred.inFlight.background) {
+                deferred.inFlight.background = false;
+                deferred.inFlight.promoteDeadline(this.baselineVerificationTimeoutMs);
             }
-            return deferred.promise;
+            return deferred.inFlight.promise;
         }
-        const task = browserWitnessPort.start(deferred.file, { background: options.background });
-        deferred.task = task;
-        deferred.promise = (async (): Promise<TBaselinePreparationResult> => {
-            try {
-                const content = await task.promise;
-                if (deferred.cancelled || entry.closed) {
-                    return { status: 'conflict' };
+        const controller = new AbortController();
+        const token = Symbol('deferred-baseline-attempt');
+        let urgent = !options.background;
+        let activeTask: IBlobWitnessTask | null = null;
+        let activeRace: IRaceControl<unknown> | null = null;
+        const onTimeout = (error: Error) => {
+            activeTask?.cancel();
+            if (!controller.signal.aborted) {
+                controller.abort(error);
+            }
+        };
+        const attempt: IDeferredBaselineAttempt = {
+            token,
+            promise: Promise.resolve({ status: 'noop' }),
+            task: null,
+            background: options.background,
+            abort() {
+                const reason = createVerificationAbortError();
+                if (!controller.signal.aborted) {
+                    controller.abort(reason);
                 }
-                const currentFile = await deferred.handle.getFile().catch(() => null);
-                if (!currentFile || fileFact(currentFile) !== deferred.metadataWitness) {
+                activeTask?.cancel();
+                activeRace?.cancel(reason);
+            },
+            promoteDeadline(timeoutMs: number) {
+                urgent = true;
+                activeTask?.promote(timeoutMs);
+                activeRace?.armTimeout(timeoutMs);
+            },
+        };
+        const promise = (async (): Promise<TBaselinePreparationResult> => {
+            try {
+                let proof = deferred.proof;
+                if (!proof) {
+                    const startOptions = urgent
+                        ? { background: false, timeoutMs: this.baselineVerificationTimeoutMs }
+                        : { background: true };
+                    const task = browserWitnessPort.start(deferred.file, startOptions);
+                    activeTask = task;
+                    attempt.task = task;
+                    const witnessRace = raceCancellable(task.promise, controller.signal, {
+                        ...(urgent ? { timeoutMs: this.baselineVerificationTimeoutMs } : {}),
+                        onTimeout,
+                    });
+                    activeRace = witnessRace;
+                    const content = await witnessRace.promise;
+                    activeTask = null;
+                    attempt.task = null;
+                    activeRace = null;
+                    if (controller.signal.aborted || deferred.cancelled || entry.closed || entry.deferredBaseline !== deferred) {
+                        throw createVerificationAbortError();
+                    }
+                    proof = {
+                        expectedMetadata: deferred.metadataWitness,
+                        baseline: `${deferred.metadataWitness} ${content}`,
+                    };
+                    // Keep the settled content proof of the opened snapshot until the manifest commit is acknowledged,
+                    // even if a subsequent handle check or atomic manifest commit transiently fails.
+                    deferred.proof = proof;
+                }
+                const fileRace = raceCancellable(deferred.handle.getFile(), controller.signal, {
+                    ...(urgent ? { timeoutMs: this.baselineVerificationTimeoutMs } : {}),
+                    onTimeout,
+                });
+                activeRace = fileRace;
+                const currentFile = await fileRace.promise;
+                activeRace = null;
+                if (controller.signal.aborted || deferred.cancelled || entry.closed || entry.deferredBaseline !== deferred) {
+                    throw createVerificationAbortError();
+                }
+                if (fileFact(currentFile) !== deferred.metadataWitness) {
                     return { status: 'conflict' };
                 }
                 return {
                     status: 'ready',
-                    expectedMetadata: deferred.metadataWitness,
-                    baseline: `${deferred.metadataWitness} ${content}`,
+                    expectedMetadata: proof.expectedMetadata,
+                    baseline: proof.baseline,
                 };
-            } catch {
-                return { status: 'conflict' };
             } finally {
-                deferred.settled = true;
-                deferred.task = null;
+                activeTask = null;
+                attempt.task = null;
+                activeRace = null;
+                if (deferred.inFlight?.token === token) {
+                    deferred.inFlight = null;
+                }
             }
         })();
-        return deferred.promise;
+        attempt.promise = promise;
+        deferred.inFlight = attempt;
+        return promise;
     }
 
     private async runBackgroundDeferredBaseline(entry: IBrowserDocumentEntry, background = true) {
@@ -853,14 +1090,17 @@ export class BrowserDocumentStore {
         if (!deferred || deferred.cancelled || entry.closed) {
             return;
         }
-        const result = await this.startDeferredBaseline(entry, { background });
+        let result: TBaselinePreparationResult;
+        try {
+            result = await this.startDeferredBaseline(entry, { background });
+        } catch {
+            // Transient background read/access errors or aborts are retried lazily when a writer needs the proof.
+            return;
+        }
         if (result.status !== 'ready' || deferred.cancelled || entry.closed || entry.deferredBaseline !== deferred) {
             return;
         }
         await entry.doc?.enrichBaseline(result.expectedMetadata, result.baseline).catch(() => undefined);
-        if (entry.deferredBaseline === deferred && entry.doc && contentOf(entry.doc.state().baseline) !== undefined) {
-            entry.deferredBaseline = undefined;
-        }
     }
 
     private async prepareDeferredBaseline(entry: IBrowserDocumentEntry): Promise<TBaselinePreparationResult> {
@@ -868,10 +1108,14 @@ export class BrowserDocumentStore {
         if (!deferred) {
             return { status: 'noop' };
         }
-        if (deferred.cancelled || entry.closed) {
-            return { status: 'conflict' };
+        if (entry.doc && contentOf(entry.doc.state().baseline) !== undefined) {
+            this.retireDeferredBaseline(entry, deferred);
+            return { status: 'noop' };
         }
-        const emitWait = !deferred.settled;
+        if (deferred.cancelled || entry.closed) {
+            throw createVerificationAbortError();
+        }
+        const emitWait = deferred.proof === null || deferred.inFlight !== null;
         if (emitWait) {
             deferred.waitingCount += 1;
             if (deferred.waitingCount === 1) {
@@ -879,11 +1123,9 @@ export class BrowserDocumentStore {
             }
         }
         try {
-            const result = await this.startDeferredBaseline(entry, { background: false });
-            if (result.status === 'ready' && entry.deferredBaseline === deferred) {
-                entry.deferredBaseline = undefined;
-            }
-            return result;
+            // Do not retire `entry.deferredBaseline` here: `DocumentDirectory` acknowledges and retires it
+            // only after the atomic manifest commit is proven to hold the enriched `content-v2:` baseline.
+            return await this.startDeferredBaseline(entry, { background: false });
         } finally {
             if (emitWait && deferred.waitingCount > 0) {
                 deferred.waitingCount -= 1;
@@ -1065,6 +1307,7 @@ export class BrowserDocumentStore {
     }
 
     public async save(ref: string, token: TExpectedToken, options: { commit?: string; saveAs?: string } = {}): Promise<TSaveResult> {
+        this.deferActiveRecentReconciles();
         const entry = await this.requireEntry(ref);
         if (options.saveAs !== undefined) {
             await readPickedFileItself(entry.doc?.state());
@@ -1125,6 +1368,7 @@ export class BrowserDocumentStore {
         append: (file: IStoreFile, base: number) => Promise<number | null>,
         { allowForeignBase = false }: { allowForeignBase?: boolean } = {},
     ) {
+        this.deferActiveRecentReconciles();
         const entry = await this.requireEntry(ref);
         if (allowForeignBase) {
             await readPickedFileItself(entry.doc?.state());
@@ -1243,10 +1487,16 @@ export class BrowserDocumentStore {
         return [...this.entries.values()];
     }
 
-    private async resolveRecentContentIdentityForEntry(entry: IBrowserDocumentEntry): Promise<string | null> {
+    private async resolveRecentContentIdentityForEntry(
+        entry: IBrowserDocumentEntry,
+        options?: { background?: boolean; signal?: AbortSignal },
+    ): Promise<string | null> {
+        if (options?.signal?.aborted) {
+            return null;
+        }
         const id = browserDocumentRefId(entry.ref);
         if (await hasBrowserDjvuComponentGroupKey(id).catch(() => false)) {
-            return computeDjvuComponentGroupContentIdentity(id);
+            return computeDjvuComponentGroupContentIdentity(id, options);
         }
         const state = entry.doc?.state();
         const stored = normalizeProvenContentIdentity(state?.baseline ?? state?.current?.witness ?? null);
@@ -1254,10 +1504,19 @@ export class BrowserDocumentStore {
             return stored;
         }
         if (entry.file) {
-            return normalizeProvenContentIdentity(await blobContentWitness(entry.file).catch(() => null));
+            return normalizeProvenContentIdentity(await blobContentWitness(entry.file, options).catch(() => null));
         }
         const current = state?.current;
         if (entry.doc && current && entry.store) {
+            if (options?.background || options?.signal) {
+                const blob = await storeFileBlob(entry.store.port, entry.doc.path(current.file)).catch(() => null);
+                if (blob && !options.signal?.aborted) {
+                    return normalizeProvenContentIdentity(
+                        await blobContentWitness(blob.slice(0, current.length), options).catch(() => null),
+                    );
+                }
+                return null;
+            }
             const file = await entry.store.port.open(`documents/${entry.doc.id}/${current.file}`).catch(() => null);
             try {
                 if (file) {
@@ -1270,21 +1529,27 @@ export class BrowserDocumentStore {
         return null;
     }
 
-    private async resolveRecentContentIdentityByRef(ref: TDocumentRef): Promise<string | null> {
+    private async resolveRecentContentIdentityByRef(
+        ref: TDocumentRef,
+        options?: { background?: boolean; signal?: AbortSignal },
+    ): Promise<string | null> {
+        if (options?.signal?.aborted) {
+            return null;
+        }
         const id = browserDocumentRefId(ref);
         if (await hasBrowserDjvuComponentGroupKey(id).catch(() => false)) {
-            return computeDjvuComponentGroupContentIdentity(id);
+            return computeDjvuComponentGroupContentIdentity(id, options);
         }
         const openEntry = this.entries.get(ref);
         if (openEntry) {
-            return this.resolveRecentContentIdentityForEntry(openEntry);
+            return this.resolveRecentContentIdentityForEntry(openEntry, options);
         }
         const durable = (await this.stores()).durable;
-        if (!durable || !(await this.hasStoredDoc(durable, id))) {
+        if (options?.signal?.aborted || !durable || !(await this.hasStoredDoc(durable, id))) {
             return null;
         }
         const raw = await durable.port.read(`documents/${id}/manifest.json`).catch(() => null);
-        if (!raw) {
+        if (!raw || options?.signal?.aborted) {
             return null;
         }
         try {
@@ -1574,6 +1839,7 @@ export class BrowserDocumentStore {
         }
         entry.closed = true;
         this.pendingRecentReconciles.delete(entry.ref);
+        this.cancelRecentReconcile(entry.ref, false);
         this.cancelDeferredBaseline(entry);
         markSearchablePdf(entry.ref, false);
         try {
@@ -1692,6 +1958,9 @@ export class BrowserDocumentStore {
         reason: TDocumentRevisionChangeReason,
         options: Pick<IWriteOptions, 'strictRevisionToken' | 'expectedByteRevision' | 'expectedInstance'> = {},
     ) {
+        if (reason !== 'open') {
+            this.deferActiveRecentReconciles();
+        }
         const session = this.requireSession(entry);
         if (options.expectedInstance !== undefined && !this.isActiveEntry(entry, entry.doc, options.expectedInstance)) {
             this.throwStale(entry, token);

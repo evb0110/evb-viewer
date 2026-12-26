@@ -221,18 +221,27 @@ export async function getBrowserDjvuComponentGroup(id: string): Promise<IStoredD
  * every sorted component file's name and full `content-v2:` byte witness so two indirect documents with
  * matching index or file sizes but different component pages never collide.
  */
-export async function computeDjvuComponentGroupContentIdentity(id: string): Promise<string | null> {
-    if (!getIndexedDbFactory()) {
+export async function computeDjvuComponentGroupContentIdentity(
+    id: string,
+    options?: { background?: boolean; signal?: AbortSignal },
+): Promise<string | null> {
+    if (!getIndexedDbFactory() || options?.signal?.aborted) {
         return null;
     }
     const group = await getBrowserDjvuComponentGroup(id).catch(() => null);
-    if (!group) {
+    if (!group || options?.signal?.aborted) {
         return null;
     }
     const sorted = [...group.files].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
     const parts: string[] = [group.indexDigest];
     for (const file of sorted) {
-        parts.push(`${file.name}\0${await blobContentWitness(file)}`);
+        if (options?.signal?.aborted) {
+            return null;
+        }
+        parts.push(`${file.name}\0${await blobContentWitness(file, options)}`);
+    }
+    if (options?.signal?.aborted) {
+        return null;
     }
     const hasher = createContentHasher();
     await hasher.update(new TextEncoder().encode(parts.join('\n')));

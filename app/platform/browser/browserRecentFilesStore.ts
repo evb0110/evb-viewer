@@ -210,15 +210,22 @@ async function resolveStoredOrDjvuIdentity(
     readingViews: TStoredReadingViews,
     contentIdentities: TStoredContentIdentities,
     resolver?: (candidateRef: TDocumentRef) => Promise<string | null>,
+    signal?: AbortSignal,
 ): Promise<string | null> {
+    if (signal?.aborted) {
+        return null;
+    }
     const refId = tryBrowserDocumentRefId(ref);
     const hasDjvuGroup = refId !== null && (await hasBrowserDjvuComponentGroupKey(refId).catch(() => false));
+    if (signal?.aborted) {
+        return null;
+    }
     const existing = contentIdentities.get(ref);
     if (existing && (!hasDjvuGroup || existing.startsWith('djvu-group-v1:'))) {
         return existing;
     }
     if (hasDjvuGroup && refId !== null) {
-        return computeDjvuComponentGroupContentIdentity(refId);
+        return computeDjvuComponentGroupContentIdentity(refId, { background: true, ...(signal ? { signal } : {}) });
     }
     const fromView = normalizeProvenContentIdentity(readingViews.get(ref)?.sourceWitness);
     if (fromView) {
@@ -339,7 +346,12 @@ export class BrowserRecentFilesStore {
     public async reconcileSameNameSizeDuplicates(
         ref: TDocumentRef,
         resolveCandidateContentIdentity?: (candidateRef: TDocumentRef) => Promise<string | null>,
+        options?: { signal?: AbortSignal },
     ): Promise<boolean> {
+        const signal = options?.signal;
+        if (signal?.aborted) {
+            return false;
+        }
         const currentFiles = tryReadRecentFilesFromStorage() ?? [];
         const target = currentFiles.find((file) => file.originalPath === ref);
         if (!target || managedPdfSource(ref)) {
@@ -360,7 +372,7 @@ export class BrowserRecentFilesStore {
             return false;
         }
         const handleIds = await fileHandleStore.keys().catch(() => null);
-        if (!handleIds) {
+        if (!handleIds || signal?.aborted) {
             return false;
         }
         const refId = tryBrowserDocumentRefId(ref);
@@ -376,26 +388,42 @@ export class BrowserRecentFilesStore {
 
         const { readingViews, contentIdentities } = readStoredRecentEntryMetadata();
         const discoveredIdentities = new Map<string, string>();
-        const incomingIdentity = await resolveStoredOrDjvuIdentity(ref, readingViews, contentIdentities, resolveCandidateContentIdentity);
-        if (!incomingIdentity) {
+        const incomingIdentity = await resolveStoredOrDjvuIdentity(
+            ref,
+            readingViews,
+            contentIdentities,
+            resolveCandidateContentIdentity,
+            signal,
+        );
+        if (!incomingIdentity || signal?.aborted) {
             return false;
         }
         discoveredIdentities.set(ref, incomingIdentity);
 
         const equalRefs = new Set<string>();
         for (const candidate of eligibleCandidates) {
+            if (signal?.aborted) {
+                return false;
+            }
             const candidateIdentity = await resolveStoredOrDjvuIdentity(
                 candidate.originalPath,
                 readingViews,
                 contentIdentities,
                 resolveCandidateContentIdentity,
+                signal,
             );
+            if (signal?.aborted) {
+                return false;
+            }
             if (candidateIdentity) {
                 discoveredIdentities.set(candidate.originalPath, candidateIdentity);
                 if (candidateIdentity === incomingIdentity) {
                     equalRefs.add(candidate.originalPath);
                 }
             }
+        }
+        if (signal?.aborted) {
+            return false;
         }
 
         const replaced = await runSerializedRecentFilesStorageMutation((latestFiles) => {

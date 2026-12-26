@@ -40,9 +40,9 @@ export interface IOpfsResponse {
     transportError?: IOpfsSerializedError;
 }
 
-const COPY_BYTES = 16 * 1024 * 1024;
+const COPY_BYTES = 4 * 1024 * 1024;
 const BACKGROUND_WITNESS_CHUNK_BYTES = 256 * 1024;
-const URGENT_WITNESS_CHUNK_BYTES = 16 * 1024 * 1024;
+const URGENT_WITNESS_CHUNK_BYTES = 4 * 1024 * 1024;
 const PAGE_READ_YIELD_MS = 300;
 const BACKGROUND_CHUNK_YIELD_MS = 25;
 const root = navigator.storage.getDirectory();
