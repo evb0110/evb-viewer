@@ -3518,7 +3518,7 @@ impl Viewer {
                 let strings = strings.clone();
                 let drag_source = drag_source.clone();
                 let drop_target = drop_target.clone();
-                move |range, window, cx| {
+                move |range, window, _| {
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
