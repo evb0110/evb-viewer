@@ -1090,6 +1090,76 @@ const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes)
     /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
 
 #[test]
+fn ocr_reads_tilted_print_and_maps_word_boxes_back() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+    ];
+    // Rotate clockwise by 7 degrees in PDF space (y up => -7 degrees rotation).
+    let (s, c) = (-7.0_f64).to_radians().sin_cos();
+    let mut content = format!("BT /F2 16 Tf {c:.6} {s:.6} {:.6} {c:.6} 72 520 Tm ", -s);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -28 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    // Verify the checkpoint carries the ~7-degree inverse rotation and that
+    // mapped word boxes descend along the 7-degree slope on the original page.
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let layer = ckpt
+        .layer
+        .as_ref()
+        .expect("tilted page should emit a layer");
+    let inv = layer
+        .preprocess_inverse
+        .expect("tilted page should record preprocessInverse");
+    let angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (angle - 7.0).abs() <= 0.6,
+        "expected ~7 deg inverse transform, got {angle:.2} deg"
+    );
+    let first_line = &layer.blocks[0].lines[0];
+    let first_word = first_line.words.first().unwrap().bbox;
+    let last_word = first_line.words.last().unwrap().bbox;
+    let map_center = |b: [f64; 4]| {
+        let cx = (b[0] + b[2]) * 0.5;
+        let cy = (b[1] + b[3]) * 0.5;
+        (
+            inv[0] * cx + inv[2] * cy + inv[4],
+            inv[1] * cx + inv[3] * cy + inv[5],
+        )
+    };
+    let (x0, y0) = map_center(first_word);
+    let (x1, y1) = map_center(last_word);
+    let mapped_angle = (y1 - y0).atan2(x1 - x0).to_degrees();
+    assert!(
+        (mapped_angle - 7.0).abs() <= 1.0,
+        "expected mapped line slope ~7 deg, got {mapped_angle:.2} deg"
+    );
+}
+
+#[test]
 fn replace_all_recognizes_partly_readable_text_and_repeats_no_word() {
     let Some(eng) = read_model("eng") else {
         eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");

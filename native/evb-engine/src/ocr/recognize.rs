@@ -308,11 +308,17 @@ pub(crate) struct EarlyPrintResume {
     pub(crate) ordered_models: Vec<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InheritedGeometry {
+    pub(crate) turn: Option<u16>,
+    pub(crate) skew_degrees: Option<f64>,
+}
+
 pub(crate) enum PageCpuOutcome {
     Done(Box<OcrCheckpoint>),
     NeedsUpsample {
         lifted_dpi: f64,
-        detected_turn: Option<u16>,
+        inherited: InheritedGeometry,
     },
     NeedsEarlyPrint(Box<EarlyPrintResume>),
 }
@@ -323,7 +329,7 @@ pub(crate) fn recognize_page_cpu(
     prepared: PreparedOcrPageRaster,
     dpi: f64,
     attempt: u8,
-    inherited_turn: Option<u16>,
+    inherited: InheritedGeometry,
     initial_diagnostics: Vec<OcrDiagnostic>,
     config: &PageRecognizeConfig,
     models: &ModelStore,
@@ -342,6 +348,7 @@ pub(crate) fn recognize_page_cpu(
 
     let mut page_diagnostics = initial_diagnostics;
     let mut detected_turn: Option<u16> = None;
+    let mut detected_skew_degrees: Option<f64> = None;
     let mut rotated_raster: Option<OcrRaster> = None;
 
     if attempt == 0 {
@@ -352,10 +359,19 @@ pub(crate) fn recognize_page_cpu(
                 rotated_raster = Some(rotated);
             }
         }
-    } else if let Some(turn) = inherited_turn {
-        if let Some(rotated) = rendered_raster.turned(turn) {
-            detected_turn = Some(turn);
-            rotated_raster = Some(rotated);
+    } else {
+        if let Some(turn) = inherited.turn {
+            if let Some(rotated) = rendered_raster.turned(turn) {
+                detected_turn = Some(turn);
+                rotated_raster = Some(rotated);
+            }
+        }
+        if let Some(skew) = inherited.skew_degrees {
+            let base = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+            if let Some(straight) = base.deskewed(skew) {
+                detected_skew_degrees = Some(skew);
+                rotated_raster = Some(straight);
+            }
         }
     }
 
@@ -401,6 +417,46 @@ pub(crate) fn recognize_page_cpu(
             }
         }
 
+        // Only measure page tilt when layout collapsed or recognized lines show a slant,
+        // keeping straight pages bit-identical with no extra image work.
+        if attempt == 0 && pass_idx == 0 {
+            let first = raster::readability(&recognized);
+            let baseline_tilt = raster::tilted_baseline_degrees(&recognized);
+            if !first.clearly_readable() || baseline_tilt.is_some() {
+                if models.is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                let base_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+                let skew = base_raster.detect_skew(dpi);
+                if skew.accepted && skew.angle_degrees.abs() >= raster::MIN_TILT_DEGREES {
+                    let baseline_agreed = baseline_tilt.is_some_and(|b| {
+                        b.signum() == skew.angle_degrees.signum()
+                            && (b - skew.angle_degrees).abs() <= 2.5
+                    });
+                    if !first.clearly_readable() || baseline_agreed {
+                        if let Some(straight) = base_raster.deskewed(skew.angle_degrees) {
+                            match recognizer.recognize_page_borrowed_with_threads(
+                                straight.as_ocr_image(),
+                                page_threads,
+                            ) {
+                                Ok(reading) => {
+                                    let other = vec![reading.page];
+                                    let score = raster::readability(&other);
+                                    if raster::prefers_deskewed(&first, &score, baseline_agreed) {
+                                        detected_skew_degrees = Some(skew.angle_degrees);
+                                        rotated_raster = Some(straight);
+                                        recognized = other;
+                                    }
+                                }
+                                Err(error) if models.is_cancelled() => return Err(error),
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
         if attempt == 0 && pass_idx == 0 {
             if let Some(lifted_dpi) =
@@ -408,7 +464,10 @@ pub(crate) fn recognize_page_cpu(
             {
                 return Ok(PageCpuOutcome::NeedsUpsample {
                     lifted_dpi,
-                    detected_turn,
+                    inherited: InheritedGeometry {
+                        turn: detected_turn,
+                        skew_degrees: detected_skew_degrees,
+                    },
                 });
             }
         }
