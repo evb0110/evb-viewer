@@ -1230,6 +1230,60 @@ fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
     lease::lock_destination(&file).unwrap();
 }
 
+/// The claims are there, but the folder does not tell them for a while.
+#[cfg(unix)]
+#[test]
+fn nothing_of_next_moves_or_settles_while_its_claims_cannot_be_read() {
+    use crate::store::{claims, lease};
+    let pair = Pair::filled();
+    let file = pair.base.join("own.pdf");
+    let store = pair.next.join("document-store");
+    let cut = Cut::new(pair.base.join("out"), &store, "export-installed");
+    let left = claims::testing::left(&pair.next, &file);
+    let hidden = pair.base.join("claims");
+    let hide = |profile: &Path| {
+        let folder = profile.join(claims::FOLDER);
+        fs::rename(&folder, &hidden).unwrap();
+        fs::write(folder, b"in the way").unwrap();
+    };
+    let show = |profile: &Path| {
+        let folder = profile.join(claims::FOLDER);
+        fs::remove_file(&folder).unwrap();
+        fs::rename(&hidden, folder).unwrap();
+    };
+
+    hide(&pair.next);
+    claims::begin(&pair.root);
+    let notice = pair.run_with(plenty).unwrap();
+    assert!(matches!(notice, Some(Notice::Later)), "{notice:?}");
+    assert!(pair.next.exists());
+    assert_ne!(cut.files(), cut.settled());
+    show(&pair.next);
+
+    // The next start takes the work over, but not yet the export.
+    hooks::on("export-restore", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    claims::begin(&pair.root);
+    let moved = pair.run().unwrap();
+    hooks::clear();
+    assert!(moved);
+    assert_ne!(cut.files(), cut.settled());
+
+    let aside = pair.asides().remove(0);
+    hide(&aside);
+    claims::begin(&pair.root);
+    pair.run().unwrap();
+    assert_ne!(cut.files(), cut.settled());
+    // Asked again at each Save, so it counts as soon as the folder tells it.
+    show(&aside);
+    assert!(lease::lock_destination(&file).is_err());
+    claims::begin(&pair.root);
+    pair.run().unwrap();
+    assert_eq!(cut.files(), cut.settled());
+    drop(left);
+}
+
 /// As a file that another program holds open does.
 #[test]
 fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {

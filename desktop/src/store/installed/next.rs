@@ -599,8 +599,8 @@ pub(super) fn run_in(
         .map(|receipt| aside(next, &receipt.id))
         .collect();
     // A Save or an export that Next left in a silent drive can still change its file.
-    asides.iter().for_each(|aside| claims::join(aside));
-    settle_exports(asides.iter().map(PathBuf::as_path), exports);
+    let known = asides.iter().filter(|aside| claims::join(aside));
+    settle_exports(known.map(PathBuf::as_path), exports);
     let pending: Vec<_> = receipts
         .into_iter()
         .filter(|receipt| !receipt.placed)
@@ -671,7 +671,10 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Some(Notice::Shared(path)));
     }
-    claims::join(next);
+    if !claims::join(next) {
+        log::warn!("what EVB Viewer Next can still change is not known, so its work waits");
+        return Ok(Some(Notice::Later));
+    }
     settle_exports([next], exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)

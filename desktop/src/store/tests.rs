@@ -3523,7 +3523,7 @@ fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
         if is_next {
             // The app that took the work of that profile over.
             claims::begin(&fixture.base.join("own"));
-            claims::join(&profile);
+            assert!(claims::join(&profile));
         } else {
             claims::begin(&profile);
         }
