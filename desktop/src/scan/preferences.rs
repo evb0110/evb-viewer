@@ -211,10 +211,28 @@ pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
 }
 
+/// Any read, including a worker carrying choices through Save, can be the first
+/// to discover damage. Only the first visible Cleanup panel for that profile
+/// consumes the notice. Keep the UI lock separate from disk I/O.
+static PENDING_RESETS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn take_reset(profile: &Path) -> bool {
+    PENDING_RESETS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(profile)
+}
+
 /// Reads the file. A missing file starts with defaults; a corrupt or unsupported file is moved
 /// aside and defaults are used. Any other I/O error is returned so callers do not treat an
 /// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
+    // Moving a damaged file aside is a write, even for a read-only caller.
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    load_locked(profile, now_ms)
+}
+
+fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
         return Ok(Saved::default());
@@ -226,6 +244,10 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
             );
+            PENDING_RESETS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(profile.to_owned());
             Ok(Saved::default())
         }
     }
@@ -891,9 +913,8 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 /// Reads, records and writes `options`' general preferences in one step.
 #[cfg(test)]
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     saved.record(options);
     save(profile, &saved)
 }
@@ -975,7 +996,7 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
         return Ok(());
     }
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     saved.apply_patch(patch);
     save(profile, &saved)
 }
@@ -999,7 +1020,7 @@ pub fn write_document(
         return Ok(Err(NotStored::FileChanged));
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     let options = match (&document.base, saved.document_options(&sha256)) {
         (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
         _ => document.options.clone(),
@@ -1141,8 +1162,33 @@ mod tests {
         std::fs::write(path(&dir), b"{ not json").unwrap();
         assert_eq!(load(&dir, 7.0).unwrap().preferences, Options::default());
         assert!(!path(&dir).exists());
-        assert!(dir.join(format!("{FILE_NAME}.7.corrupt")).exists());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{FILE_NAME}.7.corrupt"))).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(load(&dir, 8.0).unwrap().preferences, Options::default());
+        assert!(take_reset(&dir));
+        assert!(!take_reset(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_keeps_the_reset_for_the_first_panel_of_its_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let other = tempfile::tempdir().unwrap();
+        load(profile, 1.).unwrap();
+        assert!(!take_reset(profile));
+        std::fs::write(path(profile), b"{ damaged").unwrap();
+        let patch = GeneralPatch {
+            thickness: Some(3),
+            ..Default::default()
+        };
+        update_patch(profile, &patch, 2.).unwrap();
+        assert_eq!(load(profile, 3.).unwrap().preferences.thickness, 3);
+        assert!(!take_reset(other.path()));
+        assert!(take_reset(profile));
+        assert!(!take_reset(profile));
     }
 
     #[test]

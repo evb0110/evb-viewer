@@ -2773,13 +2773,23 @@ mod tests {
             rotation: 0,
             user_unit: 1.,
         };
-        for case in ["never opened", "closed at once", "pages moved", "loading"] {
+        for case in [
+            "never opened",
+            "closed at once",
+            "pages moved",
+            "loading",
+            "damaged",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            write_old_choices(&profile, &pdf);
+            if case == "damaged" {
+                fs::write(preferences::path(&profile), b"{ damaged").unwrap();
+            } else {
+                write_old_choices(&profile, &pdf);
+            }
             let revision = crate::engine::file_revision(&pdf).unwrap();
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
@@ -2818,6 +2828,18 @@ mod tests {
                 });
             });
             let left_out = if case == "pages moved" { 3 } else { 2 };
+            if case == "damaged" {
+                cx.run_until_parked();
+                assert!(
+                    !preferences::path(&profile).exists(),
+                    "Save read the bad file"
+                );
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                assert!(preferences::take_reset(&profile));
+                assert!(!preferences::take_reset(&profile));
+                continue;
+            }
             if case == "closed at once" {
                 drop(document);
                 cx.run_until_parked();
