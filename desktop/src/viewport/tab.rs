@@ -24,7 +24,7 @@ use crate::{
         checkpoint::TabState,
         close::{Changes, Scope},
         document::{self, SharedDocument},
-        last_session::LastTab,
+        last_session::{LastTab, LastTabIdentity},
         navigation::{self, Distance, History, Step},
         recent::ReadingView,
         session,
@@ -97,6 +97,12 @@ pub struct TabSeed {
     pub note: Option<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
+    /// A background tab reopened from `last-session.json` that stays cold until chosen.
+    pub cold_last_tab: Option<LastTab>,
+    /// Source-file identity expected by a `last-session.json` tab; mismatch falls back to page 1.
+    pub last_tab_identity: Option<LastTabIdentity>,
+    /// Path in `last-session.json` retired once this tab actually opens.
+    pub last_session_path: Option<PathBuf>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
     /// so Frame 1 shows real content with zero blank flash or opening indicator.
     pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
@@ -461,7 +467,8 @@ impl Sidebar {
     }
 }
 
-/// State retained for a background tab released under the W22 tab memory policy.
+/// State retained for a background tab released under the W22 tab memory policy
+/// or deferred during Last-Session reopen until the user selects it.
 struct ColdTab {
     path: PathBuf,
     /// The version of the file on release. `None` when a linked view has saved it since, or when the
@@ -472,6 +479,10 @@ struct ColdTab {
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
+    /// Expected source identity carried for Last-Session verification and re-capture.
+    identity: Option<LastTabIdentity>,
+    /// Original `LastTab` re-offered in `last-session.json` if waking this tab fails to open it.
+    last_tab_recovery: Option<LastTab>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -507,6 +518,9 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
+    last_tab_identity: Option<LastTabIdentity>,
+    last_session_path: Option<PathBuf>,
+    last_tab_recovery: Option<LastTab>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
@@ -603,6 +617,9 @@ impl Viewer {
             mut view,
             note,
             cold_checkpoint,
+            cold_last_tab,
+            last_tab_identity,
+            last_session_path,
             stand_ins,
             preview_seed,
             export_outcome,
@@ -618,6 +635,27 @@ impl Viewer {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
+        if let Some(last_tab) = cold_last_tab {
+            let view = ViewState::from_last_tab(&last_tab);
+            let is_djvu = crate::djvu::is_djvu(&last_tab.path);
+            let zoom_scale = last_tab.zoom;
+            let title = last_tab.display_name();
+            let identity = LastTabIdentity::from_last_tab(&last_tab);
+            viewer.tab.cold = Some(ColdTab {
+                path: last_tab.path.clone(),
+                revision: None,
+                view,
+                selection: Default::default(),
+                title,
+                is_djvu,
+                zoom_scale,
+                identity: Some(identity),
+                last_tab_recovery: Some(last_tab),
+            });
+            viewer.tab.from_disk = from_disk;
+            viewer.tab.settled = true;
+            return viewer;
+        }
         if super::pool_tier(cx) == Tier::Constrained
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
             && path.is_file()
@@ -633,6 +671,8 @@ impl Viewer {
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+                identity: None,
+                last_tab_recovery: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -659,6 +699,8 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
+        viewer.tab.last_tab_identity = last_tab_identity;
+        viewer.tab.last_session_path = last_session_path;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
@@ -782,6 +824,13 @@ impl Viewer {
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
+        let identity = self.document.as_ref().map(|doc| {
+            let fact = self
+                .shared()
+                .and_then(|shared| shared.read(cx).version().map(str::to_owned))
+                .unwrap_or_else(|| doc.grant.fact());
+            LastTabIdentity::from_witness(&fact, Some(self.pages().len()))
+        });
         let selection = std::mem::take(&mut self.rail.selection);
         self.remember(cx);
         self.tab.cold = Some(ColdTab {
@@ -792,6 +841,8 @@ impl Viewer {
             title,
             is_djvu,
             zoom_scale,
+            identity,
+            last_tab_recovery: None,
         });
         let page = self.page;
         self.close_session_cold(cx);
@@ -808,6 +859,8 @@ impl Viewer {
         let zoom = cold.zoom_scale;
         self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
+        self.tab.last_tab_identity = cold.identity;
+        self.tab.last_tab_recovery = cold.last_tab_recovery;
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
         }
@@ -1033,13 +1086,14 @@ impl Viewer {
             return Some(seed);
         }
         let shared = self.shared().cloned();
-        let (path, view) = if let Some(cold) = &self.tab.cold {
+        let (path, view, last_tab_identity) = if let Some(cold) = &self.tab.cold {
             (
                 shared.is_none().then(|| cold.path.clone()),
                 Some(cold.view.clone()),
+                cold.identity.clone(),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
@@ -1047,6 +1101,7 @@ impl Viewer {
             shared,
             generation: Some(self.tab.generation),
             view,
+            last_tab_identity,
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
@@ -1125,6 +1180,7 @@ impl Viewer {
             view_mode_s,
             view_rotation,
             anchor,
+            identity,
         ) = if let Some(document) = &self.document {
             let path = shared
                 .map_or(
@@ -1141,6 +1197,13 @@ impl Viewer {
             } else {
                 1.0
             };
+            let fact = shared
+                .and_then(|shared| shared.version().map(str::to_owned))
+                .unwrap_or_else(|| document.grant.fact());
+            let identity = Some(LastTabIdentity::from_witness(
+                &fact,
+                Some(self.pages().len()),
+            ));
             (
                 path,
                 self.page.max(1),
@@ -1150,6 +1213,7 @@ impl Viewer {
                 view_mode_str(self.view_mode).to_owned(),
                 self.rotation,
                 self.geometry.as_ref().map(|_| self.live_anchor()),
+                identity,
             )
         } else if let Some(cold) = &self.tab.cold {
             let path = shared
@@ -1172,6 +1236,7 @@ impl Viewer {
                 view_mode_str(cold.view.view_mode).to_owned(),
                 cold.view.rotation,
                 cold.view.anchor,
+                cold.identity.clone(),
             )
         } else {
             return None;
@@ -1201,6 +1266,10 @@ impl Viewer {
             view_mode: view_mode_s,
             view_rotation,
             anchor,
+            page_count: identity.as_ref().and_then(|id| id.page_count),
+            source_size: identity.as_ref().and_then(|id| id.source_size),
+            source_modified_at_ms: identity.as_ref().and_then(|id| id.source_modified_at_ms),
+            source_witness: identity.and_then(|id| id.source_witness),
         })
     }
 
@@ -1571,12 +1640,16 @@ impl Viewer {
             }
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
+            let opened_fact = self
+                .shared()
+                .and_then(|shared| shared.read(cx).version().map(str::to_owned))
+                .unwrap_or_else(|| grant.fact());
             if explicit
                 && let Some(path) = self
                     .shared()
                     .and_then(|shared| shared.read(cx).saved_path())
             {
-                if let Some(view) = session::reading_view(path, cx)
+                if let Some(view) = session::reading_view_for(path, &opened_fact, cx)
                     && view.fits(self.pages().len())
                 {
                     if view.current_page > 1 {
@@ -1586,7 +1659,15 @@ impl Viewer {
                 }
                 self.tab.record_recent = true;
             }
+            if let Some(expected) = self.tab.last_tab_identity.take() {
+                let pages = self.pages().len();
+                let saved_page = self.tab.pending_view.as_ref().map_or(1, |view| view.page);
+                if !expected.matches(&grant.path, &opened_fact, pages, saved_page) {
+                    self.tab.pending_view = None;
+                }
+            }
         }
+        self.tab.last_tab_identity = None;
         self.tab.reopened_page = reopened_page;
         let edits = self
             .tab
@@ -1649,6 +1730,10 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
+        self.tab.last_tab_recovery = None;
+        if let Some(path) = self.tab.last_session_path.take() {
+            session::last_session_path_opened(&path, cx);
+        }
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });
@@ -1675,6 +1760,11 @@ impl Viewer {
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
         self.tab.pending_view = None;
+        self.tab.last_tab_identity = None;
+        self.tab.last_session_path = None;
+        if let Some(last_tab) = self.tab.last_tab_recovery.take() {
+            session::retain_failed_last_tab(last_tab, cx);
+        }
         self.dismiss_reopened_page_notice();
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
@@ -5596,11 +5686,19 @@ pub(super) mod tests {
             "expected 'Go to page 1' button node, got: {nodes:?}"
         );
         visual2.update(|window, cx| {
-            second_viewer.update(cx, |v, cx| {
+            second_viewer.update(cx, |v, _| {
                 assert_eq!(v.page, 5);
                 assert_eq!(v.reopened_page_for_test(), Some(5));
                 assert!(v.focus.is_focused(window));
-                v.go_to_page_one_from_reopened_notice(cx);
+            });
+        });
+        let go_btn = visual2
+            .debug_bounds("reopened-page-notice-go-page-1")
+            .expect("Go to page 1 button bounds");
+        visual2.simulate_click(go_btn.center(), gpui::Modifiers::default());
+        visual2.run_until_parked();
+        visual2.update(|_, cx| {
+            second_viewer.update(cx, |v, cx| {
                 assert_eq!(v.page, 1);
                 assert_eq!(v.reopened_page_for_test(), None);
                 assert!(v.can_navigate(Step::Back, cx));

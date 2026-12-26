@@ -1378,6 +1378,7 @@ impl Settings {
             return;
         }
         let mut rebuild_menus = false;
+        let mut clear_last_session = false;
         Preferences::migrate(&mut store.data);
         match edit {
             PreferenceEdit::Locale(index) => {
@@ -1411,6 +1412,9 @@ impl Settings {
             PreferenceEdit::RememberDocumentView(remember) => {
                 store.active.remember_view = remember;
                 store.data["rememberDocumentView"] = remember.into();
+                if !remember {
+                    clear_last_session = true;
+                }
             }
             PreferenceEdit::EqualizePageWidths(equalize) => {
                 store.active.equalize_page_widths = equalize;
@@ -1519,6 +1523,9 @@ impl Settings {
         }
         store.pending = true;
         Self::flush(cx);
+        if clear_last_session {
+            crate::workspace::session::on_remember_view_disabled(cx);
+        }
         if rebuild_menus {
             super::menus(cx);
         }
@@ -1586,8 +1593,12 @@ impl Settings {
         }
         store.active.change(row, delta);
         store.active.patch(&mut store.data, row);
+        let clear_last_session = row == 5 && !store.active.remember_view;
         store.pending = true;
         Self::flush(cx);
+        if clear_last_session {
+            crate::workspace::session::on_remember_view_disabled(cx);
+        }
         if row == 0 {
             super::menus(cx);
         }

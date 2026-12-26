@@ -58,6 +58,71 @@ pub struct LastTab {
     pub view_rotation: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_modified_at_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_witness: Option<String>,
+}
+
+/// Source-file identity captured for a `LastTab` so reopening a replaced or shorter file at the
+/// same path falls back to page 1 instead of clamping onto the wrong page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastTabIdentity {
+    pub page_count: Option<usize>,
+    pub source_size: Option<u64>,
+    pub source_modified_at_ms: Option<f64>,
+    pub source_witness: Option<String>,
+}
+
+impl LastTabIdentity {
+    pub fn from_witness(witness: &str, page_count: Option<usize>) -> Self {
+        let version = crate::workspace::recent::version_of(witness);
+        Self {
+            page_count: page_count.filter(|count| *count > 0),
+            source_size: version.map(|(size, _)| size),
+            source_modified_at_ms: version.map(|(_, modified)| modified),
+            source_witness: Some(witness.to_owned()),
+        }
+    }
+
+    pub fn from_last_tab(tab: &LastTab) -> Self {
+        Self {
+            page_count: tab.page_count.filter(|count| *count > 0),
+            source_size: tab.source_size,
+            source_modified_at_ms: tab.source_modified_at_ms,
+            source_witness: tab.source_witness.clone(),
+        }
+    }
+
+    /// True only when the freshly opened file has the same identity and page count and still
+    /// contains `saved_page`. Pure in-memory comparison with zero disk I/O.
+    pub fn matches(
+        &self,
+        path: &Path,
+        opened_fact: &str,
+        opened_pages: usize,
+        saved_page: usize,
+    ) -> bool {
+        if opened_pages == 0 || !(1..=opened_pages).contains(&saved_page) {
+            return false;
+        }
+        if let Some(expected_pages) = self.page_count
+            && expected_pages != opened_pages
+        {
+            return false;
+        }
+        crate::workspace::recent::same_source_fact(
+            path,
+            self.source_size,
+            self.source_modified_at_ms,
+            self.source_witness.as_deref(),
+            opened_fact,
+        )
+    }
 }
 
 impl LastSession {
@@ -82,14 +147,34 @@ impl LastSession {
         loaded.normalize()
     }
 
+    /// Removes `last-session.json` after settling any cut atomic-replacement journal/backup so a
+    /// later launch cannot recover cleared paths.
+    pub fn clear(profile: &Path) -> io::Result<()> {
+        let path = profile.join(FILE);
+        crate::store::replace::recover(&path)?;
+        match fs::remove_file(&path) {
+            Err(error) if !fsio::is_missing(&error) => return Err(error),
+            _ => {}
+        }
+        let journal = crate::store::replace::journal_path(&path);
+        match fs::symlink_metadata(&journal) {
+            Err(error) if fsio::is_missing(&error) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::other(format!(
+                "last session replacement journal still exists: {}",
+                journal.display()
+            ))),
+        }
+    }
+
     pub fn save(profile: &Path, session: Option<&Self>) -> io::Result<()> {
         let path = profile.join(FILE);
         match session.and_then(|session| session.clone().normalize()) {
-            Some(session) => fsio::write_atomic(&path, &serde_json::to_vec_pretty(&session)?),
-            None => match fs::remove_file(&path) {
-                Err(error) if !fsio::is_missing(&error) => Err(error),
-                _ => Ok(()),
-            },
+            Some(session) => {
+                crate::store::replace::recover(&path)?;
+                fsio::write_atomic(&path, &serde_json::to_vec_pretty(&session)?)
+            }
+            None => Self::clear(profile),
         }
     }
 
@@ -137,6 +222,54 @@ impl LastSession {
             .collect()
     }
 
+    /// Returns a session without any tab referencing a path in `paths`, or `None` if empty.
+    pub fn without_paths(&self, paths: &HashSet<PathBuf>) -> Option<Self> {
+        Self::from_windows(self.without_missing(paths))
+    }
+
+    /// Keeps only tabs whose paths are in `keep`, collapsing empty panes and windows.
+    pub fn only_paths(&self, keep: &HashSet<PathBuf>) -> Vec<LastWindow> {
+        self.windows
+            .iter()
+            .filter_map(|window| {
+                let mut filtered = window.clone();
+                filtered.tabs.retain(|tab| keep.contains(&tab.path));
+                filtered.normalize()
+            })
+            .collect()
+    }
+
+    /// Keeps `tab` in the offer when a cold last-session tab later fails to open.
+    pub fn with_retained_tab(existing: Option<&Self>, mut tab: LastTab) -> Option<Self> {
+        if let Some(current) = existing
+            && current
+                .windows
+                .iter()
+                .any(|window| window.tabs.iter().any(|entry| entry.path == tab.path))
+        {
+            return Some(current.clone());
+        }
+        let pane_id = new_id("pane");
+        let tab_id = new_id("tab");
+        tab.pane_id = pane_id.clone();
+        tab.tab_id = tab_id.clone();
+        let single = LastWindow {
+            layout: LayoutNode::leaf(&pane_id),
+            panes: vec![LastPane {
+                pane_id,
+                tab_ids: vec![tab_id.clone()],
+                active_tab_id: Some(tab_id),
+            }],
+            active_pane_id: None,
+            tabs: vec![tab],
+        };
+        let mut windows = existing
+            .map(|session| session.windows.clone())
+            .unwrap_or_default();
+        windows.push(single);
+        Self::from_windows(windows)
+    }
+
     fn normalize(self) -> Option<Self> {
         if self.version != VERSION {
             return None;
@@ -170,6 +303,15 @@ impl LastWindow {
             }
             if tab.file_name.trim().is_empty() {
                 tab.file_name = tab.display_name();
+            }
+            if tab.page_count == Some(0) {
+                tab.page_count = None;
+            }
+            if tab
+                .source_modified_at_ms
+                .is_some_and(|modified| !modified.is_finite())
+            {
+                tab.source_modified_at_ms = None;
             }
             by_id.entry(tab.tab_id.clone()).or_insert(tab);
         }
@@ -345,6 +487,10 @@ mod tests {
             view_mode: "single".into(),
             view_rotation: 0,
             anchor: Some(Anchor::page_start(page)),
+            page_count: Some(20),
+            source_size: Some(128),
+            source_modified_at_ms: Some(1_700_000_000_000.0),
+            source_witness: Some("file-v2:128:1700000000000000000:1:42".into()),
         }
     }
 
@@ -476,8 +622,83 @@ mod tests {
                 view_mode: "single".into(),
                 view_rotation: 0,
                 anchor: None,
+                page_count: None,
+                source_size: None,
+                source_modified_at_ms: None,
+                source_witness: None,
             }],
         };
         assert_eq!(LastSession::from_windows(vec![relative]), None);
+    }
+
+    #[test]
+    fn clear_settles_cut_replacement_journal_and_rejects_corrupt_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let a = dir.path().join("secret.pdf");
+        let saved = LastSession::from_windows(vec![LastWindow {
+            layout: LayoutNode::leaf("pane-a"),
+            panes: vec![LastPane {
+                pane_id: "pane-a".into(),
+                tab_ids: vec!["tab-1".into()],
+                active_tab_id: Some("tab-1".into()),
+            }],
+            active_pane_id: Some("pane-a".into()),
+            tabs: vec![sample_tab("tab-1", "pane-a", a, 4, 1.25)],
+        }])
+        .unwrap();
+        let old_bytes = serde_json::to_vec_pretty(&saved).unwrap();
+
+        // 1. Cut atomic replacement (file missing, backup + journal present): clear must settle
+        //    the journal/backup and delete everything so a later load finds nothing.
+        let (backup, journal) =
+            crate::store::replace::write_cut_01637_replace(&file, &old_bytes, b"{}");
+        assert!(!file.exists());
+        assert!(backup.exists());
+        assert!(journal.exists());
+
+        LastSession::clear(dir.path()).unwrap();
+        assert!(!file.exists());
+        assert!(!backup.exists());
+        assert!(!journal.exists());
+        assert_eq!(LastSession::load(Some(dir.path())), None);
+
+        // 2. Unsettleable/corrupt journal: clear must return Err rather than silently succeeding.
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = blocked.path().join(FILE);
+        let (blocked_backup, blocked_journal) =
+            crate::store::replace::write_cut_01637_replace(&blocked_file, &old_bytes, b"{}");
+        fs::remove_file(&blocked_backup).unwrap();
+        assert!(blocked_journal.exists());
+        assert!(
+            LastSession::clear(blocked.path()).is_err(),
+            "clear must report failure when cut replacement journal cannot be settled"
+        );
+    }
+
+    #[test]
+    fn last_tab_identity_rejects_replaced_shorter_or_unverified_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("doc.pdf");
+        fs::write(&pdf, b"original-bytes-v1").unwrap();
+        let fact_v1 = crate::store::witness::path_fact(&pdf).unwrap().unwrap();
+        let id = LastTabIdentity::from_witness(&fact_v1, Some(10));
+
+        assert!(id.matches(&pdf, &fact_v1, 10, 7));
+        // Shorter file or different page count: must reject.
+        assert!(!id.matches(&pdf, &fact_v1, 4, 4));
+        assert!(!id.matches(&pdf, &fact_v1, 12, 7));
+        // Replaced file bytes/identity: must reject.
+        fs::write(&pdf, b"replaced").unwrap();
+        let fact_v2 = crate::store::witness::path_fact(&pdf).unwrap().unwrap();
+        assert!(!id.matches(&pdf, &fact_v2, 10, 7));
+        // Unverified identity (missing size/mtime/witness): must reject.
+        let unverified = LastTabIdentity {
+            page_count: Some(10),
+            source_size: None,
+            source_modified_at_ms: None,
+            source_witness: None,
+        };
+        assert!(!unverified.matches(&pdf, &fact_v1, 10, 7));
     }
 }

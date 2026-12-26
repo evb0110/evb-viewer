@@ -10,18 +10,19 @@
 mod history;
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(test)]
-pub(crate) use history::sync_history_for_test;
 pub(crate) use history::{
-    begin_reopen_last_session, cancel_reopen_last_session, dismiss_last_session, save_last_session,
-    take_reopening_last_session,
+    begin_reopen_last_session, cancel_reopen_last_session, dismiss_last_session,
+    finish_reopen_last_session_probe, last_session_path_opened, on_remember_view_disabled,
+    prune_last_session_paths, retain_failed_last_tab, save_last_session,
 };
 pub use history::{
     clear_recent, has_gone_recent, has_last_session, last_session, open_recent,
-    open_recent_in_new_tab, opened_file, reading_view, reading_views, recent_entries, recent_files,
-    recent_load_failed, remember_view, remove_gone_recent, remove_recent, reopening_last_session,
-    restore_removed_recent, retry_recent,
+    open_recent_in_new_tab, opened_file, reading_view_for, reading_views, recent_entries,
+    recent_files, recent_load_failed, remember_view, remove_gone_recent, remove_recent,
+    reopening_last_session, restore_removed_recent, retry_recent,
 };
+#[cfg(test)]
+pub(crate) use history::{reading_view, sync_history_for_test};
 
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
@@ -419,8 +420,11 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
-    let last_session = LastSession::load(profile.as_deref());
-    let recent = history::History::start(profile.clone(), recent, last_session, cx);
+    let remember_view = cx
+        .try_global::<crate::shell::settings::Settings>()
+        .is_some_and(|settings| settings.active.remember_view);
+    let load_last_session = profile.is_some() && options.file.is_none() && remember_view;
+    let recent = history::History::start(profile.clone(), recent, load_last_session, cx);
     cx.set_global(Session {
         writer,
         store,
@@ -2103,12 +2107,18 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
-    if clean {
+    let remember_view = cx
+        .try_global::<crate::shell::settings::Settings>()
+        .is_some_and(|settings| settings.active.remember_view);
+    if clean && remember_view {
         let captured: Vec<_> = workspaces(cx)
             .into_iter()
             .filter_map(|handle| handle.read(cx).ok()?.capture_last_window(cx))
             .collect();
         save_last_session(LastSession::from_windows(captured), cx);
+    } else {
+        // Quit Anyway or rememberDocumentView=false must not leave stale paths in last-session.json.
+        save_last_session(None, cx);
     }
     stop_extractions(cx);
     for handle in workspaces(cx) {

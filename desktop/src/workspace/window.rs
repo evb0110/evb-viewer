@@ -87,6 +87,22 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
 const TITLE_LIMIT: usize = 60;
 const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
+/// Maximum wait for last-session file probes before opening reachable local files.
+pub(super) const REOPEN_PROBE_LIMIT: Duration = Duration::from_millis(150);
+
+#[cfg(test)]
+type LastSessionProbe = std::sync::Arc<dyn Fn(&Path) -> super::recent::Availability + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    static LAST_SESSION_PROBE_FOR_TEST: RefCell<Option<LastSessionProbe>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_last_session_probe_for_test(probe: Option<LastSessionProbe>) {
+    LAST_SESSION_PROBE_FOR_TEST.with(|slot| *slot.borrow_mut() = probe);
+}
 
 /// How a tab starts: a seed for its view, and the pane it goes in.
 pub struct Seed {
@@ -2752,7 +2768,6 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::FileOpened(path) => {
-                session::dismiss_last_session(cx);
                 self.clear_open_failure(path, cx);
                 // Once the tab in front shows its page, those kept warm behind it draw theirs.
                 self.reconcile_tab_lifecycle(cx);
@@ -2840,7 +2855,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::NewTab => {
                 let id = self.add(Seed::blank(), false, window, cx);
@@ -3008,6 +3023,7 @@ impl WorkspaceWindow {
             self.open_prepared(path, false, None, window, cx);
             return;
         };
+        session::dismiss_last_session(cx);
         let readers = cx.global::<session::Session>().readers.clone();
         let file = path.clone();
         let opening = cx
@@ -3627,15 +3643,34 @@ impl WorkspaceWindow {
         let seeds: Vec<Seed> = tabs
             .into_iter()
             .map(|tab| {
-                let view = crate::viewport::ViewState::from_last_tab(&tab);
-                Seed {
-                    pane: Some(tab.pane_id),
-                    ..Seed::of(TabSeed {
-                        tab_id: Some(tab.tab_id),
-                        path: Some(tab.path),
-                        view: Some(view),
-                        ..TabSeed::default()
-                    })
+                let is_active = model
+                    .pane_of(&tab.tab_id)
+                    .is_some_and(|pane| pane.active.as_deref() == Some(tab.tab_id.as_str()));
+                if is_active {
+                    let view = crate::viewport::ViewState::from_last_tab(&tab);
+                    let identity = super::last_session::LastTabIdentity::from_last_tab(&tab);
+                    let last_session_path = tab.path.clone();
+                    Seed {
+                        pane: Some(tab.pane_id),
+                        ..Seed::of(TabSeed {
+                            tab_id: Some(tab.tab_id),
+                            path: Some(tab.path),
+                            view: Some(view),
+                            last_tab_identity: Some(identity),
+                            last_session_path: Some(last_session_path),
+                            ..TabSeed::default()
+                        })
+                    }
+                } else {
+                    Seed {
+                        pane: Some(tab.pane_id.clone()),
+                        ..Seed::of(TabSeed {
+                            tab_id: Some(tab.tab_id.clone()),
+                            path: Some(tab.path.clone()),
+                            cold_last_tab: Some(tab),
+                            ..TabSeed::default()
+                        })
+                    }
                 }
             })
             .collect();
@@ -3669,6 +3704,9 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn reopen_last_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::recent::Availability;
+        use futures::{FutureExt, StreamExt, channel::mpsc};
+
         let Some(last) = session::begin_reopen_last_session(cx) else {
             return;
         };
@@ -3677,45 +3715,107 @@ impl WorkspaceWindow {
             .into_iter()
             .zip(last.document_names())
             .collect();
+        #[cfg(test)]
+        let test_probe = LAST_SESSION_PROBE_FOR_TEST.with(|slot| slot.borrow().clone());
+        let (tx, mut answers) = mpsc::unbounded();
+        for (path, _) in &probes {
+            let tx = tx.clone();
+            let path = path.clone();
+            #[cfg(test)]
+            let test_probe = test_probe.clone();
+            let _ = std::thread::Builder::new()
+                .name("evb-last-session-check".into())
+                .spawn(move || {
+                    #[cfg(test)]
+                    let found = match test_probe {
+                        Some(probe) => probe(&path),
+                        None => super::recent::reopen_availability(&path),
+                    };
+                    #[cfg(not(test))]
+                    let found = super::recent::reopen_availability(&path);
+                    let _ = tx.unbounded_send((path, found));
+                });
+        }
+        drop(tx);
+        let mut limit = cx.background_executor().timer(REOPEN_PROBE_LIMIT).fuse();
         cx.spawn_in(window, async move |this, cx| {
-            let (missing_paths, missing_names) = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut paths = std::collections::HashSet::new();
-                    let mut names = Vec::new();
-                    for (path, name) in probes {
-                        let missing = match path.metadata() {
-                            Ok(meta) => !meta.is_file(),
-                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                        };
-                        if missing {
-                            paths.insert(path);
-                            names.push(name);
+            let mut results: HashMap<PathBuf, Availability> = probes
+                .iter()
+                .map(|(path, _)| (path.clone(), Availability::Unreachable))
+                .collect();
+            loop {
+                futures::select_biased! {
+                    answer = answers.next() => match answer {
+                        Some((path, found)) => {
+                            results.insert(path, found);
                         }
+                        None => break,
+                    },
+                    () = limit => break,
+                }
+            }
+            let mut present_paths = std::collections::HashSet::new();
+            let mut gone_paths = std::collections::HashSet::new();
+            let mut gone_names = Vec::new();
+            for (path, name) in probes {
+                match results
+                    .get(&path)
+                    .copied()
+                    .unwrap_or(Availability::Unreachable)
+                {
+                    Availability::Present => {
+                        present_paths.insert(path);
                     }
-                    (paths, names)
-                })
-                .await;
+                    Availability::Gone => {
+                        gone_paths.insert(path);
+                        gone_names.push(name);
+                    }
+                    Availability::Unreachable => {}
+                }
+            }
             let shown = this.update_in(cx, |workspace, window, cx| {
-                if !session::take_reopening_last_session(cx) {
+                if !session::finish_reopen_last_session_probe(cx) {
                     return;
                 }
-                if !missing_names.is_empty() {
+                if !gone_names.is_empty() {
                     let strings = &cx.global::<Settings>().active.strings;
-                    let notice = if missing_names.len() == 1 {
+                    let notice = if gone_names.len() == 1 {
                         strings
                             .text("tabs.reopenMissingFile")
-                            .replace("{name}", &missing_names[0])
+                            .replace("{name}", &gone_names[0])
                     } else {
                         strings
                             .text("tabs.reopenMissingFiles")
-                            .replace("{names}", &missing_names.join(", "))
+                            .replace("{names}", &gone_names.join(", "))
                     };
                     workspace.add_notices(vec![notice], cx);
+                    session::prune_last_session_paths(&gone_paths, cx);
                 }
-                let mut surviving = last.without_missing(&missing_paths);
+                let mut surviving = last.only_paths(&present_paths);
                 if surviving.is_empty() {
                     return;
+                }
+                let mut hot_paths = std::collections::HashSet::new();
+                let mut all_surviving_paths = std::collections::HashSet::new();
+                for win in &surviving {
+                    let active_ids: std::collections::HashSet<&str> = win
+                        .panes
+                        .iter()
+                        .filter_map(|pane| pane.active_tab_id.as_deref())
+                        .collect();
+                    for tab in &win.tabs {
+                        all_surviving_paths.insert(tab.path.clone());
+                        if active_ids.contains(tab.tab_id.as_str()) {
+                            hot_paths.insert(tab.path.clone());
+                        }
+                    }
+                }
+                let cold_only_paths: std::collections::HashSet<PathBuf> = all_surviving_paths
+                    .difference(&hot_paths)
+                    .cloned()
+                    .collect();
+                if !cold_only_paths.is_empty() {
+                    session::prune_last_session_paths(&cold_only_paths, cx);
                 }
                 let reuse_here = !workspace.tabs.is_empty()
                     && workspace
@@ -4039,11 +4139,16 @@ impl WorkspaceWindow {
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
                 if session::ends_app(Scope::Window, cx) {
-                    let captured = self.capture_last_window(cx).into_iter().collect();
-                    session::save_last_session(
-                        super::last_session::LastSession::from_windows(captured),
-                        cx,
-                    );
+                    let next = cx
+                        .global::<Settings>()
+                        .active
+                        .remember_view
+                        .then(|| {
+                            let captured = self.capture_last_window(cx).into_iter().collect();
+                            super::last_session::LastSession::from_windows(captured)
+                        })
+                        .flatten();
+                    session::save_last_session(next, cx);
                 }
                 self.finish_close(cx);
                 true

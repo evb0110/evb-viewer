@@ -556,11 +556,12 @@ impl Opened {
             return;
         };
         let count = self.pages.len();
-        let page = crate::workspace::recent::Recent::view(recent, &self.path)
-            .filter(|view| view.fits(count))
-            .map(|view| view.current_page)
-            .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
-            .unwrap_or(1);
+        let page =
+            crate::workspace::recent::Recent::view_for(recent, &self.path, &self.grant.fact())
+                .filter(|view| view.fits(count))
+                .map(|view| view.current_page)
+                .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
+                .unwrap_or(1);
         self.reader.prepare_page(page as u32, slice.clone());
     }
 }
@@ -4815,6 +4816,7 @@ impl Viewer {
             return;
         };
         if std::mem::take(&mut self.tab.record_recent) {
+            crate::workspace::session::dismiss_last_session(cx);
             crate::workspace::session::opened_file(&path, cx);
             // A position sent before the entry existed was dropped.
             self.remember(cx);

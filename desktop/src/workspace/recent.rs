@@ -108,6 +108,12 @@ impl StoredView {
             source_witness: None,
         }
     }
+
+    fn matches_entry(&self, file_size: u64, modified_at: Option<i64>) -> bool {
+        self.source_size == file_size
+            && modified_at
+                .is_none_or(|modified| self.source_modified_at_ms.trunc() as i64 == modified)
+    }
 }
 
 /// What the last look at a recent file found.
@@ -147,6 +153,10 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     reading_view: Option<StoredView>,
+    /// True only once `reading_view` has been verified against the live file on disk.
+    /// Starts false on load so unverified or stale progress is never shown as current.
+    #[serde(skip)]
+    view_verified: bool,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
 }
@@ -161,14 +171,39 @@ impl Entry {
     }
 
     /// Saved reading page and total pages for Recent Files, omitted on page 1,
-    /// single-page files, unknown places, or unavailable entries.
+    /// single-page files, unknown places, unavailable entries, or unverified/changed files.
     pub fn reading_progress(&self) -> Option<(usize, usize)> {
-        if self.unavailable() {
+        if self.unavailable() || !self.view_verified {
             return None;
         }
-        let view = &self.reading_view.as_ref()?.view;
+        let stored = self.reading_view.as_ref()?;
+        if !stored.matches_entry(self.file_size, self.modified_at) {
+            return None;
+        }
+        let view = &stored.view;
         (view.page_count > 1 && view.current_page > 1 && view.current_page <= view.page_count)
             .then_some((view.current_page, view.page_count))
+    }
+
+    /// Verifies off-thread whether this entry's stored reading view still matches the file on disk.
+    pub(super) fn matches_disk_reading_view(&self) -> bool {
+        let Some(stored) = &self.reading_view else {
+            return false;
+        };
+        if !stored.matches_entry(self.file_size, self.modified_at) {
+            return false;
+        }
+        let path = Path::new(&self.original_path);
+        let Ok(Some(fact)) = witness::path_fact(path) else {
+            return false;
+        };
+        same_source_fact(
+            path,
+            Some(stored.source_size),
+            Some(stored.source_modified_at_ms),
+            stored.source_witness.as_deref(),
+            &fact,
+        )
     }
 
     /// Show the last two directories, extending the suffix for equal
@@ -223,10 +258,45 @@ fn now_ms() -> i64 {
 /// The source version a view belongs to: size, and modification time in fractional milliseconds.
 type Version = (u64, f64);
 
-/// The version a store witness names.
-fn version_of(witness: &str) -> Option<Version> {
+/// The version a store witness names. Pure in-memory parsing with no disk I/O.
+pub(crate) fn version_of(witness: &str) -> Option<Version> {
     let (size, modified) = witness::size_and_mtime(witness)?;
     Some((size, modified as f64 / 1e6))
+}
+
+/// Checks in memory whether an already-captured store fact `opened_fact` matches a previously
+/// recorded file identity (`source_size`, `source_modified_at_ms`, and optional `source_witness`).
+pub(crate) fn same_source_fact(
+    path: &Path,
+    source_size: Option<u64>,
+    source_modified_at_ms: Option<f64>,
+    source_witness: Option<&str>,
+    opened_fact: &str,
+) -> bool {
+    let Some((now_size, now_modified)) = version_of(opened_fact) else {
+        return false;
+    };
+    let expected = match (source_size, source_modified_at_ms) {
+        (Some(size), Some(modified)) => Some((size, modified)),
+        _ => source_witness.and_then(version_of),
+    };
+    let Some((expected_size, expected_modified)) = expected else {
+        return false;
+    };
+    // The predecessor cuts the time of a DjVu to whole milliseconds.
+    let cut = crate::djvu::is_djvu(path) && expected_modified == now_modified.trunc();
+    if expected_size != now_size || !(expected_modified == now_modified || cut) {
+        return false;
+    }
+    // Another file id: another file was put here, or another disk is mounted here. A device number
+    // may change when its drive is attached again, so that alone says nothing.
+    let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
+    if let Some(left) = source_witness
+        && id(left) != id(opened_fact)
+    {
+        return false;
+    }
+    true
 }
 
 fn version(path: &Path) -> Option<Version> {
@@ -442,15 +512,39 @@ impl Recent {
     }
 
     pub(super) fn mark(&mut self, path: &str, availability: Availability) -> bool {
+        let keep_verified = self
+            .entries
+            .iter()
+            .find(|entry| entry.original_path == path)
+            .is_some_and(|entry| entry.view_verified);
+        self.mark_probe(path, availability, keep_verified)
+    }
+
+    pub(super) fn mark_probe(
+        &mut self,
+        path: &str,
+        availability: Availability,
+        view_verified: bool,
+    ) -> bool {
+        let verified = availability == Availability::Present && view_verified;
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|entry| entry.original_path == path && entry.availability != availability)
+            .find(|entry| entry.original_path == path)
+            && (entry.availability != availability || entry.view_verified != verified)
         {
             entry.availability = availability;
+            entry.view_verified = verified;
             return true;
         }
         false
+    }
+
+    pub(super) fn removed_paths(&self) -> Vec<PathBuf> {
+        self.removed
+            .iter()
+            .map(|entry| PathBuf::from(&entry.original_path))
+            .collect()
     }
 
     /// Removes the entries known as gone that a new check still finds gone, and saves once.
@@ -568,7 +662,8 @@ impl Recent {
         Ok(())
     }
 
-    /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
+    /// An open moves the file to the front, keeping its stored view only when the file's
+    /// byte identity still matches (`addRecentFile`).
     pub fn opened(&mut self, path: &Path) -> io::Result<bool> {
         if !self.writable {
             return Err(io::Error::other(
@@ -578,6 +673,7 @@ impl Recent {
         let Some((size, modified)) = version(path) else {
             return Ok(false);
         };
+        let now_fact = witness::path_fact(path).ok().flatten();
         let original = path.to_string_lossy().into_owned();
         let saved_entries = self.entries.clone();
         let previous = self
@@ -585,6 +681,22 @@ impl Recent {
             .iter()
             .position(|entry| entry.original_path == original)
             .map(|index| self.entries.remove(index));
+        let reading_view = previous
+            .as_ref()
+            .and_then(|entry| entry.reading_view.as_ref())
+            .filter(|stored| {
+                now_fact.as_deref().is_some_and(|fact| {
+                    same_source_fact(
+                        path,
+                        Some(stored.source_size),
+                        Some(stored.source_modified_at_ms),
+                        stored.source_witness.as_deref(),
+                        fact,
+                    )
+                })
+            })
+            .cloned();
+        let view_verified = reading_view.is_some();
         self.entries.insert(
             0,
             Entry {
@@ -598,9 +710,8 @@ impl Recent {
                 timestamp: now_ms(),
                 file_size: size,
                 modified_at: Some(modified as i64),
-                reading_view: previous
-                    .as_ref()
-                    .and_then(|entry| entry.reading_view.clone()),
+                reading_view,
+                view_verified,
                 extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
@@ -645,41 +756,52 @@ impl Recent {
         } else {
             return Ok(false);
         };
-        if entry.reading_view == stored {
+        let verified = stored.is_some();
+        if entry.reading_view == stored && entry.view_verified == verified {
             return Ok(false);
         }
+        let disk_changed = entry.reading_view != stored;
         entry.reading_view = stored;
-        self.save().map(|()| true)
+        entry.view_verified = verified;
+        if verified {
+            entry.file_size = version.0;
+            entry.modified_at = Some(version.1 as i64);
+        }
+        if disk_changed {
+            self.save().map(|()| true)
+        } else {
+            Ok(true)
+        }
     }
 
-    /// The view a reader left `path` at, when its bytes are the ones it was left on.
-    pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+    /// The view a reader left `path` at, when an already-captured file fact matches.
+    /// Pure in-memory comparison with zero disk I/O.
+    pub fn view_for(entries: &[Entry], path: &Path, opened_fact: &str) -> Option<ReadingView> {
         let original = path.to_string_lossy();
         let stored = entries
             .iter()
             .find(|entry| entry.original_path == original)?
             .reading_view
             .as_ref()?;
-        let (size, modified) = version(path)?;
-        let read = stored.source_modified_at_ms;
-        // The predecessor cuts the time of a DjVu to whole milliseconds.
-        let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
-        if stored.source_size != size || !(read == modified || cut) {
-            return None;
-        }
-        // Another file id: another file was put here, or another disk is mounted here. A device number
-        // may change when its drive is attached again, so that alone says nothing.
-        let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
-        if let Some(left) = &stored.source_witness
-            && let Ok(Some(now)) = witness::path_fact(path)
-            && id(left) != id(&now)
-        {
+        if !same_source_fact(
+            path,
+            Some(stored.source_size),
+            Some(stored.source_modified_at_ms),
+            stored.source_witness.as_deref(),
+            opened_fact,
+        ) {
             return None;
         }
         Some(ReadingView {
             anchor: stored.beside_page.or(stored.view.anchor),
             ..stored.view.clone()
         })
+    }
+
+    /// The view a reader left `path` at, when its bytes are the ones it was left on.
+    pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+        let fact = witness::path_fact(path).ok().flatten()?;
+        Self::view_for(entries, path, &fact)
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -720,6 +842,30 @@ pub(super) fn availability(path: &Path) -> Availability {
         Availability::Gone
     } else {
         Availability::Unreachable
+    }
+}
+
+/// Checks whether `path` can be opened for Last-Session reopen:
+/// - `Present`: opened for reading and confirmed a regular file
+/// - `Gone`: missing on a mounted volume (confirmed deleted)
+/// - `Unreachable`: unmounted volume, permission/I/O error, or non-file (kept in offer)
+pub(crate) fn reopen_availability(path: &Path) -> Availability {
+    match fs::File::open(path) {
+        Ok(file) => {
+            if file.metadata().is_ok_and(|meta| meta.is_file()) {
+                Availability::Present
+            } else {
+                Availability::Unreachable
+            }
+        }
+        Err(error)
+            if fsio::is_missing(&error)
+                && volume_mounted(path)
+                && !path.starts_with("/run/user") =>
+        {
+            Availability::Gone
+        }
+        Err(_) => Availability::Unreachable,
     }
 }
 
@@ -2013,5 +2159,67 @@ pub(super) mod tests {
         assert_eq!(progress_of(&single_page), None);
         assert_eq!(progress_of(&mid_book), Some((42, 180)));
         assert_eq!(progress_of(&unavailable), None);
+    }
+
+    #[test]
+    fn opened_clears_stale_reading_view_and_progress_requires_verified_matching_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        fs::write(&file, b"original-pdf-content-v1").unwrap();
+        let old_fact = left(&file);
+
+        let mut recent = Recent::load(Some(dir.path()), false).unwrap();
+        recent.opened(&file).unwrap();
+        assert!(recent.remember(&file, &old_fact, view(14)).unwrap());
+        assert_eq!(
+            recent.entries()[0].reading_progress(),
+            Some((14, 80)),
+            "in-memory remember verifies against live file"
+        );
+
+        // Fresh load from disk must NOT show unverified progress until verified against disk.
+        let mut reloaded = Recent::load(Some(dir.path()), false).unwrap();
+        assert_eq!(
+            reloaded.entries()[0].reading_progress(),
+            None,
+            "loaded progress must stay hidden until verified against disk"
+        );
+        assert!(reloaded.entries()[0].matches_disk_reading_view());
+        assert!(reloaded.mark_probe(&file.to_string_lossy(), Availability::Present, true));
+        assert_eq!(reloaded.entries()[0].reading_progress(), Some((14, 80)));
+
+        // Pure in-memory view_for compares against an already-captured fact without touching disk.
+        let removed_copy = dir.path().join("ephemeral.pdf");
+        fs::write(&removed_copy, b"ephemeral-bytes").unwrap();
+        let ephemeral_fact = left(&removed_copy);
+        recent.opened(&removed_copy).unwrap();
+        assert!(
+            recent
+                .remember(&removed_copy, &ephemeral_fact, view(9))
+                .unwrap()
+        );
+        fs::remove_file(&removed_copy).unwrap();
+        assert_eq!(
+            Recent::view_for(recent.entries(), &removed_copy, &ephemeral_fact)
+                .map(|v| v.current_page),
+            Some(9),
+            "view_for must match purely in memory without statting disk"
+        );
+
+        // Replacing the file on disk invalidates disk verification and clears reading_view on open.
+        fs::write(&file, b"shorter").unwrap();
+        let new_fact = left(&file);
+        assert_ne!(old_fact, new_fact);
+        assert!(!reloaded.entries()[0].matches_disk_reading_view());
+        assert!(reloaded.mark_probe(&file.to_string_lossy(), Availability::Present, false));
+        assert_eq!(reloaded.entries()[0].reading_progress(), None);
+        assert_eq!(Recent::view_for(reloaded.entries(), &file, &new_fact), None);
+
+        reloaded.opened(&file).unwrap();
+        assert_eq!(reloaded.entries()[0].reading_progress(), None);
+        assert!(
+            reloaded.entries()[0].reading_view.is_none(),
+            "Recent::opened must clear stale reading_view when file identity changed"
+        );
     }
 }
