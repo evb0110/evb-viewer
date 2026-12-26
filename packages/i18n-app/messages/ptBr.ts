@@ -19,7 +19,7 @@ export default {
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
                 thickness: 'Limiar P&B: {value}',
-                crop: 'Corte: {value}',
+                crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
                 marginsMm: 'Margens: E {left} / T {top} / D {right} / B {bottom} mm',
@@ -1077,7 +1077,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         rectangle: 'Ret.',
         circle: 'Círculo',
         line: 'Linha',
@@ -1880,7 +1880,7 @@ export default {
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
-        listTitle: 'Ordem de Saída',
+        listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',
             other: '{count} arquivos',
@@ -2066,7 +2066,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         insertImage: 'Inserir imagem',
         insertImageFromFile: 'Inserir imagem do arquivo…',
         pasteImageFromClipboard: 'Colar imagem da área de transferência',
@@ -2420,7 +2420,7 @@ export default {
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
-        errorDescription: 'Não foi possível verificar atualizações: {message}',
+        errorDescription: 'Não foi possível concluir a atualização: {message}',
         checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
         networkUnavailable:
@@ -2430,7 +2430,8 @@ export default {
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas sua versão atual continua funcionando. Busque atualizações e tente novamente. Se falhar outra vez, instale você mesmo a versão do site.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
@@ -2440,6 +2441,10 @@ export default {
             'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: seu sistema ainda a está instalando. Aguarde alguns minutos e abra o aplicativo novamente. Se não terminar, reinicie o computador.',
+        installIncomplete:
+            'A atualização parou no meio, então o aplicativo pode não abrir mais. Se o disco estiver cheio, libere espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se o aplicativo ainda não abrir, instale-o novamente pelo site.',
         packagesBusy:
             'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
         dependenciesMissing:
@@ -2662,6 +2667,11 @@ export default {
             unencryptedDontShowAgain: 'Não perguntar novamente',
             unencryptedContinue: 'Salvar sem senha',
             unencryptedSaveCopy: 'Salvar uma cópia…',
+            assistantRemovedTitle: 'Salvar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde o último salvamento. Se você salvar agora, essa página também sairá do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde o último salvamento. Se você salvar agora, essas páginas também sairão do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento mudou antes da exportação. Nada foi gravado. Reabra-o e tente novamente.',
@@ -2670,6 +2680,7 @@ export default {
             alreadyRunning: 'Já existe uma exportação em andamento',
             permissionDenied:
                 'O EVB Viewer não tem permissão para gravar nessa pasta. Escolha outra pasta ou verifique as permissões dela.',
+            whiteboardName: 'Nomes como este são reservados para quadros brancos. Escolha outro nome.',
             fileBusy: 'Um arquivo nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Libere espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível gravar os arquivos. Verifique a pasta e o espaço livre e exporte novamente.',
@@ -2754,6 +2765,7 @@ export default {
         },
         annotation: {
             gone: 'Essa anotação não está mais disponível.',
+            lockedNote: 'Este comentário está bloqueado no arquivo. Ele pode ser lido aqui, mas não alterado.',
             readOnlyLabel: 'Não é possível editar o estilo da borda desta caixa de texto aqui. A aparência original é mantida.',
             enterText: 'Digite o texto desta caixa de texto.',
             textBoxMoved: 'A caixa de texto foi movida. Seu rascunho foi mantido.',

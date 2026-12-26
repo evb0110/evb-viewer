@@ -7,6 +7,7 @@ use crate::{
 use gpui::AppContext;
 
 mod ahead;
+mod assistant_save;
 mod pictures;
 mod recovery;
 mod scan_results;
@@ -20,6 +21,11 @@ fn delete_profile(root: &Path, cx: &mut gpui::TestAppContext) {
     // Whether the writes succeeded does not matter: one test makes them fail.
     futures::executor::block_on(written).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Sets the session's profile folder. Without one, new whiteboards go to a shared temporary folder.
+pub(in crate::workspace) fn use_profile(root: Option<PathBuf>, cx: &mut App) {
+    cx.global_mut::<Session>().profile = root;
 }
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
@@ -11711,9 +11717,13 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             }
             _ => {
                 assert!(recovered.expect(&case).is_err(), "{case}");
+                let mut names = crate::store::fsio::list(&folder).unwrap();
+                // A disk that shares blocks gives the document its private copy at the first edit.
+                names.retain(|name| name != "r1.pdf");
+                names.sort();
                 assert_eq!(
-                    crate::store::fsio::list(&folder).unwrap().len(),
-                    2,
+                    names,
+                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
                     "{case}"
                 );
             }

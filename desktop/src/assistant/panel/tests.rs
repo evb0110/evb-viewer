@@ -1254,7 +1254,10 @@ fn error_notice_classification_matches_stable() {
 fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext) {
     use super::header::{dismiss_banner, render_provider_banner};
     use crate::assistant::{
-        providers::{Driver, Instance},
+        providers::{
+            Driver, Instance,
+            account::{Auth, Status as AccountStatus},
+        },
         runtime::Catalog,
     };
 
@@ -1323,6 +1326,44 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             .catalogs
             .insert("codex".into(), Catalog::Ready(Vec::new()));
         assert!(render_provider_banner(&owner, None, theme, cx).is_none());
+
+        // The program is there without a login: said before a question is written, and Send waits.
+        let reason = |cx: &App| provider_disabled_reason(&owner, true, cx);
+        assert_eq!(reason(cx), None);
+        let mut status = AccountStatus {
+            version: None,
+            auth: Auth::SignedOut,
+            home: None,
+            checked: std::time::Instant::now(),
+        };
+        let mut set = |auth: Auth, cx: &mut App| {
+            status.auth = auth;
+            let statuses = &mut cx.global_mut::<Assistant>().statuses;
+            statuses.insert("codex".into(), status.clone());
+        };
+        set(Auth::SignedOut, cx);
+        assert!(render_provider_banner(&owner, None, theme, cx).is_some());
+        let dismissed = Some("codex:signed-out");
+        assert!(render_provider_banner(&owner, dismissed, theme, cx).is_none());
+        assert_eq!(
+            reason(cx).as_deref(),
+            Some("Sign in to this instance to send a message.")
+        );
+        let codex = selected_instance(&owner, cx).unwrap();
+        assert!(
+            sign_in_needed(&codex, cx)
+                .unwrap()
+                .contains("`codex login`")
+        );
+        // While it is checked again, and once a login is there, nothing stands in the way.
+        set(Auth::SignedIn(None), cx);
+        assert!(render_provider_banner(&owner, None, theme, cx).is_none());
+        assert_eq!(reason(cx), None);
+        set(Auth::SignedOut, cx);
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Checking);
+        assert_eq!(reason(cx), None);
     });
 }
 

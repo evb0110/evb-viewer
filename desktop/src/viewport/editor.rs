@@ -680,17 +680,19 @@ impl Viewer {
         let (doc, mut edits) = self.edit_snapshot()?;
         edits.set_author(Settings::author_name(cx));
         let selection = doc.text.selected();
-        let result = match selection.as_slice() {
-            [(number, selected)] => edits.markup(
-                subtype,
-                *number as u32 - 1,
-                doc.pages[*number - 1],
-                &selected.quads,
-                color,
-                opacity,
-            ),
-            [] => Err(Error::new("selection-empty", "")),
-            _ => Err(Error::new("selection-spans-pages", "")),
+        let pages: Vec<_> = selection
+            .iter()
+            .map(|(number, selected)| {
+                let page = doc.pages[*number - 1];
+                (*number as u32 - 1, page, selected.quads.as_slice())
+            })
+            .collect();
+        // The places of the letters are known only for the pages near the view.
+        let too_long = pages.is_empty() && doc.text.copied_pages().is_some_and(|(a, b)| a < b);
+        let result = if too_long {
+            Err(Error::new("selection-spans-pages", ""))
+        } else {
+            edits.markup_pages(subtype, &pages, color, opacity)
         };
         cx.notify();
         match result {
@@ -913,8 +915,9 @@ impl Viewer {
         if self.editor.tool != Some(Tool::Draw) || self.editor.busy_non_save() {
             return false;
         }
-        let Some(doc) = &self.document else {
-            return false;
+        // Nothing could keep a stroke while a page is added or moved, so none is drawn.
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let page = doc.pages[number - 1];
@@ -1042,13 +1045,13 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy() => tool,
             _ => return false,
         };
-        if tool == Tool::Note
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.note_entity_at(position))
-                .is_some()
-        {
+        // What the tool made before is taken up again, not covered by a new one.
+        if self.document.as_ref().is_some_and(|doc| match tool {
+            Tool::Note => doc.note_entity_at(position).is_some(),
+            _ => doc
+                .entity_at_with_selection(position, &[])
+                .is_some_and(|entity| entity.kind == crate::history::annotations::Kind::TextBox),
+        }) {
             return false;
         }
         let text_size = cx.global::<Settings>().active.annotation_styles.text_size;
@@ -1156,9 +1159,10 @@ impl Viewer {
     pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
         let waits = self.note_waits_for_pages(cx);
         if let Some(draft) = &self.editor.draft {
+            let locked = waits || crate::pilot_edit::locked(draft.note.annotation());
             draft
                 .field
-                .update(cx, |field, cx| field.set_read_only(waits, cx));
+                .update(cx, |field, cx| field.set_read_only(locked, cx));
         }
     }
 

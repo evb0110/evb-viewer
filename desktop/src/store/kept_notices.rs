@@ -192,9 +192,22 @@ pub(super) fn earlier_key(path: &Path) -> String {
     folded(&resolved.to_string_lossy())
 }
 
-/// The file in `folder` that a key is about which ends in `name`, in whatever case, and has the copy
+/// Whether an earlier build can have written `pdf`, from a key, without its case.
+fn is_lower(pdf: &str) -> bool {
+    cfg!(any(windows, target_os = "macos")) && folded(pdf) == pdf
+}
+
+/// The file that a key is about which names `folder` and `name`, both in whatever case, and has the copy
 /// `kept`. `None` where it can be one of several, or one that is gone.
 fn owner(folder: &Path, name: &str, kept: &str) -> Option<PathBuf> {
+    // A save keeps the copy beside its PDF, so the copy's folder has the case the key lacks.
+    let beside = fs::canonicalize(Path::new(kept).parent()?).ok()?;
+    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    let spelling = |folder: &Path| folded(&plain(&folder.to_string_lossy()));
+    if spelling(&beside) != spelling(&real) {
+        return None;
+    }
+    let (folder, is_same) = (&beside, beside == real);
     let is_named = |other: &str| folded(other) == folded(name);
     // A save names the copy after its PDF.
     let copied = Path::new(kept)
@@ -215,7 +228,7 @@ fn owner(folder: &Path, name: &str, kept: &str) -> Option<PathBuf> {
         .filter_map(|entry| fs::canonicalize(entry.path()).ok())
         .collect();
     match (there.pop_first(), there.is_empty()) {
-        (None, _) => Some(folder.join(name)),
+        (None, _) => is_same.then(|| folder.join(name)),
         (one, true) if copied.is_none() => one,
         _ => None,
     }
@@ -262,7 +275,7 @@ impl Wanted {
             return Claim::No;
         }
         // A key with its case is exact. One without can be of an earlier build.
-        if folded(pdf) != pdf {
+        if !is_lower(pdf) {
             if pdf == self.key {
                 return Claim::Sure;
             }
@@ -599,7 +612,7 @@ pub(super) fn merge(
         let mut pdf = rename(&copy.pdf);
         let kept = rename(&copy.kept);
         if Path::new(&pdf).is_absolute() {
-            pdf = key_here(&pdf, folded(&copy.pdf) == copy.pdf, &kept);
+            pdf = key_here(&pdf, is_lower(&copy.pdf), &kept);
         }
         (pdf, kept, copy.cause, copy.held)
     });

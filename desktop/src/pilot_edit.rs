@@ -918,6 +918,16 @@ pub(crate) struct DocumentProjection {
     pub(crate) version: Option<String>,
 }
 
+/// What the document said (`PilotEdit::content`) before and after one operation's own commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Committed {
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Where the step that commits an operation records its change, for whoever asked for it.
+pub type Commit = Arc<std::sync::OnceLock<Committed>>;
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -943,6 +953,8 @@ pub struct PilotEdit {
     bytes: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
+    /// How many pages the Assistant took out since the last Save, for the next write of the drafts.
+    removed_by_assistant: u32,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
     /// Recovered work that waits for the read of the bytes.
@@ -1330,11 +1342,11 @@ impl NoteDraft {
         at: [f64; 2],
         color: &str,
     ) -> Result<Self, Error> {
-        // The writer draws a 20-point icon; keep it on the page.
+        // The writer draws a 20-point icon: its middle is the clicked place, kept on the page.
         let size = 20. / page.user_unit;
         let [left, bottom, right, top] = page.view_box;
-        let x = at[0].clamp(left, (right - size).max(left));
-        let y = at[1].clamp((bottom + size).min(top), top);
+        let x = (at[0] - size / 2.).clamp(left, (right - size).max(left));
+        let y = (at[1] + size / 2.).clamp((bottom + size).min(top), top);
         let rect = [x, (y - size).max(bottom), (x + size).min(right), y];
         Ok(Self {
             base: Arc::new(entity(
@@ -1405,6 +1417,11 @@ impl NoteDraft {
     pub fn id(&self) -> &str {
         &self.base.identity.id
     }
+}
+
+/// Shown and never changed: its file or its look does not allow it.
+pub(crate) fn locked(entity: &Entity) -> bool {
+    entity.fields.get("readOnly") == Some(&Value::Bool(true))
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
@@ -1578,6 +1595,7 @@ impl PilotEdit {
             baseline: Baseline::Fresh,
             bytes: 0,
             paging: false,
+            removed_by_assistant: 0,
             moved: None,
             late: Vec::new(),
             is_partly_recovered: false,
@@ -2083,6 +2101,29 @@ impl PilotEdit {
         )
     }
 
+    /// One markup per page of a selection, all as one Undo step. A page of which no letter is inside its
+    /// visible area gets none. Returns the identity of the first.
+    pub fn markup_pages(
+        &mut self,
+        subtype: &str,
+        pages: &[(u32, PageBox, &[[f64; 8]])],
+        color: &str,
+        opacity: f64,
+    ) -> Result<String, Error> {
+        let before = self.history.step_key();
+        let mut first = None;
+        let mut empty = Error::new("selection-empty", "");
+        for &(index, page, quads) in pages {
+            match self.markup(subtype, index, page, quads, color, opacity) {
+                Ok(id) => _ = first.get_or_insert(id),
+                Err(error) if error.code == "selection-empty" => empty = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Arc::make_mut(&mut self.history).join_steps(before);
+        first.ok_or(empty)
+    }
+
     /// A new highlight joins the live highlights of the same page and colour its rectangles overlap,
     /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
     /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as
@@ -2329,7 +2370,14 @@ impl PilotEdit {
                 Error::new("history", "That annotation is no longer here")
                     .with_reason(crate::engine::UserReason::AnnotationGone)
             })?;
-        if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
+        if entity.kind == Kind::Note && locked(entity) {
+            return Err(Error::new(
+                "read-only",
+                "This comment is locked in the file. It can be read here, but not changed.",
+            )
+            .with_reason(crate::engine::UserReason::LockedNote));
+        }
+        if locked(entity) {
             return Err(Error::new(
                 "read-only",
                 "This label's border style can't be edited here; it keeps its original look.",
@@ -3020,6 +3068,9 @@ impl PilotEdit {
         if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
+        document
+            .note_removed_by_assistant(self.removed_by_assistant)
+            .map_err(store_error)?;
         if document.snapshot().drafts.is_none() && !document.has_meanwhile() && !pending {
             return Ok(named(slot));
         }

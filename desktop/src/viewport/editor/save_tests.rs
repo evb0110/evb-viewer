@@ -89,6 +89,38 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A page operation cannot keep a stroke. It was drawn all the same and gone at the release.
+#[gpui::test]
+fn nothing_is_drawn_while_a_page_is_added(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stroke-during-pages", cx);
+    let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
+    let at = bounds.origin + gpui::point(gpui::px(40.), gpui::px(50.));
+    let paging = |on: bool, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, _, _| {
+            let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
+            edits.set_paging(on);
+        });
+    };
+    for tool in [
+        Tool::Draw,
+        Tool::Shape(crate::viewport::figures::Figure::Line),
+    ] {
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        for held in [true, false] {
+            paging(held, cx);
+            view.update_in(cx, |viewer, _, _| {
+                let taken = viewer.sketch_from(at) || viewer.stroke_from(at);
+                assert!(taken, "the press is the tool's");
+                let drawn = viewer.editor.stroke.is_some() || viewer.editor.sketch.is_some();
+                assert_eq!(drawn, !held);
+                viewer.editor.stroke = None;
+                viewer.editor.sketch = None;
+            });
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Whoever writes with a pen does not wait for a Save: a stroke begun meanwhile stays, unsaved.
 #[gpui::test]
 fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::TestAppContext) {
@@ -207,11 +239,23 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
             viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
         })
     });
-    let Ok(crate::viewport::agent::Run::Wait(mut wait)) = run else {
+    let Ok(crate::viewport::agent::Run::Change(mut wait, commit)) = run else {
         panic!("the agent waits for a file step");
     };
     assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+    assert!(commit.get().is_none());
+    // A second one meanwhile does not take the first one's change for its own.
+    let second = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    assert!(!matches!(
+        second,
+        Ok(crate::viewport::agent::Run::Change(..))
+    ));
     cx.run_until_parked();
+    assert!(commit.get().is_some(), "the step tells what it changed");
     let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     assert_eq!(answer["canUndo"], true);
     assert_eq!(answer["canRedo"], false);
@@ -2818,7 +2862,10 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
     cx.run_until_parked();
     cx.update(|window, cx| {
         b.update(cx, |viewer, cx| {
-            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            // The open note does not know of the lock, or it could not be typed in.
+            let mut open = seed.clone();
+            open.fields.remove("readOnly");
+            viewer.edit_draft(NoteDraft::editing(&open).unwrap(), window, cx);
             let field = viewer.editor.draft.as_ref().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
         });

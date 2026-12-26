@@ -2391,7 +2391,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
-        installFailed: 'The update could not be installed. Download the release manually.',
+        installFailed:
+            'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
@@ -2401,6 +2402,10 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
+        installIncomplete:
+            'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
@@ -2427,7 +2432,7 @@ export default {
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
         installSuppressed:
-            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
+            'Several attempts to install this version failed, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2614,6 +2619,11 @@ export default {
             unencryptedDontShowAgain: 'Do not ask again',
             unencryptedContinue: 'Save Without Password',
             unencryptedSaveCopy: 'Save a Copy…',
+            assistantRemovedTitle: 'Save without the removed pages?',
+            assistantRemovedDescription: plural({
+                one: 'The Assistant removed {count} page from this document since the last Save. If you save now, that page is gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+                other: 'The Assistant removed {count} pages from this document since the last Save. If you save now, those pages are gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+            }),
         },
         export: {
             documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
@@ -2621,6 +2631,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2703,6 +2714,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',

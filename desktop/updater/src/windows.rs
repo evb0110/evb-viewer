@@ -47,6 +47,8 @@ pub mod sys;
 
 #[cfg(windows)]
 pub use rights::obstacle;
+#[cfg(windows)]
+pub use successor::setup_unfinished;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
@@ -322,11 +324,16 @@ impl Outcome {
 }
 
 /// Our setup ends with the system's error when it cannot get the rights of an
-/// administrator (patches/app-builder-lib@*.patch).
+/// administrator (patches/app-builder-lib@*.patch), when the folder of the app is
+/// in use, or when the disk is full (build/installer.nsh).
 pub(crate) fn setup_problem(code: i64) -> Problem {
+    const ERROR_SHARING_VIOLATION: i64 = 32;
+    const ERROR_DISK_FULL: i64 = 112;
     const ERROR_CANCELLED: i64 = 1223;
     const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
     match code {
+        ERROR_SHARING_VIOLATION => Problem::StillRunning,
+        ERROR_DISK_FULL => Problem::NoSpace,
         ERROR_CANCELLED => Problem::NotAuthorized,
         ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
         _ => Problem::Other,
@@ -360,6 +367,8 @@ pub fn installed_scope(
     let unknown = |detail: String| Blocked::new(Problem::ByHand, detail);
     let ours = fs::canonicalize(install_dir)
         .map_err(|error| unknown(format!("installation directory: {error}")))?;
+    // The launcher asks this too, but only once the app is closed.
+    installer_directory(&ours).map_err(&unknown)?;
     // This app runs from its folder, so a folder that cannot be opened is another one.
     let is_ours = |recorded: io::Result<Option<String>>| {
         recorded
