@@ -415,7 +415,7 @@ export default {
         rasterNotice:
             'El color conserva el color del escaneo; la escala de grises lo convierte a gris. Las páginas se guardan como imágenes con la resolución de origen detectada (150–600 DPI).',
         lossNotice:
-            'El texto de origen y las anotaciones se conservan en las páginas limpias. Una página cuya curvatura se corrige o que se deforma de otro modo solo conserva su imagen, por lo que una ejecución que deformaría una página con anotaciones se detiene. Desactiva la corrección de la curvatura de la página o activa «Imágenes originales» para conservarlas. Los formularios, los adjuntos y los dibujos vectoriales no se transfieren.',
+            'El texto de origen y las anotaciones se conservan en las páginas limpias. La corrección automática de la curvatura omite las páginas con anotaciones para mantenerlas en su sitio. Las páginas corregidas solo conservan la imagen. Los formularios, los adjuntos y los dibujos vectoriales no se transfieren.',
         imageOnly: 'Las páginas se reconstruyen como imágenes.',
         details: 'Detalles',
         cleanUp: 'Limpiar',
@@ -596,6 +596,8 @@ export default {
         },
         sourceTextOmitted:
             'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecuta OCR en el PDF limpio para recuperar el texto buscable.',
+        flatteningSkipped:
+            'Para mantener las anotaciones en su sitio, se omitió la corrección de la curvatura en estas páginas de origen ({count}): {pages}.',
         annotationsOutsideCrop:
             'Las anotaciones de {count} página(s) de origen quedan total o parcialmente fuera del resultado recortado: {pages}.',
         sourceTextOmittedMorePages: '{pages} y {remaining} más',

@@ -1268,7 +1268,7 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let warning = summary.lost_source_content();
+        let warning = summary.lost_source_content() || summary.flattening_skipped.is_some();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{}", shared.entity_id()),
@@ -1551,6 +1551,7 @@ fn summary_text(
             "scanCleanup.annotationsOutsideCrop",
             &summary.annotations_outside_crop,
         ),
+        ("scanCleanup.flatteningSkipped", &summary.flattening_skipped),
     ] {
         let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
             continue;
@@ -1700,6 +1701,21 @@ mod tests {
             "expected accessibility tags notice in: {line}"
         );
         assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_names_pages_kept_flat_to_preserve_annotations() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary: Summary = serde_json::from_value(serde_json::json!({
+            "inputPages":6,"outputPages":6,"spreadsSplit":0,"offcutsDiscarded":0,
+            "excludedPages":0,"blankPagesSkipped":0,
+            "flatteningSkipped":{"count":4,"pages":[2,3,4,5]}
+        }))
+        .unwrap();
+        let line = summary_text(&summary, false, &strings);
+        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert!(line.contains("annotations"), "{line}");
+        assert!(!summary.lost_source_content());
     }
 
     #[test]

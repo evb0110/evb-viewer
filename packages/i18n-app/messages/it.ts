@@ -416,7 +416,7 @@ export default {
         rasterNotice:
             'Il colore conserva il colore della scansione; la scala di grigi lo converte in grigio. Le pagine vengono salvate come immagini alla risoluzione sorgente rilevata (150–600 DPI).',
         lossNotice:
-            'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Una pagina di cui si corregge la curvatura o che viene altrimenti deformata conserva solo la sua immagine, quindi un’elaborazione che deformerebbe una pagina con annotazioni si interrompe. Disattiva la correzione della curvatura della pagina o attiva «Immagini originali» per mantenerle. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
+            'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Per mantenere le annotazioni al loro posto, la correzione automatica della curvatura salta le pagine con annotazioni. Le pagine corrette conservano solo l’immagine. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
         imageOnly: 'Le pagine vengono ricostruite come immagini.',
         details: 'Dettagli',
         cleanUp: 'Pulisci',
@@ -598,6 +598,8 @@ export default {
         },
         sourceTextOmitted:
             'Il testo originale è stato omesso nei risultati di {count} pagina/e di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+        flatteningSkipped:
+            'Per mantenere le annotazioni al loro posto, la curvatura non è stata corretta su queste pagine di origine ({count}): {pages}.',
         annotationsOutsideCrop:
             'Le annotazioni di {count} pagina/e di origine si trovano del tutto o in parte fuori dal risultato ritagliato: {pages}.',
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',

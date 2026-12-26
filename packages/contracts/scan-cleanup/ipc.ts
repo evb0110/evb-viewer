@@ -461,6 +461,7 @@ export const SCAN_CLEANUP_SUMMARY_SCHEMA = v.object({
     sourceTextOmission: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
     /** Annotations the output pages do not show in full. */
     annotationsOutsideCrop: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
+    flatteningSkipped: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
     /** The source structure tree could not safely survive this cleanup. */
     accessibilityTagsRemoved: v.optional(v.boolean()),
     /** Compact source layers desktop would reuse were rebuilt from the page raster. */

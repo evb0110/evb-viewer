@@ -417,7 +417,7 @@ export default {
         rasterNotice:
             'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden als Bilder mit der erkannten Quellauflösung (150–600 DPI) gespeichert.',
         lossNotice:
-            'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird, behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
+            'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Damit Anmerkungen an ihrer Position bleiben, wird die Seitenkrümmung auf Seiten mit Anmerkungen nicht automatisch korrigiert. Auf korrigierten Seiten bleibt nur das Bild erhalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
         details: 'Details',
         cleanUp: 'Bereinigen',
@@ -602,6 +602,7 @@ export default {
         },
         sourceTextOmitted:
             'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für das bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
+        flatteningSkipped: 'Zum Schutz der Anmerkungen wurde die Krümmung auf folgenden Quellseiten ({count}) nicht korrigiert: {pages}.',
         annotationsOutsideCrop:
             'Anmerkungen auf {count} Quellseite(n) liegen ganz oder teilweise außerhalb der zugeschnittenen Ausgabe: {pages}.',
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',

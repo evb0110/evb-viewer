@@ -1184,7 +1184,7 @@ export default {
         rasterNotice:
             'Color preserves scan color; grayscale converts it to gray. Pages are saved as images at the detected source resolution (150–600 DPI).',
         lossNotice:
-            'Source text and annotations are preserved on the cleaned pages. A page whose curvature is corrected or that is otherwise reshaped keeps only its image, so a run that would reshape a page with annotations stops. Turn off page curvature correction or choose Original images to keep them. Forms, attachments, and vector drawings are not carried over.',
+            'Source text and annotations are preserved on the cleaned pages. Automatic flattening skips pages with annotations to keep them in place. Flattened pages keep only their image. Forms, attachments, and vector drawings are not carried over.',
         imageOnly: 'Pages are rebuilt as images.',
         details: 'Details',
         cleanUp: 'Clean up',
@@ -1364,6 +1364,7 @@ export default {
         },
         sourceTextOmitted:
             'Source text was omitted from outputs of {count} source page(s): {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
+        flatteningSkipped: 'To keep annotations in place, automatic flattening skipped these source pages ({count}): {pages}.',
         annotationsOutsideCrop: 'Annotations on {count} source page(s) lie wholly or partly outside the cropped output: {pages}.',
         sourceTextOmittedMorePages: '{pages} and {remaining} more',
         accessibilityTagsRemoved:

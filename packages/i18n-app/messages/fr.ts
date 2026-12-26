@@ -415,7 +415,7 @@ export default {
         rasterNotice:
             'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont enregistrées sous forme d’images à la résolution source détectée (150–600 DPI).',
         lossNotice:
-            'Le texte source et les annotations sont conservés sur les pages nettoyées. Une page dont la courbure est corrigée ou qui est autrement déformée ne garde que son image : un traitement qui déformerait une page annotée s’arrête donc. Désactivez la correction de la courbure de la page ou activez « Images d’origine » pour les conserver. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
+            'Le texte source et les annotations sont conservés sur les pages nettoyées. Pour préserver la position des annotations, la correction automatique de la courbure ignore les pages annotées. Les pages corrigées ne conservent que leur image. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
         imageOnly: 'Les pages sont reconstruites en images.',
         details: 'Détails',
         cleanUp: 'Nettoyer',
@@ -596,6 +596,8 @@ export default {
         },
         sourceTextOmitted:
             'Le texte source a été omis dans les résultats de {count} page(s) source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
+        flatteningSkipped:
+            'Pour préserver la position des annotations, la courbure de ces pages sources ({count}) n’a pas été corrigée : {pages}.',
         annotationsOutsideCrop:
             'Les annotations de {count} page(s) source se trouvent entièrement ou partiellement hors du résultat recadré : {pages}.',
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',

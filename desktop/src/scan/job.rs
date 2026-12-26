@@ -896,6 +896,8 @@ pub struct Summary {
     #[serde(default)]
     pub annotations_outside_crop: Option<Omission>,
     #[serde(default)]
+    pub flattening_skipped: Option<Omission>,
+    #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,

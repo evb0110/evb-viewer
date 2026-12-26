@@ -417,7 +417,7 @@ export default {
         rasterNotice:
             'Kleur behoudt de kleuren van de scan; grijstinten zet ze om naar grijs. Pagina’s worden opgeslagen als afbeeldingen met de gedetecteerde bronresolutie (150–600 DPI).',
         lossNotice:
-            'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. Een pagina waarvan de kromming wordt gecorrigeerd of die anders wordt vervormd behoudt alleen haar afbeelding, dus een verwerking die een pagina met annotaties zou vervormen, stopt. Zet de correctie van paginakromming uit of ‘Originele afbeeldingen’ aan om ze te behouden. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
+            'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. De automatische correctie van de paginakromming slaat pagina’s met annotaties over zodat die op hun plaats blijven. Gecorrigeerde pagina’s behouden alleen hun afbeelding. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
         imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen.',
         details: 'Details',
         cleanUp: 'Opschonen',
@@ -599,6 +599,8 @@ export default {
         },
         sourceTextOmitted:
             'De brontekst is weggelaten in de uitvoer van {count} bronpagina’s: {pages}. Zoeken en kopiëren zijn niet beschikbaar op de betrokken uitvoerpagina’s. Voer OCR uit op de opgeschoonde PDF om doorzoekbare tekst te herstellen.',
+        flatteningSkipped:
+            'Om de annotaties op hun plaats te houden, is de kromming van deze bronpagina’s ({count}) niet gecorrigeerd: {pages}.',
         annotationsOutsideCrop:
             "Annotaties op {count} bronpagina('s) vallen geheel of gedeeltelijk buiten de bijgesneden uitvoer: {pages}.",
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',

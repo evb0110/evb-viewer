@@ -736,6 +736,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             for (const [key, omission] of [
                 ['scanCleanup.sourceTextOmitted', state.summary.sourceTextOmission],
                 ['scanCleanup.annotationsOutsideCrop', state.summary.annotationsOutsideCrop],
+                ['scanCleanup.flatteningSkipped', state.summary.flatteningSkipped],
             ] as const) {
                 if (!omission) {
                     continue;
@@ -759,17 +760,17 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             if (state.summary.sourceLayersReconstructed) {
                 notices.push(t('scanCleanup.sourceLayersReconstructed'));
             }
-            // A completion that lost something stays as long as a failure, so
-            // the reader has time to read what changed.
-            const lostSourceContent = Boolean(
+            // Give the reader time to review affected page numbers.
+            const needsAttention = Boolean(
+                state.summary.flatteningSkipped ||
                 state.summary.sourceTextOmission ||
                 state.summary.annotationsOutsideCrop ||
                 state.summary.accessibilityTagsRemoved ||
                 state.summary.sourceLayersReconstructed,
             );
             terminalDependencies.toast.add({
-                color: lostSourceContent ? 'warning' : 'success',
-                ...(lostSourceContent ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
+                color: needsAttention ? 'warning' : 'success',
+                ...(needsAttention ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [
