@@ -44,13 +44,24 @@ impl From<bool> for Held {
 impl StateColors {
     fn new([hover, pressed, on, on_hover]: [u32; 4], palette: &Palette) -> Self {
         let color = |value: u32| -> Hsla { rgba(value).into() };
+        // In a contrast theme, a surface with a stronger pressed fill (such as `row_pressed`
+        // at 0.28) falls back to `text` when the system highlight cannot read 4.5:1 on it.
+        let on_ink = if contrast::active()
+            && [hover, pressed, on, on_hover]
+                .into_iter()
+                .any(|bg| contrast::ratio(palette.primary, bg) < 4.5)
+        {
+            palette.text
+        } else {
+            palette.primary
+        };
         Self {
             hover: color(hover),
             pressed: color(pressed),
             on: color(on),
             on_hover: color(on_hover),
-            on_ink: color(palette.primary),
-            frame: contrast::active().then(|| color(palette.primary)),
+            on_ink: color(on_ink),
+            frame: contrast::active().then(|| color(on_ink)),
             hover_ink: None,
         }
     }
@@ -248,7 +259,7 @@ mod tests {
             for (states, surface) in surfaces {
                 for (state, fill) in fills(states) {
                     let fill = over(fill, surface);
-                    for color in [theme.text, theme.primary] {
+                    for color in [theme.text, theme.primary, states.on_ink] {
                         let found = ink(color, fill);
                         assert!(found >= 4.5, "{state}: {found}, {name}");
                     }
@@ -263,8 +274,16 @@ mod tests {
             for (states, surface) in [surfaces[0], surfaces[2]] {
                 for (row, under) in fills(states).into_iter().chain([("rest", surface)]) {
                     for (state, fill) in fills(theme.row) {
-                        let found = ink(theme.text, over(fill, under));
+                        let fill = over(fill, under);
+                        let found = ink(theme.text, fill);
                         assert!(found >= 4.5, "{state} in a row, {row}: {found}, {name}");
+                        if contrast::active() || row == "rest" {
+                            let found = ink(theme.row.on_ink, fill);
+                            assert!(
+                                found >= 4.5,
+                                "on_ink on {state} in a row, {row}: {found}, {name}"
+                            );
+                        }
                     }
                 }
             }
@@ -336,7 +355,6 @@ mod tests {
     /// The states a person can bring a real button into, and the fill each one draws.
     #[gpui::test]
     fn a_button_draws_each_state_and_its_ring_over_all(cx: &mut TestAppContext) {
-        use gpui::AppContext as _;
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -399,7 +417,7 @@ mod tests {
                     "{state} of {on} {open} with the ring"
                 );
             }
-            cx.update(|window, _| window.blur());
+            cx.update(|window, cx| window.blur(cx));
         }
         host.update(cx, |host, cx| {
             (host.on, host.open, host.disabled) = (false, false, true);

@@ -17,7 +17,7 @@ pub use history::{
 };
 
 use super::{
-    checkpoint::{self, Checkpoints, Claim, Stored},
+    checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
@@ -30,18 +30,19 @@ use crate::{
     pilot_edit::{
         PilotEdit, Unrecovered, combine,
         combine_progress::{self, Progress, Ran},
-        recovery,
+        recovery, store_error,
     },
     scan::completed::{Brought, Waiting},
+    shell::catalog::NoticeText,
     store::{Store, directory::DocumentDirectory, installed::left_out},
     ui,
-    viewport::{Opened, Options},
+    viewport::{Opened, Options, opening_state},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
@@ -87,7 +88,7 @@ struct Ledger {
     /// Windows that closed. None of them is written again: a removal and a write exclude each other.
     closed: Arc<Mutex<HashSet<String>>>,
     /// Windows whose last write failed, so what they hold is not on disk yet.
-    failed: Arc<Mutex<HashSet<String>>>,
+    failed: Arc<Mutex<HashMap<String, Error>>>,
     /// Closed windows whose file could not be deleted yet, each with the window its tabs went to.
     /// Every later job tries again.
     left: Arc<Mutex<BTreeMap<String, Option<String>>>>,
@@ -156,16 +157,16 @@ impl Ledger {
                 if let Err(error) = &result {
                     stderr_line!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
                 }
+                let is_written = result.is_ok();
                 let mut failed = self.failed.lock().unwrap();
-                if result.is_ok() {
-                    failed.remove(&window);
-                } else {
-                    failed.insert(window);
-                }
+                match result {
+                    Ok(()) => failed.remove(&window),
+                    Err(error) => failed.insert(window, store_error(error.into())),
+                };
                 if let Some(written) = written {
-                    let _ = written.send(result.is_ok());
+                    let _ = written.send(is_written);
                 }
-                tag.filter(|_| result.is_ok())
+                tag.filter(|_| is_written)
             }
             Job::Barrier(done) => {
                 let _ = done.send(self.failed.lock().unwrap().is_empty());
@@ -305,6 +306,9 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// The documents and windows are on disk; what holds the quit is a refusal
+    /// (`Settings::refusal_unsaved`).
+    work_written: bool,
     /// No window is left to ask in, and it waits for the pages still being extracted. A window that
     /// opens calls it off.
     windowless: bool,
@@ -349,6 +353,8 @@ pub struct Session {
     /// Pages being written to a file of their own. They go on after their tab closes, and only the
     /// end of the app stops them.
     extracting: Vec<Extraction>,
+    /// The session is kept for an orderly end, so a file still opening then does not stop the app.
+    orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -426,6 +432,7 @@ pub fn install(
         closing: Default::default(),
         restarting: None,
         extracting: Vec::new(),
+        orderly_end: false,
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
@@ -643,7 +650,25 @@ pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
     let writer = &cx.global::<Session>().writer;
     writer
         .as_ref()
-        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains(window))
+        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains_key(window))
+}
+
+/// Why the last edits or a window's record are not on disk, where the reader can be told.
+fn unprotected_reason(cx: &App) -> Option<Error> {
+    let session = cx.global::<Session>();
+    let records = session.writer.as_ref().and_then(|writer| {
+        let failed = writer.ledger.failed.lock().unwrap();
+        failed
+            .values()
+            .find(|error| error.user_reason.is_some())
+            .cloned()
+    });
+    records.or_else(|| {
+        documents(cx).find_map(|document| {
+            let error = document.read(cx).recovery_failure()?;
+            error.user_reason.is_some().then(|| error.clone())
+        })
+    })
 }
 
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
@@ -727,9 +752,12 @@ pub(super) fn scan_writes(
 
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
-/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
+/// settings file that cannot be read or written has its own message and holds neither a quit nor an
+/// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
+/// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -746,7 +774,7 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
 /// What reached the disk: the documents' drafts are told apart, because a reader can still save or
 /// discard one of them.
 struct Preserved {
-    /// The settings, the scan preferences and every window's checkpoint.
+    /// The scan preferences and every window's checkpoint.
     workspace: bool,
     /// The documents whose drafts were not written, or for a restart not read back.
     unwritten: Vec<Entity<SharedDocument>>,
@@ -790,7 +818,7 @@ fn preserve_each(
         for prefs in scan_prefs {
             workspace &= prefs.await.unwrap_or(false);
         }
-        workspace &= settings.await.unwrap_or(false);
+        let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
@@ -1233,6 +1261,26 @@ fn target_window(
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
     present_in(opened, new_tab, None, cx);
+}
+
+/// The files that would open in `window` but are still being read, as an orderly end keeps them: the pane
+/// each asked for, whether it takes a tab of its own, and what its tab will be. None before such an end.
+pub(super) fn unpresented(window: WindowId, cx: &App) -> Vec<(Option<String>, bool, TabState)> {
+    if !ends_in_order(cx) {
+        return Vec::new();
+    }
+    let files = crate::application::unpresented(cx).into_iter();
+    files
+        .filter_map(|(path, target, new_tab)| {
+            let (handle, pane) = target_window(target.as_ref(), cx);
+            (handle?.window_id() == window)
+                .then(|| (pane, new_tab, opening_state(&path, None, None)))
+        })
+        .collect()
+}
+
+pub(super) fn ends_in_order(cx: &App) -> bool {
+    cx.global::<Session>().orderly_end
 }
 
 pub(crate) fn present_in(
@@ -1700,6 +1748,7 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        work_written: false,
         windowless: false,
         ended: false,
     });
@@ -1769,14 +1818,18 @@ pub(super) fn window_opens(cx: &mut App) {
     }
 }
 
-/// The extractions that a close of `scope` stops: those running when it ends the app.
-pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
-    // Only on macOS does the app go on without a window.
-    let ends = match scope {
+/// Whether a close of `scope` ends the app. Only on macOS does it go on without a window.
+pub(super) fn ends_app(scope: Scope, cx: &App) -> bool {
+    match scope {
         Scope::Tab => false,
         Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
         Scope::Quit | Scope::UpdateRestart => true,
-    };
+    }
+}
+
+/// The extractions that a close of `scope` stops: those running when it ends the app.
+pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
+    let ends = ends_app(scope, cx);
     let running = &cx.global::<Session>().extracting;
     let jobs = running.iter().filter(|_| ends);
     jobs.map(|running| running.job).collect()
@@ -1820,7 +1873,7 @@ fn continue_quit(cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return;
             }
         }
@@ -1900,7 +1953,11 @@ fn settle_quit_preservation(
         return QuitPreserve::Reconfirm;
     }
     let force = allow_unpreserved || quitting.allow_unpreserved;
-    if !written && !force {
+    let refusal_unsaved = cx
+        .global::<crate::shell::settings::Settings>()
+        .refusal_unsaved();
+    if (!written || refusal_unsaved) && !force {
+        quitting.work_written = written;
         cx.global_mut::<Session>().quitting = Some(quitting);
         return QuitPreserve::WriteFailed;
     }
@@ -1917,16 +1974,37 @@ fn settle_quit_preservation(
             Ok(Decision::Prompted) => {
                 quitting.preserving = false;
                 cx.global_mut::<Session>().quitting = Some(quitting);
+                end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
         }
     }
     cx.global_mut::<Session>().quitting = Some(quitting);
     QuitPreserve::Ready { clean: written }
+}
+
+/// The title and text of a held quit. Without edits `at_risk`, only the record of the open tabs or the
+/// scan preferences are missing, and the notice must not worry the reader about the documents.
+fn held_notice(at_risk: bool, reason: Option<&Error>) -> (&'static str, NoticeText) {
+    use crate::engine::UserReason::AppDiskFull;
+    if at_risk {
+        let text = match reason {
+            Some(error) => NoticeText::from_error(error, "errors.save.writeFailed"),
+            None => NoticeText::Key("errors.save.writeFailed"),
+        };
+        return ("errors.workspace.recoveryProtectionTitle", text);
+    }
+    let text = match reason.and_then(|error| error.user_reason.as_ref()) {
+        Some(AppDiskFull(folder)) => {
+            NoticeText::Path("errors.workspace.openTabsDiskFull", folder.clone())
+        }
+        _ => NoticeText::Key("errors.workspace.openTabsNotWritten"),
+    };
+    ("errors.workspace.openTabsTitle", text)
 }
 
 /// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
@@ -1942,20 +2020,29 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
         _ => return,
     }
-    cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    let quitting = cx.global_mut::<Session>().quitting.take();
+    let work_written = quitting.as_ref().is_some_and(|held| held.work_written);
+    let answers = quitting.map(|held| held.answers).unwrap_or_default();
+    quit_stopped(cx);
     log(json!({"event": "quit-held"}), cx);
+    let at_risk = documents(cx).any(|document| document.read(cx).at_risk(&answers));
+    let (title, notice) = held_notice(at_risk, unprotected_reason(cx).as_ref());
     let (title, description, quit_label) = {
-        let strings = &cx
-            .global::<crate::shell::settings::Settings>()
-            .active
-            .strings;
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let strings = &settings.active.strings;
+        let refusal = strings.text("errors.settings.refusalNotKept");
+        let work = notice.render(strings);
+        // Another window can have changed a document since the work was written.
+        let work_lost = !work_written || at_risk;
+        let (title, description) = match (work_lost, settings.refusal_unsaved()) {
+            (false, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (true, true) => (title, format!("{work}\n{refusal}")),
+            (_, false) => (title, work),
+        };
         (
-            strings
-                .text("errors.workspace.recoveryProtectionTitle")
-                .to_owned(),
-            strings.text("errors.save.writeFailed").to_owned(),
-            strings.text("menu.quit").to_owned(),
+            strings.text(title).to_owned(),
+            description,
+            strings.text("errors.settings.quitAnyway").to_owned(),
         )
     };
     if let Some(handle) = front(cx) {
@@ -2015,9 +2102,22 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     }
 }
 
+fn quit_stopped(cx: &mut App) {
+    crate::application::shutdown::quit_cancelled();
+    end_called_off(cx);
+}
+
+/// The end the session was kept for does not come: from now on only what the windows show counts.
+pub(crate) fn end_called_off(cx: &mut App) {
+    if std::mem::take(&mut cx.global_mut::<Session>().orderly_end) {
+        // The answer can come from a window, which cannot be written while it runs.
+        cx.defer(write_checkpoints);
+    }
+}
+
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is
@@ -2177,8 +2277,13 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     else {
         return;
     };
-    // Without the windows' checkpoints no answer lets the next start bring the tabs back.
-    if !preserved.workspace {
+    // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
+    // there to ask about a refusal that the next start would allow again.
+    if !preserved.workspace
+        || cx
+            .global::<crate::shell::settings::Settings>()
+            .refusal_unsaved()
+    {
         fail_restarting(restarting, cx);
         return;
     }
@@ -2579,16 +2684,16 @@ pub async fn start(
             }
         });
     }
-    let store_root = cx.update(|cx| {
+    let left_store = cx.update(|cx| {
         let store = cx.global::<Session>().store.as_ref();
-        store.map(|store| store.root().to_owned())
+        store.map(|store| (store.root().to_owned(), store.unrecorded()))
     });
     let profile_of_notices = profile_dir.clone();
-    let mut untold = match store_root {
-        Some(root) => {
+    let mut untold = match left_store {
+        Some((root, unrecorded)) => {
             cx.background_executor()
                 .spawn(async move {
-                    let mut untold = left_out::untold(&root);
+                    let mut untold = left_out::untold(&root).with(unrecorded);
                     if let Some(profile) = profile_of_notices {
                         if let Err(error) = crate::store::kept_notices::check(&profile) {
                             stderr_line!(
@@ -2720,9 +2825,29 @@ pub async fn start(
             }
         }
     }
+    protect_left_out(cx).detach();
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Work without a manifest that the start could not keep from Electron is tried again while the session runs,
+/// because a full disk or a virus scanner can be over in a minute.
+fn protect_left_out(cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        // Only while this session has the store.
+        while let Some(store) = cx.update(|cx| cx.global::<Session>().store.clone()) {
+            let exposed = cx
+                .background_executor()
+                .spawn(async move { left_out::protect(store.root(), &store.unrecorded()) });
+            if !exposed.await {
+                return;
+            }
+            cx.background_executor().timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {

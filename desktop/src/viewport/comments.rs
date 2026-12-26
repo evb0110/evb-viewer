@@ -1214,16 +1214,39 @@ impl Viewer {
                     .border_color(theme.border)
                     .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
             });
+            let selected_mark = selected.then(|| {
+                div()
+                    .debug_selector(|| "note-selected-mark".into())
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .child(
+                        gpui::svg()
+                            .path("ph:check")
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .text_color(theme.bar.on_ink),
+                    )
+            });
             let header = div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::SIDEBAR_ROW_GAP))
                 .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .children(selected_mark)
                 .child(
                     div()
                         .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.primary)
+                        .font_weight(if selected {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            theme.bar.on_ink
+                        } else {
+                            theme.text
+                        })
                         .child(highlighted_text(page, &query_for_rows, highlight_bg)),
                 )
                 .child(
@@ -1231,7 +1254,11 @@ impl Viewer {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme.muted)
+                        .when(selected, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.bar.on_ink)
+                        })
+                        .when(!selected, |d| d.text_color(theme.muted))
                         .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
                 )
                 .children(chip)
@@ -1344,31 +1371,33 @@ impl Viewer {
                 let matching = !query_for_rows.is_empty()
                     && (author.to_lowercase().contains(&query_for_rows)
                         || text.to_lowercase().contains(&query_for_rows));
-                body =
-                    body.child(
-                        div()
-                            .ml_2()
-                            .pl_2()
-                            .border_l_2()
-                            .border_color(theme.border)
-                            .flex()
-                            .flex_col()
-                            .text_sm()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .when(!matching, |d| d.truncate())
-                                    .child(highlighted_text(
-                                        author.clone(),
-                                        &query_for_rows,
-                                        highlight_bg,
-                                    )),
-                            )
-                            .child(div().when(!matching, |d| d.line_clamp(3)).child(
-                                highlighted_text(text.clone(), &query_for_rows, highlight_bg),
-                            )),
-                    );
+                body = body.child(
+                    div()
+                        .ml_2()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .text_sm()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .when(!matching, |d| d.truncate())
+                                .child(highlighted_text(
+                                    author.clone(),
+                                    &query_for_rows,
+                                    highlight_bg,
+                                )),
+                        )
+                        // An answer opens nowhere else, so all of it is here.
+                        .child(highlighted_text(
+                            text.clone(),
+                            &query_for_rows,
+                            highlight_bg,
+                        )),
+                );
             }
             div()
                 .pb_1()
@@ -2163,7 +2192,7 @@ mod tests {
                     std::sync::Arc::from([]),
                     cx,
                 );
-                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
+                assert!(matches!(save, Some(Err(error)) if error.code == "unchanged"));
             });
         });
         cx.run_until_parked();
@@ -2188,7 +2217,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn annotation_list_expands_the_matching_reply_beyond_three_lines(
+    fn annotation_list_shows_a_whole_reply_with_and_without_a_filter(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("full-reply", cx);
@@ -2226,10 +2255,8 @@ mod tests {
         cx.simulate_input("needle");
         cx.run_until_parked();
         let after = cx.update(|_, cx| view.read(cx).note_bounds["parent"].0.size.height);
-        assert!(
-            after > before,
-            "the matching line is still clipped at {after:?}"
-        );
+        assert!(before > gpui::px(150.), "the reply is cut at {before:?}");
+        assert!(after >= before, "the filter cuts it at {after:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2323,17 +2350,16 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        let (box_row, note_row) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(
                 tree.contains("Page 1 · Rectangle · Stroke 0 pt"),
                 "missing shape summary"
             );
-            let center = view.read(cx).note_bounds["box"]
-                .0
-                .scale(window.scale_factor())
-                .center();
+            let box_row = view.read(cx).note_bounds["box"].0;
+            let note_row = view.read(cx).note_bounds["note"].0;
+            let center = box_row.scale(window.scale_factor()).center();
             let theme = Theme::new(cx.global::<Settings>().active.dark);
             let paints = window.painted_quads();
             let bounds = paints
@@ -2350,12 +2376,60 @@ mod tests {
                         && bounds.contains(&quad.bounds.center())
                 })
             };
-            let accent = in_row(theme.primary).expect("missing leading accent");
-            assert!(accent.bounds.right() < bounds.center().x);
+            assert!(
+                in_row(theme.primary).is_none(),
+                "selected row uses soft on fill, not a leading stripe"
+            );
             let chip = in_row(gpui::rgb(0xcc0000).into()).expect("missing colour chip");
             assert!(chip.bounds.center().x > bounds.center().x);
             let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
             assert!(fill.bounds.center().y > chip.bounds.center().y);
+            (box_row, note_row)
+        });
+        let mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("selected annotation card renders a check mark");
+        assert!(mark.size.width > px(0.) && mark.size.height > px(0.));
+        assert!(
+            box_row.contains(&mark.center()),
+            "selection mark must lie inside the selected card"
+        );
+        assert!(
+            !note_row.contains(&mark.center()),
+            "unselected card must not carry the selection mark"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some("note".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let (box_row, note_row) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = &view.read(cx).note_bounds;
+            (bounds["box"].0, bounds["note"].0)
+        });
+        let moved_mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("newly selected annotation card renders the check mark");
+        assert!(
+            note_row.contains(&moved_mark.center()) && !box_row.contains(&moved_mark.center()),
+            "selection mark must move with selection"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(None);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("note-selected-mark").is_none(),
+            "unselected cards render no selection mark"
+        );
+        cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let field = viewer
                     .tab

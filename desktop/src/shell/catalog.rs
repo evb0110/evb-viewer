@@ -52,6 +52,7 @@ pub(crate) enum NoticeText {
         height: usize,
     },
     Page(&'static str, usize),
+    Path(&'static str, std::path::PathBuf),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -61,6 +62,7 @@ impl NoticeText {
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
             | Self::Page(key, _)
+            | Self::Path(key, _)
             | Self::FileName(key, _)
             | Self::Unchanged(key)
             | Self::EditsOpen(key)
@@ -76,6 +78,9 @@ impl NoticeText {
             Self::Page(key, n) => strings
                 .text(key)
                 .replace("{page}", &strings.format_uint(*n as u64)),
+            Self::Path(key, path) => strings
+                .text(key)
+                .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
             Self::Count(key, n) => strings.count(key, *n),
             Self::CountTotal(key, n, total) => strings
                 .count(key, *n)
@@ -126,6 +131,7 @@ impl NoticeText {
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
+                | "errors.save.nameTaken"
                 | "errors.save.reservedTarget"
                 | "errors.save.reopenFailed"
                 | "errors.save.otherFailure" => Self::EditsOpen(key),
@@ -145,6 +151,7 @@ impl NoticeText {
         match reason {
             UserReason::AnnotationGone => Self::Key("errors.annotation.gone"),
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
+            UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
             UserReason::FreeTextDraftKept => Self::Key("errors.annotation.draftKept"),
@@ -178,12 +185,21 @@ impl NoticeText {
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
             UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
+            UserReason::AnnotationsUnreadable => {
+                Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
+            }
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
+            UserReason::AppDiskFull(folder) => {
+                Self::Path("errors.save.appDiskFull", folder.clone())
+            }
+            UserReason::TemporaryDiskFull(folder) => {
+                Self::Path("errors.save.temporaryDiskFull", folder.clone())
+            }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
             UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
@@ -202,18 +218,16 @@ impl Strings {
         Self::for_product(language, crate::version::product_name())
     }
 
-    /// The catalog names the app "EVB Viewer Next"; every other identity shows its own name.
+    /// A text calls the app that shows it `{app}`. "EVB Viewer Next" is always the separate Next app.
     fn for_product(language: usize, product: &str) -> Self {
         let reader = GzDecoder::new(CATALOGS[language]);
         let mut entries: HashMap<String, Value> =
             serde_json::from_reader(reader).expect("embedded desktop translations");
-        if product != crate::version::NEXT_NAME {
-            for entry in entries.values_mut() {
-                if let Value::String(text) = entry
-                    && text.contains(crate::version::NEXT_NAME)
-                {
-                    *text = text.replace(crate::version::NEXT_NAME, product);
-                }
+        for entry in entries.values_mut() {
+            if let Value::String(text) = entry
+                && text.contains("{app}")
+            {
+                *text = text.replace("{app}", product);
             }
         }
         Self {
@@ -268,6 +282,20 @@ impl Strings {
     /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).
     pub fn decimal_separator(&self) -> &'static str {
         self.number_format().decimal
+    }
+
+    /// What to do when the latest edits of `file` have no recovery copy.
+    pub(crate) fn unprotected_edits(&self, error: &crate::engine::Error, file: String) -> String {
+        let hint = NoticeText::FileName("errors.workspace.recoveryProtectionHint", file);
+        let Some(reason) = &error.user_reason else {
+            return hint.render(self);
+        };
+        let why = NoticeText::for_reason(reason).render(self);
+        match reason {
+            // A Save needs room on the same disk, so it cannot protect the edits either.
+            crate::engine::UserReason::AppDiskFull(_) => why,
+            _ => format!("{} {why}", hint.render(self)),
+        }
     }
 
     /// Formats an unsigned integer with locale-appropriate thousands grouping,
@@ -542,24 +570,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_text_names_the_app_that_shows_it() {
+    fn every_text_names_the_app_it_means() {
+        const NEXT: &str = crate::version::NEXT_NAME;
+        const STABLE: &str = "EVB Viewer";
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
-            let named = |product| {
+            for product in [STABLE, NEXT] {
                 let strings = Strings::for_product(index, product);
-                assert!(
-                    strings
-                        .text("dialogs.defaultViewer.messageNext")
-                        .contains(product),
-                    "{code}"
-                );
-                strings
-                    .entries
-                    .values()
-                    .filter(|entry| entry.to_string().contains(crate::version::NEXT_NAME))
-                    .count()
-            };
-            assert_eq!(named("EVB Viewer"), 0, "{code}");
-            assert!(named(crate::version::NEXT_NAME) > 0, "{code}");
+                for key in [
+                    "menu.logFileName",
+                    "menu.hideApp",
+                    "dialogs.defaultViewer.messageNext",
+                    "dialogs.defaultViewer.setFailed",
+                    "settings.defaultViewerDescription",
+                    "settings.defaultViewerAlreadyDefault",
+                ] {
+                    let text = strings.text(key);
+                    assert!(text.contains(product), "{code} {key}: {text}");
+                    assert_eq!(text.contains(NEXT), product == NEXT, "{code} {key}: {text}");
+                }
+                // These are about both apps, whichever of them shows them.
+                for key in [
+                    "nextImport.movedTitle",
+                    "nextImport.sharedDescription",
+                    "nextImport.linkedDescription",
+                    "nextImport.unfinishedDescription",
+                    "updates.successorReadyDescription",
+                ] {
+                    let text = strings.text(key);
+                    let others = text.replacen(NEXT, "", 1);
+                    assert!(text.contains(NEXT), "{code} {key}: {text}");
+                    assert_eq!(others.matches(STABLE).count(), 1, "{code} {key}: {text}");
+                }
+                for key in ["nextImport.laterTitle", "nextImport.appKeptTitle"] {
+                    let text = strings.text(key);
+                    assert!(text.contains(NEXT), "{code} {key}: {text}");
+                }
+                for (key, entry) in strings.entries.iter() {
+                    assert!(!entry.to_string().contains("{app}"), "{code} {key}");
+                }
+            }
         }
     }
 
@@ -616,11 +665,31 @@ mod tests {
     }
 
     #[test]
+    fn a_full_disk_of_the_app_does_not_ask_to_save_first() {
+        use crate::engine::{Error, UserReason};
+        let folder = "/app/data";
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let save = strings
+                .text("errors.workspace.recoveryProtectionHint")
+                .replace("{fileName}", "\u{2068}Book.pdf\u{2069}");
+            let full =
+                Error::new("app-disk-full", "").with_reason(UserReason::AppDiskFull(folder.into()));
+            let text = strings.unprotected_edits(&full, "Book.pdf".into());
+            assert!(text.contains(folder), "{code}: {text}");
+            assert!(!text.contains(&save), "{code}: {text}");
+            let other = strings.unprotected_edits(&Error::new("io", ""), "Book.pdf".into());
+            assert_eq!(other, save, "{code}");
+        }
+    }
+
+    #[test]
     fn localized_error_notices_have_all_catalogues_and_typed_substitutions() {
         use crate::engine::UserReason;
         let reasons = [
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
+            UserReason::LockedNote,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
             UserReason::FreeTextDraftKept,
@@ -647,10 +716,13 @@ mod tests {
             UserReason::HistoryAfterSave,
             UserReason::HistoryFileChanged,
             UserReason::SaveReadingAnnotations,
+            UserReason::AnnotationsUnreadable,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::PublicationUncertain,
+            UserReason::AppDiskFull("/app/data".into()),
+            UserReason::TemporaryDiskFull("/tmp".into()),
             UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),
@@ -668,6 +740,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
+                NoticeText::Key("errors.save.nameTaken"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
@@ -729,6 +802,7 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
+                        && !rendered.contains("{path}")
                         && !rendered.contains("{page}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),

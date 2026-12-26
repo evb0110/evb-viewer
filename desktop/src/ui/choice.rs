@@ -825,7 +825,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// A wrapping ghost button with Stable's inset leading accent when selected.
+/// A wrapping choice row that shows selection with the raised `on` state fill.
 /// Pass it to a RadioGroup to display the same option as a labelled radio.
 #[derive(IntoElement)]
 pub struct ChoiceRow {
@@ -1114,8 +1114,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keyboard_outline_is_opt_in_and_click_restores_the_leading_accent(cx: &mut TestAppContext) {
-        use gpui::{Edges, ScaledPixels, VisualTestContext};
+    fn keyboard_outline_is_opt_in_and_click_clears_it(cx: &mut TestAppContext) {
+        use crate::shell::theme::Theme;
+        use gpui::{Background, Edges, ScaledPixels, VisualTestContext};
         use gpui_component::ActiveTheme;
 
         cx.update(|cx| {
@@ -1134,22 +1135,36 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
                 let width = ScaledPixels(2. * scale);
-                let accent = Edges {
-                    left: width,
-                    ..Default::default()
-                };
-                for (bounds, widths) in [
-                    (active, if keyboard { Edges::all(width) } else { accent }),
-                    (other, accent),
-                ] {
+                let states = Theme::new(cx.theme().is_dark()).raised;
+                let active_fill: Background =
+                    if keyboard { states.on } else { states.on_hover }.into();
+                let other_fill: Background = states.on.into();
+                let quads = window.painted_quads();
+                for (bounds, fill, outlined) in
+                    [(active, active_fill, keyboard), (other, other_fill, false)]
+                {
+                    let scaled = bounds.scale(scale);
                     assert!(
-                        window.painted_quads().iter().any(|quad| {
-                            quad.bounds == bounds.scale(scale)
-                                && quad.border_color == cx.theme().primary
-                                && quad.border_widths == widths
+                        quads.iter().any(|quad| {
+                            quad.bounds == scaled
+                                && quad.background == fill
+                                && quad.border_widths == Edges::default()
                         }),
-                        "expected {widths:?} at {bounds:?}"
+                        "expected state fill {fill:?} at {bounds:?}"
                     );
+                    let border_quad = quads.iter().find(|quad| {
+                        quad.bounds == scaled && quad.border_widths != Edges::default()
+                    });
+                    if outlined {
+                        let quad = border_quad.expect("missing keyboard outline quad");
+                        assert_eq!(quad.border_color, cx.theme().primary);
+                        assert_eq!(quad.border_widths, Edges::all(width));
+                    } else {
+                        assert!(
+                            border_quad.is_none(),
+                            "expected no border quad at {bounds:?}, got {border_quad:?}"
+                        );
+                    }
                 }
             });
         };

@@ -159,45 +159,28 @@ fn in_a_folder_that_minds_case(name: &str, check: impl FnOnce(&Path)) {
 /// Makes `folder`, which tells `A` from `a`, for `check`. `dir` is for what that needs.
 fn minding_case(dir: &Path, folder: &Path, check: impl FnOnce(&Path)) {
     fs::create_dir(folder).unwrap();
-    #[cfg(any(windows, target_os = "macos"))]
-    let run = |program: &str, arguments: &[&std::ffi::OsStr]| {
-        let done = Command::new(program).args(arguments).output().unwrap();
-        assert!(done.status.success(), "{done:?}");
-    };
     #[cfg(target_os = "macos")]
-    {
+    let mounted = {
         let image = dir.join("minds.dmg");
-        let create = ["create", "-quiet", "-size", "40m", "-volname", "EVBTEST"];
-        let format = ["-fs", "Case-sensitive APFS"].map(std::ffi::OsStr::new);
-        let create = create.map(std::ffi::OsStr::new);
-        run(
-            "/usr/bin/hdiutil",
-            &[&create[..], &format, &[image.as_os_str()]].concat(),
-        );
-        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint"].map(std::ffi::OsStr::new);
-        let places = [folder.as_os_str(), image.as_os_str()];
-        run("/usr/bin/hdiutil", &[&attach[..], &places].concat());
-    }
+        crate::store::testing::MountedDiskImage::create_and_attach(
+            &image,
+            folder,
+            "Case-sensitive APFS",
+        )
+    };
     #[cfg(windows)]
     {
         let arguments = ["file", "setCaseSensitiveInfo"].map(std::ffi::OsStr::new);
         let on = std::ffi::OsStr::new("enable");
-        run(
-            "fsutil.exe",
-            &[&arguments[..], &[folder.as_os_str(), on]].concat(),
-        );
+        let done = Command::new("fsutil.exe")
+            .args([&arguments[..], &[folder.as_os_str(), on]].concat())
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
     }
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(folder)));
     #[cfg(target_os = "macos")]
-    run(
-        "/usr/bin/hdiutil",
-        &[
-            "detach".as_ref(),
-            "-quiet".as_ref(),
-            "-force".as_ref(),
-            folder.as_os_str(),
-        ],
-    );
+    mounted.detach();
     if !folder.starts_with(dir) {
         fs::remove_dir_all(folder).unwrap();
     }
@@ -331,6 +314,57 @@ fn a_notice_of_an_earlier_build_never_goes_to_the_neighbour_with_its_key() {
             told(folder, &neighbour),
             [(book.kept.clone(), KeptCause::Unclear)]
         );
+    });
+}
+
+/// The key of an earlier build is one for two folders that differ only in case, too. The copy lies beside its
+/// PDF, which says of which it is.
+#[test]
+fn a_notice_of_an_earlier_build_goes_to_the_folder_its_copy_is_in() {
+    let dir = crate::store::testing::scratch("kept-case-folders");
+    let folder = if cfg!(target_os = "macos") {
+        PathBuf::from(format!(
+            "/private/tmp/evb-kept-folders-{}",
+            std::process::id()
+        ))
+    } else {
+        dir.join("minds")
+    };
+    minding_case(&dir, &folder, |folder| {
+        let [upper, lower] = ["Books", "books"].map(|name| {
+            fs::create_dir(folder.join(name)).unwrap();
+            kept_in(&folder.join(name), "Book.pdf")
+        });
+        let merged = folder.join("merged");
+        fs::create_dir(&merged).unwrap();
+        for (one, other) in [(&upper, &lower), (&lower, &upper)] {
+            write_list(folder, &[(earlier(&one.original), one)]);
+            let _ = fs::remove_file(path(&merged));
+            merge(folder, &merged, str::to_owned).unwrap();
+            for profile in [folder, &merged] {
+                assert_eq!(find(profile, &other.original), []);
+                assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
+                let wrong = KeptOriginal::new(&other.original, one.kept.clone(), one.cause);
+                forget(profile, &wrong).unwrap();
+                assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
+            }
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            // A copy that lies in neither, and one whose PDF is gone.
+            let away = folder.join("Book (original).pdf");
+            fs::write(&away, b"kept").unwrap();
+            let away = KeptOriginal::new(&upper.original, away, upper.cause);
+            write_list(folder, &[(earlier(&upper.original), &away)]);
+            let told = |of: &KeptOriginal| find(folder, &of.original);
+            let unclear = |of: &KeptOriginal, copy: &KeptOriginal| {
+                KeptOriginal::new(&of.original, copy.kept.clone(), KeptCause::Unclear)
+            };
+            assert_eq!(told(&lower), [unclear(&lower, &away)]);
+            assert_eq!(told(&upper), [unclear(&upper, &away)]);
+            write_list(folder, &[(earlier(&upper.original), &upper)]);
+            fs::remove_file(&upper.original).unwrap();
+            assert_eq!(told(&lower), [unclear(&lower, &upper)]);
+        }
     });
 }
 

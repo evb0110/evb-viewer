@@ -741,6 +741,7 @@ mod tests {
                 (
                     StateSummary::Held {
                         version: "0.1.638".into(),
+                        refusal: false,
                     },
                     Origin::Manual,
                     false,
