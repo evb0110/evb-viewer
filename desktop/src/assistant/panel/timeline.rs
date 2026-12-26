@@ -20,7 +20,12 @@ use gpui::{
     ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*, px, relative,
     rgba, svg,
 };
-use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 /// Distance from the bottom edge (in px) within which scrolling re-arms follow mode.
 pub(super) const END_BAND: f32 = 48.0;
@@ -169,12 +174,85 @@ impl ScrollFollowState {
     }
 }
 
+struct CachedPageBlock {
+    raw: Arc<str>,
+    page_count: usize,
+    labels: crate::page_labels::PageLabels,
+    linked: SharedString,
+}
+
 #[derive(Default)]
 struct TimelineState {
     open_work_groups: HashSet<u64>,
     scroll_follow: ScrollFollowState,
+    page_link_cache: HashMap<(usize, usize), CachedPageBlock>,
     busy: bool,
     timer_task: Option<Task<()>>,
+}
+
+fn resolve_page_links(target: Option<&Rc<Target>>, cx: &App) -> Option<crate::ui::PageLinks> {
+    let target = target?;
+    let expected_document = target.owner.document?;
+    let viewer = target.viewer.read(cx);
+    let page_count = viewer.page_count();
+    let current_doc = viewer.owner().map(|shared| shared.read(cx).key);
+    if page_count == 0 || current_doc != Some(expected_document) {
+        return None;
+    }
+    let labels = viewer.page_labels();
+    let viewer_entity = target.viewer.clone();
+    Some(crate::ui::PageLinks {
+        target: crate::ui::PageTarget { page_count, labels },
+        on_click: Arc::new(move |page, _, cx| {
+            viewer_entity.update(cx, |viewer, cx| {
+                viewer.follow_page_reference(expected_document, page, cx);
+            });
+        }),
+    })
+}
+
+/// Only sealed blocks participate. A streaming tail retains its original Arc.
+fn sync_page_link_cache(
+    state: &mut TimelineState,
+    conversation: Option<&Conversation>,
+    target: Option<&crate::ui::PageTarget>,
+) {
+    if state.scroll_follow.last_session_key.as_deref()
+        != conversation.map(Conversation::session_key)
+    {
+        state.page_link_cache.clear();
+    }
+    let (Some(conversation), Some(target)) = (conversation, target) else {
+        return;
+    };
+    for (index, message) in conversation.messages.iter().enumerate() {
+        if message.role != Role::Assistant {
+            continue;
+        }
+        for (block_index, raw) in message.committed_blocks().iter().enumerate() {
+            let key = (index, block_index);
+            if state.page_link_cache.get(&key).is_some_and(|entry| {
+                Arc::ptr_eq(&entry.raw, raw)
+                    && entry.page_count == target.page_count
+                    && entry.labels.same_as(&target.labels)
+            }) {
+                continue;
+            }
+            let linked = match crate::ui::linkify_page_references(raw, target) {
+                std::borrow::Cow::Borrowed(_) => SharedString::from(Arc::clone(raw)),
+                std::borrow::Cow::Owned(text) => SharedString::from(text),
+            };
+            state.page_link_cache.insert(
+                key,
+                CachedPageBlock {
+                    raw: Arc::clone(raw),
+                    page_count: target.page_count,
+                    labels: target.labels.clone(),
+                    linked,
+                },
+            );
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -309,6 +387,7 @@ pub(super) fn render_markdown(
         0,
         SharedString::from(body.to_owned()),
         copied,
+        None,
         cx,
     )
 }
@@ -319,6 +398,7 @@ fn render_markdown_block(
     block_index: usize,
     body: SharedString,
     copied: Option<CopiedTarget>,
+    page_links: Option<crate::ui::PageLinks>,
     cx: &App,
 ) -> AnyElement {
     let copied_block = match copied {
@@ -347,35 +427,58 @@ fn render_markdown_block(
         labels,
         copied_block,
         Some(on_copy),
+        page_links,
         cx,
     )
     .into_any_element()
 }
 
 /// Renders an assistant message using its sealed `Arc<str>` blocks + active tail
-/// so streamed deltas and repaints never copy earlier paragraphs.
+/// so streamed deltas and repaints never copy earlier paragraphs. Finished
+/// blocks reuse cached page-reference links; the active streaming tail stays raw.
 fn render_assistant_message(
     owner: &DocumentTab,
     message_index: usize,
     message: &Message,
     copied: Option<CopiedTarget>,
+    timeline_state: &Entity<TimelineState>,
+    page_links: Option<crate::ui::PageLinks>,
     cx: &App,
 ) -> AnyElement {
     let committed = message.committed_blocks();
     let tail = message.streaming_tail();
+    let state = timeline_state.read(cx);
+    let committed_body = |block_idx: usize, block: &Arc<str>| -> SharedString {
+        if page_links.is_some()
+            && let Some(entry) = state.page_link_cache.get(&(message_index, block_idx))
+            && Arc::ptr_eq(&entry.raw, block)
+        {
+            return entry.linked.clone();
+        }
+        SharedString::from(Arc::clone(block))
+    };
+
     let total = committed.len() + usize::from(tail.is_some());
     if total <= 1 {
-        let slice = committed
-            .first()
-            .cloned()
-            .or(tail)
-            .unwrap_or_else(|| Arc::from(""));
+        if let Some(block) = committed.first() {
+            return render_markdown_block(
+                owner,
+                message_index,
+                0,
+                committed_body(0, block),
+                copied,
+                page_links,
+                cx,
+            );
+        }
+        let slice = tail.unwrap_or_else(|| Arc::from(""));
         return render_markdown_block(
             owner,
             message_index,
             0,
             SharedString::from(slice),
             copied,
+            None,
             cx,
         );
     }
@@ -385,8 +488,9 @@ fn render_assistant_message(
             owner,
             message_index,
             block_idx,
-            SharedString::from(Arc::clone(block)),
+            committed_body(block_idx, block),
             copied,
+            page_links.clone(),
             cx,
         ));
     }
@@ -397,6 +501,7 @@ fn render_assistant_message(
             committed.len(),
             SharedString::from(tail),
             copied,
+            None,
             cx,
         ));
     }
@@ -527,9 +632,16 @@ pub(super) fn render_timeline(
     };
 
     sync_timeline_timer(&timeline_state, busy, cx);
-
+    let page_links = resolve_page_links(target.as_ref(), cx);
     let max_scroll_top = f32::from(scroll.max_offset().y).max(0.0);
-    let should_scroll_to_bottom = timeline_state.update(cx, |state, _| {
+    let should_scroll_to_bottom = timeline_state.update(cx, |state, cx| {
+        let conversation =
+            conversation_key.and_then(|key| cx.global::<Assistant>().chats.as_ref()?.get(key));
+        sync_page_link_cache(
+            state,
+            conversation,
+            page_links.as_ref().map(|links| &links.target),
+        );
         state.scroll_follow.sync_content(
             session_key.as_deref(),
             user_count,
@@ -557,6 +669,7 @@ pub(super) fn render_timeline(
         panel_copied,
         presets,
         &timeline_state,
+        page_links,
         strings,
         theme,
         cx,
@@ -574,6 +687,7 @@ fn render_timeline_contents(
     panel_copied: Option<CopiedTarget>,
     presets: Option<AnyElement>,
     timeline_state: &Entity<TimelineState>,
+    page_links: Option<crate::ui::PageLinks>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
@@ -973,6 +1087,8 @@ fn render_timeline_contents(
                             index,
                             message,
                             panel_copied,
+                            timeline_state,
+                            page_links.clone(),
                             cx,
                         ));
                     }
@@ -1929,6 +2045,250 @@ mod tests {
                 "overflowing assistant timeline must paint a visible scrollbar thumb (max_y={max_y:?}, quads={})",
                 window.painted_quads().len()
             );
+        });
+    }
+
+    #[gpui::test]
+    fn page_references_in_assistant_replies_use_page_labels_cache_and_leave_streaming_untouched(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("guide.pdf");
+        std::fs::write(&pdf_path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf_path).unwrap();
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        let viewer_options = options.clone();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+            crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), false, Vec::new(), cx);
+        });
+        let page_box = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx.update(|cx| {
+            cx.global::<crate::workspace::session::Session>()
+                .readers
+                .inert_pdf_pages(pdf_path.clone(), vec![page_box; 10])
+        });
+
+        struct PageRefHarness {
+            owner: DocumentTab,
+            target: Rc<Target>,
+            key: Key,
+            scroll: ScrollHandle,
+            cached: Option<SharedString>,
+        }
+        impl Render for PageRefHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let theme = Theme::new(cx.global::<Settings>().active.dark);
+                let element = render_timeline(
+                    &self.owner,
+                    Some(self.target.clone()),
+                    Some(&self.key),
+                    true,
+                    Some("guide.pdf"),
+                    &self.scroll,
+                    None,
+                    None,
+                    &strings,
+                    theme,
+                    window,
+                    cx,
+                );
+                let key = SharedString::from(format!(
+                    "assistant-timeline-{}-{}",
+                    self.owner.tab,
+                    self.owner.document.unwrap_or(0)
+                ));
+                let state = window.use_keyed_state(key, cx, |_, _| TimelineState::default());
+                self.cached = state
+                    .read(cx)
+                    .page_link_cache
+                    .get(&(0, 0))
+                    .map(|entry| entry.linked.clone());
+                div().size_full().flex().flex_col().child(element)
+            }
+        }
+
+        let (host, visual) = cx.add_window_view(move |window, cx| {
+            let shared = cx.new(|cx| {
+                crate::workspace::document::SharedDocument::new(
+                    pdf_path.clone(),
+                    revision,
+                    None,
+                    cx,
+                )
+            });
+            let viewer = cx.new(|cx| {
+                Viewer::tab(
+                    viewer_options,
+                    TabSeed {
+                        tab_id: Some("tab-page-ref".into()),
+                        initial: Some(Ok(opened)),
+                        shared: Some(shared),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            let owner = DocumentTab {
+                tab: "tab-page-ref".into(),
+                document: None,
+            };
+            super::super::ensure(&owner, cx);
+            let (key, _chat_dir) = install_test_chat(&owner, Vec::new(), Vec::new(), cx);
+            let _ = _chat_dir;
+            PageRefHarness {
+                owner: owner.clone(),
+                target: Rc::new(Target { owner, viewer }),
+                key,
+                scroll: ScrollHandle::new(),
+                cached: None,
+            }
+        });
+        visual.run_until_parked();
+        visual.simulate_accessibility_activation();
+
+        // Install printed labels i..iv (physical 1..4) and 1..6 (physical 5..10), and a
+        // streaming assistant message whose first paragraph is not finished yet.
+        let (viewer, owner, key, _chat_dir) = visual.update(|_, cx| {
+            let viewer = host.read(cx).target.viewer.clone();
+            let labels = crate::page_labels::PageLabels::from_ranges(
+                &[
+                    crate::history::metadata::LabelRange {
+                        start_page: 1,
+                        style: Some("r".into()),
+                        prefix: String::new(),
+                        start_number: 1,
+                    },
+                    crate::history::metadata::LabelRange {
+                        start_page: 5,
+                        style: Some("D".into()),
+                        prefix: String::new(),
+                        start_number: 1,
+                    },
+                ],
+                10,
+            );
+            viewer.update(cx, |v, _| v.set_page_labels_for_test(labels));
+            assert_eq!(viewer.read(cx).page_count(), 10);
+            assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(1));
+            let owner = DocumentTab::of("tab-page-ref".into(), viewer.read(cx), cx);
+            assert!(owner.document.is_some());
+            super::super::ensure(&owner, cx);
+            let streaming = Message::streaming(None, "See page 2".into(), false, Some(1));
+            let (key, chat_dir) = install_test_chat(&owner, vec![streaming], Vec::new(), cx);
+            host.update(cx, |harness, cx| {
+                harness.owner = owner.clone();
+                harness.target = Rc::new(Target {
+                    owner: owner.clone(),
+                    viewer: viewer.clone(),
+                });
+                harness.key = key.clone();
+                cx.notify();
+            });
+            (viewer, owner, key, chat_dir)
+        });
+
+        let inspect_links = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let labels = crate::ui::a11y_nodes(window)
+                    .values()
+                    .filter(|node| node["aria"]["role"] == "Link")
+                    .map(|node| {
+                        node["aria"]["label"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>();
+                let scale = window.scale_factor();
+                let underlines = window
+                    .painted_underlines()
+                    .into_iter()
+                    .map(|underline| underline.bounds.map(|value| px(value.0 / scale)))
+                    .collect::<Vec<_>>();
+                (labels, underlines)
+            })
+        };
+
+        // 1. Streaming tail stays completely untouched (no Role::Link yet).
+        assert!(
+            inspect_links(visual).0.is_empty(),
+            "streaming tail must not be rewritten into page links"
+        );
+
+        // 2. Finish paragraph 1 (blank line) while paragraph 2 is still streaming.
+        visual.update(|_, cx| {
+            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let conv = chats.open_for_test(&key, Driver::Codex);
+            conv.messages[0].append_delta(" and more\n\nStill streaming page 3");
+            cx.refresh_windows();
+        });
+        let (links, underlines) = inspect_links(visual);
+        assert_eq!(
+            links,
+            vec!["page 2"],
+            "only the finished paragraph must link; streaming tail 'page 3' stays plain"
+        );
+        assert_eq!(
+            underlines.len(),
+            1,
+            "expected one page link underline: {underlines:?}"
+        );
+        let page_2_point = gpui::point(underlines[0].center().x, underlines[0].top() - px(4.));
+
+        let before = visual.update(|_, cx| host.read(cx).cached.clone().unwrap());
+
+        // Streaming another delta into paragraph 2 and redrawing must reuse the exact cached pointer.
+        visual.update(|_, cx| {
+            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let conv = chats.open_for_test(&key, Driver::Codex);
+            conv.messages[0].append_delta("...");
+            cx.refresh_windows();
+        });
+        let _ = inspect_links(visual);
+        visual.update(|_, cx| {
+            let after = host.read(cx).cached.as_ref().unwrap();
+            assert_eq!(
+                before.as_ptr(),
+                after.as_ptr(),
+                "repaint should reuse the linked paragraph"
+            );
+        });
+
+        // 3. Clicking "page 2" jumps to physical page 6 (printed page label "2"), not physical 2.
+        visual.simulate_click(page_2_point, Modifiers::none());
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert_eq!(
+                viewer.read(cx).agent_tab(cx).current_page,
+                Some(6),
+                "clicking 'page 2' must follow printed page label '2' (physical page 6)"
+            );
+            let doc_key = owner.document.unwrap();
+            assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(999_999, 1, cx)));
+            assert!(!viewer.update(cx, |v, cx| v.follow_page_reference(doc_key, 99, cx)));
+            assert_eq!(viewer.read(cx).agent_tab(cx).current_page, Some(6));
         });
     }
 }
