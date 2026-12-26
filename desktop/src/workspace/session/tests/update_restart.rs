@@ -179,7 +179,7 @@ fn edit(shared: &Entity<SharedDocument>, page: u32, cx: &mut gpui::TestAppContex
         shared.update(cx, |document, cx| {
             let mut edits = document.edits.clone().unwrap();
             open_at(&mut edits, page);
-            document.set_edits("", edits, cx);
+            document.set_edits(None, edits, cx);
         });
     });
 }

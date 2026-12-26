@@ -374,6 +374,14 @@ impl Field {
         self.set_caret(self.text.len(), Affinity::Downstream, true, window, cx);
     }
 
+    /// Rebuilding from the text alone would discard some of the reader's editing state.
+    pub(crate) fn needs_live_editor(&self) -> bool {
+        self.is_composing()
+            || !self.undo.is_empty()
+            || !self.redo.is_empty()
+            || self.caret() != (self.text.len(), self.text.len())
+    }
+
     /// The committed text, none while a composition is open.
     pub fn entry(&self) -> Option<&str> {
         if self.composition.is_some() {

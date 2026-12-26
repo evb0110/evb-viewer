@@ -94,6 +94,9 @@ pub struct SharedDocument {
     pub pages_missing: bool,
     views: usize,
     notes: NoteDrafts,
+    /// Active open-note ownership (`note_id -> tab_id`) across linked views,
+    /// including clean open notes that are not persisted in `notes`.
+    open_note_owners: std::collections::BTreeMap<String, String>,
     pictures: Vec<Picture>,
     drafts: Drafts,
     persist: bool,
@@ -251,6 +254,7 @@ impl SharedDocument {
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
+            open_note_owners: std::collections::BTreeMap::new(),
             pictures: Vec::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
@@ -682,6 +686,7 @@ impl SharedDocument {
         self.drafts.reset();
         self.settle_flushes();
         self.notes.clear();
+        self.open_note_owners.clear();
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
@@ -712,7 +717,12 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(
+        &mut self,
+        submitted_by: Option<&str>,
+        mut edits: PilotEdit,
+        cx: &mut Context<Self>,
+    ) {
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -722,8 +732,10 @@ impl SharedDocument {
             cx.notify();
             return;
         }
-        // Commit an admitted composition and its edit in one draft write.
-        self.notes.remove(tab);
+        // Independent edits (including style changes) must checkpoint the open words too.
+        if let Some(tab) = submitted_by {
+            self.notes.remove(tab);
+        }
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         let changed_bytes = self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes());
         let changed_store = self
@@ -809,8 +821,36 @@ impl SharedDocument {
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
+        let mut moved_from = false;
+        let previous_id = self
+            .open_note_owners
+            .iter()
+            .find_map(|(id, owner)| (owner == tab).then(|| id.clone()));
+        let next_id = note.as_ref().map(|draft| draft.id().to_owned());
+        if previous_id != next_id {
+            if let Some(prev) = previous_id {
+                self.open_note_owners.remove(&prev);
+            }
+            if let Some(id) = next_id
+                && let Some(prev_owner) = self.open_note_owners.insert(id.clone(), tab.to_owned())
+                && prev_owner != tab
+            {
+                if self
+                    .notes
+                    .get(&prev_owner)
+                    .is_some_and(|draft| draft.id() == id)
+                {
+                    self.notes.remove(&prev_owner);
+                }
+                moved_from = true;
+            }
+        }
         let note = note.filter(NoteDraft::worth_recovering);
         if self.notes.get(tab) == note.as_ref() {
+            if moved_from {
+                self.persist_drafts(cx);
+                cx.notify();
+            }
             return;
         }
         let added = !self.notes.contains_key(tab) && note.is_some();
@@ -820,7 +860,7 @@ impl SharedDocument {
             self.notes.remove(tab);
         }
         self.persist_drafts(cx);
-        if added {
+        if added || moved_from {
             cx.notify();
         }
     }
@@ -907,7 +947,6 @@ impl SharedDocument {
     /// Refusal leaves the view's picture draft intact.
     pub fn accept_picture(
         &mut self,
-        tab: &str,
         lease: &std::sync::Arc<()>,
         image: Annotation,
         author: Option<String>,
@@ -939,7 +978,7 @@ impl SharedDocument {
         edits.accept_image(image)?;
         // From here on the history holds it.
         self.pictures.remove(index);
-        self.set_edits(tab, edits, cx);
+        self.set_edits(None, edits, cx);
         Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
 
@@ -948,9 +987,14 @@ impl SharedDocument {
     }
 
     pub fn note_owner(&self, id: &str) -> Option<&str> {
-        self.notes
-            .iter()
-            .find_map(|(tab, draft)| (draft.id() == id).then_some(tab.as_str()))
+        self.open_note_owners
+            .get(id)
+            .map(String::as_str)
+            .or_else(|| {
+                self.notes
+                    .iter()
+                    .find_map(|(tab, draft)| (draft.id() == id).then_some(tab.as_str()))
+            })
     }
 
     /// Keep the live composition when another view opens the same annotation.
@@ -1388,6 +1432,11 @@ pub fn recovered(
     let revision = String::new();
     let entity = cx.new(|cx| {
         let mut document = SharedDocument::new(source, revision, Some(edits), cx);
+        for (tab, draft) in &notes {
+            document
+                .open_note_owners
+                .insert(draft.id().to_owned(), tab.clone());
+        }
         document.notes = notes;
         document.drafts.stored = document
             .edits

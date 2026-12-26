@@ -236,7 +236,7 @@ fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut 
             let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
             note.text = "Remark".into();
             edits.accept_sticky(note).unwrap();
-            document.set_edits("assistant", edits, cx);
+            document.set_edits(None, edits, cx);
         });
     });
     case.cx.run_until_parked();

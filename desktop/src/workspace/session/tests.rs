@@ -7052,7 +7052,7 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
             assert!(!clean.dirty());
-            doc.set_edits("tab-1", clean, cx);
+            doc.set_edits(None, clean, cx);
         });
     });
     cx.run_until_parked();
@@ -10117,7 +10117,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
             crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
         draft.text = "Linked view edit".into();
         next.accept_sticky(draft).unwrap();
-        shared.update(cx, |doc, cx| doc.set_edits(&tab_a, next, cx));
+        shared.update(cx, |doc, cx| doc.set_edits(None, next, cx));
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     let b5 = view.read(|cx| viewer_b.read(cx).render_count());
@@ -11041,7 +11041,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         let shared = viewer.read(cx).shared().unwrap().clone();
         let mut edits = shared.read(cx).edits.clone().unwrap();
         let _ = edits.ink(0, &[vec![[10., 10.], [30., 30.]]], "#112233", 2., 1.);
-        shared.update(cx, |doc, cx| doc.set_edits("tab", edits, cx));
+        shared.update(cx, |doc, cx| doc.set_edits(None, edits, cx));
     });
 
     // Preservation finishes cleanly: quit must re-check and prompt instead of dropping the edit.
@@ -12716,7 +12716,7 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
                 crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
             note.text = "Keep this note".into();
             edits.accept_sticky(note).unwrap();
-            doc.set_edits("tab", edits, cx);
+            doc.set_edits(None, edits, cx);
             doc.flush_drafts(cx)
         })
     });

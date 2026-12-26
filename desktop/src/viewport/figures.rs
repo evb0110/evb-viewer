@@ -722,9 +722,8 @@ impl Viewer {
         let author = crate::shell::settings::Settings::author_name(cx);
         let page = image.page_index + 1;
         let bytes = image.fields["image"]["byteLength"].as_u64();
-        let edits = match shared.update(cx, |doc, cx| {
-            doc.accept_picture(&self.tab.id, lease, image, author, cx)
-        }) {
+        let edits = match shared.update(cx, |doc, cx| doc.accept_picture(lease, image, author, cx))
+        {
             Ok(edits) => edits,
             Err(error) => {
                 self.editor

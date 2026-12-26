@@ -316,6 +316,8 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
+            self.carry = None;
+            self.carry_scroll = None;
             self.feedback_key("");
         }
     }
@@ -462,6 +464,13 @@ impl Editor {
         Some(note)
     }
 
+    /// Cold tabs restore the text with the caret at the end, without field history.
+    pub(super) fn needs_live_field(&self, cx: &gpui::App) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            !draft.note.sticky_note() || draft.field.read(cx).needs_live_editor()
+        })
+    }
+
     pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         self.draft
             .as_ref()
@@ -469,7 +478,15 @@ impl Editor {
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.draft = Some(Draft::new(note, cx));
+        let mut draft = Draft::new(note, cx);
+        draft.in_history = draft.note.is_existing();
+        if draft.note.sticky_note()
+            && let Some(&(anchor, size)) = self.note_placements.get(draft.note.id())
+        {
+            draft.window.anchor = Some(anchor);
+            draft.window.size = size;
+        }
+        self.draft = Some(draft);
     }
 }
 
@@ -551,11 +568,25 @@ impl Viewer {
         )
     }
 
+    /// Whether style controls and edits target the open sticky note draft
+    /// (`Kind::Note`) rather than a separately selected annotation, armed tool, or placed image.
+    pub(super) fn targets_sticky_draft(&self) -> bool {
+        let Some(note) = self.editor.sticky_draft() else {
+            return false;
+        };
+        self.editor.image.is_none()
+            && self.editor.tool.is_none_or(|tool| tool == Tool::Note)
+            && (self.editor.selected.is_empty()
+                || (self.editor.selected.len() == 1 && self.editor.selected[0] == note.id()))
+    }
+
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(note) = self.editor.sticky_draft() {
+        if self.targets_sticky_draft()
+            && let Some(note) = self.editor.sticky_draft()
+        {
             return note.annotation().fields.get("color")?.as_str();
         }
         if self.editor.tool.is_some() || self.editor.selected.is_empty() {
@@ -580,70 +611,88 @@ impl Viewer {
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.sticky_draft().is_some() {
+        if self.editor.label_draft().is_some() {
+            self.restyle_label("color", json!(color), cx);
+            return;
+        }
+        if self.targets_sticky_draft() {
             self.recolor_sticky_draft(color, cx);
             return;
         }
-        if self.editor.composing() {
-            self.restyle_label("color", json!(color), cx);
+        if self.editor.tool.is_none() && self.editor.selected().is_some() {
+            self.recolor_selection(color, cx);
             return;
         }
         if self.editor.busy() {
             return;
         }
-        if self.editor.tool.is_none() && self.editor.selected().is_some() {
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return;
-            };
-            match edits.change_selection(
-                self.editor
-                    .selected
-                    .iter()
-                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-            ) {
-                Ok(true) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
+        match self.editor.tool {
+            Some(tool) => {
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                match tool {
+                    Tool::Note => styles.note_color = color.into(),
+                    Tool::Highlight => styles.highlight_color = Some(color.into()),
+                    Tool::Underline => styles.underline_color = Some(color.into()),
+                    Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
+                    Tool::Squiggly => styles.squiggly_color = Some(color.into()),
+                    Tool::Text => styles.text_color = color.into(),
+                    Tool::Draw => styles.ink_color = Some(color.into()),
+                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
                 }
-                Ok(false) => {}
-                Err(error) => self
-                    .editor
-                    .feedback_error("errors.annotation.update", &error),
+                Settings::set_annotation_styles(styles, cx);
             }
-        } else {
-            match self.editor.tool {
-                Some(tool) => {
-                    let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
-                    match tool {
-                        Tool::Note => styles.note_color = color.into(),
-                        Tool::Highlight => styles.highlight_color = Some(color.into()),
-                        Tool::Underline => styles.underline_color = Some(color.into()),
-                        Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
-                        Tool::Squiggly => styles.squiggly_color = Some(color.into()),
-                        Tool::Text => styles.text_color = color.into(),
-                        Tool::Draw => styles.ink_color = Some(color.into()),
-                        Tool::Shape(_) => styles.shape_color = Some(color.into()),
-                    }
-                    Settings::set_annotation_styles(styles, cx);
+            None => {
+                Settings::set_preference(PreferenceEdit::DefaultAnnotationColor(color.into()), cx)
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn recolor_selection(&mut self, color: &str, cx: &mut Context<Self>) {
+        if self.editor.busy() {
+            return;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return;
+        };
+        match edits.change_selection(
+            self.editor
+                .selected
+                .iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+        ) {
+            Ok(true) => {
+                if let Some(draft) = &mut self.editor.draft
+                    && draft.note.sticky_note()
+                    && self.editor.selected.iter().any(|id| id == draft.note.id())
+                {
+                    draft.note.set_color(color);
                 }
-                None => Settings::set_preference(
-                    PreferenceEdit::DefaultAnnotationColor(color.into()),
-                    cx,
-                ),
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-recolored","color":color}));
             }
+            Ok(false) => {}
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.update", &error),
         }
         cx.notify();
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+        self.publish_edits(edits, false, cx);
+    }
+
+    fn publish_edits(&mut self, edits: PilotEdit, submitted: bool, cx: &mut Context<Self>) {
         // What the view shows changes: the next settled frame is a new rest.
         self.rested = false;
         if let Some(document) = &mut self.document {
             document.set_edits(edits.clone());
         }
         if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
+            let submitted_by = submitted.then_some(self.tab.id.as_str());
+            shared.update(cx, |shared, cx| shared.set_edits(submitted_by, edits, cx));
         }
     }
 
@@ -1182,7 +1231,7 @@ impl Viewer {
         self.editor = Editor::default();
     }
 
-    fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
             self.end_dropped_commit(cx);
             let closed_id = draft.note.id().to_owned();
@@ -1510,7 +1559,11 @@ impl Viewer {
         let command_target = matches!(intent, FinishNote::Then(_) | FinishNote::KeepOpenThen(_))
             .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
-        let session_undo_key = draft.session_undo_key;
+        // Clearing a comment is a separate step even after Share or Save committed the words.
+        let session_undo_key = match intent {
+            FinishNote::DeleteComment => None,
+            _ => draft.session_undo_key,
+        };
         let (id, number) = (doc.id, note.page());
         let Some(&page) = number.checked_sub(1).and_then(|index| doc.pages.get(index)) else {
             self.editor
@@ -1581,7 +1634,7 @@ impl Viewer {
                                 draft.note.sync_committed(entity, &committed_style);
                             }
                         }
-                        viewer.commit_edits(edits, cx);
+                        viewer.publish_edits(edits, true, cx);
                         viewer.hide_edited_label();
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
@@ -1589,8 +1642,9 @@ impl Viewer {
                             run(viewer, window, cx);
                         }
                     } else {
-                        viewer.commit_edits(edits, cx);
+                        viewer.publish_edits(edits, true, cx);
                         viewer.editor.draft = None;
+                        viewer.sync_note(cx);
                         let keep_selected = !sticky_note || markup_comment;
                         if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {
                             viewer.editor.select(None);

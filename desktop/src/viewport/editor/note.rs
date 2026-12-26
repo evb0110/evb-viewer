@@ -201,7 +201,11 @@ impl Editor {
 
 impl Viewer {
     /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
-    pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn recolor_sticky_draft(
+        &mut self,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -430,17 +434,35 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        let Some(draft) = &self.editor.draft else {
+        let Some(note) = self.editor.note_draft(cx) else {
             return;
         };
-        if draft.note.markup_comment() {
-            self.finish_note(super::FinishNote::DeleteComment, window, cx);
+        if note.markup_comment() {
+            if note.has_local_changes() && !note.text.is_empty() {
+                self.keep_note_open_then(window, cx, |viewer, window, cx| {
+                    viewer.finish_note(super::FinishNote::DeleteComment, window, cx);
+                });
+            } else {
+                self.finish_note(super::FinishNote::DeleteComment, window, cx);
+            }
             return;
         }
-        let id = draft.note.id().to_owned();
-        self.cancel_note(window, cx);
-        self.editor.select(Some(id));
-        self.delete_annotation(cx);
+        if !note.is_existing() && !note.has_local_changes() {
+            self.cancel_note(window, cx);
+            return;
+        }
+        // Deleted sticky notes still carry their contents through recovery and Undo.
+        if note.too_long_for_recovery() {
+            self.editor
+                .feedback_key("errors.workspace.recoveryNoteTooLong");
+            cx.notify();
+            return;
+        }
+        let id = note.id().to_owned();
+        self.after_note(window, cx, move |viewer, _, cx| {
+            viewer.editor.select(Some(id));
+            viewer.delete_annotation(cx);
+        });
     }
 
     fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1209,7 +1231,7 @@ mod tests {
                     .insert("readOnly".into(), serde_json::Value::Bool(true));
                 viewer.open_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
                 let controls = viewer.style_controls(cx).unwrap();
-                assert!(controls.read_only);
+                assert_eq!(controls.read_only, Some("errors.annotation.lockedNote"));
                 assert!(!controls.has_color);
                 viewer.pick_color("#16a34a", cx);
                 assert_eq!(viewer.current_color(cx), Some("#2563eb"));
