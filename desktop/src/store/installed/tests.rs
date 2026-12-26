@@ -176,6 +176,33 @@ impl Drop for Copy {
 }
 
 #[test]
+fn a_full_profile_does_not_refuse_a_session_on_a_roomy_store() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("session", &["book"]);
+    let before = copy.files();
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    // The optional activation receipt cannot be written either.
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let result = prepare_in(&copy.profile, chosen, &build, |path| {
+        if path.ends_with("EVB Viewer") {
+            Ok(0)
+        } else {
+            plenty(path)
+        }
+    });
+    hooks::clear();
+    let prepared = result.unwrap();
+    assert_eq!(prepared.root, copy.root);
+    assert!(prepared.activation.is_none());
+    assert!(prepared.refused.is_empty());
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
 fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
     let copy = Copy::new();
     let build = ReleaseTag::parse_version(VERSION).unwrap();
