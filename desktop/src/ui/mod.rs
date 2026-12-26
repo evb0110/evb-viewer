@@ -1,10 +1,13 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+#[cfg(all(test, target_os = "linux"))]
+mod atspi_tests;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
+pub mod contrast;
 pub mod dialog;
 pub mod disclosure;
 pub mod handle;
@@ -84,8 +87,19 @@ pub use tooltip::{
     note_tooltip_overlay,
 };
 
+/// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
+pub trait Heading: StatefulInteractiveElement {
+    fn heading(self, level: usize) -> Self {
+        // AccessKit counts levels from zero.
+        self.role(Role::Heading).aria_level(level - 1)
+    }
+}
+impl<T: StatefulInteractiveElement> Heading for T {}
+
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
-use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
+use gpui::{
+    AnyView, App, Context, Entity, KeyBinding, Role, StatefulInteractiveElement, Window, px,
+};
 use gpui_component::theme::{Theme, ThemeMode};
 use std::borrow::Cow;
 
@@ -313,7 +327,7 @@ fn sync(cx: &mut App) {
     if *gpui_component::locale() != *locale {
         gpui_component::set_locale(locale);
     }
-    let mode = if dark {
+    let mode = if contrast::is_dark(dark) {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
@@ -322,7 +336,7 @@ fn sync(cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     let colors = Colors::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let hsla = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
     let mono = mono_font(cx);
     Theme::update(cx, |theme| {
@@ -347,6 +361,10 @@ fn sync(cx: &mut App) {
         theme.popover_foreground = colors.text;
         theme.overlay = colors.scrim;
         theme.danger = colors.error;
+        if contrast::active() {
+            theme.danger_foreground = hsla(palette.text_inverted);
+            theme.button_danger_foreground = hsla(palette.text_inverted);
+        }
         theme.warning = hsla(palette.warning);
         theme.info = colors.info;
         theme.success = colors.success;
@@ -385,6 +403,73 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
         serde_json::Value::Object(nodes) => nodes,
         other => panic!("no nodes: {other}"),
     }
+}
+
+/// The drawn controls, headings and lists a screen reader cannot name, with where each was made.
+#[cfg(test)]
+pub(crate) fn a11y_unnamed(surface: &str, window: &gpui::Window) -> Vec<String> {
+    const NAMED: &[&str] = &[
+        "Button",
+        "CheckBox",
+        "ComboBox",
+        "Dialog",
+        "Heading",
+        "Image",
+        "Link",
+        "List",
+        "ListBox",
+        "ListBoxOption",
+        "ListItem",
+        "Menu",
+        "MenuItem",
+        "MenuItemCheckBox",
+        "MenuItemRadio",
+        "ProgressIndicator",
+        "RadioButton",
+        "RadioGroup",
+        "SearchInput",
+        "Slider",
+        "SpinButton",
+        "Splitter",
+        "Switch",
+        "Tab",
+        "TabList",
+        "TextInput",
+        "Toolbar",
+        "Tree",
+        "TreeItem",
+    ];
+    let nodes = a11y_nodes(window);
+    let mut named = 0;
+    let mut unnamed = Vec::new();
+    for node in nodes.values() {
+        let aria = &node["aria"];
+        let role = aria["role"].as_str().unwrap_or_default();
+        if !NAMED.contains(&role) {
+            continue;
+        }
+        if role == "Heading" && aria["level"].is_null() {
+            unnamed.push(format!(
+                "{surface}: Heading without a level {} at {}",
+                node["element_id"], node["source_location"]
+            ));
+        }
+        if aria["label"]
+            .as_str()
+            .is_some_and(|label| !label.trim().is_empty())
+        {
+            named += 1;
+        } else {
+            unnamed.push(format!(
+                "{surface}: {role} {} at {}",
+                node["element_id"], node["source_location"]
+            ));
+        }
+    }
+    if named == 0 {
+        unnamed.push(format!("{surface}: no named controls"));
+    }
+    unnamed
 }
 
 #[cfg(test)]
@@ -571,17 +656,6 @@ mod tests {
     /// a choice role.
     #[test]
     fn no_button_has_a_selected_state() {
-        // Open pull requests rewrite these; remove each entry as its file is fixed.
-        const PENDING: &[&str] = &[
-            "ui/menu.rs",
-            "viewport/annotations_panel.rs",
-            "viewport/controls/output.rs",
-            "viewport/controls/protected.rs",
-            "viewport/controls/settings_page.rs",
-            "viewport/controls/view.rs",
-            "viewport/review.rs",
-            "viewport/scan.rs",
-        ];
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut pending = vec![root.clone()];
         let mut found = Vec::new();
@@ -597,7 +671,7 @@ mod tests {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                if !name.ends_with(".rs") || PENDING.contains(&name.as_str()) {
+                if !name.ends_with(".rs") {
                     continue;
                 }
                 // The last role written before a selected state is its element's.

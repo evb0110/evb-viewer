@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IAgentAssistantTokenUsage } from '@contracts/agent';
-import { ASSISTANT_MCP_TOOLS } from '@electron/features/agent/mcp/mcpToolPolicy';
+import { ASSISTANT_MCP_TOOLS } from '@contracts/mcp/mcpToolPolicy';
 import {
     PiAssistantSession,
     PiRpcClient,

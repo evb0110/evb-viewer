@@ -11,6 +11,7 @@ use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
 use super::{StoreError, access, attributes, drill, fsio, witness};
+use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -19,9 +20,11 @@ use std::path::{Path, PathBuf};
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
 pub enum Outcome {
-    /// `witness`: the destination's witness after the write, the new baseline.
     Published {
-        witness: String,
+        /// Asked once more right before the acknowledgement.
+        installed: Installed,
+        /// The SHA-256 of the bytes this publication wrote, whatever the destination holds since.
+        sha256: Option<String>,
         kept_original: Option<PathBuf>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
@@ -31,19 +34,69 @@ pub enum Outcome {
     },
 }
 
+/// The new file of a Save, and how to tell that it is still there as the Save left it.
+pub struct Installed {
+    destination: PathBuf,
+    revision: PathBuf,
+    length: u64,
+    /// The metadata fact of the staged copy.
+    staged: String,
+    stamp: replace::Stamp,
+    /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
+    /// proves nothing later, and the content is compared each time.
+    compared: Option<String>,
+}
+
+impl Installed {
+    /// The witness of the file while it holds what the Save approved. Reads it where the time of its last change
+    /// moved or is not told, and where the move into place gave it another time or id.
+    pub fn witness(&mut self) -> Option<String> {
+        let found = witness::approval(&self.destination).ok().flatten()?;
+        let fact = witness::approved_fact(&found)?;
+        let is_compared = self
+            .compared
+            .as_deref()
+            .is_some_and(|compared| witness::proves_unchanged(compared, &found));
+        if is_compared || (fact == self.staged && self.stamp.proves(&found)) {
+            return Some(fact.into());
+        }
+        self.compare().ok().flatten()
+    }
+
+    /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
+    fn compare(&mut self) -> io::Result<Option<String>> {
+        let compared = witness::read_approved(&self.destination, |file, length| {
+            drill::point("installed-compare")?;
+            let is_same =
+                length == self.length && witness::same_as_file(&self.revision, file, length)?;
+            drill::point("installed-compared")?;
+            Ok(is_same)
+        })?;
+        let Some((true, approval)) = compared else {
+            return Ok(None);
+        };
+        let fact = witness::approved_fact(&approval).map(str::to_owned);
+        self.compared = Some(approval);
+        Ok(fact)
+    }
+}
+
 /// The destination state the caller approved.
 #[derive(Default)]
 pub enum Expected {
     #[default]
     Any,
     Missing,
+    /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
+    /// answers with a conflict.
+    New,
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing => None,
+            Self::Any | Self::Missing | Self::New => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -51,8 +104,23 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing => found.is_none(),
+            Self::Missing | Self::New => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
+        }
+    }
+
+    /// Whether the file at `destination` is the approved one. Under another time or other numbers its bytes
+    /// decide, where they are known: that reads the whole file.
+    fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
+        let found = witness::path_fact(destination)?;
+        if self.matches(found.as_deref()) {
+            return Ok(true);
+        }
+        match original {
+            Some(original) if witness::same_length(found.as_deref(), self.version()) => {
+                original.compare(destination)
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -67,28 +135,109 @@ pub enum Original {
 }
 
 impl Original {
-    /// Reads the whole file. One that cannot be read counts as different, so it is kept.
-    fn is_at(&self, path: &Path) -> bool {
-        let same = (|| {
-            let length = fs::metadata(path)?.len();
-            match self {
-                Self::Copy(copy) => {
-                    Ok(length == copy.length && witness::same_bytes(path, &copy.path, length)?)
-                }
-                Self::Content(content) => Ok(witness::content_of_path(path, length)? == *content),
+    /// Reads the whole file. One that changes meanwhile counts as different.
+    pub(super) fn compare(&self, path: &Path) -> io::Result<bool> {
+        match self {
+            Self::Copy(copy) => Ok(witness::read_unchanged(path, |file, length| {
+                Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
+            })? == Some(true)),
+            Self::Content(content) => witness::holds(path, content),
+        }
+    }
+
+    /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
+    /// of another length is not read. `lasting` takes the `witness::Seen::lasting` of a file that is the same.
+    fn compare_once(&self, path: &Path, lasting: &mut Option<String>) -> io::Result<bool> {
+        let read = witness::read_once(path, |file, length| match self {
+            Self::Copy(copy) => {
+                Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
             }
-        })();
-        same.unwrap_or_else(|error: io::Error| {
+            Self::Content(content) => Ok(content.starts_with(&format!("content-v2:{length}:"))
+                && witness::content_of_file(file, length)? == *content),
+        })?;
+        let is_same = matches!(read, Some((true, _)));
+        *lasting = read.and_then(|(_, look)| look).filter(|_| is_same);
+        Ok(is_same)
+    }
+
+    /// As `compare`. A file that cannot be read counts as different, so it is kept.
+    pub(super) fn is_at(&self, path: &Path) -> bool {
+        self.compare(path).unwrap_or_else(|error| {
             log::warn!("Cannot compare a replaced file, so it is kept: {error}");
             false
         })
     }
 
-    fn of_version(version: Option<&str>) -> Option<Self> {
+    pub(super) fn of_version(version: Option<&str>) -> Option<Self> {
         version
             .and_then(witness::content_fact)
             .map(|content| Self::Content(content.into()))
     }
+}
+
+/// What the file at a destination is to the version `baseline` names, after a time in which nobody watched it.
+#[derive(Debug, PartialEq)]
+pub enum Destination {
+    /// That version, under this fact.
+    Same(String),
+    /// Its size and time under other file numbers, and nothing is known of its bytes: too little to
+    /// replace the file on.
+    Unproven,
+    /// Another version. So is one whose size or time differs while nothing is known of the bytes.
+    Other,
+    Missing,
+}
+
+/// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
+/// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
+/// by a read of the whole file: equal metadata counts only where nothing is known of them.
+pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+    judge_by(path, baseline, original, |known| known.compare(path))
+}
+
+/// As `judge`, to show the document after a crash: reads the file once. A Save judges it again. With the
+/// `witness::Seen::lasting` of the file, where a read proved it to be `Same`.
+pub fn judge_to_show(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+) -> io::Result<(Destination, Option<String>)> {
+    let mut lasting = None;
+    let found = judge_by(path, baseline, original, |known| {
+        known.compare_once(path, &mut lasting)
+    })?;
+    Ok((found, lasting))
+}
+
+fn judge_by(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+    mut compare: impl FnMut(&Original) -> io::Result<bool>,
+) -> io::Result<Destination> {
+    let known = Original::of_version(Some(baseline)).or(original);
+    for _ in 0..2 {
+        let Some(fact) = witness::path_fact(path)? else {
+            return Ok(Destination::Missing);
+        };
+        let Some(known) = &known else {
+            return Ok(if witness::same(Some(&fact), Some(baseline)) {
+                Destination::Same(fact)
+            } else if witness::same_version(Some(&fact), Some(baseline)) {
+                Destination::Unproven
+            } else {
+                Destination::Other
+            });
+        };
+        if !compare(known)? {
+            break;
+        }
+        // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
+        if witness::path_fact(path)?.as_deref() == Some(&*fact) {
+            return Ok(Destination::Same(fact));
+        }
+    }
+    Ok(Destination::Other)
 }
 
 /// Adds the content of the file at `destination` to the version the caller approved, while it is that
@@ -151,29 +300,60 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
         .unwrap_or_default()
         .to_string_lossy();
     let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
-    if !fs::symlink_metadata(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
+    if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
         return displaced;
     }
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
     destination.with_file_name(format!(".{digest}.evb-replaced"))
 }
 
+/// Whether a publish to a place that cannot be told may have left a version of the file under a name that only
+/// its record gives. Only lists the folder.
+pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
+    let folder = Path::new(destination).parent();
+    let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
+        return true;
+    };
+    let is_left =
+        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
+    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+        return true;
+    }
+    let is_moved_aside = |name: &str| {
+        let backup = name.rsplit_once(".bak-").map(|(_, id)| id);
+        name.starts_with('.') && name.ends_with(".evb-replaced")
+            || backup.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    // A folder that is away or cannot be read says nothing.
+    fs::read_dir(folder).map_or(true, |mut entries| {
+        entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                is_moved_aside(&entry.file_name().to_string_lossy())
+            })
+        })
+    })
+}
+
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.
 pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<String> {
+    name_within(MAX_PATH_COMPONENT_BYTES, file_name, suffix)
+}
+
+fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
     let extension = match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",
     };
     let stem = &file_name[..file_name.len() - extension.len()];
     let tail = format!("{suffix}{extension}");
-    if tail.len() > MAX_PATH_COMPONENT_BYTES {
+    if tail.len() > limit {
         return Err(fsio::invalid(
             "output filename suffix exceeds the file name limit",
         ));
     }
     let mut kept = String::new();
     for character in stem.chars() {
-        if kept.len() + character.len_utf8() > MAX_PATH_COMPONENT_BYTES - tail.len() {
+        if kept.len() + character.len_utf8() > limit - tail.len() {
             break;
         }
         kept.push(character);
@@ -182,18 +362,27 @@ pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<Stri
 }
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
-/// another file. A taken name that already is this file (a move a crash cut short) is used.
+/// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
         } else {
             format!(" (original {copy})")
         };
-        let kept = target.with_file_name(name_with_suffix(&name, &suffix)?);
-        let taken = fs::symlink_metadata(&kept).is_ok();
-        if !taken || fsio::same_file(&kept, source) {
+        let mut kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+        let mut found = fsio::entry(&kept);
+        if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
+            limit = name.len();
+            kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+            found = fsio::entry(&kept);
+        }
+        let taken = found.is_ok();
+        // One that is not proved to be this file, also because it cannot be read, is another file.
+        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             if taken {
                 fsio::remove(source)?;
             } else {
@@ -206,16 +395,17 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 }
 
 /// `settleDisplacedOriginal`: puts the displaced file back when the save never installed its bytes, removes
-/// it when the destination holds what the save installed and its bytes are the `original`, and otherwise
-/// keeps it beside the destination. Returns where it was kept. Records of earlier builds name no content:
-/// only then the metadata of `baseline` decides. `kept`: the attributes the new file took from the displaced
-/// one, which the reader may have changed until the replacement.
+/// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
+/// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
+/// decides. `kept`: the attributes the new file took from the displaced
+/// one, which the reader may have changed until the replacement. `staging`: the free name the staged copy had.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
-    installed: bool,
+    installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
+    staging: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
@@ -228,7 +418,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            Err(_) if fsio::same_file(destination, &displaced) => {
+            Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
                 fsio::remove(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
@@ -237,7 +427,8 @@ fn settle_displaced(
             Err(_) => return keep_original_beside(&displaced, destination).map(Some),
         }
     }
-    if fsio::same_file(destination, &displaced) {
+    // In doubt it is another file: its bytes decide below, or it is kept.
+    if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
         fsio::remove(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
@@ -246,21 +437,39 @@ fn settle_displaced(
         Some(original) => original.is_at(&displaced),
         None => witness::same(Some(&found), baseline),
     };
-    if installed && known() {
+    // The new file is looked at last: reading the replaced one can take long.
+    if let Some(installed) = installed
+        && known()
+        && installed.witness().is_some()
+    {
         if let Some(kept) = kept {
-            attributes::follow(kept, &displaced, destination);
+            installed.stamp.renew(destination, || {
+                io::Result::Ok(attributes::follow(kept, &displaced, destination))
+            })?;
         }
-        fsio::remove(&displaced)?;
+        // A share, and a FAT volume under Windows, keeps the name of a removed file while a program has it
+        // open, as this one has what it opened, and the next Save needs this name. The record names the other.
+        let removed =
+            staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
+        drill::point("s5-set-aside")?;
+        fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::sync_parent(destination);
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
 }
 
-/// Whether the staging name holds nothing of anyone else's: missing, no witness staged yet, or the staged copy.
-fn holds_only_staged(temp: &Path, staged: Option<&str>) -> bool {
+/// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
+fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, None, None, None, None)
+}
+
+/// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
+/// gets the metadata fact of the file there.
+fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool {
     match witness::path_fact(temp) {
         Ok(None) => true,
-        Ok(Some(found)) => staged.is_none_or(|staged| witness::same(Some(&found), Some(staged))),
+        Ok(Some(found)) => is_staged(&found),
         Err(_) => false,
     }
 }
@@ -274,20 +483,16 @@ pub struct Settled {
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
 /// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
-/// `original` is what the document knows of the bytes there before, unless the record names them itself.
-/// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
-/// destination cannot be read, so the record stays for later.
-/// `discard`: the reader gave up a Save reported as failed, so the version it replaced is never removed.
+/// `expected` is the content the publish was to install. The witness names it only where the destination holds
+/// it: after a crash another program can have changed the file since, with its size, time and id as they were,
+/// and a rename can renumber it. Errors while the destination cannot be read, so the record stays for later.
+///
+/// A Save removes the version it replaced before anyone hears that it is done. One that is still here belongs to
+/// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
 pub fn settle(
     record: &PendingPublish,
-    baseline: Option<&str>,
-    original: Option<&Original>,
-    discard: bool,
-    expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
+    mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
-    let recorded = Original::of_version(record.baseline.as_deref());
-    let original = recorded.as_ref().or(original);
-    let baseline = record.baseline.as_deref().or(baseline);
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
@@ -306,8 +511,48 @@ pub fn settle(
             && temp
                 .file_name()
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
-        if ours {
-            if holds_only_staged(temp, published) {
+        if ours && record.is_installed() {
+            // A link that took the destination's place can lead to the staging name: nothing moves then.
+            fsio::assert_no_symlink(destination)?;
+            // The only name of these bytes, if another file took the destination's place since.
+            let is_same = match fsio::is_proved_same_file(temp, destination) {
+                // It would stay so at every start.
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+                same => same?,
+            };
+            if is_same {
+                staging_removed = fsio::remove(temp);
+            } else {
+                drill::point("settle-apart")?;
+                // A recorded name that this volume refuses may still exist on the original drive.
+                let regular_file = |path: &Path| {
+                    fsio::assert_no_symlink(path)?;
+                    match fsio::entry(path) {
+                        Ok(entry) if entry.is_file() => Ok(true),
+                        Ok(_) => Err(replace::changed()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                };
+                if regular_file(temp)? {
+                    // An absent destination is safe too. A directory or other special entry is not.
+                    regular_file(destination)?;
+                    kept_originals.push(keep_original_beside(temp, destination)?);
+                }
+            }
+        } else if ours {
+            // Its content decides where that is known: it can have changed with its size and time as they were.
+            let is_staged = |found: &str| match &mut expected {
+                _ if published.is_none() => true,
+                None => witness::same(Some(found), published),
+                Some(expected) => {
+                    witness::same_version(Some(found), published)
+                        && expected()
+                            .and_then(|known| witness::holds(temp, &known))
+                            .unwrap_or(false)
+                }
+            };
+            if holds_only_staged(temp, is_staged) {
                 // Another program may still hold it: that must not keep the original under its hidden name.
                 staging_removed = fsio::remove(temp);
             } else {
@@ -317,7 +562,10 @@ pub fn settle(
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                         return Err(error);
                     }
-                    Err(_) if fsio::same_file(&displaced_path(destination), temp) => {
+                    Err(_)
+                        if fsio::is_proved_same_file(&displaced_path(destination), temp)
+                            .unwrap_or(false) =>
+                    {
                         fsio::remove(temp)?;
                     }
                     Err(_) => {
@@ -328,25 +576,21 @@ pub fn settle(
         }
     }
     let after = witness::path_fact(destination)?;
-    let mut renumbered_content = None;
-    if let (Some(found), Some((length, expected))) = (&after, expected)
-        && witness::renumbered(Some(found), published)
+    let mut installed_content = None;
+    if let (Some(found), Some(expected)) = (&after, expected)
+        && witness::same_length(Some(found), published)
+        && let Some((content, approval)) =
+            witness::read_approved(destination, witness::content_of_file)?
+        && witness::approved_fact(&approval) == Some(found)
+        && expected().is_ok_and(|expected| expected == content)
     {
-        let content = witness::content_of_path(destination, length)?;
-        if content == expected()? && witness::path_fact(destination)?.as_ref() == Some(found) {
-            renumbered_content = Some(content);
-        }
+        installed_content = Some(content);
     }
-    let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    if let Some(kept) =
-        settle_displaced(destination, baseline, installed && !discard, original, None)?
-    {
-        kept_originals.push(kept);
-    }
+    kept_originals.extend(keep_displaced(destination)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
-    let witness = match renumbered_content {
+    let witness = match installed_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
     };
@@ -381,39 +625,51 @@ fn copy_revision(source: &Source<'_>, temp: &Path) -> io::Result<()> {
 }
 
 /// A same-size write can leave the timestamp unchanged. Compare the full logical revision, which
-/// may be shorter than its backing file, and recheck the staging name after reading it.
-fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> {
+/// may be shorter than its backing file, and recheck the staging name after reading it. Returns the
+/// SHA-256 of the bytes.
+fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<String> {
     let Some(stat) = witness::path_stat(temp)? else {
         return Err(replace::changed());
     };
     if stat.size != source.length || stat.fact() != fact {
         return Err(replace::changed());
     }
-    if !witness::same_bytes(source.path, temp, source.length)? {
+    let Some(sha256) = witness::same_bytes_hash(source.path, temp, source.length)? else {
         return Err(replace::changed());
-    }
+    };
     if witness::path_fact(temp)?.as_deref() != Some(fact) {
         return Err(replace::changed());
     }
-    Ok(())
+    Ok(sha256)
 }
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
-/// document knows of the bytes there; without it the content in `expected` counts.
+/// document knows of the bytes there; without it the content in `expected` counts. `kept_originals` gets the
+/// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next.
 pub fn publish(
     destination: &Path,
     source: Source<'_>,
     expected: &Expected,
     original: Option<&Original>,
     journal: Journal<'_>,
+    kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
-    settle_displaced(destination, expected.version(), true, original, None)?;
+    // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
+    let displaced = displaced_path(destination);
+    if matches!(expected, Expected::Missing)
+        && replace::inspect(destination) == PathState::Missing
+        && replace::inspect(&displaced) == PathState::File
+    {
+        // The reader chose a free name: an old version put back there would refuse this Save.
+        kept_originals.push(keep_original_beside(&displaced, destination)?);
+    }
+    kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if !expected.matches(existing.as_deref()) {
+    if !expected.is_at(destination, original)? {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });
@@ -439,71 +695,89 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
+            Expected::New => Target::New,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
             }
         };
+        let mut sha256 = None;
         let replaced = replace::atomic_replace(&temp, destination, target, &mut || {
-            check_staged(&source, &temp, &fact)?;
+            sha256 = Some(check_staged(&source, &temp, &fact)?);
             if matches!(expected, Expected::Any) {
                 return assert_writable(destination);
             }
-            let found = witness::path_fact(destination)?;
-            if !expected.matches(found.as_deref()) {
+            if !expected.is_at(destination, original)? {
                 return Err(replace::changed());
             }
-            if found.is_some() {
+            if existing.is_some() {
                 assert_writable(destination)?;
             }
             Ok(())
         });
-        let lost_rights = match replaced {
+        let replace::Replaced { lost_rights, stamp } = match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
                     kept_original: None,
                 });
             }
             Err(error) => return Err(error.into()),
-            Ok(lost_rights) => lost_rights,
+            Ok(replaced) => replaced,
         };
         drill::point("s4-replaced")?;
-        let after = witness::path_fact(destination)?;
-        let installed = after.as_deref() == Some(fact.as_str())
-            || (witness::renumbered(after.as_deref(), Some(&fact)) && {
-                let found = witness::content_of_path(destination, source.length).ok();
-                let published = witness::content_of_path(source.path, source.length).ok();
-                found.is_some()
-                    && found == published
-                    && witness::path_fact(destination).ok().flatten() == after
-            });
+        let mut installed = Installed {
+            destination: destination.into(),
+            revision: source.path.into(),
+            length: source.length,
+            staged: fact,
+            stamp,
+            compared: None,
+        };
         let kept_original = settle_displaced(
             destination,
             expected.version(),
-            installed,
+            Some(&mut installed),
             original,
             kept.as_ref(),
+            Some(&temp),
         )?;
-        Ok(match after {
-            Some(witness) if installed => Outcome::Published {
-                witness,
+        Ok(if installed.witness().is_some() {
+            Outcome::Published {
+                installed,
+                sha256,
                 kept_original,
                 lost_rights,
-            },
-            _ => Outcome::Conflict { kept_original },
+            }
+        } else {
+            Outcome::Conflict { kept_original }
         })
     })();
-    // A failure between the two moves left no file under this name: put the old one back now. What cannot be
-    // moved stays recorded for `settle`.
-    if result.is_err()
-        && replace::inspect(destination) == PathState::Missing
-        && let Err(error) = settle_displaced(destination, None, false, None, None)
-    {
-        stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
+    // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
+    // cannot be moved stays for `settle`.
+    if result.is_err() {
+        match keep_displaced(destination) {
+            Ok(kept) => kept_originals.extend(kept),
+            Err(error) => {
+                stderr_line!(
+                    "evb-viewer-next: cannot put back a file a failed Save moved aside: {error}"
+                );
+            }
+        }
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.
-    if holds_only_staged(&temp, staged.as_deref()) {
+    let is_staged =
+        |found: &str| {
+            staged.as_deref().is_none_or(|staged| {
+                found == staged
+                    && witness::read_unchanged(&temp, |file, length| {
+                        Ok(length == source.length
+                            && witness::same_as_file(source.path, file, length)?)
+                    })
+                    .is_ok_and(|same| same == Some(true))
+            })
+        };
+    if holds_only_staged(&temp, is_staged) {
         let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
     }
     result

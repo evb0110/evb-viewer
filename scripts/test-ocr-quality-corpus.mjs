@@ -20,10 +20,10 @@ import {
     POOR_SCAN_OCR_RECOGNITION_OPTIONS,
     probeEvbEngineBinary,
     readOcrCheckpoints,
-    resolveEvbEngineBinary,
     resolveOcrJobModelInputs,
     runEvbEngineJob,
 } from './ocrQualityEngine.mjs';
+import { resolveEvbEngineBinary } from './lib/evbEngineBinary.mjs';
 import {
     buildOcrQualityCaseCatalog,
     evaluateCheckpointWordQuality,

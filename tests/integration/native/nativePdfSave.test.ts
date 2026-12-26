@@ -1,31 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import {
-    access,
-    mkdir,
-    mkdtemp,
-    readdir,
-    readFile,
-    rm,
-    stat,
-    symlink,
-    writeFile,
-} from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     PDFDocument,
+    PDFName,
+    PDFString,
     StandardFonts,
     rgb,
 } from 'pdf-lib';
-import {
-    afterAll,
-    afterEach,
-    describe,
-    expect,
-    it,
-} from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { copyFileAtomic } from '@electron/file-access/documentFileWriteAtomic';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runEngine } from '@scripts/lib/runEngine';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;
 
@@ -46,10 +31,41 @@ async function createTinyPdf(path: string) {
     await writeFile(path, await document.save());
 }
 
+/** Three pages with a bookmark inside another one, page labels of two kinds and page 2 as the opening page. */
+async function createBook(path: string) {
+    const document = await PDFDocument.create();
+    const [first, second, third] = [document.addPage(), document.addPage(), document.addPage()].map((page) => page.ref);
+    const { context } = document;
+    const [outlines, preface, thanks, text] = [context.nextRef(), context.nextRef(), context.nextRef(), context.nextRef()];
+    context.assign(outlines, context.obj({ Type: 'Outlines', First: preface, Last: text, Count: 3 }));
+    context.assign(
+        preface,
+        context.obj({
+            Title: PDFString.of('Preface'),
+            Parent: outlines,
+            Next: text,
+            First: thanks,
+            Last: thanks,
+            Count: 1,
+            Dest: [first!, 'Fit'],
+        }),
+    );
+    context.assign(thanks, context.obj({ Title: PDFString.of('Thanks'), Parent: preface, Dest: [second!, 'Fit'] }));
+    context.assign(text, context.obj({ Title: PDFString.of('Text'), Parent: outlines, Prev: preface, Dest: [third!, 'Fit'] }));
+    document.catalog.set(PDFName.of('Outlines'), outlines);
+    document.catalog.set(PDFName.of('PageLabels'), context.obj({ Nums: [0, { S: 'r' }, 2, { S: 'D' }] }));
+    document.catalog.set(PDFName.of('OpenAction'), context.obj([second!, 'Fit']));
+    await writeFile(path, await document.save());
+}
+
+async function readCatalog(path: string) {
+    return (await runEngine({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [path])).report.data;
+}
+
 async function verifyPdfStructure(path: string, expectedPageCount: number) {
     const [check, pageCount] = await Promise.all([
-        runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [path]),
-        runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'page-count' } }, [path]),
+        runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [path]),
+        runEngine({ kind: 'pdf-structure', options: { kind: 'page-count' } }, [path]),
     ]);
     expect(check.report).toEqual({ pageCount: expectedPageCount, warnings: [] });
     expect(pageCount.report.pageCount).toBe(expectedPageCount);
@@ -73,15 +89,10 @@ describe('native PDF save integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
-    it('saves a real tiny PDF with evb-engine, validates structure, publishes atomically, and reopens after failure', async () => {
+    it('saves a real tiny PDF with evb-engine, validates its structure and writes nothing for a rejected change', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-pdf-save-'));
         const inputPath = join(tempRoot, 'input.pdf');
         const nativeOutputPath = join(tempRoot, 'native-output.pdf');
-        const publishedPath = join(tempRoot, 'published.pdf');
         const failedOutputPath = join(tempRoot, 'failed-output.pdf');
         await createTinyPdf(inputPath);
         const mutations = {
@@ -101,7 +112,7 @@ describe('native PDF save integration', () => {
             }],
         };
 
-        const saved = await runDesktopEngine(
+        const saved = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -120,13 +131,10 @@ describe('native PDF save integration', () => {
         expect((await stat(nativeOutputPath)).size).toBeGreaterThan((await stat(inputPath)).size);
         await verifyPdfStructure(nativeOutputPath, 1);
 
-        await copyFileAtomic(nativeOutputPath, publishedPath);
-        await verifyPdfStructure(publishedPath, 1);
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
-        const publishedBeforeFailure = await readFile(publishedPath);
+        await expect(PDFDocument.load(await readFile(nativeOutputPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
 
         await expect(
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -142,37 +150,63 @@ describe('native PDF save integration', () => {
             ),
         ).rejects.toMatchObject({ code: expect.any(String) });
         await expect(access(failedOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    }, NATIVE_INTEGRATION_TIMEOUT_MS);
 
-        await expect(copyFileAtomic(failedOutputPath, publishedPath, { durable: true })).rejects.toBeTruthy();
-        await verifyPdfStructure(publishedPath, 1);
-        await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
-
-        // Exclusive staging guard: copyFileAtomic must refuse an existing temporaryPath without deleting it.
-        const existingTempPath = join(tempRoot, 'preexisting.tmp');
-        await writeFile(existingTempPath, 'do-not-clobber', 'utf8');
-        await expect(copyFileAtomic(nativeOutputPath, publishedPath, { temporaryPath: existingTempPath })).rejects.toMatchObject({
-            code: 'EEXIST',
+    it('keeps the bookmarks, page labels and opening page that a save does not name', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-pdf-save-'));
+        const inputPath = join(tempRoot, 'book.pdf');
+        await createBook(inputPath);
+        const book = await readCatalog(inputPath);
+        expect(book).toMatchObject({
+            bookmarks: [{ title: 'Preface', items: [{ title: 'Thanks' }] }, { title: 'Text' }],
+            openingPageIndex: 1,
         });
-        await expect(readFile(existingTempPath, 'utf8')).resolves.toBe('do-not-clobber');
-        await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
+        expect(book).toHaveProperty('pageLabels.length', 2);
 
-        // Competing directory and symlink-to-directory guards on copyNewFile (including racing past initial lstat).
-        const { copyNewFile } = await import('@document-store/nodeStorePort');
-        const competingDir = join(tempRoot, 'competing-dir');
-        await mkdir(competingDir);
-        await expect(copyNewFile(nativeOutputPath, competingDir)).rejects.toMatchObject(
-            process.platform === 'win32' ? { code: expect.stringMatching(/^(?:EEXIST|EPERM)$/u) } : { code: 'EEXIST' },
-        );
-        expect(await readdir(competingDir)).toEqual([]);
-
-        if (process.platform !== 'win32') {
-            const symlinkTargetDir = join(tempRoot, 'symlink-target-dir');
-            const competingSymlink = join(tempRoot, 'competing-symlink');
-            await mkdir(symlinkTargetDir);
-            await symlink(symlinkTargetDir, competingSymlink);
-            await expect(copyNewFile(nativeOutputPath, competingSymlink)).rejects.toMatchObject({ code: 'EEXIST' });
-            expect(await readdir(symlinkTargetDir)).toEqual([]);
+        async function save(name: string, mutations: object) {
+            const outputPath = join(tempRoot, name);
+            await runEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: { operation: 'saveMutations', payload: { modifiedAt: 'D:20260829000000Z', mutations } },
+                },
+                [inputPath],
+                { outputPath },
+            );
+            await verifyPdfStructure(outputPath, 3);
+            return readCatalog(outputPath);
         }
+
+        const annotation = {
+            author: 'native-integration',
+            color: null,
+            createdAt: 1,
+            markerRect: { height: 0.08, left: 0.2, top: 0.2, width: 0.2 },
+            pageIndex: 0,
+            stableKey: 'native-integration:note',
+            text: 'native integration annotation',
+        };
+        await expect(save('annotation.pdf', { freeTextNotes: [annotation] })).resolves.toEqual(book);
+        const removed = { bookmarks: { totalPages: 3, untitledLabel: 'Untitled', items: [] } };
+        await expect(save('removed.pdf', removed)).resolves.toEqual({ ...Object(book), bookmarks: [] });
+
+        const pageLabels = {
+            totalPages: 3,
+            ranges: [
+                { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+                { startPage: 2, style: 'D', prefix: 'A-', startNumber: 1 },
+            ],
+        };
+        const relabelled = await save('labels.pdf', { pageLabels });
+        expect(relabelled).toEqual({ ...Object(book), pageLabels: expect.any(Array) });
+        expect(relabelled).toMatchObject({ pageLabels: [{ pageIndex: 0 }, { pageIndex: 1, prefix: 'A-' }] });
+        await expect(save('opening.pdf', { openingPage: { totalPages: 3, pageIndex: 2 } })).resolves.toEqual({
+            ...Object(book),
+            openingPageIndex: 2,
+        });
+        await expect(save('no-opening.pdf', { openingPage: { totalPages: 3, pageIndex: null } })).resolves.toEqual({
+            ...Object(book),
+            openingPageIndex: null,
+        });
     }, NATIVE_INTEGRATION_TIMEOUT_MS);
 });

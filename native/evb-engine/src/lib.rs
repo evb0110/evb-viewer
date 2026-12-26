@@ -4,6 +4,7 @@
 mod android;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod djvu_read;
+mod djvu_text;
 #[cfg(not(target_family = "wasm"))]
 mod files;
 mod image_export;
@@ -51,9 +52,19 @@ impl Control {
 struct Context<'a> {
     files: Files<'a>,
     control: &'a Control,
-    notify: &'a dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
+    notify: &'a dyn Fn(Event),
     workers: usize,
     memory_mb: Option<usize>,
+}
+
+impl Context<'_> {
+    fn report(&self, event: Event) -> io::Result<()> {
+        if self.control.cancelled.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        (self.notify)(event);
+        Ok(())
+    }
 }
 
 impl Host for Context<'_> {
@@ -100,11 +111,31 @@ impl Host for Context<'_> {
         phase: Option<&'static str>,
         page: Option<u32>,
     ) -> io::Result<()> {
-        if self.control.cancelled.load(Ordering::Relaxed) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        (self.notify)(completed, total, phase, page);
-        Ok(())
+        self.report(Event::Progress {
+            completed,
+            total,
+            phase,
+            page,
+            input: None,
+            pages: None,
+        })
+    }
+
+    fn progress_input(
+        &self,
+        completed: u32,
+        total: u32,
+        phase: &'static str,
+        at: evb_native_support::job::InputProgress,
+    ) -> io::Result<()> {
+        self.report(Event::Progress {
+            completed,
+            total,
+            phase: Some(phase),
+            page: at.page,
+            input: Some(at.input),
+            pages: at.pages,
+        })
     }
 
     fn workers(&self) -> usize {
@@ -166,11 +197,7 @@ fn hex(hash: Sha256) -> Result<String> {
     Ok(hex)
 }
 
-fn execute(
-    request: &Request,
-    control: &Control,
-    notify: &dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
-) -> Result<JobResult> {
+fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Result<JobResult> {
     if control.cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
@@ -240,10 +267,11 @@ fn execute(
                     .unwrap_or(defaults.max_output_bytes),
                 resumable: options.resumable.unwrap_or(defaults.resumable),
             };
-            let result = evb_djvu::convert_job(&host, &conversion, components)?;
+            let result = evb_djvu::convert_job(&host, &conversion, components, djvu_text::draw)?;
             Outcome::DjvuToPdf(protocol::DjvuReport {
                 page_count: result.page_count,
                 source_text_not_preserved: result.source_text_not_preserved,
+                source_text_lost_pages: result.source_text_lost_pages,
                 strategy: result.strategy,
             })
         }
@@ -307,16 +335,17 @@ fn execute(
 }
 
 pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
-    run_with_progress(json, control, &|completed, total, _, _| {
-        notify(completed, total);
+    run_with_progress(json, control, &|event| {
+        if let Event::Progress {
+            completed, total, ..
+        } = event
+        {
+            notify(completed, total);
+        }
     })
 }
 
-pub fn run_with_progress(
-    json: &[u8],
-    control: &Control,
-    notify: &dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
-) -> Event {
+pub fn run_with_progress(json: &[u8], control: &Control, notify: &dyn Fn(Event)) -> Event {
     let request = match serde_json::from_slice(json) {
         Ok(value) => value,
         Err(error) => {

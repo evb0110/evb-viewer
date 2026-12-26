@@ -79,7 +79,7 @@ impl Sketch {
         fields
     }
 
-    fn large_enough(&self) -> bool {
+    pub(super) fn large_enough(&self) -> bool {
         let (w, h) = (
             (self.end[0] - self.start[0]).abs(),
             (self.end[1] - self.start[1]).abs(),
@@ -360,7 +360,9 @@ fn saved_pixels(
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;
-    let Reply::Tile(mut tile) = answer(session, READ_TIMEOUT)? else {
+    // The page behind the picture carries the notice when rows are missing.
+    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
+    else {
         return Err(unexpected());
     };
     super::rgba_to_bgra(&mut tile.pixels);
@@ -480,8 +482,8 @@ impl Viewer {
         let Some(Tool::Shape(figure)) = self.editor.tool else {
             return false;
         };
-        let Some(doc) = &self.document else {
-            return false;
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let at = marker_point(doc.pages[number - 1], pdf);
@@ -612,14 +614,25 @@ impl Viewer {
         }
         self.editor.image = None;
         self.editor.picture_left = false;
-        let released = self.editor.picture_lease.take().is_some();
-        if released && let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |_, cx| cx.notify());
-        }
-        if released {
+        if let Some(lease) = self.editor.picture_lease.take() {
+            if let Some(shared) = self.shared().cloned() {
+                shared.update(cx, |doc, cx| doc.set_picture(&lease, None, cx));
+            }
             self.sync_loading_delays(cx);
         }
         cx.notify();
+    }
+
+    /// The document's recovery record follows the picture being placed.
+    pub(super) fn sync_picture(&self, cx: &mut Context<Self>) {
+        if let (Some(shared), Some(lease), Some(image)) = (
+            self.shared(),
+            self.editor.picture_lease.as_ref(),
+            self.editor.image.as_ref(),
+        ) {
+            let placed = Some(image.clone());
+            shared.update(cx, |doc, cx| doc.set_picture(lease, placed, cx));
+        }
     }
 
     fn complete_picture(
@@ -667,6 +680,7 @@ impl Viewer {
         self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.sync_picture(cx);
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));
         if self.editor.picture_left {
@@ -785,24 +799,19 @@ impl Viewer {
         if self.editor.busy() || !self.can_annotate() {
             return false;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        let wanted = evb_pointer::clipboard::Wanted::Picture;
+        let Some(item) = wanted.read(|| cx.read_from_clipboard()) else {
             return false;
         };
         let image = item.entries().iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image)
-                if matches!(
-                    image.format,
-                    gpui::ImageFormat::Png
-                        | gpui::ImageFormat::Jpeg
-                        | gpui::ImageFormat::Webp
-                        | gpui::ImageFormat::Tiff
-                        | gpui::ImageFormat::Gif
-                        | gpui::ImageFormat::Bmp
-                ) =>
-            {
+            gpui::ClipboardEntry::Image(image) if PASTED.contains(&image.format) => {
                 Some(image.bytes.clone())
             }
             _ => None,
+        });
+        #[cfg(all(target_os = "macos", not(test)))]
+        let image = image.or_else(|| {
+            picture_beside_text(&item, &objc2_app_kit::NSPasteboard::generalPasteboard())
         });
         let Some(bytes) = image else {
             return false;
@@ -822,6 +831,37 @@ impl Viewer {
         .detach();
         true
     }
+}
+
+/// Runs that file's tests with ours, on every system: a dependency's own are not run.
+#[cfg(test)]
+#[path = "../../vendor/gpui_platform_windows/src/clipboard_data.rs"]
+mod windows_clipboard_data;
+
+/// The picture formats Paste Image accepts, best first.
+const PASTED: [gpui::ImageFormat; 8] = [
+    gpui::ImageFormat::Png,
+    gpui::ImageFormat::Jpeg,
+    gpui::ImageFormat::Webp,
+    gpui::ImageFormat::Tiff,
+    gpui::ImageFormat::Gif,
+    gpui::ImageFormat::Bmp,
+    gpui::ImageFormat::Svg,
+    gpui::ImageFormat::Ico,
+];
+
+/// GPUI reads only the text when a picture was copied with its address or caption, as
+/// browsers and office apps do. Copied files are left alone: Finder adds their icon.
+#[cfg(target_os = "macos")]
+fn picture_beside_text(
+    item: &gpui::ClipboardItem,
+    pasteboard: &objc2_app_kit::NSPasteboard,
+) -> Option<Vec<u8>> {
+    item.entries()
+        .iter()
+        .all(|entry| matches!(entry, gpui::ClipboardEntry::String(_)))
+        .then(|| gpui_platform_macos::pasteboard_image(pasteboard, &PASTED))?
+        .map(|image| image.bytes)
 }
 
 struct PictureRequest {
@@ -968,10 +1008,7 @@ mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.ocr_adopted(crate::pilot_edit::Adopted {
-                    before: 1,
-                    after: 2,
-                });
+                edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
                 viewer.commit_edits(edits, cx);
             });
         });
@@ -1351,5 +1388,41 @@ mod tests {
         // BGRA. A clockwise turn puts the right (blue) half at bottom left.
         assert_eq!(sample(0.35, 0.70), [255, 0, 0, 255]);
         assert_eq!(sample(0.65, 0.30), [0, 0, 255, 255]);
+    }
+
+    /// Safari's Copy Image puts the address on the clipboard beside the picture.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not() {
+        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeTIFF};
+        use objc2_foundation::{NSArray, NSData, NSString};
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        // SAFETY: AppKit's type names are constants, and no owner has to outlive the call.
+        let (text, tiff) = unsafe {
+            let kinds = (NSPasteboardTypeString, NSPasteboardTypeTIFF);
+            pasteboard.declareTypes_owner(&NSArray::from_slice(&[kinds.0, kinds.1]), None);
+            kinds
+        };
+        let address = "https://example.com/figure.png";
+        assert!(pasteboard.setString_forType(&NSString::from_str(address), text));
+        assert!(pasteboard.setData_forType(Some(&NSData::with_bytes(b"picture")), tiff));
+        let copied = ClipboardItem::new_string(address.into());
+        assert_eq!(
+            picture_beside_text(&copied, &pasteboard).as_deref(),
+            Some(b"picture".as_slice())
+        );
+        let file = ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                [std::path::PathBuf::from("/figure.pdf")]
+                    .into_iter()
+                    .collect(),
+            ))],
+        };
+        assert_eq!(picture_beside_text(&file, &pasteboard), None);
+        pasteboard.clearContents();
+        assert_eq!(picture_beside_text(&copied, &pasteboard), None);
+        // SAFETY: The pasteboard is this test's own and is not used again.
+        let _: () = unsafe { objc2::msg_send![&pasteboard, releaseGlobally] };
     }
 }

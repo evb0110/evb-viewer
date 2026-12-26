@@ -22,10 +22,12 @@ use crate::{
     engine,
     jobs::{self, Spec, Supervisor},
     store::drill,
-    worker,
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -104,10 +106,18 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
+        self.kept().count()
+    }
+
+    /// The pages that were read and seen to have text of their own.
+    pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
+        self.kept().filter_map(|d| d.page)
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-            .count()
     }
 
     /// Warnings worth showing after a run that wrote text: a page read without words is not one.
@@ -155,7 +165,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
@@ -219,31 +229,57 @@ pub fn engine_options(
     json!({"kind": "ocr", "options": options})
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next run started on this thread waits for its cancel before it does anything.
+    pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static RECOVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The process hook runs before unwinding. Only this worker has a catcher
+/// that can turn a panic into a terminal OCR result.
+pub(crate) fn can_unwind() -> bool {
+    RECOVERING.try_with(|flag| flag.get()).unwrap_or(false)
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
     models: Models,
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
-) -> Handle {
+) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
-    worker::run("evb-ocr", move |refused| {
-        let finish = match refused {
-            None => recognize(&request, &models, &supervisor, &run, &events),
-            Some(error) => failed("io", engine_outline(Some(error.into()))),
-        };
-        let finish = if run.cancelled() {
-            Finish::Cancelled
-        } else {
-            finish
-        };
-        events(Event::Finished(finish));
-    });
-    handle
+    #[cfg(test)]
+    let held = HOLD_UNTIL_CANCELLED.take();
+    thread::Builder::new()
+        .name("evb-ocr".into())
+        .spawn(move || {
+            #[cfg(test)]
+            while held && !run.cancelled() {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            RECOVERING.set(true);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                recognize(&request, &models, &supervisor, &run, &events)
+            }));
+            RECOVERING.set(false);
+            let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
+            let finish = if run.cancelled() {
+                Finish::Cancelled
+            } else {
+                finish
+            };
+            events(Event::Finished(finish));
+        })?;
+    Ok(handle)
 }
 
 /// An engine refusal or crash, as the reader sees it: its code and message, never a path.
@@ -533,7 +569,6 @@ mod tests {
             env, fs,
             os::unix::fs::PermissionsExt,
             process::Command,
-            thread,
             time::{Duration, Instant},
         };
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
@@ -608,6 +643,8 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())
@@ -618,34 +655,5 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-    }
-
-    #[test]
-    fn refused_thread_finishes_the_run_once_as_a_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let supervisor = Supervisor::new(jobs::Config {
-            engine: dir.path().join("no-engine"),
-            root: dir.path().join("jobs"),
-            max_running: 1,
-            inactivity_timeout: std::time::Duration::from_secs(5),
-        });
-        let request = Request {
-            input: dir.path().join("input.pdf"),
-            pages: Pages::All { count: 1 },
-            settings: Settings::default(),
-            owner: 7,
-        };
-        let models = Models::new(dir.path().join("models"));
-        let (tx, rx) = std::sync::mpsc::channel();
-        crate::worker::refusal::during(|| {
-            start(request, models, supervisor, move |event| {
-                tx.send(event).unwrap()
-            })
-        });
-        let events: Vec<_> = rx.iter().collect();
-        assert!(matches!(
-            events[..],
-            [Event::Finished(Finish::Failed { .. })]
-        ));
     }
 }

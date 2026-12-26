@@ -9,9 +9,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -21,18 +22,34 @@ use super::limits::{MAX_HTTP_BODY, READ_TIMEOUT};
 pub const MAX_BODY: usize = MAX_HTTP_BODY;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+/// How long `stop` waits for the port.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+/// Sleep step while retrying a recently closed port.
+const REBIND_STEP: Duration = Duration::from_millis(10);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    set: Arc<AtomicBool>,
+    /// The server's, for a request: it ends every request at the same moment.
+    server: Option<Arc<AtomicBool>>,
+}
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.set.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        let set = |flag: &Arc<AtomicBool>| flag.load(Ordering::SeqCst);
+        set(&self.set) || self.server.as_ref().is_some_and(set)
+    }
+
+    fn of_request(server: &Self) -> Self {
+        Self {
+            set: Arc::default(),
+            server: Some(server.set.clone()),
+        }
     }
 }
 
@@ -79,35 +96,69 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 struct Shared {
-    stopping: AtomicBool,
+    stopping: Cancel,
     connections: AtomicUsize,
-    active: Mutex<Vec<Cancel>>,
 }
 
 pub struct Server {
     address: SocketAddr,
     shared: Arc<Shared>,
-    accept: Option<thread::JoinHandle<()>>,
+    /// Ends with the accept thread, which holds the port.
+    accept: Mutex<Option<mpsc::Receiver<()>>>,
+    /// So that the handler ends with the server's owner, not on the accept thread.
+    _handler: Arc<dyn Handler>,
 }
 
 impl Server {
     /// Port 0 picks a free port.
     /// `handler` learns the bound port before the first request.
     pub fn bind(port: u16, handler: impl FnOnce(u16) -> Arc<dyn Handler>) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        Self::bind_until(Cancel::default(), port, handler)
+    }
+
+    /// Cancelling `stopping` ends the access at once: nothing more is served, and every request in
+    /// flight is cancelled. Its holder needs no `Server` for that.
+    pub fn bind_until(
+        stopping: Cancel,
+        port: u16,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
+        Self::bind_until_retrying(stopping, port, Duration::ZERO, handler)
+    }
+
+    /// Like `bind_until`, retrying `AddrInUse` on a fixed `port` for up to `retry` while
+    /// `stopping` is not cancelled. Used only when this app itself just closed that port and a
+    /// starting child process may still hold the old listening socket for a moment.
+    pub fn bind_until_retrying(
+        stopping: Cancel,
+        port: u16,
+        retry: Duration,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
+        let listener = bind_listener(&stopping, port, retry)?;
+        Self::bind_listener(stopping, listener, handler)
+    }
+
+    pub(super) fn bind_listener(
+        stopping: Cancel,
+        listener: TcpListener,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {
-            stopping: AtomicBool::new(false),
+            stopping,
             connections: AtomicUsize::new(0),
-            active: Mutex::new(Vec::new()),
         });
-        let state = shared.clone();
-        let accept = thread::Builder::new()
+        let (state, serves) = (shared.clone(), handler.clone());
+        let (serving, accept) = mpsc::channel::<()>();
+        thread::Builder::new()
             .name("evb-mcp-accept".into())
             .spawn(move || {
+                let _serving = serving;
+                let (listener, handler) = (listener, serves);
                 for stream in listener.incoming() {
-                    if state.stopping.load(Ordering::SeqCst) {
+                    if state.stopping.is_cancelled() {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
@@ -135,7 +186,8 @@ impl Server {
         Ok(Self {
             address,
             shared,
-            accept: Some(accept),
+            accept: Mutex::new(Some(accept)),
+            _handler: handler,
         })
     }
 
@@ -147,31 +199,67 @@ impl Server {
         self.shared.connections.load(Ordering::Relaxed)
     }
 
-    /// Stops accepting, cancels every request in flight and releases the port.
-    pub fn stop(&mut self) {
-        if self.shared.stopping.swap(true, Ordering::SeqCst) {
-            return;
+    /// Ends the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
+    /// thread, which serves nothing any more.
+    pub fn stop(&self) {
+        self.shared.stopping.cancel();
+        let accept = self.accept.lock().ok().and_then(|mut a| a.take());
+        let Some(accept) = accept else { return };
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            // Wake the accept loop so it drops the listener.
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                accept.recv_timeout(Duration::from_millis(250))
+            {
+                return;
+            }
         }
-        for cancel in self
-            .shared
-            .active
-            .lock()
-            .map(|a| a.clone())
-            .unwrap_or_default()
-        {
-            cancel.cancel();
-        }
-        // Wake the accept loop so it drops the listener.
-        let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
-        }
+        crate::app_log::error("an MCP server did not release its port in time");
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn bind_listener(stopping: &Cancel, port: u16, retry: Duration) -> io::Result<TcpListener> {
+    bind_listener_with(stopping, port, retry, || {})
+}
+
+fn bind_listener_with(
+    stopping: &Cancel,
+    port: u16,
+    retry: Duration,
+    mut on_wait: impl FnMut(),
+) -> io::Result<TcpListener> {
+    let deadline = (port != 0 && !retry.is_zero()).then(|| Instant::now() + retry);
+    loop {
+        if stopping.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => {
+                if stopping.is_cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                return Ok(listener);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                let Some(left) = deadline.and_then(|d| d.checked_duration_since(Instant::now()))
+                else {
+                    return Err(error);
+                };
+                if left.is_zero() {
+                    return Err(error);
+                }
+                on_wait();
+                thread::sleep(left.min(REBIND_STEP));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -309,12 +397,9 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         }
         Err(_) => return,
     };
-    let cancel = Cancel::default();
-    if let Ok(mut active) = shared.active.lock() {
-        active.push(cancel.clone());
-    }
-    if shared.stopping.load(Ordering::SeqCst) {
-        cancel.cancel();
+    let cancel = Cancel::of_request(&shared.stopping);
+    if shared.stopping.is_cancelled() {
+        return;
     }
     // A client that closes its end cancels the request it sent.
     // Without a thread for this, the request simply runs to its end.
@@ -335,9 +420,6 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         let _ = respond(&stream, &response);
     }
     let _ = stream.shutdown(Shutdown::Both);
-    if let Ok(mut active) = shared.active.lock() {
-        active.retain(|c| !Arc::ptr_eq(&c.0, &cancel.0));
-    }
     if let Some(watcher) = watcher {
         let _ = watcher.join();
     }
@@ -508,7 +590,7 @@ mod tests {
     #[test]
     fn serves_bounded_bodies_and_cancels_on_disconnect_and_stop() {
         let (send, receive) = mpsc::channel();
-        let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
+        let server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
         let port = server.port();
         let (status, body) = post(port, "/", &[], b"{\"a\":1}", Duration::from_secs(5)).unwrap();
         assert_eq!((status, body.as_slice()), (200, &b"{\"a\":1}"[..]));
@@ -563,5 +645,158 @@ mod tests {
         assert_eq!(next(), Wait::Cancelled(true));
         assert!(!serves_http(port));
         let _ = held.flush();
+    }
+
+    /// Whoever started the server may not have it yet. The port is still to be released.
+    #[test]
+    fn the_end_of_the_access_ends_running_requests_without_the_server() {
+        let (send, receive) = mpsc::channel();
+        let access = Cancel::default();
+        let server = Server::bind_until(access.clone(), 0, |_| Arc::new(Echo(Mutex::new(send))));
+        let server = server.unwrap();
+        let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut held = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        held.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        assert_eq!(next(), Wait::Started);
+        // Accepted, with a request that comes after the end.
+        let mut late = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        while server.active_requests() < 2 {
+            thread::yield_now();
+        }
+        access.cancel();
+        assert_eq!(next(), Wait::Cancelled(true));
+        let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
+        assert!(!serves_http(server.port()));
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn foreign_port_holder_fails_immediately_without_waiting() {
+        let _owner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = _owner.local_addr().unwrap().port();
+        let waited = AtomicBool::new(false);
+        let error = bind_listener_with(&Cancel::default(), port, Duration::ZERO, || {
+            waited.store(true, Ordering::SeqCst);
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert!(
+            !waited.load(Ordering::SeqCst),
+            "foreign holder must not enter the rebind retry wait"
+        );
+    }
+
+    #[test]
+    fn bind_retry_stops_promptly_when_cancelled() {
+        let _owner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = _owner.local_addr().unwrap().port();
+        let access = Cancel::default();
+        let worker_access = access.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = bind_listener_with(&worker_access, port, Duration::from_secs(60), || {
+                let _ = entered_tx.send(());
+            });
+            let _ = done_tx.send(result.map(|_| ()));
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("retry loop never waited on AddrInUse");
+        access.cancel();
+        let error = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancelled bind retry did not stop promptly")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        worker.join().unwrap();
+    }
+
+    /// Rebinding the same port right after `stop()` succeeds even while sibling threads spawn
+    /// child processes that briefly inherit the old listening socket before `execve`.
+    #[cfg(unix)]
+    #[test]
+    fn rebind_after_stop_retries_while_child_processes_spawn() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct Spawners {
+            stop: Arc<AtomicBool>,
+            spawns: Arc<AtomicUsize>,
+            threads: Vec<thread::JoinHandle<()>>,
+        }
+        impl Spawners {
+            fn finish(mut self) -> usize {
+                self.stop.store(true, Ordering::SeqCst);
+                for handle in self.threads.drain(..) {
+                    handle.join().expect("sibling spawner thread panicked");
+                }
+                self.spawns.load(Ordering::SeqCst)
+            }
+        }
+        impl Drop for Spawners {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                for handle in self.threads.drain(..) {
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        // macOS installs `true` at `/usr/bin/true`, Linux at `/bin/true` or `/usr/bin/true`;
+        // picking the existing absolute path avoids relying on PATH.
+        let program = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .expect("neither /usr/bin/true nor /bin/true exists");
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let threads =
+            (0..8)
+                .map(|_| {
+                    let stop = stop.clone();
+                    let spawns = spawns.clone();
+                    thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            let status =
+                                std::process::Command::new(program).status().unwrap_or_else(
+                                    |error| panic!("sibling spawn of {program} failed: {error}"),
+                                );
+                            assert!(
+                                status.success(),
+                                "sibling spawn of {program} exited with {status}"
+                            );
+                            spawns.fetch_add(1, Ordering::Relaxed);
+                        }
+                    })
+                })
+                .collect();
+        let spawners = Spawners {
+            stop,
+            spawns,
+            threads,
+        };
+
+        let (send, _receive) = mpsc::channel();
+        let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send.clone())))).unwrap();
+        let port = server.port();
+        for round in 0..50 {
+            server.stop();
+            let send = send.clone();
+            server = Server::bind_until_retrying(
+                Cancel::default(),
+                port,
+                Duration::from_secs(1),
+                move |_| Arc::new(Echo(Mutex::new(send))),
+            )
+            .unwrap_or_else(|error| panic!("rebind failed on round {round}: {error}"));
+            assert_eq!(server.port(), port);
+        }
+        server.stop();
+        assert!(
+            spawners.finish() > 0,
+            "sibling threads must spawn child processes during the rebind loop"
+        );
     }
 }

@@ -1,6 +1,7 @@
 //! A01. The initiating pane owns selection until it loses focus, or the system
 //! takes the clipboard. Closing a tab cancels an outstanding render.
 use super::{Error, Source, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     jobs::Stop,
     layout::page_transform,
@@ -15,8 +16,8 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, Role, StatefulInteractiveElement, Styled, Task, Window, div, fill, point,
-    prelude::FluentBuilder, px, rgba, size, transparent_black,
+    Pixels, Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, rgba, size,
+    transparent_black,
 };
 use std::time::Duration;
 
@@ -247,11 +248,7 @@ impl Viewer {
         }
         let settings = &cx.global::<Settings>().active;
         let scale = settings.scale();
-        let primary_fg = if settings.dark {
-            tokens::DARK.primary_fg
-        } else {
-            tokens::LIGHT.primary_fg
-        };
+        let primary_fg = crate::ui::contrast::palette(settings.dark).primary_fg;
         let strings = &settings.strings;
         let cancel = strings.text("common.cancel").to_owned();
         let confirm = strings.text("toolbar.captureConfirm").to_owned();
@@ -282,7 +279,7 @@ impl Viewer {
                 panel.child(
                     div()
                         .id("capture-hint")
-                        .role(Role::Status)
+                        .message(Voice::Status, label.clone())
                         .text_size(px(11.2 * scale))
                         .child(label),
                 )
@@ -369,7 +366,7 @@ impl Viewer {
             return;
         };
         let area = area.intersect(&pane);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let dim = rgba(palette.bg).opacity(if dark { 0.55 } else { 0.62 });
         for (left, top, right, bottom) in [
             (pane.left(), pane.top(), pane.right(), area.top()),
