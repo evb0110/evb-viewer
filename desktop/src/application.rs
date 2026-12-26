@@ -825,6 +825,9 @@ pub fn run(
                         if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
                             crate::preview_cache::remove_other_versions(&root);
                         }
+                        crate::ocr::models::sweep_stale_downloads(
+                            &crate::ocr::models::default_dir(profile.as_deref()),
+                        );
                         if let Ok(jobs) = jobs {
                             crate::jobs::keep_swept(jobs, executor).await;
                         }
