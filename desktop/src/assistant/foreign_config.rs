@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+mod windows;
+
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 8;
 
@@ -76,6 +79,8 @@ fn resolve_target(path: &Path) -> Result<PathBuf, Error> {
         match fs::symlink_metadata(&canonical) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(canonical),
             Err(e) => return Err(e.into()),
+            #[cfg(windows)]
+            Ok(meta) if windows::reparse(&meta) => return Err(Error::Unsafe),
             Ok(meta) if meta.is_file() => return Ok(canonical),
             Ok(meta) if meta.is_symlink() => {
                 current = parent(&canonical).join(fs::read_link(&canonical)?)
@@ -100,7 +105,12 @@ fn open(path: &Path, write: bool) -> io::Result<File> {
         use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    if windows::reparse(&file.metadata()?) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
 }
 
 struct Snapshot {
@@ -254,7 +264,10 @@ struct Stage {
     #[cfg(unix)]
     dir: File,
     path: PathBuf,
+    #[cfg(unix)]
     file: File,
+    #[cfg(windows)]
+    id: witness::Stat,
     ours: bool,
 }
 
@@ -263,10 +276,22 @@ impl Drop for Stage {
         if !self.ours {
             return;
         }
-        // Keep the handle until cleanup, even if the parent was moved or a
-        // Windows reader temporarily denies deletion of the staging name.
+        #[cfg(unix)]
         if self.discard().is_err() {
             let _ = self.file.set_len(0);
+        }
+        #[cfg(windows)]
+        if fsio::retry_windows(|| {
+            if self.still_staged()? {
+                fs::remove_file(&self.path)?;
+            }
+            Ok(())
+        })
+        .is_err()
+            && let Ok(file) = open(&self.path, true)
+            && self.owns(&file).unwrap_or(false)
+        {
+            let _ = file.set_len(0);
         }
     }
 }
@@ -274,6 +299,7 @@ impl Drop for Stage {
 impl Stage {
     // A second save during rollback can give the draft inode to the editor.
     // Move the displaced name outside interrupted-stage cleanup *before* swapping back.
+    #[cfg(unix)]
     fn protect(&mut self, dir: &File) -> Result<(), Error> {
         if !same_file(dir, parent(&self.path)).unwrap_or(false) {
             return Err(self.conflict());
@@ -284,6 +310,7 @@ impl Stage {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn conflict(&self) -> Error {
         Error::Conflict(
             self.path
@@ -331,25 +358,38 @@ impl Stage {
     }
 
     #[cfg(windows)]
-    fn discard(&self) -> io::Result<()> {
-        if same_file(&self.file, &self.path)? {
-            fsio::retry_windows(|| fs::remove_file(&self.path))?;
+    fn owns(&self, file: &File) -> io::Result<bool> {
+        let now = witness::stat(file)?;
+        Ok(now.dev == self.id.dev && now.ino == self.id.ino && now.nlink == 1)
+    }
+
+    fn still_staged(&self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            same_file(&self.file, &self.path)
         }
-        Ok(())
+        #[cfg(windows)]
+        {
+            self.owns(&open(&self.path, false)?)
+        }
     }
 
     fn new(_dir: &File, target: &Path, bytes: &[u8], existing: bool) -> Result<Self, Error> {
         let path = replace::sibling_temp(target);
-        let file = fsio::private_file(OpenOptions::new().create_new(true).read(true).write(true))
-            .open(&path)?;
+        let mut file =
+            fsio::private_file(OpenOptions::new().create_new(true).read(true).write(true))
+                .open(&path)?;
+        let stat = witness::stat(&file)?;
         let mut stage = Self {
             #[cfg(unix)]
             dir: _dir.try_clone()?,
-            file,
+            #[cfg(unix)]
+            file: file.try_clone()?,
+            #[cfg(windows)]
+            id: stat,
             path,
             ours: true,
         };
-        let stat = witness::stat(&stage.file)?;
         if stat.ino == 0 || stat.nlink != 1 {
             return Err(Error::Unsafe);
         }
@@ -371,12 +411,14 @@ impl Stage {
         #[cfg(unix)]
         if !existing {
             use std::os::unix::fs::PermissionsExt;
-            if stage.file.metadata()?.permissions().mode() & 0o077 != 0 {
+            if file.metadata()?.permissions().mode() & 0o077 != 0 {
                 return Err(Error::Unsafe);
             }
         }
-        stage.file.write_all(bytes)?;
-        evb_updater::sync_file(&stage.file)?;
+        file.write_all(bytes)?;
+        evb_updater::sync_file(&file)?;
+        // ReplaceFileW needs exclusive access to the replacement.
+        drop(file);
         if existing && !same_rights(target, &stage.path)? {
             return Err(Error::Unsafe);
         }
@@ -397,7 +439,7 @@ fn confirm(dir: &File) -> Result<(), Error> {
         return Err(Error::Unconfirmed);
     }
     #[cfg(windows)]
-    let _ = dir; // rename_to_missing uses MOVEFILE_WRITE_THROUGH.
+    let _ = dir; // Windows has no directory flush. The staged file was synced.
     Ok(())
 }
 
@@ -419,6 +461,8 @@ pub fn update_file<R>(
         if resolve_target(path)? != target || !same_file(&dir, parent(&target))? {
             continue;
         }
+        #[cfg(windows)]
+        windows::recover(&target)?;
         clear_interrupted(&target)?;
         let expected = match snapshot(&target) {
             Err(Error::Changed) => continue,
@@ -433,11 +477,6 @@ pub fn update_file<R>(
         }
         if let Some(old) = &expected {
             old.writable(&target)?;
-            // Two Windows moves can strand the original after a crash. Exclusive
-            // creation is safe, but we have no exchange that also protects streams.
-            if cfg!(windows) {
-                return Err(Error::Manual);
-            }
         }
         let mut stage = Stage::new(&dir, &target, &bytes, expected.is_some())?;
         #[cfg(test)]
@@ -445,7 +484,7 @@ pub fn update_file<R>(
         let current = || -> Result<bool, Error> {
             if resolve_target(path)? != target
                 || !same_file(&dir, parent(&target))?
-                || !same_file(&stage.file, &stage.path)?
+                || !stage.still_staged()?
             {
                 return Ok(false);
             }
@@ -455,49 +494,59 @@ pub fn update_file<R>(
             }
         };
         if let Some(old) = &expected {
-            let draft_rights = rights(&stage.file, &stage.path)?;
-            if !current()? {
-                continue;
-            }
-            match replace::exchange(&stage.path, &target) {
-                replace::Exchange::Refused => return Err(Error::Manual),
-                replace::Exchange::Overwrote => {
-                    stage.ours = false;
-                    return Err(Error::Unconfirmed);
+            #[cfg(windows)]
+            {
+                if !windows::install(&target, old, &stage, current)? {
+                    continue;
                 }
-                replace::Exchange::Swapped => stage.ours = false,
+                stage.ours = false;
             }
-            let draft = |at: &Path, file: &File| {
-                same_file(file, at).unwrap_or(false)
-                    && matches!(rights(file, at), Ok(r) if r == draft_rights)
-                    && matches!(snapshot(at), Ok(Some(now)) if now.bytes == bytes && now.stat.nlink == 1)
-            };
-            let original = |at: &Path| {
-                matches!(rights(&old.file, at), Ok(r) if r == draft_rights)
-                    && matches!(old.matches(at, true), Ok(true))
-            };
-            if !original(&stage.path) || !matches!(resolve_target(path), Ok(p) if p == target) {
-                stage.protect(&dir)?;
-                if !draft(&target, &stage.file)
-                    || replace::exchange(&stage.path, &target) != replace::Exchange::Swapped
-                    || !draft(&stage.path, &stage.file)
+            #[cfg(unix)]
+            {
+                let draft_rights = rights(&stage.file, &stage.path)?;
+                if !current()? {
+                    continue;
+                }
+                match replace::exchange(&stage.path, &target) {
+                    replace::Exchange::Refused => return Err(Error::Manual),
+                    replace::Exchange::Overwrote => {
+                        stage.ours = false;
+                        return Err(Error::Unconfirmed);
+                    }
+                    replace::Exchange::Swapped => stage.ours = false,
+                }
+                let draft = |at: &Path, file: &File| {
+                    same_file(file, at).unwrap_or(false)
+                        && matches!(rights(file, at), Ok(r) if r == draft_rights)
+                        && matches!(snapshot(at), Ok(Some(now)) if now.bytes == bytes && now.stat.nlink == 1)
+                };
+                let original = |at: &Path| {
+                    matches!(rights(&old.file, at), Ok(r) if r == draft_rights)
+                        && matches!(old.matches(at, true), Ok(true))
+                };
+                if !original(&stage.path) || !matches!(resolve_target(path), Ok(p) if p == target) {
+                    stage.protect(&dir)?;
+                    if !draft(&target, &stage.file)
+                        || replace::exchange(&stage.path, &target) != replace::Exchange::Swapped
+                        || !draft(&stage.path, &stage.file)
+                    {
+                        return Err(stage.conflict());
+                    }
+                    stage.ours = true;
+                    continue;
+                }
+                // A writer can still be appending through a handle opened before the swap.
+                #[cfg(test)]
+                crate::store::drill::point("config-before-discard").unwrap();
+                if !same_file(&dir, parent(&target)).unwrap_or(false)
+                    || !draft(&target, &stage.file)
+                    || !original(&stage.path)
                 {
+                    stage.protect(&dir)?;
                     return Err(stage.conflict());
                 }
-                stage.ours = true;
-                continue;
+                fs::remove_file(&stage.path).map_err(|_| stage.conflict())?;
             }
-            // A writer can still be appending through a handle opened before the swap.
-            #[cfg(test)]
-            crate::store::drill::point("config-before-discard").unwrap();
-            if !same_file(&dir, parent(&target)).unwrap_or(false)
-                || !draft(&target, &stage.file)
-                || !original(&stage.path)
-            {
-                stage.protect(&dir)?;
-                return Err(stage.conflict());
-            }
-            fs::remove_file(&stage.path).map_err(|_| stage.conflict())?;
         } else {
             match fsio::retry_windows(|| {
                 if !current().map_err(|_| io::ErrorKind::InvalidData)? {
@@ -570,7 +619,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[cfg(unix)]
     #[test]
     fn retries_when_another_program_edits_the_file_before_replace() {
         let dir = tempfile::tempdir().unwrap();
@@ -628,14 +676,11 @@ mod tests {
             })
         });
         assert_eq!(attempts, 2);
-        let expected = if cfg!(windows) {
-            assert_eq!(result, Err(Error::Manual));
-            "external = true\n"
-        } else {
-            result.unwrap();
+        result.unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
             "external = true\nours = true\n"
-        };
-        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        );
         let entries: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -643,7 +688,6 @@ mod tests {
         assert_eq!(entries, vec![std::ffi::OsString::from("config.toml")]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn refuses_after_repeated_concurrent_modifications_and_cleans_temp_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -979,9 +1023,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        if cfg!(unix) {
-            fs::write(&path, "original").unwrap();
-        }
+        fs::write(&path, "original").unwrap();
         let foreign = dir.path().join(".evb-mcp-1-2.stage");
         fs::write(&foreign, "keep").unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
@@ -990,17 +1032,10 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(73));
-        if cfg!(unix) {
-            assert_eq!(fs::read(&path).unwrap(), b"original");
-        } else {
-            assert!(!path.exists());
-        }
+        assert_eq!(fs::read(&path).unwrap(), b"original");
         update_file(&path, |_| Ok(Edit::Keep(()))).unwrap();
         assert_eq!(fs::read(&foreign).unwrap(), b"keep");
-        assert_eq!(
-            fs::read_dir(dir.path()).unwrap().count(),
-            1 + usize::from(cfg!(unix))
-        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -1124,7 +1159,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn existing_config_stays_in_place_with_its_named_stream() {
+    fn windows_replacement_preserves_the_named_stream() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "original").unwrap();
@@ -1136,8 +1171,8 @@ mod tests {
                 output: (),
             })
         });
-        assert_eq!(result, Err(Error::Manual));
-        assert_eq!(fs::read(path).unwrap(), b"original");
+        result.unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"new");
         assert_eq!(fs::read(stream).unwrap(), b"keep");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }

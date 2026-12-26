@@ -536,7 +536,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn registers_unregisters_and_leaves_user_entries_alone() {
         let home = tempfile::tempdir().unwrap();
@@ -611,7 +610,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn preserves_crlf_bom_comments_and_order_when_registering_and_unregistering() {
         let home = tempfile::tempdir().unwrap();
@@ -661,7 +659,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
     }
 
-    #[cfg(unix)]
     #[test]
     fn preserves_inline_tables_and_dotted_keys() {
         let launch = launch(
@@ -799,7 +796,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn updates_existing_standard_entry_in_place_without_reordering_other_tables() {
         let home = tempfile::tempdir().unwrap();
@@ -957,7 +953,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real_path).unwrap(), original);
     }
 
-    #[cfg(unix)]
     #[test]
     fn deterministic_concurrent_external_edit_during_register_is_preserved() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1036,7 +1031,6 @@ mod tests {
             );
         }
     }
-    #[cfg(unix)]
     #[test]
     fn repair_keeps_codex_options_comments_and_extra_environment() {
         let home = tempfile::tempdir().unwrap();
@@ -1064,7 +1058,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn repair_round_trips_inline_multiline_strings_and_eof_whitespace() {
         let home = tempfile::tempdir().unwrap();
@@ -1150,7 +1143,6 @@ mod tests {
             assert_eq!(cli.state(name, &launch, token).unwrap(), State::Configured);
         }
     }
-    #[cfg(unix)]
     #[test]
     fn repair_keeps_notes_and_handles_next_line_commas() {
         let home = tempfile::tempdir().unwrap();
@@ -1183,7 +1175,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn repair_adds_missing_fields_to_partial_entries_without_touching_other_servers() {
         let home = tempfile::tempdir().unwrap();
@@ -1228,22 +1219,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_can_create_and_check_a_config_but_never_moves_an_existing_one() {
+    fn windows_updates_an_existing_registration_and_keeps_other_settings() {
         let home = tempfile::tempdir().unwrap();
         let cli = codex(home.path());
         let launch = launch(Path::new("viewer.exe"), "url");
-        cli.register("evb_viewer", &launch, "token").unwrap();
         let path = home.path().join("config.toml");
-        let created = std::fs::read(&path).unwrap();
+        let original = "# settings\r\nmodel = 'keep'\r\n";
+        std::fs::write(&path, original).unwrap();
         cli.register("evb_viewer", &launch, "token").unwrap();
+        cli.register("evb_viewer", &launch, "changed").unwrap();
         assert_eq!(
-            cli.register("evb_viewer", &launch, "changed"),
-            Err(Error::Manual)
+            cli.state("evb_viewer", &launch, "changed").unwrap(),
+            State::Configured
         );
-        assert_eq!(
-            cli.unregister("evb_viewer", &launch, "token"),
-            Err(Error::Manual)
-        );
-        assert_eq!(std::fs::read(path).unwrap(), created);
+        cli.unregister("evb_viewer", &launch, "changed").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 }
