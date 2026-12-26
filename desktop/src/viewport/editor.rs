@@ -4,6 +4,17 @@
 mod label;
 mod note;
 #[cfg(test)]
+thread_local! {
+    static CHOICE_GATE: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn take_choice_gate() -> Option<futures::channel::oneshot::Receiver<()>> {
+    CHOICE_GATE.with(|cell| cell.borrow_mut().take())
+}
+
+#[cfg(test)]
 mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
@@ -2305,6 +2316,10 @@ impl Viewer {
             });
             let choice = match choice {
                 Ok(Some(path)) => {
+                    #[cfg(test)]
+                    if let Some(gate) = take_choice_gate() {
+                        let _ = gate.await;
+                    }
                     files::run(path.clone(), cx.background_executor(), move || {
                         #[cfg(test)]
                         crate::store::drill::point("chooser-closed").unwrap();
@@ -2739,6 +2754,7 @@ impl Viewer {
             return;
         };
         let told = self.told_failure();
+        let chooser = shared.read(cx).current_chooser();
         let asked = path.clone();
         let work = files::run_apart(cx.background_executor(), move || {
             is_name_taken_since(asked, fact)
@@ -2749,7 +2765,8 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 let is_last = viewer.shared() == Some(&shared)
                     && viewer.told_failure() == told
-                    && shared.read(cx).failed_save == told.1;
+                    && shared.read(cx).failed_save == told.1
+                    && shared.read(cx).is_newest_chooser(chooser);
                 if is_taken && is_last && !viewer.editor.busy() {
                     viewer.pick_save_as(Some(path), receipt.take(), cx);
                 }

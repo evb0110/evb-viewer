@@ -427,21 +427,28 @@ fn watched<T: Send + 'static>(
     if let Some(Ok(pulse)) = &pulse {
         let_go(pulse);
     }
-    // A step can be on another name in the folder of its file, most of them made from the name of the file.
+    // A step can be on the file itself, on a sibling temp/journal made from its name, or on its folder.
     let stuck = stuck.and_then(|step| {
-        let near = files.iter().filter(|file| file.parent() == step.parent());
         let name = |path: &Path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         };
-        let step = name(&step).unwrap_or_default();
-        // The longest name wins: `a.pdf` is also in `data.pdf`.
-        near.max_by_key(|file| {
-            name(file)
-                .filter(|name| step.contains(name))
-                .map(|name| name.len())
-        })
-        .cloned()
+        let step_name = name(&step).unwrap_or_default();
+        let in_dir = files
+            .iter()
+            .find(|file| file.parent() == Some(step.as_path()));
+        let same_dir = files
+            .iter()
+            .filter(|file| file.parent() == step.parent())
+            .max_by_key(|file| {
+                let exact = file.as_path() == step.as_path();
+                // The longest name wins: `a.pdf` is also in `data.pdf`.
+                let contained = name(file)
+                    .filter(|name| step_name.contains(name))
+                    .map(|name| name.len());
+                (exact, contained)
+            });
+        in_dir.or(same_dir).cloned()
     });
     let is_arriving = stuck.is_none() && unclear.load(Ordering::SeqCst);
     let file = stuck.unwrap_or_else(|| files[asking.load(Ordering::SeqCst)].clone());
@@ -957,6 +964,47 @@ mod tests {
         let answer = answers.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(answer, (true, true));
         assert!(file.exists() && aside.exists());
+    }
+
+    /// A folder flush belongs to the destination in that folder, not an unrelated file beside or inside it.
+    #[test]
+    fn a_stuck_folder_flush_names_the_file_it_belongs_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.pdf");
+        let book_dir = dir.path().join("book-directory");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        let sibling = book_dir.join("a-sibling.pdf");
+        let file = book_dir.join("book.pdf");
+        for path in [&other, &sibling, &file] {
+            std::fs::write(path, vec![0; 100_000]).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use crate::store::drill::testing as hooks;
+            let (ends, never) = mpsc::channel::<()>();
+            let target = file.clone();
+            let (left, _work, arrives) =
+                watched(&[other.clone(), sibling, file.clone()], SHORT, move || {
+                    hooks::on("full-sync", move || {
+                        let _ = never.recv();
+                        Ok(())
+                    });
+                    fsio::sync_parent(&target);
+                    hooks::clear();
+                })
+                .unwrap_err();
+            drop(ends);
+            assert_eq!((left, arrives), (file.clone(), false));
+        }
+        let (ends, never) = mpsc::channel::<()>();
+        let folder = book_dir.clone();
+        let (left, _work, arrives) = watched(&[other, file.clone()], SHORT, move || {
+            let _step = step(&folder);
+            let _ = never.recv();
+        })
+        .unwrap_err();
+        drop(ends);
+        assert_eq!((left, arrives), (file, false));
     }
 
     /// A look before the last way to move a file, or before a removal, can wait for the drive. The answer comes when

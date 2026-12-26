@@ -81,16 +81,20 @@ pub fn sync_file(file: &File) -> io::Result<()> {
 
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    sync_dir_for(dir, dir)
+}
+
+fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    let _step = super::reach::step(dir);
+    let _step = super::reach::step(owner);
     sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+        let _ = sync_dir_for(parent, path);
     }
 }
 
@@ -227,7 +231,7 @@ fn replace_file(
     }
     #[cfg(test)]
     super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
-    sync_dir(parent).map_err(AtomicWriteError::AfterReplace)
+    sync_dir_for(parent, target).map_err(AtomicWriteError::AfterReplace)
 }
 
 /// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its

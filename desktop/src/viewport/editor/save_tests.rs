@@ -4063,6 +4063,330 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
     let _ = fs::remove_dir_all(dir);
 }
 
+/// In linked panes, A's Save finishes well while B's newer Save As is still looking at a slow share. A settles its
+/// bytes and reports its own outcome, without advancing the chooser or clearing B's authority: when B's share then
+/// goes silent, B's failure, Retry, and close protection stay.
+#[gpui::test]
+fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::{
+        directory::{Change, DocumentDirectory, Init, Mutation, Name},
+        name_locks,
+        reach::drills,
+    };
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{
+        close::{Confirmations, Decision, Scope},
+        document,
+        session::Session,
+    };
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("older-save-succeeds");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let original = crate::whiteboard::build_blank_pdf(4);
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    let state = dir.join("state");
+    fs::create_dir_all(&state).unwrap();
+    name_locks::begin(&state);
+
+    let source = dir.join("sample.pdf");
+    let slow_copy = dir.join("slow-share.pdf");
+    fs::write(&source, &original).unwrap();
+    fs::write(&slow_copy, b"of the reader").unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("sample.pdf"),
+        Some("older-save-succeeds".into()),
+        Init::Destination(&source),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+        .unwrap();
+    drop(directory);
+    let directory = DocumentDirectory::open(&store, "older-save-succeeds").unwrap();
+    let (mut edits, notes) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+    edits.import(vec![], "").unwrap();
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("b", shared.clone(), &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = "".into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let b = cx.update(|_, cx| host.read(cx).viewer());
+    let a = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let mut viewer = test_tab("a", shared.clone(), &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = "".into();
+            viewer
+        })
+    });
+    cx.simulate_accessibility_activation();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let (receipt_a, mut wait_a) = SaveReceipt::new("save unfinished");
+    let (receipt_b, mut wait_b) = SaveReceipt::new("save-as unfinished");
+    let (tx_b, rx_b) = futures::channel::oneshot::channel();
+    let (release_b_check, wait_b_check) = futures::channel::oneshot::channel();
+    super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_b_check));
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| {
+            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let drive = drills::Dead::in_reads(&slow_copy);
+    cx.update(|_, cx| {
+        tx_b.send(Ok(Some(slow_copy.clone()))).unwrap();
+        a.update(cx, |viewer, cx| {
+            viewer.publish_with_receipt(FailedSave::Save, Some(receipt_a), cx);
+        });
+        assert!(shared.read(cx).saving);
+    });
+    cx.run_until_parked();
+
+    // B admitted its Save As choice while A was saving, and A finished well while B's slow-share check waits.
+    assert!(matches!(cx.update(|_, cx| (wait_a.poll)(cx)), Some(Ok(_))));
+    assert!(cx.update(|_, cx| (wait_b.poll)(cx)).is_none());
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(!doc.saving);
+        assert!(!doc.dirty(), "A's Save settled its bytes");
+        assert!(
+            doc.was_overtaken(),
+            "B must admit its Save As choice while A's Save is still running"
+        );
+        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Picker));
+    });
+
+    // Now B's slow-share check returns drive-silent.
+    release_b_check.send(()).unwrap();
+    cx.run_until_parked();
+    drive.answer();
+    drills::next_start(&slow_copy);
+
+    assert!(matches!(cx.update(|_, cx| (wait_b.poll)(cx)), Some(Err(_))));
+    let b_owner = cx.read(|cx| (b.entity_id(), b.read(cx).document.as_ref().unwrap().id));
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(
+            doc.unresolved_copy,
+            "B's failed Save As keeps close protection"
+        );
+        let failed = doc.failed_save.expect("B's failure must be recorded");
+        assert_eq!(
+            (failed.kind, failed.owner),
+            (SaveKind::SaveAs, Some(b_owner))
+        );
+        let viewer_b = b.read(cx);
+        assert_eq!(
+            viewer_b.editor.notice.as_ref().map(|notice| notice.key()),
+            Some("errors.save.driveSilent")
+        );
+        assert_eq!(viewer_b.editor.failed, Some(failed));
+    });
+    click_save_status(cx);
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "Retry still opens Save As for B"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+        });
+        window.draw(cx).clear(cx);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        let nodes = crate::ui::a11y_nodes(window);
+        let retry_copy = strings.text("status.retryCopy");
+        assert!(
+            nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == retry_copy),
+            "close dialog must still offer {retry_copy}"
+        );
+    });
+    assert_eq!(fs::read(&slow_copy).unwrap(), b"of the reader");
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// In linked panes, B opens its chooser without picking a name yet while A's Save As is running; A then fails with
+/// a conflict. A tells of its conflict in its own pane, asks no question over B's open chooser, and leaves B's
+/// chooser as the newest authority.
+#[gpui::test]
+fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::{name_locks, reach::drills};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{
+        close::{Confirmations, Decision, Scope},
+        document::SharedDocument,
+        session::Session,
+    };
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("older-save-open-chooser");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let original = crate::whiteboard::build_blank_pdf(4);
+    let source = dir.join("sample.pdf");
+    let target = dir.join("target.pdf");
+    let slow_copy = dir.join("slow-share.pdf");
+    fs::write(&source, &original).unwrap();
+    fs::write(&target, b"approved").unwrap();
+    fs::write(&slow_copy, b"of the reader").unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let state = dir.join("state");
+    fs::create_dir_all(&state).unwrap();
+    name_locks::begin(&state);
+
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let shared = cx.update(|cx| {
+        cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx))
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("b", shared.clone(), &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let b = cx.update(|_, cx| host.read(cx).viewer());
+    let a = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let mut viewer = test_tab("a", shared.clone(), &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        })
+    });
+    cx.simulate_accessibility_activation();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let (receipt_a, mut wait_a) = SaveReceipt::new("save-as conflict unfinished");
+    let (receipt_b, mut wait_b) = SaveReceipt::new("chooser B unfinished");
+    let (tx_b, rx_b) = futures::channel::oneshot::channel();
+    let fact = crate::store::witness::choice(&target).unwrap();
+    fs::write(&target, b"of another program").unwrap();
+    cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let intent = FailedSave::SaveAs {
+                path: target.clone(),
+                fact,
+            };
+            viewer.publish_with_receipt(intent, Some(receipt_a), cx);
+        });
+        assert!(shared.read(cx).saving);
+        b.update(cx, |viewer, cx| {
+            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(matches!(cx.update(|_, cx| (wait_a.poll)(cx)), Some(Err(_))));
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "A must not open a Save As chooser over B's open chooser"
+    );
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(!doc.saving);
+        assert_eq!(doc.failed_save, None, "A must not overwrite shared failure");
+        assert!(!doc.unresolved_copy);
+        let viewer_a = a.read(cx);
+        assert!(!viewer_a.editor.busy());
+        assert_eq!(viewer_a.editor.failed, None);
+        assert!(viewer_a.editor.notice.is_some());
+        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Picker));
+    });
+
+    // B's still-open chooser fails without ever picking a name: B still holds the newest authority.
+    tx_b.send(Err(anyhow::anyhow!("no dialog"))).unwrap();
+    cx.run_until_parked();
+    assert!(matches!(cx.update(|_, cx| (wait_b.poll)(cx)), Some(Err(_))));
+    let b_owner = cx.read(|cx| (b.entity_id(), b.read(cx).document.as_ref().unwrap().id));
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        let failed = doc.failed_save.expect("B's chooser failure recorded");
+        assert_eq!(
+            (failed.kind, failed.owner),
+            (SaveKind::SaveAs, Some(b_owner))
+        );
+        assert!(doc.unresolved_copy);
+        assert_eq!(b.read(cx).editor.failed, Some(failed));
+    });
+    click_save_status(cx);
+    assert!(cx.did_prompt_for_new_path(), "Retry opens Save As for B");
+    let drive = drills::Dead::in_reads(&slow_copy);
+    cx.simulate_new_path_selection(|_| Some(slow_copy.clone()));
+    cx.run_until_parked();
+    drive.answer();
+    drills::next_start(&slow_copy);
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(
+            doc.failed_save.map(|f| (f.kind, f.owner)),
+            Some((SaveKind::SaveAs, Some(b_owner)))
+        );
+        assert!(doc.unresolved_copy);
+    });
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+        });
+        window.draw(cx).clear(cx);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        let nodes = crate::ui::a11y_nodes(window);
+        let retry_copy = strings.text("status.retryCopy");
+        assert!(
+            nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == retry_copy),
+            "close dialog must still offer {retry_copy}"
+        );
+    });
+    assert_eq!(fs::read(&target).unwrap(), b"of another program");
+    assert_eq!(fs::read(&slow_copy).unwrap(), b"of the reader");
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// The reader picked a file, and its drive stops before the app has looked at it. The tab does not wait for ever,
 /// nothing is written, and Save As asks again.
 #[gpui::test]
