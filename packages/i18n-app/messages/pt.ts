@@ -2229,6 +2229,8 @@ export default {
         unsavedChanges: 'Alterações por guardar: clique para guardar',
         allSaved: 'Todas as alterações guardadas',
         saveFailed: 'Falha ao guardar',
+        retryCopy: 'Tentar guardar uma cópia de novo…',
+        saveOriginal: 'Guardar em {name}',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2616,6 +2618,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e tente novamente.',
+            full: 'Não há espaço livre em disco nem quota suficiente para concluir esta operação. Liberte espaço e tente novamente.',
+            temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área mais pequena (no máximo {limit} píxeis por lado).',
             smallerFile: 'Selecione uma área mais pequena (no máximo {limit} MiB em formato PNG).',
@@ -2663,6 +2670,8 @@ export default {
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
             openNotFound: 'Não foi possível abrir «{name}». O ficheiro pode ter sido movido ou eliminado.',
+            onlineOnly: 'Este ficheiro está guardado apenas online e não foi possível transferi-lo. Verifique a ligação e tente novamente.',
+            partDownloadFailed: 'Não foi possível transferir uma parte deste documento. Verifique a ligação e tente novamente.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Palavra-passe',
@@ -2933,6 +2942,7 @@ export default {
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             documentExposed:
                 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
+            earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',

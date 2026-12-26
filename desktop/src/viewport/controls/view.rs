@@ -4,6 +4,7 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::catalog::NoticeText;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
@@ -566,11 +567,7 @@ impl Viewer {
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = if focus.save_failed {
-            text(cx, "status.saveFailed")
-        } else {
-            text(cx, "toolbar.save")
-        };
+        let save_label = text(cx, "toolbar.save");
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -2572,10 +2569,13 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
+        // Page failures use Unchanged and never offer a save action. A failed Save
+        // always asks for a fresh choice, even if a linked view has since saved.
+        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
             && matches!(
-                key,
-                "errors.save.originalChanged"
+                *key,
+                "errors.file.onlineOnly"
+                    | "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
@@ -3779,18 +3779,35 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { scope, changes, .. } => {
+                    Panel::ConfirmClose {
+                        scope,
+                        changes,
+                        save,
+                        ..
+                    } => {
                         let (title, mut description, rows) = if !without_save {
                             let (title, description) = self.confirm_close_copy(*scope, cx);
-                            (
-                                title,
-                                description,
-                                vec![
-                                    text(cx, "common.cancel"),
-                                    text(cx, "status.saveChanges"),
-                                    text(cx, "tabs.discardChanges"),
-                                ],
-                            )
+                            let mut rows = vec![text(cx, "common.cancel")];
+                            match save {
+                                super::CloseSave::Current => {
+                                    rows.push(text(cx, "status.saveChanges"))
+                                }
+                                super::CloseSave::Copy { original } => {
+                                    rows.push(text(cx, "status.retryCopy"));
+                                    if let Some(path) = original {
+                                        let name =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
+                                        rows.push(
+                                            text(cx, "status.saveOriginal").replace(
+                                                "{name}",
+                                                &format!("\u{2068}{name}\u{2069}"),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            rows.push(text(cx, "tabs.discardChanges"));
+                            (title, description, rows)
                         } else if !changes.jobs.is_empty() {
                             let (title, description) = self.confirm_stop_copy(changes, cx);
                             (
@@ -3854,17 +3871,19 @@ impl Viewer {
                 } else {
                     modal.body_description(description).close_ring(false)
                 };
+                let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
-                        (false, 2) => crate::ui::DialogButton::new(
+                        (false, i) if i == last => crate::ui::DialogButton::new(
                             crate::ui::dialog::ButtonKind::DangerGhost,
                             label,
                             row(index),
                         )
                         .leading(),
+                        (false, 2) => crate::ui::DialogButton::secondary(label, row(index)),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -5330,6 +5349,7 @@ mod tests {
                     view.update(cx, |viewer, cx| {
                         viewer.show_panel(
                             Panel::ConfirmClose {
+                                save: crate::viewport::controls::CloseSave::Current,
                                 target: viewer.next_document,
                                 scope,
                                 changes: Default::default(),

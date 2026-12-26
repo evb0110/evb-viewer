@@ -11,6 +11,7 @@ pub mod grant;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod graphics;
 mod instance;
+pub(crate) mod online;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod update;
@@ -586,9 +587,26 @@ fn open_granted(
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
     let opened = Opened::from_grant(grant.clone(), None, readers, None)
-        .map_err(|error| refused(&grant, error))?;
+        .map_err(|error| classify_open_error(&grant.path, refused(&grant, error)))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
+}
+
+fn classify_open_error(path: &Path, mut error: Error) -> Error {
+    if matches!(
+        error.code.as_str(),
+        "replaced" | "unverified" | "app-disk-full" | "temporary-disk-full" | "disk-full"
+    ) {
+        return error;
+    }
+    if crate::pilot_edit::is_full_disk(&error.message) {
+        error.code = "disk-full".into();
+        return error;
+    }
+    if online::is_online_only_engine_error(path, &error.code, &error.message) {
+        error.code = "online-only".into();
+    }
+    error
 }
 
 /// The file name and Retry travel with the key. Never translate engine prose.
@@ -596,6 +614,10 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
+        "online-only" => "errors.file.onlineOnly",
+        "app-disk-full" => "errors.disk.appFull",
+        "temporary-disk-full" => "errors.disk.temporaryFull",
+        "disk-full" => "errors.disk.full",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
         "unverified" => "errors.file.extractedUnchecked",
@@ -1503,5 +1525,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn open_error_classifies_online_only_and_disk_full_without_blaming_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+
+        let local = classify_open_error(&path, Error::new("permission-denied", "denied"));
+        assert_eq!(local.code, "permission-denied");
+        assert_eq!(
+            open_error_key(&local.code, Some(&path)),
+            "errors.file.openPermissionDenied"
+        );
+
+        let _fake = online::FakeOnline::mark(&path);
+        #[cfg(target_os = "macos")]
+        let recall = std::io::Error::from_raw_os_error(60);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let recall = std::io::Error::from_raw_os_error(110);
+        #[cfg(windows)]
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let online_err =
+            classify_open_error(&path, Error::new("io", format!("read failed: {recall}")));
+        assert_eq!(online_err.code, "online-only");
+        assert_eq!(
+            open_error_key(&online_err.code, Some(&path)),
+            "errors.file.onlineOnly"
+        );
+        // Format/password errors on an online-only file stay format/password errors.
+        let password = classify_open_error(&path, Error::new("needs-password", "encrypted"));
+        assert_eq!(password.code, "needs-password");
+
+        assert_eq!(open_error_key("app-disk-full", None), "errors.disk.appFull");
+        assert_eq!(
+            open_error_key("temporary-disk-full", None),
+            "errors.disk.temporaryFull"
+        );
+        assert_eq!(open_error_key("disk-full", None), "errors.disk.full");
+    }
+
+    #[test]
+    fn open_error_does_not_misclassify_disk_full_or_native_failure_as_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _fake = online::FakeOnline::mark(&path);
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let full = classify_open_error(
+            &path,
+            Error::new("io", format!("hydration failed: {enospc}")),
+        );
+        assert_eq!(full.code, "disk-full");
+
+        let scratch_err = classify_open_error(
+            &path,
+            Error::new("native-failure", "failed to create scratch directory"),
+        );
+        assert_eq!(scratch_err.code, "native-failure");
     }
 }

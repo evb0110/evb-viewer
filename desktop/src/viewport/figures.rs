@@ -107,6 +107,8 @@ struct Preview {
 pub(super) struct Rasters {
     turns: HashMap<String, Orientations>,
     previews: HashMap<String, Preview>,
+    /// Saved rasters the reader could draw only in part, across all their turns.
+    partial: HashSet<String>,
     /// Saved pictures asked for, those that cannot be read too: each is read once.
     asked: HashSet<String>,
     /// Outstanding requests, including ones draining from a previous reader.
@@ -222,6 +224,7 @@ impl Rasters {
         self.retired
             .extend(turns.flat_map(|(_, images)| images.into_iter().flatten()));
         self.asked.retain(|key| keys.contains(key));
+        self.partial.retain(|key| keys.contains(key));
         self.retired.drain(..)
     }
 
@@ -316,7 +319,7 @@ pub(crate) fn read_saved(
     page: u32,
     object: (u64, u64),
     pixels: f64,
-) -> Result<RenderImage, Error> {
+) -> Result<(RenderImage, bool), Error> {
     let mut session = Session::open(path, revision)?;
     let pixels = saved_pixels(&mut session, page, object, pixels);
     let _ = session.close();
@@ -328,7 +331,7 @@ fn saved_pixels(
     page: u32,
     (number, generation): (u64, u64),
     pixels: f64,
-) -> Result<RenderImage, Error> {
+) -> Result<(RenderImage, bool), Error> {
     let unexpected = || Error::new("protocol", "unexpected reply for a saved picture");
     let object = json!({"num": number, "gen": generation});
     let Reply::Opened = answer(session, READ_TIMEOUT)? else {
@@ -360,18 +363,49 @@ fn saved_pixels(
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;
-    // The page behind the picture carries the notice when rows are missing.
-    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
-    else {
-        return Err(unexpected());
+    picture_pixels(answer(session, READ_TIMEOUT)?)
+}
+
+fn picture_pixels(reply: Reply) -> Result<(RenderImage, bool), Error> {
+    let unexpected = || Error::new("protocol", "unexpected raster for a saved picture");
+    let (mut tile, partial) = match reply {
+        Reply::Tile(tile) => (tile, false),
+        Reply::PartialTile(tile) => (tile, true),
+        _ => return Err(unexpected()),
     };
     super::rgba_to_bgra(&mut tile.pixels);
     let pixels =
         image::RgbaImage::from_raw(tile.width, tile.height, tile.pixels).ok_or_else(unexpected)?;
-    Ok(RenderImage::new([image::Frame::new(pixels)]))
+    Ok((RenderImage::new([image::Frame::new(pixels)]), partial))
 }
 
 impl Viewer {
+    // A moved picture is omitted from its page tile. Use the current placements,
+    // since the same damaged raster can be on several pages or leave one on Undo.
+    pub(super) fn damaged_picture_pages(&self) -> HashSet<u32> {
+        let Some(doc) = &self.document else {
+            return HashSet::new();
+        };
+        let pictures = doc.pictures.borrow();
+        if pictures.partial.is_empty() {
+            return HashSet::new();
+        }
+        let selected = self
+            .editor
+            .selected
+            .iter()
+            .filter_map(|id| doc.edits.as_ref()?.get(id));
+        doc.painted_annotations()
+            .chain(selected)
+            .filter(|entity| {
+                entity.kind == Kind::PlacedImage
+                    && raster_key(&entity.fields["image"])
+                        .is_some_and(|key| pictures.partial.contains(&key))
+            })
+            .map(|entity| entity.page_index + 1)
+            .collect()
+    }
+
     /// Reads the saved pictures the view is about to paint itself, those selected on the shown pages
     /// too: a drag then starts with the picture. Lets go of the pixels nothing paints any more.
     pub(super) fn load_pictures(&mut self, cx: &mut Context<Self>) {
@@ -434,7 +468,7 @@ impl Viewer {
         &mut self,
         id: u64,
         key: String,
-        read: Result<RenderImage, Error>,
+        read: Result<(RenderImage, bool), Error>,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = &mut self.document else {
@@ -451,7 +485,10 @@ impl Viewer {
             return;
         }
         match read {
-            Ok(image) => {
+            Ok((image, partial)) => {
+                if partial {
+                    pictures.partial.insert(key.clone());
+                }
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
                 doc.update_slices();
             }
@@ -1210,8 +1247,14 @@ mod tests {
             let id = doc.id;
             let key = raster_key(&picture.fields["image"]).unwrap();
             doc.pictures.get_mut().pending.insert((id, key.clone()));
-            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
-            viewer.picture_read(id, key, Ok(pixels()), cx);
+            let reply = Reply::PartialTile(crate::engine::Tile {
+                generation: 0,
+                width: 4,
+                height: 2,
+                reused: false,
+                pixels: vec![200; 4 * 2 * 4],
+            });
+            viewer.picture_read(id, key, picture_pixels(reply), cx);
             let doc = viewer.document.as_ref().unwrap();
             assert_eq!(
                 doc.changed_pages[&1].0["edits"]["entries"],
@@ -1223,6 +1266,11 @@ mod tests {
                 .unwrap();
             assert_eq!((turned.size(0).width.0, turned.size(0).height.0), (2, 4));
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("page-notice").is_some(),
+            "the overlay must report its missing rows"
+        );
         // Nothing paints it after the Undo: the renderer gets both turns back.
         view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
@@ -1234,6 +1282,8 @@ mod tests {
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.changed_pages.is_empty());
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1270,7 +1320,7 @@ mod tests {
             rasters.pending.insert((id, key.clone()));
             rasters.asked.insert(key.clone());
             let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
-            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok(pixels()), cx);
+            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok((pixels(), false)), cx);
             assert_eq!(
                 viewer
                     .document
@@ -1282,19 +1332,24 @@ mod tests {
                     .len(),
                 2
             );
-            viewer.picture_read(previous_id, key.clone(), Ok(pixels()), cx);
+            viewer.picture_read(previous_id, key.clone(), Ok((pixels(), true)), cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(
                 doc.changed_pages.is_empty(),
                 "unrelated receipt must not hide the current original"
             );
             assert_eq!(doc.pictures.borrow().pending.len(), 1);
-            viewer.picture_read(id, key, Ok(pixels()), cx);
+            viewer.picture_read(id, key, Ok((pixels(), false)), cx);
             assert_eq!(
                 viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"],
                 json!([{"action": "delete", "id": "15R"}])
             );
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("page-notice").is_none(),
+            "ignore damage from the previous reader"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1341,7 +1396,12 @@ mod tests {
                 }
                 for key in next {
                     let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
-                    viewer.picture_read(id, key.clone(), Ok(RenderImage::new([pixels])), cx);
+                    viewer.picture_read(
+                        id,
+                        key.clone(),
+                        Ok((RenderImage::new([pixels]), false)),
+                        cx,
+                    );
                     read.insert(key);
                 }
             }

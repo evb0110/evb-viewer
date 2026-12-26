@@ -2239,6 +2239,60 @@ fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
 }
 
 #[test]
+fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-raw-records-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("book.pdf");
+    let page = (200., 300., "20 20 100 200 re f".to_string());
+    fs::write(&src, build_vector_pages_pdf(&vec![page; 3]))?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "auto",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let original = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Raw),
+                ..Default::default()
+            },
+        )?;
+        Ok(host.scratch("output")?.expect("a raw preview"))
+    };
+    let expected = original()?;
+    // The records of pages 1 and 3 can no longer be read. The index in front
+    // of them holds four offsets of eight bytes.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let (own, end) = (offset(1), offset(2));
+    records[32..own].fill(b'x');
+    records[end..].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    assert_eq!(original()?, expected);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
