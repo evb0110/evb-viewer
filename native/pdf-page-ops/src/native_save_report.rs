@@ -18,6 +18,11 @@ pub(crate) fn annotation_delete_effects(
     let Ok(located) = &changed_annotation_pages(base) else {
         return Ok(None);
     };
+    // Empty or oversized read-back scopes retain the existing whole-parse
+    // fallback (the host contract requires at least one affected page index).
+    if located.ids.is_empty() || located.ids.len() > MAX_ANNOTATION_IDENTITY_BINDINGS {
+        return Ok(None);
+    }
     let mut remaining = HashSet::new();
     for page in located.ids.values() {
         let Ok(annotations) = get_page_annots(base, *page) else {
@@ -29,20 +34,35 @@ pub(crate) fn annotation_delete_effects(
                 .filter_map(|object| object.as_reference().ok()),
         );
     }
-    let mut replies = AnnotationListing::new_for_pages(base.get_prev_documents(), Some(located))
-        .replies
-        .into_values()
-        .flatten()
-        .filter(|id| !remaining.contains(id))
-        .collect::<Vec<_>>();
+    let prev = base.get_prev_documents();
+    let mut removed_any = false;
+    for page in located.ids.values() {
+        let Ok(prev_annotations) = get_page_annots(prev, *page) else {
+            removed_any = true;
+            break;
+        };
+        if prev_annotations
+            .iter()
+            .filter_map(|object| object.as_reference().ok())
+            .any(|id| !remaining.contains(&id))
+        {
+            removed_any = true;
+            break;
+        }
+    }
+    let mut replies = if removed_any {
+        AnnotationListing::new_for_pages(prev, Some(located))
+            .replies
+            .into_values()
+            .flatten()
+            .filter(|id| !remaining.contains(id))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     replies.sort_unstable();
     replies.dedup();
-    // Empty or oversized read-back scopes retain the existing whole-parse
-    // fallback (the host contract requires at least one affected page index).
-    if located.ids.is_empty()
-        || located.ids.len() > MAX_ANNOTATION_IDENTITY_BINDINGS
-        || replies.len() > MAX_ANNOTATION_IDENTITY_BINDINGS
-    {
+    if replies.len() > MAX_ANNOTATION_IDENTITY_BINDINGS {
         return Ok(None);
     }
     Ok(Some(AnnotationDeleteEffects {
@@ -102,14 +122,21 @@ fn changed_annotation_pages(base: &IncrementalDocument) -> Result<LocatedPages> 
     for page_id in page_numbers.values() {
         let listed = get_page_annots(document, *page_id)?;
         let kept = get_page_annots(base, *page_id)?;
-        if rewritten(*page_id) || listed != kept {
+        let annots_changed = listed != kept;
+        if rewritten(*page_id) || annots_changed {
             pages.insert(*page_id);
-            touched.extend(
-                listed
+            if annots_changed {
+                let kept_refs: HashSet<ObjectId> = kept
                     .iter()
                     .filter_map(|annotation| annotation.as_reference().ok())
-                    .filter(|id| !kept.contains(&Object::Reference(*id))),
-            );
+                    .collect();
+                touched.extend(
+                    listed
+                        .iter()
+                        .filter_map(|annotation| annotation.as_reference().ok())
+                        .filter(|id| !kept_refs.contains(id)),
+                );
+            }
         }
     }
     // A parse of a page lists each of its annotations under its thread's
@@ -232,4 +259,129 @@ pub(crate) fn validate_annotation_identity_bindings(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdf_with_annotated_page(annot_count: usize, with_ap: bool) -> (Vec<u8>, Option<ObjectId>) {
+        let mut doc = Document::with_version("1.7");
+        let (pages_id, page_id) = (doc.new_object_id(), doc.new_object_id());
+        let ap_id = with_ap.then(|| {
+            doc.add_object(Object::Stream(Stream::new(
+                dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()] },
+                b"0 0 20 20 re f".to_vec(),
+            )))
+        });
+        let annots = (0..annot_count)
+            .map(|i| {
+                let mut a = dictionary! {
+                    "Type" => "Annot", "Subtype" => "Text", "P" => page_id,
+                    "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+                    "Contents" => Object::string_literal(format!("note-{i}")),
+                    "NM" => Object::string_literal(format!("nm-{i}")),
+                };
+                if let Some(ap) = ap_id {
+                    a.set("AP", dictionary! { "N" => ap });
+                }
+                Object::Reference(doc.add_object(a))
+            })
+            .collect::<Vec<_>>();
+        doc.objects.insert(
+            page_id,
+            dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Annots" => annots }.into(),
+        );
+        doc.objects.insert(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }.into(),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        (bytes, ap_id)
+    }
+
+    #[test]
+    fn geometry_mutation_skips_deep_annotation_ap_subgraphs() {
+        let (bytes, ap_id) = pdf_with_annotated_page(400, true);
+        let mutations = NativeMutationsFile {
+            page_rotations: vec![PageRotationMutation {
+                page_index: 0,
+                angle: 90,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let (_, mut inc) =
+            SourcePdf::open_mutation_append_base(bytes.as_slice(), bytes.len() as u64, &mutations)
+                .unwrap();
+        assert!(!inc.previous_document.objects.contains_key(&ap_id.unwrap()));
+        let mut bindings = Vec::new();
+        apply_native_mutations_with_bindings(
+            &mut inc,
+            &mutations,
+            "D:20261226000000Z",
+            &mut bindings,
+        )
+        .unwrap();
+        let effects = annotation_delete_effects(&inc).unwrap().unwrap();
+        assert_eq!(effects.affected_page_indices, vec![0]);
+        assert!(effects.deleted_reply_refs.is_empty());
+    }
+
+    #[test]
+    fn annotation_delete_effects_reports_deleted_reply() {
+        let mut doc = Document::with_version("1.7");
+        let (pages_id, page_id) = (doc.new_object_id(), doc.new_object_id());
+        let root_id = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "P" => page_id,
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            "Contents" => Object::string_literal("root"), "NM" => Object::string_literal("root-nm"),
+        });
+        let reply_id = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "P" => page_id, "IRT" => root_id, "RT" => "R",
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            "Contents" => Object::string_literal("reply"), "NM" => Object::string_literal("reply-nm"),
+        });
+        doc.objects.insert(
+            page_id,
+            dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Annots" => vec![root_id.into(), reply_id.into()] }.into(),
+        );
+        doc.objects.insert(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }.into(),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let delete_mut = NativeMutationsFile {
+            deletes: vec![AnnotationDelete {
+                page_index: 0,
+                object_number: Some(root_id.0),
+                generation_number: Some(root_id.1),
+                stable_key: None,
+                created_at: None,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let (_, mut inc) =
+            SourcePdf::open_mutation_append_base(bytes.as_slice(), bytes.len() as u64, &delete_mut)
+                .unwrap();
+        let mut bindings = Vec::new();
+        apply_native_mutations_with_bindings(
+            &mut inc,
+            &delete_mut,
+            "D:20261226000000Z",
+            &mut bindings,
+        )
+        .unwrap();
+        let effects = annotation_delete_effects(&inc).unwrap().unwrap();
+        assert_eq!(effects.affected_page_indices, vec![0]);
+        assert_eq!(
+            effects.deleted_reply_refs,
+            vec![format!("{} {} R", reply_id.0, reply_id.1)]
+        );
+    }
 }
