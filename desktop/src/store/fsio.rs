@@ -378,6 +378,23 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     }
 }
 
+/// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
+/// `move_to_missing` it fails on a volume without such a step.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    match linked {
+        // The new file is whole. The caller settles what is left at the staging name.
+        Ok(()) => {
+            let _ = retry_windows(|| fs::remove_file(source));
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => super::drill::point("move-exclusive-rename")
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
+    }
+}
+
 /// Removes a file or a directory tree; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let result = match fs::symlink_metadata(path) {

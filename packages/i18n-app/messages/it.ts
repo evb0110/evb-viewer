@@ -2605,6 +2605,7 @@ export default {
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
             signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome.',
             incompleteOriginal: 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome.',
+            nameTaken: 'Esiste già un file con questo nome. Scegli un altro nome.',
             reservedTarget: 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',

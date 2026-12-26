@@ -87,13 +87,16 @@ pub enum Expected {
     #[default]
     Any,
     Missing,
+    /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
+    /// answers with a conflict.
+    New,
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing => None,
+            Self::Any | Self::Missing | Self::New => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -101,7 +104,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing => found.is_none(),
+            Self::Missing | Self::New => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -649,6 +652,7 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
+            Expected::New => Target::New,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)

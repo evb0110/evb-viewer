@@ -2610,6 +2610,7 @@ export default {
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
             signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
             incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            nameTaken: 'Er staat al een bestand met deze naam. Kies een andere naam.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',

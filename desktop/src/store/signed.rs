@@ -63,10 +63,20 @@ pub fn capture_opened(path: &Path, baseline: Option<&str>) -> Protected {
     protected
 }
 
-/// `isSameProtectedSignedOriginalPath`.
+impl Protected {
+    /// Whether no file was there when the record was written.
+    pub fn found_no_file(&self) -> bool {
+        self.real_path.is_none() && self.dev.is_none() && self.ino.is_none()
+    }
+}
+
+/// `isSameProtectedSignedOriginalPath`. The old app's record can name a folder by a link to it.
 pub fn is_same(target: &Path, protected: &Protected) -> bool {
     let lookup = lease::lookup_key(target);
-    if !lookup.is_empty() && lookup == protected.lookup_path {
+    if !lookup.is_empty()
+        && (lookup == protected.lookup_path
+            || lookup == lease::lookup_key(Path::new(&protected.raw_path)))
+    {
         return true;
     }
     if let Some(target_real) = real_path(target)

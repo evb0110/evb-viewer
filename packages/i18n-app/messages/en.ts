@@ -2571,6 +2571,7 @@ export default {
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name.',
             incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
+            nameTaken: 'A file with this name is already there. Choose another name.',
             reservedTarget: 'The file cannot be saved there. Choose another folder.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',

@@ -126,6 +126,7 @@ impl NoticeText {
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
+                | "errors.save.nameTaken"
                 | "errors.save.reservedTarget"
                 | "errors.save.reopenFailed"
                 | "errors.save.otherFailure" => Self::EditsOpen(key),
@@ -693,6 +694,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
+                NoticeText::Key("errors.save.nameTaken"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),

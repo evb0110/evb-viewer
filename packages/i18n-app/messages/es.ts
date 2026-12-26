@@ -2599,6 +2599,7 @@ export default {
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
             signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre.',
             incompleteOriginal: 'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre.',
+            nameTaken: 'Ya hay un archivo con ese nombre. Elige otro nombre.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',

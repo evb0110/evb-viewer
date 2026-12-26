@@ -879,6 +879,180 @@ fn a_protection_record_survives_a_restart() {
     ));
 }
 
+/// What 0.1.637 keeps of a new document that was never saved, and the record it writes at its next start by
+/// the name it suggests.
+fn new_document_of_the_old_app(fixture: &Fixture, suggested: &Path) -> DocumentDirectory {
+    let dir = fixture.doc_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("r1.pdf"), ORIGINAL).unwrap();
+    let manifest = json!({
+        "version": 1, "ext": "pdf", "next": 2, "history": [],
+        "current": {
+            "id": 1, "file": "r1.pdf", "length": ORIGINAL.len(),
+            "textIdentity": "ti1:0b7c2d1e-1111-4222-8333-444455556666",
+        },
+    });
+    fs::write(dir.join(manifest::MANIFEST_NAME), manifest.to_string()).unwrap();
+    record_without_a_file(fixture, suggested);
+    fixture.reopen()
+}
+
+/// The old app's record for a name where it found no file.
+fn record_without_a_file(fixture: &Fixture, path: &Path) {
+    let records = fixture.store.root().join(signed::DIR);
+    fs::create_dir_all(&records).unwrap();
+    let record = json!({
+        "version": 1, "rawPath": path, "lookupPath": path,
+        "realPath": null, "dev": null, "ino": null,
+    });
+    fs::write(records.join("doc.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_new_document_of_the_old_app_takes_the_name_it_suggested() {
+    let fixture = Fixture::new("suggested-name");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+    assert_eq!(fixture.beside(), ["Scan.pdf"]);
+    assert!(signed::read(fixture.store.root(), "doc").is_none());
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// The old app can keep a copy of a signed PDF whose drive is away in the same way. So the document takes the
+/// name, but never the place of a file.
+#[test]
+fn a_document_that_may_come_from_a_signed_original_replaces_no_file() {
+    let taken = |doc: &mut DocumentDirectory, target: &Path, case: &str| {
+        let before = doc.state();
+        let refused = save_as(doc, target);
+        hooks::clear();
+        assert!(matches!(refused, Err(StoreError::NameTaken)), "{case}");
+        assert_eq!(fs::read(target).unwrap(), EXTERNAL, "{case}");
+        let after = doc.state();
+        assert!(after.dirty && after.destination.is_none(), "{case}");
+        assert_eq!(after.current.unwrap().id, before.current.unwrap().id);
+        assert!(doc.snapshot().pending_publish.is_none(), "{case}");
+        assert_eq!(current_bytes(doc), ORIGINAL, "{case}");
+    };
+    // The file is there before the Save, or appears as late as it can.
+    for case in [
+        "there",
+        "s4-checked",
+        "move-hard-link",
+        "move-exclusive-rename",
+    ] {
+        let fixture = Fixture::new("suggested-name-taken");
+        let suggested = fixture.files.join("Scan.pdf");
+        let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+        if case == "there" {
+            fs::write(&suggested, EXTERNAL).unwrap();
+        } else {
+            if case == "move-exclusive-rename" {
+                refuse_moves(&["move-hard-link"]);
+            }
+            let file = suggested.clone();
+            hooks::on(case, move || fs::write(&file, EXTERNAL));
+        }
+        taken(&mut doc, &suggested, case);
+        assert_eq!(fixture.beside(), ["Scan.pdf"], "{case}");
+        // Also under another spelling of the folder, and after a restart.
+        drop(doc);
+        let mut doc = fixture.reopen();
+        taken(&mut doc, &suggested, case);
+        let link = fixture.base.join("link");
+        if make_link(&fixture.files, &link) {
+            taken(&mut doc, &link.join("Scan.pdf"), case);
+        }
+        let other = fixture.files.join("Other.pdf");
+        assert_saved(&save_as(&mut doc, &other).unwrap());
+        assert_eq!(fs::read(&other).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&suggested).unwrap(), EXTERNAL);
+    }
+}
+
+/// Such a volume could replace a file that appears at the last moment.
+#[test]
+fn a_suggested_name_is_refused_where_the_volume_cannot_create_without_replacing() {
+    let fixture = Fixture::new("suggested-name-volume");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+    let refused = save_as(&mut doc, &suggested);
+    hooks::clear();
+    assert!(
+        matches!(refused, Err(StoreError::ReservedTarget(_))),
+        "{refused:?}"
+    );
+    assert!(fixture.beside().is_empty());
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+}
+
+/// The app ends after the file is there and before the Save is written down as done.
+#[test]
+fn a_suggested_name_taken_before_a_crash_is_the_documents_own_file() {
+    let fixture = Fixture::new("suggested-name-crash");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    hooks::on("s5-before-acknowledge", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    let _ = save_as(&mut doc, &suggested);
+    hooks::clear();
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert_eq!(doc.state().destination, Some(resolved(&suggested)));
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// A document that was opened from its file has that file in its manifest. So its original stays protected
+/// although the record was written while the drive was away.
+#[test]
+fn a_signed_original_stays_refused_while_its_drive_is_away_and_after() {
+    let fixture = Fixture::new("signed-away");
+    let drive = fixture.files.join("drive");
+    let away = fixture.files.join("away");
+    fs::create_dir(&drive).unwrap();
+    let signed_pdf = drive.join("Signed.pdf");
+    fs::write(&signed_pdf, ORIGINAL).unwrap();
+    let mut doc = fixture.open_from(&signed_pdf);
+    append(&mut doc, EDIT_A);
+    drop(doc);
+    fs::rename(&drive, &away).unwrap();
+    record_without_a_file(&fixture, &signed_pdf);
+    let refused = |doc: &mut DocumentDirectory, target: &Path| {
+        assert_eq!(save(doc), SaveResult::NeedsSaveAs);
+        let refused = save_as(doc, target);
+        assert!(
+            matches!(refused, Err(StoreError::SignedOriginal)),
+            "{}: {refused:?}",
+            target.display()
+        );
+    };
+    refused(&mut fixture.reopen(), &signed_pdf);
+    fs::rename(&away, &drive).unwrap();
+    let mut doc = fixture.reopen();
+    let mut spellings = vec![signed_pdf.clone(), drive.join(".").join("Signed.pdf")];
+    let link = fixture.files.join("link");
+    if make_link(&drive, &link) {
+        spellings.push(link.join("Signed.pdf"));
+    }
+    let hard = fixture.files.join("Hard.pdf");
+    if fs::hard_link(&signed_pdf, &hard).is_ok() {
+        spellings.push(hard);
+    }
+    for target in &spellings {
+        refused(&mut doc, target);
+    }
+    assert_eq!(fs::read(&signed_pdf).unwrap(), ORIGINAL);
+}
+
 /// A folder reached through a symbolic link saves where the link points, by Save and by Save As. A
 /// destination that is itself a link is refused before anything is written, as in the old app.
 #[test]

@@ -12870,6 +12870,123 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
+/// After a refused name, Save and the Save of the Quit question ask for a name again, and nothing is closed
+/// before the work is in a file. For a new document of the old app, and for a protected signed original.
+#[gpui::test]
+fn a_refused_name_is_asked_again_by_save_and_by_quit(cx: &mut gpui::TestAppContext) {
+    for signed in [false, true] {
+        refused_name_is_asked_again(signed, cx);
+    }
+}
+
+fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let suggested = root.join("Scan.pdf");
+    let other = root.join("Other.pdf");
+    let original = b"%PDF-1.4 the file there".as_slice();
+    std::fs::write(&suggested, original).unwrap();
+    let edited = crate::whiteboard::build_blank_pdf(1);
+    let directory = store.root().join("documents/scan");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("r1.pdf"), &edited).unwrap();
+    let mut manifest = json!({
+        "version": 1, "ext": "pdf", "next": 2, "history": [],
+        "current": {"id": 1, "file": "r1.pdf", "length": edited.len()},
+    });
+    if signed {
+        manifest["destination"] = json!(suggested);
+        manifest["baseline"] = json!(crate::store::witness::path_fact(&suggested).unwrap());
+    }
+    std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
+    // As the old app writes it where it finds no file: for a new document, or with the drive away.
+    let records = store.root().join(crate::store::signed::DIR);
+    std::fs::create_dir_all(&records).unwrap();
+    let record = json!({
+        "version": 1, "rawPath": suggested, "lookupPath": suggested,
+        "realPath": null, "dev": null, "ino": null,
+    });
+    std::fs::write(records.join("scan.json"), record.to_string()).unwrap();
+
+    let mut restore = claim(&Checkpoints::new(store)).unwrap();
+    let mut recovered = restore.recovered.remove("scan").unwrap().ok().unwrap();
+    let working = recovered.edits.working().unwrap();
+    // The test's reader reads no annotations, and Save As waits for them.
+    let revision = crate::engine::file_revision(&working.path).unwrap();
+    recovered.edits.import(vec![], &revision).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false;
+        cx.global_mut::<Session>().profile = Some(root.clone());
+        let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
+        let working = doc.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    let refuse = |cx: &mut gpui::TestAppContext, case: &str| {
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "signed {signed}: {case}");
+        cx.simulate_new_path_selection(|_| Some(suggested.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&suggested).unwrap(), original);
+        assert!(!cx.did_prompt_for_new_path(), "signed {signed}: {case}");
+        cx.read(|cx| {
+            assert_eq!(workspaces(cx).len(), 1, "signed {signed}: {case}");
+            assert!(!is_quitting(cx), "signed {signed}: {case}");
+            assert!(shared.read(cx).dirty(), "signed {signed}: {case}");
+            let notice = viewer.read(cx).editor_notice_for_test();
+            let key = if signed {
+                "errors.save.signedOriginal"
+            } else {
+                "errors.save.nameTaken"
+            };
+            assert!(notice.contains(key), "signed {signed}: {case}: {notice}");
+        });
+    };
+    for case in ["first Save", "Save again"] {
+        cx.simulate_keystrokes(handle.window(), save);
+        refuse(cx, case);
+    }
+    for case in ["Quit", "Quit again"] {
+        cx.update(quit);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        cx.simulate_keystrokes(handle.window(), "down enter");
+        refuse(cx, case);
+    }
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(other.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&other).unwrap(), edited, "signed {signed}");
+    assert_eq!(std::fs::read(&suggested).unwrap(), original);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()), "signed {signed}");
+}
+
 const OPENED: &[u8] = b"%PDF-1.7\n% opened\n%%EOF\n";
 const CHANGE: &[u8] = b"\n% the change the disk did not confirm\n%%EOF\n";
 
