@@ -1,0 +1,19 @@
+tests/e2e/electron/drawing/annotationTextInteraction.e2e.test.ts
+  s_dd52762e0880b9::t_5dcb9f86c04710 37-39,41-47,559
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7a5eea58ce05b6ea22243bae436e69c5a9493d64",
+  "prompts": {},
+  "sessions": {
+    "s_dd52762e0880b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3ec22214-52c2-4c52-856d-ab847d064a1f",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
