@@ -1128,6 +1128,10 @@ export default {
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
         inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: 'Sommige pagina’s konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.',
+        inventoryIncompleteUnreadablePageAt:
+            'Pagina {pages} kon niet worden gelezen, waardoor de annotaties ervan in deze lijst ontbreken.',
+        inventoryIncompleteUnreadablePagesAt:
+            'De pagina’s {pages} konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.',
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
         noAnnotationsFound: 'Geen annotaties gevonden.',

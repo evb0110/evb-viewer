@@ -159,6 +159,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    inventory: super::AnnotationInventory,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
@@ -169,6 +170,16 @@ pub struct PagesDone {
     generation: u64,
     equalized: Option<EqualizeOutcome>,
     result: Result<Option<Committed>, Error>,
+}
+
+impl PagesDone {
+    pub(crate) fn inventory(&self) -> Option<&super::AnnotationInventory> {
+        self.result
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|committed| &committed.inventory)
+    }
 }
 
 /// What one operation did, for the user.
@@ -295,6 +306,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            inventory: _,
             pages,
             metadata,
             equalized,
@@ -733,7 +745,7 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = kinds::read(&output)?;
+        let (parsed, inventory) = kinds::read_with_inventory(&output, predicted as usize)?;
         let read_metadata = super::metadata::read(&output, predicted)?;
         input.check()?;
         drop(input);
@@ -762,6 +774,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        inventory,
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,

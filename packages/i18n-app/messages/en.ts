@@ -547,6 +547,8 @@ export default {
         inventoryIncompleteTitle: 'Incomplete annotation list',
         inventoryIncompleteDocumentParseFailure: 'Existing annotations could not be read from this PDF.',
         inventoryIncompleteUnreadablePages: 'Some pages could not be read, so their annotations are missing from this list.',
+        inventoryIncompleteUnreadablePageAt: 'Page {pages} could not be read, so its annotations are missing from this list.',
+        inventoryIncompleteUnreadablePagesAt: 'Pages {pages} could not be read, so their annotations are missing from this list.',
         inventoryIncompleteScanLimit: 'This document is too large to scan completely, so some annotations are missing from this list.',
         noAnnotationsFound: 'No annotations found.',
         noAnnotationsHint: 'Use the tools above to add an annotation.',

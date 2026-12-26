@@ -1130,6 +1130,8 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, portanto suas anotações não aparecem nesta lista.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler a página {pages}, portanto suas anotações não aparecem nesta lista.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler as páginas {pages}, portanto suas anotações não aparecem nesta lista.',
         inventoryIncompleteScanLimit:
             'Este documento é grande demais para ser verificado por completo, portanto faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',

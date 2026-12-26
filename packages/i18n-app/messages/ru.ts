@@ -561,6 +561,8 @@ export default {
         inventoryIncompleteTitle: 'Список аннотаций неполный',
         inventoryIncompleteDocumentParseFailure: 'Не удалось прочитать существующие аннотации из этого PDF-файла.',
         inventoryIncompleteUnreadablePages: 'Некоторые страницы не удалось прочитать, поэтому их аннотаций нет в списке.',
+        inventoryIncompleteUnreadablePageAt: 'Страницу {pages} не удалось прочитать, поэтому её аннотаций нет в списке.',
+        inventoryIncompleteUnreadablePagesAt: 'Страницы {pages} не удалось прочитать, поэтому их аннотаций нет в списке.',
         inventoryIncompleteScanLimit: 'Документ слишком велик для полного анализа, поэтому часть аннотаций отсутствует в списке.',
         noAnnotationsFound: 'Аннотации не найдены.',
         noAnnotationsHint: 'Добавьте аннотацию с помощью инструментов выше.',
