@@ -1,7 +1,7 @@
 use super::{
     composer::{
-        PRESETS, PresetKind, composer_field_width, paste_image, preset_workflow,
-        provider_disabled_reason, remove_image, send, send_preset,
+        PRESETS, PresetKind, composer_field_width, paste_image, paste_image_explicit,
+        preset_workflow, provider_disabled_reason, remove_image, send, send_preset,
     },
     header::next_instance,
     timeline::{busy_status_text, copy_transcript_text, render_markdown},
@@ -94,6 +94,23 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
         assert_eq!(panel.error.as_deref(), Some("Could not read Image 2."));
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("words".into()));
         assert!(!paste_image(&owner, cx));
+        // Mixed text + picture falls through ordinary paste so the text field gets the text,
+        // while explicit image paste attaches the picture.
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![
+                gpui::ClipboardEntry::String(gpui::ClipboardString::new(
+                    "https://example.com/figure.png".into(),
+                )),
+                gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png.clone(),
+                )),
+            ],
+        });
+        assert!(!paste_image(&owner, cx));
+        assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
+        assert!(paste_image_explicit(&owner, cx));
+        assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 2);
     });
 }
 
@@ -1983,6 +2000,246 @@ fn an_unreadable_choice_is_asked_for_and_not_guessed(cx: &mut gpui::TestAppConte
     cx.update(|cx| runtime::select_instance(&owner, "claude".into(), cx));
     assert_eq!(receiver(&owner, cx).unwrap(), "claude");
     assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
+}
+
+#[gpui::test]
+fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let viewer_options = options.clone();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::ui::install(cx);
+        let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        crate::workspace::session::install(None, None, recent, options, (1100., 760.), cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+    });
+
+    struct ComposerHost {
+        viewer: Entity<Viewer>,
+    }
+    impl gpui::Render for ComposerHost {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let mounted = mount(
+                Some("tab-paste".into()),
+                Some(self.viewer.clone()),
+                window,
+                cx,
+            );
+            div()
+                .size_full()
+                .flex()
+                .justify_end()
+                .when_some(mounted, |d, (el, _)| d.child(el))
+        }
+    }
+
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let viewer = cx.new(|cx| {
+            Viewer::tab(
+                viewer_options,
+                crate::viewport::TabSeed {
+                    tab_id: Some("tab-paste".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        ComposerHost { viewer }
+    });
+
+    let owner = DocumentTab {
+        tab: "tab-paste".into(),
+        document: None,
+    };
+    let mut valid_png = Vec::new();
+    image::RgbImage::new(2, 2)
+        .write_to(
+            &mut std::io::Cursor::new(&mut valid_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let mixed = |text: &str, bytes: Vec<u8>| ClipboardItem {
+        entries: vec![
+            ClipboardEntry::String(ClipboardString::new(text.into())),
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, bytes)),
+        ],
+    };
+
+    let field = visual.update(|window, cx| {
+        ensure(&owner, cx);
+        set_open(&owner, None, true, window, cx);
+        window.draw(cx).clear(cx);
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| {
+            f.set_text("keep old tail", window, cx);
+            f.select_range_for_test(5, 8, window, cx);
+        });
+        field
+    });
+
+    // 1. Spreadsheet range (plain text + valid PNG preview): ordinary Paste replaces
+    // the selection with text without attaching the preview or sending.
+    visual.update(|_, cx| cx.write_to_clipboard(mixed("A1\tB1", valid_png.clone())));
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep A1\tB1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.images.is_empty());
+        assert_eq!(panel.error, None);
+    });
+
+    // 2. Broken preview beside text: ordinary Paste still replaces selection with text
+    // and never surfaces a spurious image error.
+    visual.update(|window, cx| {
+        field.update(cx, |f, cx| f.select_range_for_test(5, 10, window, cx));
+        cx.write_to_clipboard(mixed("C1\tD1", b"broken".to_vec()));
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep C1\tD1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.images.is_empty());
+        assert_eq!(panel.error, None);
+    });
+
+    // 3. Oversized preview beside text: ordinary Paste still inserts the text.
+    visual.update(|window, cx| {
+        field.update(cx, |f, cx| f.select_range_for_test(5, 10, window, cx));
+        cx.write_to_clipboard(mixed(
+            "E1\tF1",
+            vec![0u8; crate::assistant::attachments::MAX_BYTES + 1],
+        ));
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep E1\tF1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.images.is_empty());
+        assert_eq!(panel.error, None);
+    });
+
+    // 4. Explicit PasteImage action attaches the picture from a mixed clipboard while
+    // keeping prompt text intact.
+    visual.update(|_, cx| {
+        cx.write_to_clipboard(mixed("https://example.com/figure.png", valid_png.clone()));
+    });
+    visual.dispatch_action(crate::shell::commands::PasteImage);
+    visual.update(|window, cx| {
+        assert_eq!(field.read(cx).text(), "keep E1\tF1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.images.len(), 1);
+        assert_eq!(panel.error, None);
+        window.draw(cx).clear(cx);
+    });
+
+    // 5. Explicit image-only footer button attaches from a mixed clipboard without
+    // modifying the prompt text.
+    let button_bounds = visual
+        .debug_bounds("icon-button:assistant-paste-image")
+        .expect("assistant-paste-image footer button must be rendered");
+    visual.simulate_click(button_bounds.center(), gpui::Modifiers::none());
+    visual.update(|window, cx| {
+        assert_eq!(field.read(cx).text(), "keep E1\tF1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.images.len(), 2);
+        assert_eq!(panel.error, None);
+        window.focus(&field.focus_handle(cx), cx);
+    });
+
+    // 6. Image-only clipboard on ordinary Paste still attaches valid images and keeps
+    // refusal feedback for broken images without touching prompt text.
+    visual.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            valid_png.clone(),
+        )));
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep E1\tF1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.images.len(), 3);
+        assert_eq!(panel.error, None);
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            b"broken".to_vec(),
+        )));
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep E1\tF1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.images.len(), 3);
+        assert_eq!(panel.error.as_deref(), Some("Could not read Image 4."));
+    });
+
+    // 7. Decisive R88-1 case: with MAX_IMAGES (8) already attached, ordinary Paste of
+    // mixed text + valid PNG inserts the text into the selection instead of losing it
+    // to the limit refusal; explicit PasteImage still reports the limit refusal.
+    visual.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            valid_png.clone(),
+        )));
+        while cx.global::<Assistant>().panels[&owner].images.len()
+            < crate::assistant::attachments::MAX_IMAGES
+        {
+            assert!(paste_image(&owner, cx));
+        }
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .error = None;
+        field.update(cx, |f, cx| f.select_range_for_test(5, 10, window, cx));
+        cx.write_to_clipboard(mixed("G1\tH1", valid_png.clone()));
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep G1\tH1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(
+            panel.images.len(),
+            crate::assistant::attachments::MAX_IMAGES
+        );
+        assert_eq!(panel.error, None);
+    });
+
+    visual.dispatch_action(crate::shell::commands::PasteImage);
+    visual.update(|_, cx| {
+        assert_eq!(field.read(cx).text(), "keep G1\tH1 tail");
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(
+            panel.images.len(),
+            crate::assistant::attachments::MAX_IMAGES
+        );
+        assert!(
+            panel.error.is_some(),
+            "explicit PasteImage over limit must report refusal"
+        );
+    });
 }
 
 fn setup_send_harness<'a>(
