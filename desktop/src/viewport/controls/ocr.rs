@@ -3758,7 +3758,9 @@ mod tests {
                 );
 
                 // Delete current page 1 (the 62% page): only the 48% page survives at page 2.
-                doc.commit_moved(PageMap::delete(3, &[0]).unwrap(), cx);
+                let before_delete = doc.ocr_low_confidence_pages();
+                let delete = PageMap::delete(3, &[0]).unwrap();
+                doc.commit_step(delete.clone(), Some(42), cx);
                 assert_eq!(
                     doc.ocr_low_confidence_pages(),
                     vec![LowConfidencePage {
@@ -3766,6 +3768,11 @@ mod tests {
                         confidence: 48,
                     }]
                 );
+                let after_delete = doc.ocr_low_confidence_pages();
+                doc.commit_step(delete.invert(), Some(42), cx);
+                assert_eq!(doc.ocr_low_confidence_pages(), before_delete);
+                doc.commit_step(delete, Some(42), cx);
+                assert_eq!(doc.ocr_low_confidence_pages(), after_delete);
             });
             let toast = view.read(cx).ocr_toast(|_, _| {}, cx).unwrap();
             assert_eq!(

@@ -702,9 +702,10 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             ],
             "errors": [],
             "diagnostics": [],
-            "omittedCount": 0
+            "omittedCount": 3
         });
         let outline = Outline::from_report(&report);
+        assert_eq!(outline.kept_pages(), 2);
         assert_eq!(outline.read, 6);
         assert_eq!(outline.textless, 2);
         assert_eq!(

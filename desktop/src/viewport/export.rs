@@ -411,23 +411,29 @@ impl Viewer {
                     let doc_name = viewer.shared().and_then(|doc| {
                         crate::workspace::job_notice::file_name(&doc.read(cx).destination())
                     });
-                    let title = finished.line.clone();
                     let body = finished
                         .description
                         .clone()
                         .or(doc_name)
                         .unwrap_or_default();
-                    crate::workspace::job_notice::notify(
-                        format!("job-export-{owner}"),
-                        title,
-                        body,
-                        crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
-                        cx,
-                    );
+                    viewer.notify_export(owner, body, cx);
                 }
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn notify_export(&self, owner: u64, body: String, cx: &mut Context<Self>) {
+        let Some(finished) = &self.export.outcome else {
+            return;
+        };
+        crate::workspace::job_notice::notify(
+            format!("job-export-{owner}"),
+            finished.line.clone(),
+            body,
+            crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
+            cx,
+        );
     }
 
     pub(super) fn cancel_export(&mut self, cx: &mut Context<Self>) {
@@ -1290,19 +1296,12 @@ impl Viewer {
                     let doc_name = viewer.shared().and_then(|doc| {
                         crate::workspace::job_notice::file_name(&doc.read(cx).destination())
                     });
-                    let title = finished.line.clone();
-                    let name = doc_name.as_deref().filter(|name| !title.contains(name));
+                    let name = doc_name.as_deref().filter(|name| !finished.line.contains(name));
                     let body = crate::workspace::job_notice::document_body(
                         name,
                         finished.description.as_deref(),
                     );
-                    crate::workspace::job_notice::notify(
-                        format!("job-export-{owner}"),
-                        title,
-                        body,
-                        crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
-                        cx,
-                    );
+                    viewer.notify_export(owner, body, cx);
                 }
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 cx.notify();

@@ -366,6 +366,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn exports_of_one_document_keep_distinct_alerts(cx: &mut gpui::TestAppContext) {
+        let (dir, handle, doc, tab, _) = setup_workspace("export-alerts", cx);
+        gpui::VisualTestContext::from_window(handle.window(), cx).deactivate_window();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let key = doc.read(cx).key;
+            let viewer = handle.read(cx).unwrap().agent_tabs().1.into_iter()
+                .find(|(id, ..)| **id == tab).unwrap().3.clone();
+            viewer.update(cx, |viewer, cx| {
+                for line in ["Images saved", "DOCX saved"] {
+                    viewer.set_export_outcome_for_test(line, cx);
+                    viewer.notify_export(key, String::new(), cx);
+                }
+            });
+        });
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 2);
+        assert_ne!(shown[0].tag, shown[1].tag);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_click_follows_tab_to_new_window(cx: &mut gpui::TestAppContext) {
+        let (dir, source, doc, tab, _) = setup_workspace("moved-export", cx);
+        gpui::VisualTestContext::from_window(source.window(), cx).deactivate_window();
+        cx.run_until_parked();
+        source.update(cx, |workspace, window, cx| {
+            let key = doc.read(cx).key;
+            let viewer = workspace.agent_tabs().1.into_iter()
+                .find(|(id, ..)| **id == tab).unwrap().3;
+            viewer.update(cx, |viewer, cx| {
+                viewer.set_export_outcome_for_test("Images saved", cx);
+                viewer.notify_export(key, String::new(), cx);
+            });
+            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        let tag = cx.shown_system_notifications()[0].tag.clone();
+        let destination = cx.read(|cx| session::workspaces(cx).into_iter()
+            .find(|handle| handle.window_id() != source.window_id()).unwrap());
+        source.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(session::front(cx).unwrap().window_id(), source.window_id()));
+        cx.simulate_system_notification_response(SystemNotificationResponse { tag, action_id: None });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.active_window().unwrap().window_id(), destination.window_id());
+            assert_eq!(destination.read(cx).unwrap().agent_tabs().0, Some(&tab));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn ocr_notifies_system_only_when_no_window_is_active_and_activates_tab_on_click(
         cx: &mut gpui::TestAppContext,
     ) {
