@@ -267,8 +267,17 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// As `same_file`, where the volume tells file ids. An error while either cannot be read.
+/// Whether both names are entries of one file, by the ids the volume tells. A link is not the file it leads to.
+/// An error while either cannot be read.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    for path in [left, right] {
+        match entry(path) {
+            Ok(found) if found.is_file() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if is_missing(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
     let stat = super::witness::path_stat;
     Ok(match (stat(left)?, stat(right)?) {
         (Some(left), Some(right)) => {

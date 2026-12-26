@@ -193,8 +193,11 @@ pub struct PendingPublish {
 }
 
 impl PendingPublish {
-    /// The record of a finished Save whose staging name could not be removed yet.
+    /// The record of a finished Save whose staging name could not be removed yet. The old app deletes a
+    /// staging file that has the recorded witness, or any where none is recorded, whatever the destination
+    /// holds by then. So the record gets a witness that no file has.
     pub(super) fn installed(mut self) -> Self {
+        self.witness = Some(INSTALLED.into());
         self.extra.insert(INSTALLED.into(), Value::Bool(true));
         self
     }

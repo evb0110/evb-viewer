@@ -509,6 +509,8 @@ pub fn settle(
                 .file_name()
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
         if ours && record.is_installed() {
+            // A link that took the destination's place can lead to the staging name: nothing moves then.
+            fsio::assert_no_symlink(destination)?;
             // The only name of these bytes, if another file took the destination's place since.
             if fsio::is_proved_same_file(temp, destination)? {
                 staging_removed = fsio::remove(temp);

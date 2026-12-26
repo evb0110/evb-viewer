@@ -1076,6 +1076,38 @@ fn a_staging_name_that_stays_after_the_save_is_removed_later() {
     }
 }
 
+/// The user's file is then the one at the staging name, so it stays with its record.
+#[test]
+fn a_staging_name_a_link_leads_to_stays() {
+    let fixture = Fixture::new("staging-linked");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    for point in ["create-linked", "staged-removal"] {
+        hooks::on(point, || Err(io::Error::other(drill::Forced)));
+    }
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    hooks::clear();
+    let left = doc.snapshot().unsettled.clone().unwrap();
+    let staged = PathBuf::from(left[0].temp.as_deref().unwrap());
+    // The old app would delete a staging file with the recorded witness.
+    let fact = witness::path_fact(&staged).unwrap();
+    assert!(!witness::same(fact.as_deref(), left[0].witness.as_deref()));
+    drop(doc);
+    fs::remove_file(&suggested).unwrap();
+    if !make_link(&staged, &suggested) {
+        return;
+    }
+    let doc = fixture.reopen();
+    assert_eq!(fs::read(&staged).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+    assert_eq!(doc.snapshot().unsettled.as_ref(), Some(&left));
+    drop(doc);
+    fs::remove_file(&suggested).unwrap();
+    fs::write(&suggested, EXTERNAL).unwrap();
+    assert!(!fixture.reopen().state().dirty);
+    assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+}
+
 /// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
 /// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
 #[cfg(windows)]
