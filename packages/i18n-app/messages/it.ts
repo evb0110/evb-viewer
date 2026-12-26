@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Posizionamento dei contenuti',
             contentPlacementFixedHint: 'Oppure scegli una posizione fissa',
             inkNeedsContentBoxes:
-                'La correzione automatica della curvatura sostituisce il contenuto rilevato, quindi la posizione dell’inchiostro passa a «In alto al centro».',
+                'La correzione della curvatura della pagina sostituisce il contenuto rilevato, quindi la posizione dell’inchiostro passa a «In alto al centro».',
             resetDocument: {
                 confirm: 'Ripristinare tutto ai valori predefiniti?',
                 body: 'Tutte le impostazioni, comprese quelle specifiche delle pagine, torneranno ai valori predefiniti. Questa operazione non può essere annullata.',
@@ -144,14 +144,15 @@ export default {
             binarization: {
                 label: 'Metodo bianco e nero',
                 auto: 'Automatico',
-                otsu: 'Luce uniforme (Otsu)',
+                otsu: 'Bilanciato (Otsu)',
                 sauvola: 'Ombre e macchie (Sauvola)',
                 wolf: 'Testo sbiadito (Wolf)',
                 description: {
-                    auto: 'Consigliato: sceglie impostazioni equilibrate in bianco e nero per testo nitido e carta pulita.',
-                    otsu: 'Usa un unico equilibrio per l’intera pagina. Ideale per scansioni illuminate in modo uniforme, senza ombre.',
-                    sauvola: 'Si adatta localmente attorno a ogni parola. Aiuta con scansioni con ombre, macchie o carta irregolare.',
-                    wolf: 'Si adatta localmente in base all’inchiostro più scuro della pagina. Aiuta a recuperare testo chiaro su carta irregolare.',
+                    auto: 'Consigliato: usa il metodo bilanciato predefinito per testo nitido e carta pulita.',
+                    otsu: 'Parte dai toni generali di inchiostro e carta della pagina, con adattamenti locali. Ideale per scansioni illuminate in modo uniforme.',
+                    sauvola:
+                        'Si adatta alla carta e all’inchiostro circostanti. Aiuta con scansioni con ombre, macchie o carta irregolare.',
+                    wolf: 'Usa i toni più scuri della pagina come riferimento. Aiuta a recuperare testo chiaro su carta irregolare.',
                 },
             },
             despeckle: {
@@ -280,7 +281,7 @@ export default {
                 despeckleFallback: 'Procedura alternativa per la rimozione puntini',
                 fallbackUsed: 'Utilizzata',
                 fallbackNotUsed: 'Non utilizzata',
-                dewarp: 'Correzione automatica curvatura',
+                dewarp: 'Correzione della curvatura di pagina',
                 dewarpApplied: 'Applicata · {confidence}',
                 dewarpGated: 'Non applicata dal controllo qualità · {confidence}',
                 acceptedTrim: 'Ritaglio accettato',
@@ -1322,7 +1323,8 @@ export default {
                 'La pagina {page} sembra una stampa antica, ma i modelli per la stampa antica non erano disponibili, quindi la s lunga (ſ), la æ e le legature possono essere lette male.',
             preprocessingGeometryChanged:
                 'Pagina {page}: la pulizia della scansione ha modificato le dimensioni della pagina; è stata usata l’immagine originale.',
-            sourceDpiLimited: 'Pagina {page}: la bassa risoluzione della scansione ha limitato il dettaglio del riconoscimento.',
+            sourceDpiLimited:
+                'Pagina {page}: l’OCR è stato eseguito a una risoluzione più bassa, il che può limitare il dettaglio del testo.',
             existingTextSkipped: 'Pagina {page}: il testo esistente è stato mantenuto.',
             noTextRecognized: 'Pagina {page}: nessun testo riconosciuto; la pagina non è stata modificata.',
         },

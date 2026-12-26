@@ -1612,7 +1612,7 @@ mod tests {
         impl Render for WrapHarness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let mut el = select(&self.select, "binarization", "Black-and-white method", cx)
-                    .aria_description("Adjusts locally around each word.");
+                    .aria_description("Adjusts to the nearby paper and ink.");
                 if self.wrap {
                     el = el.wrap_trigger_label();
                 }
@@ -1655,7 +1655,7 @@ mod tests {
                     .expect("combobox accessibility node");
                 assert_eq!(
                     combo["aria"]["description"].as_str(),
-                    Some("Adjusts locally around each word.")
+                    Some("Adjusts to the nearby paper and ink.")
                 );
             });
             let list_bounds = cx

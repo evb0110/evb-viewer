@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Plaatsing van inhoud',
             contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
-                'Automatische correctie van paginakromming vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
+                'Correctie van paginakromming vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
             resetDocument: {
                 confirm: 'Alles terugzetten naar de standaardwaarden?',
                 body: 'Alle instellingen en de eigen instellingen van elke pagina worden teruggezet naar de standaardwaarden. Dit kan niet ongedaan worden gemaakt.',
@@ -144,14 +144,15 @@ export default {
             binarization: {
                 label: 'Zwart-witmethode',
                 auto: 'Automatisch',
-                otsu: 'Gelijkmatig licht (Otsu)',
+                otsu: 'Gebalanceerd (Otsu)',
                 sauvola: 'Schaduwen en vlekken (Sauvola)',
                 wolf: 'Verbleekte tekst (Wolf)',
                 description: {
-                    auto: 'Aanbevolen: kiest een uitgebalanceerde zwart-witinstelling voor scherpe tekst en schoon papier.',
-                    otsu: 'Gebruikt één balans voor de hele pagina. Het best voor gelijkmatig belichte scans zonder schaduwen.',
-                    sauvola: 'Past zich lokaal rond elk woord aan. Helpt bij scans met schaduwen, vlekken of ongelijkmatig papier.',
-                    wolf: 'Past zich lokaal aan op basis van de donkerste inkt op de pagina. Helpt vage tekst op ongelijkmatig papier terug te halen.',
+                    auto: 'Aanbevolen: gebruikt de gebalanceerde standaardmethode voor scherpe tekst en schoon papier.',
+                    otsu: 'Gebruikt de algemene inkt- en papiertinten van de pagina als uitgangspunt, met lokale aanpassingen. Het best voor gelijkmatig belichte scans.',
+                    sauvola:
+                        'Past zich aan het papier en de inkt in de buurt aan. Helpt bij scans met schaduwen, vlekken of ongelijkmatig papier.',
+                    wolf: 'Gebruikt de donkerste tinten van de pagina als referentie. Helpt vage tekst op ongelijkmatig papier terug te halen.',
                 },
             },
             despeckle: {
@@ -280,7 +281,7 @@ export default {
                 despeckleFallback: 'Terugvalmethode voor vlekjes',
                 fallbackUsed: 'Gebruikt',
                 fallbackNotUsed: 'Niet gebruikt',
-                dewarp: 'Automatische krommingscorrectie',
+                dewarp: 'Correctie van paginakromming',
                 dewarpApplied: 'Toegepast · {confidence}',
                 dewarpGated: 'Niet toegepast na kwaliteitscontrole · {confidence}',
                 acceptedTrim: 'Geaccepteerde bijsnijding',
@@ -1322,7 +1323,7 @@ export default {
                 'Pagina {page} lijkt een oude druk, maar de modellen voor oude drukken waren niet beschikbaar, dus de lange s (ſ), de æ en ligaturen kunnen verkeerd gelezen worden.',
             preprocessingGeometryChanged:
                 'Pagina {page}: scan opschonen heeft het paginaformaat gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
-            sourceDpiLimited: 'Pagina {page}: de lage scanresolutie beperkte het detail van de tekstherkenning.',
+            sourceDpiLimited: 'Pagina {page}: OCR is uitgevoerd op een lagere resolutie, wat het tekstdetail kan beperken.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
             noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },

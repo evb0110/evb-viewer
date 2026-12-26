@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'La correction automatique de la courbure remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
+                'La correction de la courbure de la page remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -144,14 +144,14 @@ export default {
             binarization: {
                 label: 'Méthode noir et blanc',
                 auto: 'Auto',
-                otsu: 'Éclairage uniforme (Otsu)',
+                otsu: 'Équilibrée (Otsu)',
                 sauvola: 'Ombres et taches (Sauvola)',
                 wolf: 'Texte pâli (Wolf)',
                 description: {
-                    auto: 'Recommandé : choisit un réglage noir et blanc équilibré pour un texte net et un papier propre.',
-                    otsu: 'Utilise un seul équilibre sur toute la page. Idéal pour les scans éclairés uniformément, sans ombres.',
-                    sauvola: 'S’ajuste localement autour de chaque mot. Utile pour les scans avec ombres, taches ou papier irrégulier.',
-                    wolf: 'S’ajuste localement selon l’encre la plus foncée de la page. Aide à faire ressortir le texte pâle sur papier irrégulier.',
+                    auto: 'Recommandé : utilise la méthode équilibrée par défaut pour un texte net et un papier propre.',
+                    otsu: 'Part des tons généraux de l’encre et du papier de la page, avec des ajustements locaux. Idéal pour les scans éclairés uniformément.',
+                    sauvola: 'S’ajuste au papier et à l’encre à proximité. Utile pour les scans avec ombres, taches ou papier irrégulier.',
+                    wolf: 'Utilise les tons les plus foncés de la page comme référence. Aide à faire ressortir le texte pâle sur papier irrégulier.',
                 },
             },
             despeckle: {
@@ -279,7 +279,7 @@ export default {
                 despeckleFallback: 'Méthode de repli pour les taches',
                 fallbackUsed: 'Utilisée',
                 fallbackNotUsed: 'Non utilisée',
-                dewarp: 'Correction automatique de courbure',
+                dewarp: 'Correction de la courbure de page',
                 dewarpApplied: 'Appliquée · {confidence}',
                 dewarpGated: 'Non appliquée après contrôle qualité · {confidence}',
                 acceptedTrim: 'Rognage accepté',
@@ -1328,7 +1328,7 @@ export default {
                 'La page {page} ressemble à un imprimé ancien, mais les modèles d’imprimés anciens n’étaient pas disponibles : le s long (ſ), le æ et les ligatures peuvent être mal lus.',
             preprocessingGeometryChanged:
                 'Page {page} : le nettoyage du scan a modifié la taille de la page ; l’image originale a été utilisée.',
-            sourceDpiLimited: 'Page {page} : la faible résolution du scan a limité la finesse de la reconnaissance.',
+            sourceDpiLimited: 'Page {page} : l’OCR a été exécuté à une résolution plus basse, ce qui peut limiter la finesse du texte.',
             existingTextSkipped: 'Page {page} : le texte existant a été conservé.',
             noTextRecognized: 'Page {page} : aucun texte n’a été reconnu ; la page n’a pas été modifiée.',
         },

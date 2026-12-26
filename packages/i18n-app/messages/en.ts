@@ -734,7 +734,7 @@ export default {
             earlyPrintUnavailable:
                 'Page {page} looks like early print, but the early-print models were unavailable, so its long s (ſ), æ and ligatures may be misread.',
             preprocessingGeometryChanged: 'Page {page}: scan cleanup changed the page size; the original image was used.',
-            sourceDpiLimited: 'Page {page}: low scan resolution limited text recognition detail.',
+            sourceDpiLimited: 'Page {page}: OCR ran at a lower resolution, which may limit text detail.',
             existingTextSkipped: 'Page {page}: existing text was preserved.',
             noTextRecognized: 'Page {page}: no text was recognized; the page was left unchanged.',
         },
@@ -914,14 +914,14 @@ export default {
             binarization: {
                 label: 'Black-and-white method',
                 auto: 'Auto',
-                otsu: 'Even lighting (Otsu)',
+                otsu: 'Balanced (Otsu)',
                 sauvola: 'Shadows and stains (Sauvola)',
                 wolf: 'Faded text (Wolf)',
                 description: {
-                    auto: 'Recommended: chooses balanced black-and-white settings for crisp text and clean paper.',
-                    otsu: 'Uses one balance across the whole page. Best for evenly lit scans without shadows.',
-                    sauvola: 'Adjusts locally around each word. Helps on scans with shadows, stains, or uneven paper.',
-                    wolf: 'Adjusts locally using the darkest ink on the page. Helps recover faint text on uneven paper.',
+                    auto: 'Recommended: uses the default balanced method for crisp text and clean paper.',
+                    otsu: 'Uses the page’s overall ink and paper tones as a starting point, with local adjustments. Best for evenly lit scans.',
+                    sauvola: 'Adjusts to the nearby paper and ink. Helps on scans with shadows, stains, or uneven paper.',
+                    wolf: 'Uses the page’s darkest tones as a reference. Helps recover faint text on uneven paper.',
                 },
             },
             despeckle: {

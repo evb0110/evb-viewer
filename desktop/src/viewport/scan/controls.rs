@@ -6041,6 +6041,123 @@ mod tests {
                 );
             }
 
+            let otsu_label = strings
+                .text("scanCleanup.advanced.binarization.otsu")
+                .to_lowercase();
+            for misleading in [
+                "even lighting",
+                "gleichmäßiges licht",
+                "luz uniforme",
+                "éclairage uniforme",
+                "luce uniforme",
+                "gelijkmatig licht",
+                "ровный свет",
+            ] {
+                assert!(
+                    !otsu_label.contains(misleading),
+                    "{code}: otsu label misstates local/Auto behavior: {otsu_label:?}"
+                );
+            }
+
+            let otsu_desc = strings
+                .text("scanCleanup.advanced.binarization.description.otsu")
+                .to_lowercase();
+            for misleading in [
+                "one balance",
+                "einen wert",
+                "único punto",
+                "seul équilibre",
+                "unico equilibrio",
+                "één balans",
+                "único equilíbrio",
+                "один баланс",
+            ] {
+                assert!(
+                    !otsu_desc.contains(misleading),
+                    "{code}: otsu description falsely claims one page-wide threshold: {otsu_desc:?}"
+                );
+            }
+
+            let sauvola_desc = strings
+                .text("scanCleanup.advanced.binarization.description.sauvola")
+                .to_lowercase();
+            for misleading in [
+                "each word",
+                "jedes wort",
+                "cada palabra",
+                "chaque mot",
+                "ogni parola",
+                "elk woord",
+                "cada palavra",
+                "каждого слова",
+            ] {
+                assert!(
+                    !sauvola_desc.contains(misleading),
+                    "{code}: sauvola description falsely claims word boundaries: {sauvola_desc:?}"
+                );
+            }
+
+            let wolf_desc = strings
+                .text("scanCleanup.advanced.binarization.description.wolf")
+                .to_lowercase();
+            for misleading in [
+                "darkest ink",
+                "dunkelsten tinte",
+                "tinta más oscura",
+                "encre la plus foncée",
+                "inchiostro più scuro",
+                "donkerste inkt",
+                "tinta mais escura",
+                "тёмным буквам",
+            ] {
+                assert!(
+                    !wolf_desc.contains(misleading),
+                    "{code}: wolf description falsely claims literal darkest ink: {wolf_desc:?}"
+                );
+            }
+
+            let dpi_limited = strings.text("ocr.diagnostic.sourceDpiLimited");
+            assert!(
+                dpi_limited.contains("{page}"),
+                "{code}: sourceDpiLimited missing {{page}} placeholder: {dpi_limited:?}"
+            );
+            let dpi_limited_lower = dpi_limited.to_lowercase();
+            for scan_only in [
+                "low scan",
+                "scanauflösung",
+                "del escaneo",
+                "du scan",
+                "della scansione",
+                "scanresolutie",
+                "da digitalização",
+                "разрешение скана",
+            ] {
+                assert!(
+                    !dpi_limited_lower.contains(scan_only),
+                    "{code}: sourceDpiLimited falsely blames low scan resolution alone: {dpi_limited:?}"
+                );
+            }
+
+            for dewarp_key in [
+                "scanCleanup.settings.inkNeedsContentBoxes",
+                "scanCleanup.pages.diagnostics.dewarp",
+            ] {
+                let text = strings.text(dewarp_key).to_lowercase();
+                for auto_word in [
+                    "automatic",
+                    "automatisch",
+                    "automátic",
+                    "automatique",
+                    "automatica",
+                    "автоматическ",
+                ] {
+                    assert!(
+                        !text.contains(auto_word),
+                        "{code}: {dewarp_key} should align without {auto_word:?}: {text:?}"
+                    );
+                }
+            }
+
             if code != "en" {
                 let detect_hint = strings.text("scanCleanup.activity.stepHint.detect");
                 assert!(

@@ -58,7 +58,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Korrektur der Seitenkrümmung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
+                'Die Korrektur der Seitenkrümmung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -145,14 +145,15 @@ export default {
             binarization: {
                 label: 'Schwarz-Weiß-Verfahren',
                 auto: 'Automatisch',
-                otsu: 'Gleichmäßiges Licht (Otsu)',
+                otsu: 'Ausgewogen (Otsu)',
                 sauvola: 'Schatten und Flecken (Sauvola)',
                 wolf: 'Verblasste Schrift (Wolf)',
                 description: {
-                    auto: 'Empfohlen: wählt eine ausgewogene Schwarz-Weiß-Umwandlung für klare Schrift und sauberes Papier.',
-                    otsu: 'Verwendet einen Wert für die gesamte Seite. Am besten für gleichmäßig beleuchtete Scans ohne Schatten.',
-                    sauvola: 'Passt sich lokal rund um jedes Wort an. Hilft bei Scans mit Schatten, Flecken oder ungleichmäßigem Papier.',
-                    wolf: 'Passt sich lokal an der dunkelsten Tinte der Seite an. Hilft, blasse Schrift auf ungleichmäßigem Papier sichtbar zu machen.',
+                    auto: 'Empfohlen: nutzt das ausgewogene Standardverfahren für klare Schrift und sauberes Papier.',
+                    otsu: 'Nutzt die allgemeinen Tinten- und Papiertöne der Seite als Ausgangspunkt und passt sie lokal an. Am besten für gleichmäßig beleuchtete Scans.',
+                    sauvola:
+                        'Passt sich an Papier und Tinte in der unmittelbaren Umgebung an. Hilft bei Scans mit Schatten, Flecken oder ungleichmäßigem Papier.',
+                    wolf: 'Nutzt die dunkelsten Töne der Seite als Referenz. Hilft, blasse Schrift auf ungleichmäßigem Papier sichtbar zu machen.',
                 },
             },
             despeckle: {
@@ -281,7 +282,7 @@ export default {
                 despeckleFallback: 'Ersatzverfahren zur Fleckenentfernung',
                 fallbackUsed: 'Verwendet',
                 fallbackNotUsed: 'Nicht verwendet',
-                dewarp: 'Automatische Seitenkrümmungskorrektur',
+                dewarp: 'Seitenkrümmungskorrektur',
                 dewarpApplied: 'Angewendet · {confidence}',
                 dewarpGated: 'Wegen Qualitätsprüfung nicht angewendet · {confidence}',
                 acceptedTrim: 'Übernommener Beschnitt',
@@ -1330,7 +1331,7 @@ export default {
             earlyPrintUnavailable:
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
-            sourceDpiLimited: 'Seite {page}: Die niedrige Scanauflösung hat die Erkennungsgenauigkeit begrenzt.',
+            sourceDpiLimited: 'Seite {page}: OCR lief mit geringerer Auflösung, was feine Textdetails begrenzen kann.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
             noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
