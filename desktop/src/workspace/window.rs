@@ -2258,7 +2258,7 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn notice_texts(&self) -> Vec<String> {
+    pub(crate) fn notice_texts(&self) -> Vec<String> {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 

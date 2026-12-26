@@ -651,6 +651,11 @@ impl Viewer {
         }
     }
 
+    pub(super) fn hidden_optimization_needs_attention(&self) -> bool {
+        matches!(self.controls.hidden_optimize.as_ref().map(|d| &d.panel),
+            Some(Panel::Optimize(dialog)) if matches!(dialog.state, State::Running(_) | State::Ready(..)))
+    }
+
     /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
     /// holds the close itself.
     pub(super) fn optimize_job(&self) -> Option<Job> {
@@ -3958,6 +3963,58 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn hidden_optimize_blocks_a_move_until_dismissed(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::{session, window::Target};
+        let dir = tempfile::tempdir().unwrap();
+        let (source, _) = session::tests::three_tabs(dir.path(), cx);
+        let stop = Stop::default();
+        let copy = test_candidate(dir.path().join("copy.pdf"), Choice::Preset(0), 1);
+        source
+            .update(cx, |w, window, cx| {
+                let view = w.active_viewer().unwrap().clone();
+                let tab = w.agent_tabs().0.unwrap().clone();
+                for state in [
+                    State::Running(Run::new(stop.clone())),
+                    State::Ready(copy, 0),
+                ] {
+                    view.update(cx, |v, cx| {
+                        if v.controls.hidden_optimize.is_none() {
+                            v.optimize_open(window, cx);
+                        }
+                        v.optimize_dialog().unwrap().1.state = state;
+                        v.dismiss(window, cx);
+                    });
+                    w.transfer(&tab, Target::NewWindow, window, cx);
+                    assert!(w.active_viewer() == Some(&view));
+                    assert!(!stop.stopped());
+                    let messages = w.notice_texts().join(" ");
+                    for key in ["optimizePdf.title", "activity.details"] {
+                        assert!(messages.contains(&text(cx, key)));
+                    }
+                }
+                let toast = view.read(cx).optimize_toast(&tab, &view, cx).unwrap();
+                (toast.actions[0].on_click)(window, cx);
+                view.update(cx, |v, cx| {
+                    assert!(v.controls.hidden_optimize.is_none());
+                    assert!(matches!(
+                        v.optimize_dialog().unwrap().1.state,
+                        State::Ready(..)
+                    ));
+                    v.dismiss(window, cx);
+                });
+                assert!(session::workspaces(cx).iter().all(|w| *w == source));
+                w.transfer(&tab, Target::NewWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(session::workspaces).len(), 2);
+        assert_eq!(
+            cx.read(|cx| source.read(cx).unwrap().agent_tabs().1.len()),
+            2
+        );
     }
 
     #[gpui::test]
