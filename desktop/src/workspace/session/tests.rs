@@ -10164,6 +10164,7 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
                     starts: 2,
                     dismissals: 0,
                     last_dismissed_at_ms: None,
+                    takeover_receipt: None,
                 },
             ),
             cx,
@@ -10300,6 +10301,45 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         let toasts = handle.read(cx).unwrap().toasts();
         assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
     });
+
+    // A placed takeover receipt re-arms the offer once and holds removal advice until it ends.
+    use crate::default_app::{OFFER_TOAST_ID, Status, install_for_test, sync_start_policy};
+    use crate::store::installed::next::Notice::Complete;
+    let m = dir.path().join("native-migration");
+    let advised = m.join("next-r1.advised");
+    std::fs::create_dir(&m).unwrap();
+    let json = r#"{"schema":1,"id":"r1","movedAt":1,"documents":1,"windows":0,"files":[],"choices":false,"left":[],"placed":true,"models":false}"#;
+    std::fs::write(m.join("next-r1.json"), json).unwrap();
+    let next = evb_updater::successor::NextApp::Installed(dir.path().into());
+    let notice = |advice, marks| Complete { advice, marks };
+    cx.update(|cx| {
+        inspected(0, cx);
+        install_for_test(true, Status::NotDefault, cx);
+        sync_start_policy(cx);
+        tell_about_next_app(notice(None, vec![]), cx);
+        tell_about_next_app(notice(Some(next), vec![advised.clone()]), cx);
+    });
+    cx.run_until_parked();
+    let has = |id, cx: &gpui::TestAppContext| cx.read(|cx| toasts.read(cx).contains(id));
+    let close = |id, cx: &mut gpui::TestAppContext| {
+        let act = |_: &mut _, w: &mut _, cx: &mut _| {
+            toasts.update(cx, |h, cx| assert!(h.dismiss(id, w, cx)));
+        };
+        handle.window().update(cx, act).unwrap();
+        cx.run_until_parked();
+    };
+    assert!(has("next-moved-notice", cx) && !has("next-app-notice", cx) && !advised.exists());
+    close("next-moved-notice", cx);
+    assert!(has(OFFER_TOAST_ID, cx) && !has("next-app-notice", cx));
+    close(OFFER_TOAST_ID, cx);
+    cx.update(Settings::flush);
+    cx.run_until_parked();
+    let saved = Settings::load(Some(dir.path())).active;
+    assert!(has("next-app-notice", cx) && saved.suppress_default_viewer_prompt);
+    assert_eq!(
+        saved.default_viewer_prompt.takeover_receipt.as_deref(),
+        Some("r1")
+    );
 }
 
 #[gpui::test]

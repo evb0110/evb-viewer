@@ -544,11 +544,12 @@ pub fn clamp_panel_width(value: Option<f64>, min: f64, max: f64, default: f64) -
 
 /// `defaultViewerPrompt` in Next's `settings.json`: tracks interactive profile starts and
 /// "Not Now" toast dismissals (time and count) beside `suppressDefaultViewerPrompt`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DefaultViewerPromptState {
     pub starts: u32,
     pub dismissals: u32,
     pub last_dismissed_at_ms: Option<i64>,
+    pub takeover_receipt: Option<String>,
 }
 
 impl DefaultViewerPromptState {
@@ -567,19 +568,26 @@ impl DefaultViewerPromptState {
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(0);
         let last_dismissed_at_ms = obj.get("lastDismissedAtMs").and_then(Value::as_i64);
+        let takeover_receipt = obj
+            .get("takeoverReceipt")
+            .and_then(|v| v.as_str().filter(|id| !id.is_empty()).map(str::to_owned));
         Self {
             starts,
             dismissals,
             last_dismissed_at_ms,
+            takeover_receipt,
         }
     }
 
-    fn to_json(self) -> Value {
+    fn to_json(&self) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("starts".to_owned(), self.starts.into());
         obj.insert("dismissals".to_owned(), self.dismissals.into());
         if let Some(ts) = self.last_dismissed_at_ms {
             obj.insert("lastDismissedAtMs".to_owned(), ts.into());
+        }
+        if let Some(id) = &self.takeover_receipt {
+            obj.insert("takeoverReceipt".to_owned(), id.clone().into());
         }
         Value::Object(obj)
     }
@@ -1576,8 +1584,8 @@ impl Settings {
                 store.data["suppressDefaultViewerPrompt"] = suppress.into();
             }
             PreferenceEdit::DefaultViewerPrompt(state) => {
-                store.active.default_viewer_prompt = state;
                 store.data["defaultViewerPrompt"] = state.to_json();
+                store.active.default_viewer_prompt = state;
             }
             PreferenceEdit::PenTabletMode(enabled) => {
                 store.active.pen_tablet_mode = enabled;

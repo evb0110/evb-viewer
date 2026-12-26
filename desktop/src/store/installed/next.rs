@@ -796,6 +796,14 @@ fn reaches(dir: &Path, other: &Path) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// The latest placed takeover receipt, if any.
+pub(crate) fn latest_takeover_receipt(profile: &Path) -> Option<String> {
+    let placed = receipts(profile).ok()?.into_iter().filter(|r| r.placed);
+    placed
+        .max_by(|a, b| a.moved_at.cmp(&b.moved_at).then_with(|| a.id.cmp(&b.id)))
+        .map(|r| r.id)
+}
+
 fn receipts(profile: &Path) -> io::Result<Vec<Receipt>> {
     let dir = profile.join("native-migration");
     let mut found = Vec::new();

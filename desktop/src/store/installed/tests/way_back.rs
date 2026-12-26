@@ -608,6 +608,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
                     starts: 5,
                     dismissals: 2,
                     last_dismissed_at_ms: odd.then_some(1_700_000_000_000),
+                    takeover_receipt: None,
                 }),
                 PreferenceEdit::PenTabletMode(odd),
                 PreferenceEdit::AnnotationKeepActive(odd),

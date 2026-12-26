@@ -65,7 +65,7 @@ pub struct OfferContext {
 
 /// Persisted policy state projected from `settings.json` (`suppressDefaultViewerPrompt` and
 /// `defaultViewerPrompt`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptPolicyState {
     pub suppressed: bool,
     pub prompt: DefaultViewerPromptState,
@@ -81,6 +81,22 @@ impl PromptPolicyState {
         } else {
             false
         }
+    }
+
+    /// Records one interactive start and re-arms the offer once for a new placed takeover receipt.
+    pub fn prepare_start(&mut self, takeover_receipt: Option<&str>) -> bool {
+        let mut changed = self.record_start();
+        if let Some(id) = takeover_receipt
+            && self.prompt.takeover_receipt.as_deref() != Some(id)
+        {
+            self.suppressed = false;
+            self.prompt.starts = self.prompt.starts.max(MIN_STARTS_FOR_OFFER);
+            self.prompt.dismissals = MAX_DISMISSALS_BEFORE_STOP - 1;
+            self.prompt.last_dismissed_at_ms = None;
+            self.prompt.takeover_receipt = Some(id.to_owned());
+            changed = true;
+        }
+        changed
     }
 
     /// Pure rule deciding whether the default-app offer toast may be shown right now.
@@ -188,10 +204,54 @@ fn policy_from_settings(cx: &App) -> (PromptPolicyState, bool) {
     (
         PromptPolicyState {
             suppressed: settings.active.suppress_default_viewer_prompt,
-            prompt: settings.active.default_viewer_prompt,
+            prompt: settings.active.default_viewer_prompt.clone(),
         },
         settings.can_persist(),
     )
+}
+
+fn persist_policy(prev: &PromptPolicyState, next: PromptPolicyState, cx: &mut App) {
+    if next.prompt != prev.prompt {
+        Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(next.prompt), cx);
+    }
+    if next.suppressed != prev.suppressed {
+        Settings::set_preference(
+            PreferenceEdit::SuppressDefaultViewerPrompt(next.suppressed),
+            cx,
+        );
+    }
+}
+
+pub(crate) fn sync_start_policy(cx: &mut App) {
+    let (mut policy, writable) = policy_from_settings(cx);
+    let profile = writable.then(|| session::profile(cx)).flatten();
+    let receipt = profile
+        .as_deref()
+        .and_then(crate::store::installed::next::latest_takeover_receipt);
+    let prev = policy.clone();
+    if writable && policy.prepare_start(receipt.as_deref()) {
+        persist_policy(&prev, policy, cx);
+    }
+}
+
+/// Whether the Next removal advice should wait for the default-app offer to finish.
+pub(crate) fn blocks_next_removal_advice(cx: &App) -> bool {
+    let Some(s) = cx.try_global::<DefaultApp>().filter(|s| s.interactive) else {
+        return false;
+    };
+    if s.checking || s.setting || session::has_default_app_offer(cx) {
+        return true;
+    }
+    let (policy, writable) = policy_from_settings(cx);
+    policy.should_offer(OfferContext {
+        status: s.status,
+        has_rested_document: true,
+        has_other_notice_or_dialog: false,
+        diagnostic: false,
+        offered_this_session: s.offered_this_session,
+        writable_settings: writable,
+        now_ms: now_epoch_ms(),
+    })
 }
 
 /// Installs the global default-app owner once during application startup.
@@ -201,10 +261,7 @@ pub fn install(interactive: bool, cx: &mut App) {
     if !interactive {
         return;
     }
-    let (mut policy, writable) = policy_from_settings(cx);
-    if writable && policy.record_start() {
-        Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(policy.prompt), cx);
-    }
+    sync_start_policy(cx);
     refresh_status(cx);
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
@@ -271,6 +328,7 @@ pub fn refresh_status(cx: &mut App) {
         if cx.has_global::<DefaultApp>() {
             cx.global_mut::<DefaultApp>().checking = false;
         }
+        cx.defer(session::show_pending_next);
         return;
     }
 
@@ -295,6 +353,7 @@ pub fn refresh_status(cx: &mut App) {
                 cx.refresh_windows();
             }
             maybe_show_offer(cx);
+            session::show_pending_next(cx);
             if recheck {
                 refresh_status(cx);
             }
@@ -362,22 +421,15 @@ pub fn maybe_show_offer(cx: &mut App) {
 /// Records the user's answer from the offer toast and runs `make_default` when chosen.
 pub fn answer_offer(answer: OfferAnswer, cx: &mut App) {
     let (mut policy, writable) = policy_from_settings(cx);
-    let prev_suppressed = policy.suppressed;
-    let prev_prompt = policy.prompt;
+    let prev = policy.clone();
     policy.apply_answer(answer, now_epoch_ms());
     if writable {
-        if policy.prompt != prev_prompt {
-            Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(policy.prompt), cx);
-        }
-        if policy.suppressed != prev_suppressed {
-            Settings::set_preference(
-                PreferenceEdit::SuppressDefaultViewerPrompt(policy.suppressed),
-                cx,
-            );
-        }
+        persist_policy(&prev, policy, cx);
     }
     if answer == OfferAnswer::SetAsDefault {
         request_make_default(cx);
+    } else {
+        cx.defer(session::show_pending_next);
     }
 }
 
@@ -416,6 +468,7 @@ pub fn request_make_default(cx: &mut App) {
             cx.global_mut::<DefaultApp>().setting = false;
         }
         show_set_failed(detail, cx);
+        cx.defer(session::show_pending_next);
         cx.refresh_windows();
         return;
     }
@@ -441,6 +494,7 @@ pub fn request_make_default(cx: &mut App) {
                 }
             }
             refresh_status(cx);
+            session::show_pending_next(cx);
             cx.refresh_windows();
         });
     })
@@ -600,6 +654,7 @@ mod tests {
                 starts: 2,
                 dismissals: 0,
                 last_dismissed_at_ms: None,
+                takeover_receipt: None,
             },
         };
 
@@ -643,6 +698,7 @@ mod tests {
                     starts: 2,
                     dismissals: 0,
                     last_dismissed_at_ms: None,
+                    takeover_receipt: None,
                 },
             };
             assert!(policy.should_offer(base_ctx(t0)));
@@ -695,6 +751,27 @@ mod tests {
         assert!(!policy.should_offer(base_ctx(1_760_000_000_000)));
         assert!(policy.record_start());
         assert!(policy.should_offer(base_ctx(1_760_000_000_000)));
+    }
+
+    #[test]
+    fn takeover_receipt_rearms_offer_once() {
+        let t0 = 1_760_000_000_000i64;
+        let mut cases = [PromptPolicyState::default(), PromptPolicyState::default()];
+        cases[0].apply_answer(OfferAnswer::DontAskAgain, t0);
+        cases[1].prompt.starts = MIN_STARTS_FOR_OFFER;
+        cases[1].apply_answer(OfferAnswer::NotNow, t0);
+        let later = base_ctx(t0 + DISMISS_COOLDOWN_MS);
+        for mut p in cases {
+            assert!(!p.should_offer(base_ctx(t0)) && p.prepare_start(Some("r1")));
+            assert!(p.should_offer(base_ctx(t0)));
+            assert!(!p.should_offer(OfferContext {
+                status: Status::Default,
+                ..base_ctx(t0)
+            }));
+            p.apply_answer(OfferAnswer::NotNow, t0);
+            assert!(p.suppressed && !p.prepare_start(Some("r1")) && !p.should_offer(later));
+            assert!(p.prepare_start(Some("r2")) && p.should_offer(later));
+        }
     }
 
     #[test]

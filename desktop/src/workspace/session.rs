@@ -586,6 +586,7 @@ pub fn set_next_import(
 
 /// Only an explicit dismissal or a successful reveal counts. Closing the window does neither.
 pub(super) fn dismiss_next(id: &str, cx: &mut App) {
+    cx.defer(crate::default_app::maybe_show_offer);
     let Some((NextNotice::Moved(folders), _)) = cx.global_mut::<Session>().next_notices.remove(id)
     else {
         return;
@@ -1719,6 +1720,14 @@ pub(crate) fn remove_default_app_offer(cx: &mut App) {
             workspace.remove_default_app_offer(cx);
         });
     }
+}
+
+pub(crate) fn has_default_app_offer(cx: &App) -> bool {
+    let id = crate::default_app::OFFER_TOAST_ID;
+    cx.has_global::<Session>()
+        && workspaces(cx)
+            .into_iter()
+            .any(|h| h.read(cx).is_ok_and(|w| w.toasts().read(cx).contains(id)))
 }
 
 fn target_window(
@@ -3748,14 +3757,15 @@ fn tell_about_next(notice: NextNotice, cx: &mut App) {
     show_pending_next(cx);
 }
 
-fn show_pending_next(cx: &mut App) {
+pub(crate) fn show_pending_next(cx: &mut App) {
     let Some(handle) = front(cx) else { return };
+    let block_advice = crate::default_app::blocks_next_removal_advice(cx);
     let _ = handle.update(cx, |workspace, _, cx| {
         let pending = cx
             .global_mut::<Session>()
             .next_notices
             .iter_mut()
-            .filter(|(_, (_, owner))| owner.is_none())
+            .filter(|(id, (_, o))| o.is_none() && !(block_advice && **id == "next-app-notice"))
             .map(|(&id, (notice, owner))| {
                 *owner = Some(handle.window_id());
                 (id, notice.clone())
