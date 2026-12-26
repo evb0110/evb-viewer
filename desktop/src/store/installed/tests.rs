@@ -2367,6 +2367,59 @@ fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
     assert!(left_out::name_again(&copy.root, "book").unwrap().is_empty());
 }
 
+#[test]
+fn a_missing_document_folder_cannot_confirm_a_missing_earlier_draft() {
+    let copy = Copy::new();
+    let folder = copy.document("book");
+    let earlier = "drafts-1.json";
+    fs::write(folder.join(earlier), b"earlier text").unwrap();
+    let away = copy.base.join("away");
+    fs::rename(&folder, &away).unwrap();
+    assert!(left_out::keep_earlier(&copy.root, "book", earlier).is_err());
+    assert!(left_out::untold(&copy.root).is_empty());
+    fs::rename(away, folder).unwrap();
+    left_out::keep_earlier(&copy.root, "book", earlier).unwrap();
+    let copies = left_out::name_again(&copy.root, "book").unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(fs::read(&copies[0]).unwrap(), b"earlier text");
+}
+
+#[test]
+fn two_failed_index_writes_leave_only_one_copy_beside_a_taken_name() {
+    let copy = Copy::new();
+    let name = "drafts-1.json";
+    let source = copy.document("book").join(name);
+    fs::write(&source, b"earlier text").unwrap();
+    let folder = copy.root.join("left-out");
+    fs::create_dir_all(&folder).unwrap();
+    let taken = folder.join("book.drafts-1.json");
+    fs::write(&taken, b"other text").unwrap();
+    let keep = || left_out::keep_changes(&copy.root, "book", name, &source);
+    let watched = folder.clone();
+    hooks::on("manifest-temp-written", move || {
+        if fsio::list(&watched)?
+            .iter()
+            .any(|name| inspection::interrupted_write(name) == Some("left-out.json"))
+        {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    });
+    let mut counts = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(keep().unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(!folder.join("left-out.json").exists());
+        counts.push(fs::read_dir(&folder).unwrap().count());
+    }
+    hooks::clear();
+    assert_eq!(counts, [2, 2]);
+    let kept = keep().unwrap();
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+    assert_eq!(fs::read(&taken).unwrap(), b"other text");
+    assert_eq!(fs::read(&kept).unwrap(), b"earlier text");
+    assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), [kept]);
+}
+
 /// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.
 #[cfg(unix)]
 #[test]
