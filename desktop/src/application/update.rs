@@ -456,8 +456,9 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     // No controls, timers, network or health I/O in development, diagnostic
     // and Store builds.
     let channel = Identity::THIS_BUILD.update_channel()?;
+    let running = ReleaseTag::this_build()?;
     if !cfg!(any(windows, target_os = "macos", target_os = "linux"))
-        || ReleaseTag::this_build()?.channel() != channel
+        || (channel == Channel::Nightly && running.channel() != Channel::Nightly)
     {
         return None;
     }

@@ -110,14 +110,13 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The update assets of `tag` for this target. A dated Nightly belongs to
-    /// Next, which has its own files (D29). A Stable release is EVB Viewer
-    /// itself and uses the files that Electron reads too.
-    fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
+    /// The product pin disambiguates two installers with the same dated version.
+    fn feed(self, tag: &ReleaseTag, product: Channel) -> Result<Feed, Refusal> {
         let version = tag.version();
-        let (feed, product) = match tag.channel() {
-            Channel::Stable => ("latest", "EVB-Viewer"),
-            Channel::Nightly => ("next", "EVB-Viewer-Next"),
+        let (feed, product) = match (product, tag.channel()) {
+            (_, Channel::Stable) => ("latest", "EVB-Viewer"),
+            (Channel::Stable, Channel::Nightly) => ("native-nightly", "EVB-Viewer"),
+            (Channel::Nightly, Channel::Nightly) => ("next", "EVB-Viewer-Next"),
         };
         match (self.os, self.arch) {
             // Both ship Apple Silicon only.
@@ -498,7 +497,7 @@ mod tests {
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
             ),
         ] {
-            let feed = target.feed(tag).unwrap();
+            let feed = target.feed(tag, tag.channel()).unwrap();
             assert_eq!(
                 (feed.metadata.as_deref(), feed.artifact.as_str()),
                 (metadata, artifact)
@@ -509,7 +508,7 @@ mod tests {
                 os: Os::MacOs,
                 arch: Arch::X64
             }
-            .feed(&tag)
+            .feed(&tag, tag.channel())
             .is_err()
         );
     }

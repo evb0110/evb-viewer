@@ -245,8 +245,25 @@ drill version to test the way back.
 ## Native EVB Viewer Nightly
 
 This installer replaces EVB Viewer and uses its profile. Back up your work
-before testing. The first build follows Stable updates. Install subsequent
-Nightlies by hand until the native Nightly feed is available.
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
+
+Deploy the landing site separately before publishing the first build with
+this updater. The build and publish commands do not deploy the site.
+A dated build of EVB Viewer checks both Stable and
+`/api/releases/native-nightly?platform=mac` (Apple silicon) or
+`/api/releases/native-nightly?platform=all` (Windows and Linux). The Mac
+answer requires the DMG, ZIP and update metadata. The other answer requires
+all nine desktop files, so a Mac-only release cannot hide a full release.
+To withdraw a build, include its complete `native-v…` tag in
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+The app chooses the higher eligible version and checks again before installing.
+For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
+to Stable updates only. There is no channel switch in Settings.
 
 From an up-to-date checkout of protected `origin/main`, keep main fixed and run
 `node scripts/release/cut-next.mjs --native-nightly --build`. The default is
