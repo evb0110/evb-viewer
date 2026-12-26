@@ -1661,10 +1661,10 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn has_open_menu_or_dialog(&self, cx: &App) -> bool {
-        self.split_menu.is_some()
+        self.split_menu_open(cx)
             || self.active_viewer().is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
-                viewer.menu_open(cx) || viewer.controls.dialog_kind().is_some()
+                viewer.menu_open(cx) || viewer.dialog_kind().is_some()
             })
     }
 

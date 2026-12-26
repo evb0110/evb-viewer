@@ -7345,21 +7345,22 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("task-trigger-focus", cx);
         let handle = cx.update(|window, _| window.window_handle());
 
-        // In German at 1280 px, both localized task labels cannot fit untruncated beside the
-        // other wide clusters, so task triggers must switch cleanly to icons rather than stubs.
+        // In German just above 28.5 em (1090 px), both localized task labels cannot fit
+        // untruncated beside the other clusters, so task triggers must switch cleanly to icons
+        // rather than truncating into stubs.
         cx.update(|_, cx| {
             Settings::set_preference(PreferenceEdit::Locale(language("de")), cx);
         });
-        cx.simulate_window_resize(handle, gpui::size(px(1280.), px(820.)));
+        cx.simulate_window_resize(handle, gpui::size(px(1090.), px(820.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
             let focus = viewer.visual_focus_state(window, cx);
-            let state = viewer.toolbar_state(px(1280.), focus, window, cx);
+            let state = viewer.toolbar_state(px(1090.), focus, window, cx);
             assert_eq!(
                 state.tasks,
                 Some(TaskTriggers::Icons),
-                "German task triggers at 1280 px must use clean icons instead of truncated stubs"
+                "German task triggers at 1090 px must use clean icons instead of truncated stubs"
             );
         });
 

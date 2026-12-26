@@ -2417,7 +2417,7 @@ mod tests {
             "First/Last page buttons must fold off the toolbar at 960 px"
         );
 
-        // Open More tools and verify both appear in its choices (inside View >) and work via search.
+        // Open More tools on page 1: Last Page is enabled in its choices (First Page is disabled on page 1).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
@@ -2428,12 +2428,12 @@ mod tests {
         cx.read(|cx| {
             let choices = view.read(cx).controls.choices(cx);
             assert!(
-                choices.contains(&"first-page") && choices.contains(&"last-page"),
-                "folded First/Last page must appear in More tools: {choices:?}"
+                choices.contains(&"last-page"),
+                "folded Last Page must appear in More tools: {choices:?}"
             );
         });
 
-        // Search and run "Last Page", then reopen and run "First Page".
+        // Search and run "Last Page", then reopen and verify First Page is enabled and works.
         cx.simulate_input("Last Page");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
@@ -2451,6 +2451,13 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        cx.read(|cx| {
+            let choices = view.read(cx).controls.choices(cx);
+            assert!(
+                choices.contains(&"first-page"),
+                "folded First Page must appear in More tools when past page 1: {choices:?}"
+            );
+        });
         cx.simulate_input("First Page");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");

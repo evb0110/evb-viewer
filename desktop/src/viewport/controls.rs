@@ -233,6 +233,9 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
     menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
@@ -303,6 +306,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -1539,7 +1543,13 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |viewer, _, _: &ui::menu::MenuClosed, cx| {
+            viewer.controls.menu_trigger = None;
+            viewer.controls.menu_focus = None;
+            cx.notify();
+        });
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 

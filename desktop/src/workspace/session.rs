@@ -1053,12 +1053,8 @@ pub fn has_open_menu_or_dialog(window: &gpui::Window, cx: &App) -> bool {
     workspaces(cx)
         .into_iter()
         .find(|handle| handle.window_id() == id)
-        .and_then(|handle| {
-            handle
-                .read_with(cx, |workspace, cx| workspace.has_open_menu_or_dialog(cx))
-                .ok()
-        })
-        .unwrap_or(false)
+        .and_then(|handle| handle.read(cx).ok())
+        .is_some_and(|workspace| workspace.has_open_menu_or_dialog(cx))
 }
 
 /// Runs a reader/workspace command in the front workspace window.

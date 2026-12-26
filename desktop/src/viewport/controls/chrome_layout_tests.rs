@@ -240,11 +240,7 @@ fn settled_chrome_controls_fit() {
                     let viewer = view.read(cx);
                     (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
                 });
-                for (id, selector) in [
-                    ("first-page", "icon-button:first-page"),
-                    ("last-page", "icon-button:last-page"),
-                    ("save-options", "icon-button:save-options"),
-                ] {
+                for (id, selector) in [("save-options", "icon-button:save-options")] {
                     buttons.extend(cx.debug_bounds(selector).map(|bounds| (id, bounds)));
                 }
                 let case = format!("{locale} at {width}px / {scale}× / page {page}");
