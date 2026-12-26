@@ -142,6 +142,15 @@ fn busy() -> Value {
     json!({"ok": false, "blocked": true, "reason": "document-busy", "retryable": true})
 }
 
+/// Refuses a change of a document while the app saves the work for an update restart and ends: nothing
+/// that arrives then is sure to be on disk for the next start.
+pub fn may_change(cx: &App) -> Result<(), String> {
+    if crate::application::update::accepting(cx) {
+        return Ok(());
+    }
+    Err("EVB Viewer is restarting to install an update, so nothing was changed or saved. Read the document again after the restart, then repeat the request.".into())
+}
+
 /// `policy.mutatesDocument` in `useDocumentWorkspaceAgent.ts`: these are refused while a job holds
 /// the document, as the toolbar refuses them.
 const LOCKED: &[&str] = &[
@@ -314,6 +323,18 @@ impl Viewer {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// The document's edits as they are now, for a change that is committed in this same step.
+    fn agent_snapshot(&self, cx: &App) -> Result<PilotEdit, String> {
+        may_change(cx)?;
+        let (_, edits) = self.edit_snapshot().ok_or_else(|| {
+            format!(
+                "Tab {} does not have an editable document yet.",
+                self.tab.id
+            )
+        })?;
+        Ok(edits)
     }
 
     /// A job holds the document: OCR, a page operation, a conversion, a note being saved.

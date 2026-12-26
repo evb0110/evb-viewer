@@ -266,6 +266,9 @@ pub(super) struct Editor {
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
+    /// Shared with each label text of the Assistant whose appearance is still being made. An update
+    /// restart waits for these; the user's own work does not.
+    pub(super) agent_labels: std::sync::Arc<()>,
     notice: Option<NoticeText>,
     notice_warning: bool,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,

@@ -511,6 +511,7 @@ impl Viewer {
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
+            || std::sync::Arc::strong_count(&self.editor.agent_labels) > 1
             || self.has_unsaved_note(cx)
             || self.exporting()
             || self.converting()

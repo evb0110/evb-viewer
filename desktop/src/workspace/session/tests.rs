@@ -6161,6 +6161,29 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         ],
         "Held: SETTINGS_UPDATES_ACTION must trigger Install"
     );
+    view.simulate_accessibility_activation();
+    view.update(|window, cx| {
+        test_support::set_state(
+            StateSummary::Held {
+                version: "0.0.1-nightly.20261222.3".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        let count = |label: &str| {
+            let named = nodes.values().filter(|node| node["aria"]["label"] == label);
+            named.count()
+        };
+        assert_eq!(count("Install and Restart"), 1);
+        assert_eq!(
+            count("Cancel"),
+            1,
+            "a postponed restart can be given up here"
+        );
+        assert_eq!(count("Skip This Version") + count("Later"), 0);
+    });
 
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -17,7 +17,7 @@ use crate::{
     pilot_edit::Commit,
     viewport::{
         AgentSaveAnswer,
-        agent::{Poll, Run, Wait, saved_in_part},
+        agent::{Poll, Run, Wait, may_change, saved_in_part},
     },
     workspace::{session, window::WorkspaceHandle},
 };
@@ -255,6 +255,9 @@ fn run(
     // Checked and applied in one UI step: nothing can change the tab between.
     if let Some(guard) = &guard {
         guard.check(Some(&tab), &command)?;
+    }
+    if command.edits() || command.saves_over() {
+        may_change(cx)?;
     }
     if tab.reopening || (tab.saving && command.edits()) {
         return Ok(None);

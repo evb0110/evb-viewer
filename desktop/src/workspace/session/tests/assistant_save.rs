@@ -328,3 +328,44 @@ fn a_save_that_drops_the_protection_asks_until_the_user_agrees(cx: &mut TestAppC
             .read(|cx| case.shared.read(cx).asks_before_save(false, cx))
     );
 }
+
+/// The app has written what the next start brings back, and is about to end.
+#[gpui::test]
+fn the_assistant_neither_saves_nor_starts_ocr_while_the_app_restarts(cx: &mut TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let mut case = open("assistant-save-restart", cx);
+    case.delete_pages(false);
+    case.cx.update(|_, cx| {
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Rechecking { version }, cx);
+    });
+    let ocr = Command::Action {
+        tab_id: None,
+        id: "ocr.start".into(),
+        input: serde_json::json!({}),
+        dry_run: false,
+        scoped: false,
+        edits: true,
+    };
+    for command in [Command::Save { tab_id: None }, ocr] {
+        let mut call = case.call(command, Turn::default());
+        let refused = case.drive(&mut call, false).unwrap().unwrap_err();
+        assert!(
+            refused.message.contains("restarting to install"),
+            "{refused:?}"
+        );
+    }
+    case.cx.read(|cx| {
+        let shared = case.shared.read(cx);
+        assert!(shared.dirty() && !shared.saving && !shared.ocr.active());
+    });
+
+    // The restart is given up: the same Save lands.
+    case.cx.update(|_, cx| {
+        let version = "0.2.0".into();
+        test_support::set_state(StateSummary::Ready { version }, cx);
+    });
+    let mut call = case.save();
+    assert!(case.drive(&mut call, false).unwrap().is_ok());
+    assert!(!case.cx.read(|cx| case.shared.read(cx).dirty()));
+}

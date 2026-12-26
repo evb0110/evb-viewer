@@ -722,3 +722,224 @@ fn the_restart_asks_when_a_picture_being_placed_cannot_be_kept(cx: &mut gpui::Te
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 }
+
+/// The tab of the only document in the only window.
+fn only_viewer(
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Entity<crate::viewport::Viewer>) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+        .unwrap();
+    (handle, viewer)
+}
+
+/// A label as the file has it, without the engine that writes one.
+fn label_in_the_file(edits: &mut PilotEdit, revision: &str) {
+    let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+    note.text = "Before".into();
+    let mut other = PilotEdit::new("label.pdf".into(), None);
+    other.accept_sticky(note).unwrap();
+    let mut label = other.live().next().unwrap().clone();
+    label.kind = crate::history::annotations::Kind::TextBox;
+    label.fields.remove("contents");
+    label.fields.insert("text".into(), "Before".into());
+    label.fields.insert("fontSize".into(), 14.into());
+    edits.import(vec![label], revision).unwrap();
+}
+
+/// The engine is not there, so the text of the label cannot be made: the restart waits all the same.
+#[gpui::test]
+fn the_restart_waits_for_a_label_of_the_assistant(cx: &mut gpui::TestAppContext) {
+    label_and_restart(false, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn the_restart_brings_a_label_of_the_assistant_back_and_takes_no_later_one(
+    cx: &mut gpui::TestAppContext,
+) {
+    label_and_restart(true, cx);
+}
+
+/// An external client changes a label. Its text is still being shaped when the user restarts, and
+/// again when the same request comes while the app is ending.
+fn label_and_restart(engine: bool, cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::update::{StateSummary, test_support},
+        viewport::agent::Run,
+    };
+    use serde_json::{Value, json};
+
+    let profile = Profile::new("w45-assistant-label");
+    let (writes, shared, label) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        let label = shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            if engine {
+                edits
+                    .free_text(0, PAGE, [40., 550., 300., 610.], 14., "Before")
+                    .unwrap();
+            } else {
+                let file = profile.root.join("one.pdf");
+                label_in_the_file(&mut edits, &crate::engine::file_revision(&file).unwrap());
+            }
+            let label = edits.live().next().unwrap().identity.id.clone();
+            document.set_edits("", edits, cx);
+            label
+        });
+        window::open(options, vec![seed], None, cx);
+        (writes, shared, label)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let (handle, viewer) = only_viewer(cx);
+    let act = |cx: &mut gpui::TestAppContext, id: &str, input: Value| {
+        handle
+            .update(cx, |_, window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.agent_action(id, input.as_object().unwrap(), false, window, cx)
+                })
+            })
+            .unwrap()
+    };
+    let write = |cx: &mut gpui::TestAppContext, text: &str| {
+        let input = json!({"id": label.as_str(), "text": text});
+        match act(cx, "annotation.update_note", input) {
+            Ok(Run::Change(wait, _)) => wait,
+            Ok(_) => panic!("the label was not shaped first"),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let text = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let edits = shared.read(cx).edits.clone().unwrap();
+            edits.get(&label).unwrap().fields["text"].clone()
+        })
+    };
+    let state = |state: fn(String) -> StateSummary, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| test_support::set_state(state("0.2.0".into()), cx));
+    };
+    cx.update(|cx| {
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Ready { version }, cx);
+    });
+
+    // Nothing has run yet: the text is held in its worker.
+    let mut wait = write(cx, "Written in time");
+    assert_eq!(ask_restart(cx).get(), Some(false), "the edit is under way");
+    state(
+        |version| StateSummary::Held {
+            version,
+            refusal: false,
+        },
+        cx,
+    );
+    settle(&writes, &profile.checkpoints, cx);
+    let answer = cx.update(|cx| (wait.poll)(cx)).unwrap();
+    assert_eq!(answer.is_ok(), engine);
+    let kept = if engine { "Written in time" } else { "Before" };
+    assert_eq!(text(cx), kept);
+
+    let ready = ask_restart(cx);
+    state(|version| StateSummary::Preserving { version }, cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    let holds = |bytes: &Vec<u8>| bytes.windows(kept.len()).any(|at| at == kept.as_bytes());
+    assert_eq!(profile.stored().values().any(holds), engine);
+
+    // The last proof is over. A text that is ready only now is not taken any more.
+    state(|version| StateSummary::Rechecking { version }, cx);
+    let before = profile.stored();
+    let mut late = write(cx, "Written too late");
+    settle(&writes, &profile.checkpoints, cx);
+    let answer = cx.update(|cx| (late.poll)(cx)).unwrap();
+    assert_eq!(
+        answer.unwrap_err().contains("restarting to install"),
+        engine
+    );
+    let refused = act(cx, "document.set_opening_page", json!({"page": 1}));
+    assert!(refused.is_err_and(|error| error.contains("restarting to install")));
+    let refused = act(cx, "annotation.delete", json!({"id": label.as_str()}));
+    assert!(refused.is_err());
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(text(cx), kept);
+    assert_eq!(profile.stored(), before, "nothing changed after the proof");
+
+    // The restart is given up: the same request works again.
+    state(|version| StateSummary::Ready { version }, cx);
+    assert!(act(cx, "annotation.delete", json!({"id": label.as_str()})).is_ok());
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// The notice of a postponed restart asks for a Save. The second restart comes while that Save still
+/// writes, and the third once the file has it.
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn the_restart_goes_on_only_once_the_save_it_asked_for_is_in_the_file(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+
+    let profile = Profile::new("w45-save-while-held");
+    let file = profile.root.join("one.pdf");
+    let (writes, shared, gate) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        let gate = cx.global::<Session>().readers.push_open_gate();
+        test_support::install_mock(
+            StateSummary::Held {
+                version: "0.2.0".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        (writes, shared, gate)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    // The file has one page, and the engine refuses to open it at a second one.
+    edit(&shared, 0, cx);
+    settle(&writes, &profile.checkpoints, cx);
+    let (handle, viewer) = only_viewer(cx);
+
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.agent_save(window, cx));
+        })
+        .unwrap();
+    assert!(cx.read(|cx| shared.read(cx).saving));
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        blank(),
+        "nothing is written yet"
+    );
+    assert_eq!(ask_restart(cx).get(), Some(false), "the Save is under way");
+
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared.read(cx).dirty()));
+    let saved = std::fs::read(&file).unwrap();
+    assert_ne!(saved, blank(), "the Save is in the file");
+    // The view opens the new bytes with a reader that needs no engine thread.
+    let _shown = cx.update(|cx| {
+        let path = shared.read(cx).view_path();
+        cx.global::<Session>().readers.inert_pdf(path, PAGE)
+    });
+    gate.send(Ok(())).unwrap();
+    settle(&writes, &profile.checkpoints, cx);
+
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    cx.update(finish_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    let restored = claim(&profile.checkpoints).unwrap();
+    assert_eq!(
+        (restored.claim.documents(), restored.recovered.len()),
+        (1, 0),
+        "its tab reopens from the file, with nothing left to recover"
+    );
+    drop(restored);
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
