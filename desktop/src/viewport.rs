@@ -74,6 +74,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
     viewport_djvu::Djvu,
+    worker,
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
@@ -509,11 +510,20 @@ impl Opened {
                 // session in parallel so the first page-shaped frame uses the
                 // final layout with no provisional-size zoom jump.
                 let (sizes, catalog, session) = thread::scope(|scope| {
-                    let catalog = scope.spawn(|| engine::read_pdf_catalog(&path).ok());
-                    let session = scope.spawn(|| Session::open(path.clone(), revision.clone()));
+                    // Without a thread each one is read here instead, after the sizes.
+                    let read_catalog = || engine::read_pdf_catalog(&path).ok();
+                    let catalog =
+                        worker::builder("evb-open-catalog").spawn_scoped(scope, read_catalog);
+                    let session = worker::builder("evb-open-session")
+                        .spawn_scoped(scope, || Session::open(path.clone(), revision.clone()));
                     let sizes = engine::read_page_sizes(&path)
                         .map_err(|error| application::pdf_open_error(&path, error));
-                    (sizes, catalog.join().ok().flatten(), session.join().ok())
+                    let catalog = match catalog {
+                        Ok(thread) => thread.join().ok().flatten(),
+                        Err(_) => read_catalog(),
+                    };
+                    let session = session.ok().and_then(|thread| thread.join().ok());
+                    (sizes, catalog, session)
                 });
                 let sizes = sizes?;
                 let viewport_pages: Arc<[u32]> = sizes
@@ -1125,7 +1135,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
-            self.scan.clear_caches();
+            let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1208,7 +1218,7 @@ impl Viewer {
             self.planned.clear();
             self.rested = false;
         }
-        self.scan.clear_caches();
+        freed = freed.saturating_add(self.scan.clear_caches());
         cx.notify();
         freed
     }
@@ -9751,7 +9761,7 @@ mod tests {
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
         // The set time stands still, however long a slow machine takes to look.
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5)); // chance-ok: proves force_elapsed_for_test freezes elapsed time past the 1 ms margin
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

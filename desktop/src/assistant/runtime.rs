@@ -1667,9 +1667,8 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     sync_checking_delay(cx);
     let instance = instance.clone();
     let strings = cx.global::<Settings>().active.strings.clone();
-    std::thread::spawn(move || {
+    crate::worker::run("evb-assistant-probe", move |refused| {
         let cwd = profile.join("assistant").join("cwd");
-        let _ = std::fs::create_dir_all(&cwd);
         let mut status = Status {
             version: None,
             auth: Auth::Unknown,
@@ -1677,7 +1676,14 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             checked: Instant::now(),
         };
         let driver = instance.driver;
-        let result = match providers::prepare(&instance, &store(&profile), &shell) {
+        let launch = match refused {
+            Some(error) => Err(error.to_string()),
+            None => {
+                let _ = std::fs::create_dir_all(&cwd);
+                Ok(providers::prepare(&instance, &store(&profile), &shell))
+            }
+        };
+        let result = launch.and_then(|launch| match launch {
             Ok(launch) => {
                 status.version = account::version(driver, &launch, &cwd, &children);
                 status.home = account::home(driver, &launch);
@@ -1688,7 +1694,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             }
             Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
-        };
+        });
         if children.ended() {
             return;
         }
