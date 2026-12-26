@@ -105,15 +105,19 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         return result.map(|page_count| ImageReport {
             page_count,
             source_text_lost: None,
+            damaged_attachments: None,
+            disabled_actions: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
+    let mut part_inputs = Vec::new();
     let mut at = 0;
     let mut source_text_lost = Vec::new();
     while at < names.len() {
         let name = format!("part-{}", parts.len());
+        part_inputs.push(at as u32);
         if is_document(&names[at]) && !is_djvu(&names[at]) {
             parts.push((CombinePart::Host { host, index: at }, host.input_len(at)?));
             at += 1;
@@ -163,12 +167,23 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
     let files = names.len() as u32;
     host.progress_detail(files, files, Some("writing"), None)?;
     let mut output = LazyOutput { host, file: None };
-    let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
+    let merged = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
     Ok(ImageReport {
-        page_count: page_count as usize,
+        page_count: merged.page_count as usize,
         source_text_lost: (options.report_source_text == Some(true)
             && !source_text_lost.is_empty())
         .then_some(source_text_lost),
+        disabled_actions: (!merged.disabled_actions.is_empty()).then(|| {
+            let mut actions = merged.disabled_actions;
+            for entry in &mut actions {
+                entry.input = part_inputs[entry.input] as usize;
+            }
+            actions
+        }),
+        damaged_attachments: (!merged.damaged_attachments.is_empty()).then(|| {
+            let inputs = merged.damaged_attachments.iter();
+            inputs.map(|&part| part_inputs[part]).collect()
+        }),
     })
 }

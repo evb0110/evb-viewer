@@ -66,8 +66,9 @@ const SMOOTH_DRIFT_MIN_LUMA_CORR_FRACTION: f64 = 0.50;
 const SMOOTH_DRIFT_MIN_EDGE_SAMPLES: usize = 5;
 const SMOOTH_DRIFT_PAPER_LUMA_FLOOR: u8 = 120;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ChromaEvidence {
+    has_vivid_swatch: bool,
     pub colored_fraction: f64,
     pub largest_component_pixels: usize,
     pub mean_saturation: f64,
@@ -407,7 +408,8 @@ fn detect_flat_white_surround_side(
 }
 
 pub(super) fn has_significant_chroma(chroma: ChromaEvidence) -> bool {
-    chroma.colored_fraction + COLOR_PIXEL_FRACTION_HYSTERESIS >= COLOR_PIXEL_FRACTION_FLOOR
+    chroma.has_vivid_swatch
+        || chroma.colored_fraction + COLOR_PIXEL_FRACTION_HYSTERESIS >= COLOR_PIXEL_FRACTION_FLOOR
         || chroma
             .largest_component_pixels
             .saturating_add(CHROMA_COMPONENT_HYSTERESIS_PIXELS)
@@ -628,15 +630,7 @@ pub(super) fn chroma_evidence_and_mask(
     text_line_count: usize,
 ) -> (ChromaEvidence, Option<BinaryImage>) {
     let Some(rgb) = rgb else {
-        return (
-            ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
-                paper_tint: 0.0,
-            },
-            None,
-        );
+        return (ChromaEvidence::default(), None);
     };
     let width = gray.width();
     let height = gray.height();
@@ -723,15 +717,7 @@ pub(super) fn chroma_evidence_and_mask(
         (hist, total)
     };
     if in_sheet_count == 0 {
-        return (
-            ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
-                paper_tint: 0.0,
-            },
-            None,
-        );
+        return (ChromaEvidence::default(), None);
     }
     let bright_rank = (in_sheet_count as f64 * 0.7).floor() as usize;
     let bright_cutoff = histogram_percentile(&gray_histogram, bright_rank);
@@ -781,15 +767,7 @@ pub(super) fn chroma_evidence_and_mask(
         }
     }
     if background_count == 0 {
-        return (
-            ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
-                paper_tint: 0.0,
-            },
-            None,
-        );
+        return (ChromaEvidence::default(), None);
     }
     let background = background_histograms
         .map(|histogram| histogram_percentile(&histogram, background_count / 2).max(1) as f64);
@@ -959,10 +937,8 @@ pub(super) fn chroma_evidence_and_mask(
     if colored == 0 {
         return (
             ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
                 paper_tint: background_tint,
+                ..ChromaEvidence::default()
             },
             Some(chroma_mask),
         );
@@ -993,6 +969,31 @@ pub(super) fn chroma_evidence_and_mask(
         balanced_rgb: &balanced_rgb,
         saturation: |x, y| pixel_saturation(x, y).unwrap_or(0.0),
     };
+    // A 1.5 mm legend key is only nine pixels across at analysis scale.
+    // Require vivid ink in most of a compact box, after excluding fringes,
+    // strips and paper drift. Sparse noise and long strokes do not qualify.
+    let is_vivid_swatch = |component: &Component| {
+        let width = component.right - component.left + 1;
+        let height = component.bottom - component.top + 1;
+        if width.min(height) < 8
+            || width.max(height) > 2 * width.min(height)
+            || component.area * 4 < 3 * width * height
+        {
+            return false;
+        }
+        let mut vivid = 0;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label
+                    && pixel_saturation(x, y).is_some_and(|s| s >= VIVID_MARK_SATURATION_FLOOR)
+                {
+                    vivid += 1;
+                }
+            }
+        }
+        vivid * 4 >= 3 * width * height
+    };
+    let mut has_vivid_swatch = false;
     let mut largest_component_pixels = 0;
     let mut partially_trimmed = false;
     for component in components.components() {
@@ -1030,6 +1031,11 @@ pub(super) fn chroma_evidence_and_mask(
         match drift_removal {
             BoundaryDriftRemoval::None => {
                 largest_component_pixels = largest_component_pixels.max(component.area);
+                if !has_vivid_swatch
+                    && largest_component_pixels < SIGNIFICANT_CHROMA_COMPONENT_PIXELS
+                {
+                    has_vivid_swatch = is_vivid_swatch(component);
+                }
             }
             BoundaryDriftRemoval::All => {
                 for y in component.top..=component.bottom {
@@ -1065,6 +1071,7 @@ pub(super) fn chroma_evidence_and_mask(
     }
     (
         ChromaEvidence {
+            has_vivid_swatch,
             colored_fraction: colored as f64 / in_sheet_count.max(1) as f64,
             largest_component_pixels,
             mean_saturation: saturation_sum / colored.max(1) as f64,
