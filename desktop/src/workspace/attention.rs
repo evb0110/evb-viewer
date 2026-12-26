@@ -78,6 +78,7 @@ impl Owner {
         self.next_generation
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn any_attention_requested(&self) -> bool {
         !self.windowless.is_empty() || self.entries.values().any(|pending| pending.requested)
     }
