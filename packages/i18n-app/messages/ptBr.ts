@@ -2656,7 +2656,8 @@ export default {
                 'O PDF foi alterado em outro programa durante o salvamento. A versão que estava no disco logo antes do seu salvamento foi mantida ao lado como {path}. Suas alterações continuam abertas aqui; use “Salvar Como” para mantê-las.',
             recoveryKeptOriginalTitle: 'Uma versão foi mantida ao lado deste PDF',
             recoveryKeptOriginal:
-                'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+                'Outro programa pode ter alterado ou bloqueado este PDF. A versão anterior foi mantida como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+            saveFileLeftBehind: 'Ao salvar, um arquivo ficou em {path}. Ele pode estar incompleto. Verifique-o antes de excluí-lo.',
             failedSaveKeptOriginal:
                 'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             earlierVersionKept:
@@ -2690,8 +2691,7 @@ export default {
                 'O arquivo foi salvo, exceto as alterações recuperadas que não foi possível ler. Uma cópia completa foi mantida em {path}.',
             savedLostRights:
                 'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
-            savedOtherKept:
-                'O arquivo foi salvo. Outro programa alterou o arquivo nesse meio-tempo; a versão dele foi mantida como {fileName}.',
+            savedOtherKept: 'Arquivo salvo. A versão anterior foi mantida como {fileName}.',
             savedUnacknowledged:
                 'O arquivo foi salvo. Não foi possível registrar o salvamento. Ele será verificado na próxima inicialização.',
             savedUnadopted: 'A cópia foi salva, mas não foi possível abrir a cópia nesta aba. A aba continua usando o arquivo original.',

@@ -615,8 +615,15 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
 /// Formats the localized kept-original notice with bidi isolation around the kept file path.
 pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
     let display = format!("\u{2068}{}\u{2069}", notice.kept.display());
+    // A reservation can outlive a failed copy. Its name is also recognizable in older notice files.
+    let staged = notice
+        .kept
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(super::replace::is_sibling_temp_name);
     strings
         .text(match notice.cause {
+            _ if staged => "errors.file.saveFileLeftBehind",
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
             KeptCause::Earlier => "errors.file.earlierVersionKept",

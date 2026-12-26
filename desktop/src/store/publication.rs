@@ -451,7 +451,20 @@ fn settle_displaced(
         let removed =
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
-        fsio::remove_file(removed.unwrap_or(&displaced))?;
+        let path = removed.unwrap_or(&displaced);
+        if let Err(error) = fsio::remove_file(path) {
+            // A lock can outlast the unlink proof. Never retry deletion on weaker evidence.
+            if installed.compare()?.is_none() || !fsio::regular_file(path)? {
+                return Err(error);
+            }
+            let kept = match keep_original_beside(path, destination) {
+                Ok(kept) => kept,
+                Err(_) if fsio::regular_file(path)? => path.to_owned(),
+                Err(error) => return Err(error),
+            };
+            fsio::sync_parent(destination);
+            return Ok(Some(kept));
+        }
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -546,7 +559,10 @@ pub fn settle(
             if is_staged {
                 // Another program may still hold it: that must not keep the original under its hidden name.
                 staging_removed = fsio::remove_file(temp);
-            } else if published.is_some() {
+            } else if published.is_none() {
+                // It may be incomplete or even someone else's. Name it without moving it.
+                kept_originals.push(temp.to_owned());
+            } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
                     Ok(()) => {}
@@ -665,7 +681,13 @@ pub fn publish(
     let temp = replace::sibling_temp(destination);
     let mut file =
         fsio::private_file(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
-    let reserved = witness::metadata_fact(&file)?;
+    let reserved = match drill::point("s3-metadata").and_then(|()| witness::metadata_fact(&file)) {
+        Ok(fact) => fact,
+        Err(error) => {
+            kept_originals.push(temp);
+            return Err(error.into());
+        }
+    };
     let mut staged: Option<String> = None;
     let result = (|| -> Result<Outcome, StoreError> {
         (journal.reserve)(&temp, &reserved)?;
@@ -674,6 +696,14 @@ pub fn publish(
         if io::copy(&mut input, &mut file)? != source.length {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
+        #[cfg(unix)]
+        let new_mode = if existing.is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            Some(input.get_ref().metadata()?.permissions().mode() & 0o666)
+        } else {
+            None
+        };
+        #[cfg(windows)]
         drop(file);
         if witness::file_id(&reserved).is_some()
             && !witness::path_fact(&temp)?.is_some_and(|found| owns_reservation(&reserved, &found))
@@ -693,6 +723,9 @@ pub fn publish(
         drill::point("s3-staged")?;
         let backup;
         let target = match expected {
+            // Do not give a late arrival the revision's rights.
+            #[cfg(unix)]
+            Expected::Any if new_mode.is_some() => Target::Missing,
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
@@ -723,6 +756,20 @@ pub fn publish(
             }
             Err(error) => return Err(error.into()),
             Ok(replaced) => replaced,
+        };
+        // As with fs::copy, a new PDF gets the working file's access mode. Only change
+        // our open file, after publication, even if the destination changes hands.
+        #[cfg(unix)]
+        let (stamp, lost_rights) = if let Some(mode) = new_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let mut stamp = stamp;
+            let applied = stamp.renew(destination, || {
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                io::Result::Ok(true)
+            });
+            (stamp, lost_rights || applied.is_err())
+        } else {
+            (stamp, lost_rights)
         };
         drill::point("s4-replaced")?;
         let mut installed = Installed {
@@ -779,12 +826,18 @@ pub fn publish(
             },
         )
     };
-    if fsio::regular_file(&temp).unwrap_or(false)
+    let retained = matches!(&result, Ok(Outcome::Published { kept_original: Some(path), .. }
+        | Outcome::Conflict { kept_original: Some(path) }) if path == &temp);
+    if !retained
+        && fsio::regular_file(&temp).unwrap_or(false)
         && fsio::regular_file(destination).is_ok()
         && drill::point("staged-removal").is_ok()
         && witness::path_fact(&temp).is_ok_and(|fact| fact.as_deref().is_some_and(is_staged))
     {
         let _ = fsio::remove_file(&temp);
+    }
+    if staged.is_none() && result.is_err() && fsio::regular_file(&temp).unwrap_or(false) {
+        kept_originals.push(temp);
     }
     result
 }

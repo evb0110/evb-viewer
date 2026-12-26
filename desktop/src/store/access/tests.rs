@@ -96,6 +96,53 @@ mod unix {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    #[test]
+    fn new_save_as_uses_the_revision_mode_only_after_publication() {
+        use crate::store::drill::testing as hooks;
+        // The mask belongs to the process, so give each case its own test process.
+        let Ok(mask) = std::env::var("EVB_TEST_SAVE_MASK") else {
+            for mask in ["0022", "0077"] {
+                let status = std::process::Command::new("sh")
+                    .args(["-c", r#"umask "$EVB_TEST_SAVE_MASK" && exec "$@""#, "sh"])
+                    .arg(std::env::current_exe().unwrap())
+                    .arg("new_save_as_uses_the_revision_mode_only_after_publication")
+                    .env("EVB_TEST_SAVE_MASK", mask)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "umask {mask}");
+            }
+            return;
+        };
+        for expected in [Expected::Missing, Expected::New, Expected::Any] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("Copy.pdf");
+            let source = target.with_extension("source");
+            fs::write(&source, NEW).unwrap();
+            let normal = if mask == "0022" { 0o644 } else { 0o600 };
+            assert_eq!(mode(&source), normal);
+            let folder = dir.path().to_owned();
+            hooks::on("s4-checked", move || {
+                let staged = fs::read_dir(&folder)?
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+                    .unwrap();
+                assert_eq!(mode(&staged), 0o600);
+                Ok(())
+            });
+            assert!(!replace(&target, &expected));
+            hooks::clear();
+            assert_eq!(mode(&target), normal);
+            fs::remove_file(&target).unwrap();
+            set_mode(&source, 0o644);
+            assert!(!replace(&target, &expected));
+            assert_eq!(mode(&target), 0o644);
+            set_mode(&target, 0o640);
+            assert!(!save(&target));
+            assert_eq!(mode(&target), 0o640);
+        }
+    }
+
     /// A group of the reader that new files do not get by themselves; none on some machines.
     fn other_group(than: u32) -> Option<u32> {
         // SAFETY: the first call only asks for the count, the second fills a buffer of that size.

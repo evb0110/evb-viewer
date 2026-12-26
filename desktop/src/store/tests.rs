@@ -2220,6 +2220,82 @@ fn recorded_temp(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn a_failed_save_names_the_unproved_partial_copy_even_after_reopening() {
+    let fixture = Fixture::new("partial-copy");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let dir = fixture.doc_dir();
+    hooks::no_file_ids();
+    hooks::on("s3-reserved", move || {
+        fs::write(recorded_temp(&dir), b"partial")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert!(save_as(&mut doc, &fixture.files.join("Copy.pdf")).is_err());
+    let temp = recorded_temp(&fixture.doc_dir());
+    let live = doc.take_kept_originals();
+    drop(doc);
+    let mut reopened = fixture.reopen();
+    hooks::clear();
+    assert!(reopened.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(&temp).unwrap(), b"partial");
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].kept, temp);
+    assert_eq!(reopened.take_kept_originals(), live);
+    let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let notice = super::kept_notices::format_notice(&live[0], &strings);
+    assert!(notice.contains(temp.to_str().unwrap()));
+    assert!(notice.contains("incomplete"));
+    assert_eq!(fs::read(book).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn a_failed_save_names_the_empty_file_before_reservation() {
+    let fixture = Fixture::new("empty-copy");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on(
+        "s3-metadata",
+        || Err(io::ErrorKind::PermissionDenied.into()),
+    );
+    let result = save_as(&mut doc, &fixture.files.join("Copy.pdf"));
+    hooks::clear();
+    assert!(result.is_err());
+    let notices = doc.take_kept_originals();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(fs::metadata(&notices[0].kept).unwrap().len(), 0);
+}
+
+#[test]
+fn a_locked_original_is_kept_after_the_installed_bytes_are_proved() {
+    let fixture = Fixture::new("locked-original");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+    let mut locked = true;
+    hooks::on("before-file-unlink", move || {
+        if std::mem::take(&mut locked) {
+            return Err(io::Error::from_raw_os_error(32));
+        }
+        Ok(())
+    });
+    let result = save(&mut doc);
+    hooks::clear();
+    let SaveResult::Saved {
+        kept_original: Some(path),
+        ..
+    } = result
+    else {
+        panic!("expected a successful Save with a kept original: {result:?}");
+    };
+    assert_eq!(fs::read(path).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(!doc.state().dirty);
+}
+
+#[test]
 fn a_regular_file_replacing_a_reservation_survives_recovery() {
     let (fixture, book) = drill("reserved-file", "save", "s3-reserved");
     let temp = recorded_temp(&fixture.doc_dir());

@@ -2688,7 +2688,9 @@ export default {
                 'Die PDF-Datei wurde während des Speicherns anderweitig geändert. Die Fassung, die direkt vor Ihrem Speichern auf dem Datenträger war, wurde daneben als {path} aufbewahrt. Ihre Änderungen sind hier noch geöffnet; verwenden Sie „Speichern unter“, um sie zu behalten.',
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben diesem PDF aufbewahrt',
             recoveryKeptOriginal:
-                'Ein anderes Programm hat dieses PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+                'Ein anderes Programm hat dieses PDF möglicherweise geändert oder gesperrt. Die vorherige Fassung wurde als {path} aufbewahrt. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            saveFileLeftBehind:
+                'Beim Speichern blieb eine Datei unter {path} zurück. Sie ist möglicherweise unvollständig. Prüfen Sie sie vor dem Löschen.',
             failedSaveKeptOriginal:
                 'Das Speichern dieses PDFs ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             earlierVersionKept:
@@ -2724,8 +2726,7 @@ export default {
                 'Gespeichert, außer wiederhergestellten Änderungen, die nicht gelesen werden konnten. Eine vollständige Kopie liegt in {path}.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
-            savedOtherKept:
-                'Gespeichert. Ein anderes Programm hat die Datei zwischenzeitlich geändert. Seine Version wurde als {fileName} beibehalten.',
+            savedOtherKept: 'Gespeichert. Die vorherige Fassung wurde als {fileName} aufbewahrt.',
             savedUnacknowledged:
                 'Gespeichert. Der Speichervorgang konnte nicht vermerkt werden. Er wird beim nächsten Start erneut geprüft.',
             savedUnadopted:
