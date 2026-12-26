@@ -1005,12 +1005,8 @@ impl Review {
         let detecting = self.detecting.take().expect("checked above");
         match result {
             Ok(records) => {
-                if let Some(review) = records.matched_size_review.clone().filter(|r| r.settled) {
-                    self.insert_matched_size_review(
-                        records.basis.generation,
-                        records.matched_size_signature.clone(),
-                        review,
-                    );
+                if let Some((signature, review)) = records.matched_size() {
+                    self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
                 self.records = Some(Arc::new(records));
                 self.rebuild_size_warnings();
