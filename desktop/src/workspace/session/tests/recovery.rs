@@ -862,6 +862,50 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
     }
 }
 
+/// The disk of the profile does not take the note about a kept version. A quit says so and stays, and the next
+/// one tries again.
+#[gpui::test]
+fn a_quit_stays_until_a_kept_version_is_written_down(cx: &mut TestAppContext) {
+    use crate::store::kept_notices::{self, KeptCause, KeptOriginal};
+    let root = crate::store::testing::scratch("kept-note-fails");
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let kept = KeptOriginal::new(
+        &root.join("Book.pdf"),
+        root.join("Book (original).pdf"),
+        KeptCause::FailedSave,
+    );
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile);
+        let seed = disk.seed("Book.pdf", None, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        remember_kept_originals(vec![kept], cx);
+    });
+    disk.settle(cx);
+    cx.update(quit);
+    disk.settle(cx);
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+    std::fs::remove_dir(&list).unwrap();
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    assert!(
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .contains("Book (original).pdf")
+    );
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {

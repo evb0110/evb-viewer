@@ -58,10 +58,8 @@ fn is_windows_transient(error: &io::Error) -> bool {
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
-        let change = super::reach::change()?;
-        let done = operation();
-        drop(change);
-        match done {
+        super::reach::still_wanted()?;
+        match operation() {
             Err(error) if is_windows_transient(&error) => match delays.next() {
                 Some(delay) => std::thread::sleep(Duration::from_millis(*delay)),
                 None => return Err(error),
@@ -153,7 +151,7 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-/// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
+/// `writeAtomic`: replaces `target`, one of our own files, with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
@@ -164,6 +162,7 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
+    let _write = super::gate::write()?;
     let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
     ensure_dir(parent)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
@@ -186,18 +185,19 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     sync_dir(parent)
 }
 
-/// Lets `copy` make the absent `target`. It can wait for a drive before it even creates its file, and the
-/// app can have a file of that name by then. So a thread that may stay behind copies under a name of its
-/// own, and gives the copy its place only while somebody waits for it.
+/// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
+/// file, and the app or the next start can have a file of that name by then. So it copies under a name of its
+/// own, and the copy gets its place only while somebody waits for it and the store is still ours.
 fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    if !super::reach::may_stay_behind() {
-        return copy(target);
-    }
     super::reach::still_wanted()?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = target.with_file_name(name);
-    let placed = copy(&temp).and_then(|()| move_to_missing(&temp, target, false));
+    let placed = copy(&temp).and_then(|()| {
+        super::reach::still_wanted()?;
+        let _write = super::gate::write()?;
+        rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
+    });
     if placed.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -206,11 +206,7 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
 
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
-    place_copy(target, |target| copy_to(source, target))
-}
-
-fn copy_to(source: &Path, target: &Path) -> io::Result<()> {
-    let _change = super::reach::change()?;
+    super::reach::still_wanted()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -233,7 +229,7 @@ fn copy_to(source: &Path, target: &Path) -> io::Result<()> {
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
     place_copy(target, |target| {
-        copy_to(source, target)?;
+        copy_new(source, target)?;
         own(target)
     })
 }
@@ -245,7 +241,6 @@ pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::Unsupported.into());
     }
     place_copy(target, |target| {
-        let _change = super::reach::change()?;
         reflink_copy::reflink(source, target)?;
         own(target)
     })
@@ -338,7 +333,6 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 /// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
-    let _change = super::reach::change()?;
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -416,9 +410,15 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     }
 }
 
-/// Removes a file or a directory tree; a missing path is not an error.
+/// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
-    let _change = super::reach::change()?;
+    let _write = super::gate::write()?;
+    remove_on_drive(path)
+}
+
+/// As `remove`, on a drive of the user, which may never answer.
+pub fn remove_on_drive(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => retry_windows(|| fs::remove_file(path)),

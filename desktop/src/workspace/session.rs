@@ -370,8 +370,8 @@ pub struct Session {
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
-    /// The kept versions being written down. A quit waits for them.
-    kept_notes: Vec<future::Shared<oneshot::Receiver<()>>>,
+    /// The kept versions being written down, and whether that worked. A quit waits for them.
+    kept_notes: Vec<(KeptOriginal, future::Shared<oneshot::Receiver<bool>>)>,
     next_import: Option<crate::store::installed::next::Notice>,
     /// What the start did with the exports that Next did not finish.
     next_exports: crate::output::Recovered,
@@ -787,7 +787,7 @@ fn preserve_each(
         let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
         future::select(Box::pin(writes), Box::pin(bound))
     });
-    let kept_notes = future::join_all(cx.global::<Session>().kept_notes.clone());
+    let kept_notes = kept_notes_written(cx);
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -812,7 +812,7 @@ fn preserve_each(
             checkpoints_written(cx)
         });
         workspace &= checkpoints.await.unwrap_or(false);
-        kept_notes.await;
+        workspace &= kept_notes.await;
         // Last, so that no checkpoint waits for a file to be hashed.
         if let Some(scan_writes) = scan_writes {
             drop(scan_writes.await);
@@ -1686,33 +1686,64 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 
 /// ED-24: persists kept-original notices and surfaces them until dismissed.
 pub fn remember_kept_originals(notices: Vec<KeptOriginal>, cx: &mut App) {
-    use crate::store::kept_notices;
     for notice in notices {
-        if let Some(profile) = profile(cx) {
-            let notice = notice.clone();
-            let (written, noted) = oneshot::channel();
-            let notes = &mut cx.global_mut::<Session>().kept_notes;
-            notes.retain(|note| note.peek().is_none());
-            notes.push(noted.shared());
-            // Its place in the list depends on the file's real name, which only the drive knows.
-            let work = files::run_apart(cx.background_executor(), move || {
-                let noted = kept_notices::note(&profile, &notice);
-                let _ = written.send(());
-                let remembered = match noted {
-                    Ok(noted) => kept_notices::remember_noted(&profile, &notice, &noted),
-                    Err(_) => kept_notices::remember(&profile, &notice),
-                };
-                if let Err(error) = remembered {
-                    stderr_line!(
-                        "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        notice.original.display()
-                    );
-                }
-            });
-            cx.background_executor().spawn(work).detach();
-        }
+        write_kept_note(notice.clone(), cx);
         add_kept_notice(notice, cx);
     }
+}
+
+fn write_kept_note(notice: KeptOriginal, cx: &mut App) {
+    use crate::store::kept_notices;
+    let Some(profile) = profile(cx) else {
+        return;
+    };
+    let (written, noted) = oneshot::channel();
+    let notes = &mut cx.global_mut::<Session>().kept_notes;
+    notes.retain(|(_, noted)| !matches!(noted.peek(), Some(Ok(true))));
+    notes.push((notice.clone(), noted.shared()));
+    let work = files::run_apart(cx.background_executor(), move || {
+        let log = |error| {
+            stderr_line!(
+                "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                notice.original.display()
+            );
+        };
+        let noted = kept_notices::note(&profile, &notice).map_err(&log);
+        let _ = written.send(noted.is_ok());
+        // Its place in the list depends on the file's real name, which only the drive knows.
+        if let Ok(noted) = noted
+            && let Err(error) = kept_notices::remember_noted(&profile, &notice, &noted)
+        {
+            log(error);
+        }
+    });
+    cx.background_executor().spawn(work).detach();
+}
+
+/// How long a quit waits for the disk of the profile to take the kept versions.
+const KEPT_NOTES_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether all of them are on the disk. One that failed is tried once more.
+fn kept_notes_written(cx: &mut App) -> gpui::Task<bool> {
+    let notes = &mut cx.global_mut::<Session>().kept_notes;
+    let is_failed = |noted: &future::Shared<oneshot::Receiver<bool>>| {
+        matches!(noted.peek(), Some(Ok(false) | Err(_)))
+    };
+    let failed: Vec<_> = notes
+        .extract_if(.., |(_, noted)| is_failed(noted))
+        .collect();
+    for (notice, _) in failed {
+        write_kept_note(notice, cx);
+    }
+    let notes = cx.global::<Session>().kept_notes.iter();
+    let notes: Vec<_> = notes.map(|(_, noted)| noted.clone()).collect();
+    let limit = cx.background_executor().timer(KEPT_NOTES_WAIT);
+    cx.background_executor().spawn(async move {
+        match future::select(future::join_all(notes), Box::pin(limit)).await {
+            future::Either::Left((written, _)) => written.iter().all(|noted| *noted == Ok(true)),
+            future::Either::Right(_) => false,
+        }
+    })
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).

@@ -380,7 +380,7 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         let taken = found.is_ok();
         if !taken || fsio::same_file(&kept, source) {
             if taken {
-                fsio::remove(source)?;
+                fsio::remove_on_drive(source)?;
             } else {
                 fsio::move_to_missing(source, &kept, false)?;
             }
@@ -415,7 +415,7 @@ fn settle_displaced(
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::same_file(destination, &displaced) => {
-                fsio::remove(&displaced)?;
+                fsio::remove_on_drive(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
             }
@@ -424,7 +424,7 @@ fn settle_displaced(
         }
     }
     if fsio::same_file(destination, &displaced) {
-        fsio::remove(&displaced)?;
+        fsio::remove_on_drive(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -447,7 +447,7 @@ fn settle_displaced(
         let removed =
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
-        fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::remove_on_drive(removed.unwrap_or(&displaced))?;
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -519,7 +519,7 @@ pub fn settle(
             };
             if holds_only_staged(temp, is_staged) {
                 // Another program may still hold it: that must not keep the original under its hidden name.
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_on_drive(temp);
             } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
@@ -528,7 +528,7 @@ pub fn settle(
                         return Err(error);
                     }
                     Err(_) if fsio::same_file(&displaced_path(destination), temp) => {
-                        fsio::remove(temp)?;
+                        fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
                         kept_originals.push(keep_original_beside(temp, destination)?);
@@ -731,7 +731,7 @@ pub fn publish(
             })
         };
     if holds_only_staged(&temp, is_staged) {
-        let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
+        let _ = drill::point("staged-removal").and_then(|()| fsio::remove_on_drive(&temp));
     }
     result
 }

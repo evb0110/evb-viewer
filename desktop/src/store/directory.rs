@@ -25,7 +25,7 @@ use super::manifest::{
 };
 use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
-use super::{Store, StoreError, drill, fsio, publication, reach, witness};
+use super::{Store, StoreError, drill, fsio, gate, publication, reach, witness};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -576,7 +576,7 @@ impl DocumentDirectory {
                 .unwrap_or(current.length);
             let path = self.dir.join(&current.file);
             if file_len(&path)? > named {
-                let _change = reach::change()?;
+                let _write = gate::write()?;
                 let file = open_rw(&path)?;
                 file.set_len(named)?;
                 fsio::sync_file(&file)?;
@@ -841,7 +841,7 @@ impl DocumentDirectory {
         let revision = match (mutation.change, extended) {
             (Change::Append(bytes), Some(extended)) => {
                 let path = self.dir.join(&extended.file);
-                let _change = reach::change()?;
+                let _write = gate::write()?;
                 let mut file = open_rw(&path)?;
                 file.seek(SeekFrom::Start(extended.length))?;
                 file.write_all(bytes)?;
@@ -1128,7 +1128,7 @@ impl DocumentDirectory {
         let current = self.manifest.current.clone().unwrap_or(current);
         let path = self.dir.join(&current.file);
         if file_len(&path)? > current.length {
-            let _change = reach::change()?;
+            let _write = gate::write()?;
             open_rw(&path)?.set_len(current.length)?;
             self.see_file(current.file.clone());
         }
@@ -2638,7 +2638,6 @@ impl DocumentDirectory {
         self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
         let created = (|| -> io::Result<Created> {
-            let _change = reach::change()?;
             fsio::ensure_dir(&self.dir)?;
             if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
                 // What a takeover left here is cut short or not the destination's bytes any more.
@@ -2656,6 +2655,7 @@ impl DocumentDirectory {
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Bytes(bytes) => {
+                    let _write = gate::write()?;
                     let mut file = OpenOptions::new()
                         .write(true)
                         .create_new(true)
@@ -2669,11 +2669,14 @@ impl DocumentDirectory {
                     }
                 }
                 Source::Writer(write) => {
+                    // Not across `write`. A file that the next start finds here unnamed, it removes.
+                    let entered = gate::write()?;
                     let mut file = OpenOptions::new()
                         .read(true)
                         .write(true)
                         .create_new(true)
                         .open(&path)?;
+                    drop(entered);
                     write(&mut file)?;
                     fsio::sync_file(&file)?;
                 }
@@ -2716,7 +2719,11 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
     };
     #[cfg(not(unix))]
     let private = !fs::metadata(file)?.permissions().readonly();
-    if !(private && fs::hard_link(file, target).is_ok()) {
+    let is_linked = private && {
+        let _write = gate::write()?;
+        fs::hard_link(file, target).is_ok()
+    };
+    if !is_linked {
         fsio::copy_new_working(file, target)?;
     }
     fsio::remove(file)?;

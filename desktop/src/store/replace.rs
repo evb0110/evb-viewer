@@ -445,9 +445,9 @@ pub(crate) enum Exchange {
 
 /// Swaps two names in one step.
 pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
-    let Ok(_change) = super::reach::change() else {
+    if super::reach::still_wanted().is_err() {
         return Exchange::Refused;
-    };
+    }
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -719,7 +719,7 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove(&backup).is_ok() {
+    if fsio::remove_on_drive(&backup).is_ok() {
         let _ = fs::remove_file(journal_path(destination));
     }
     Ok(())

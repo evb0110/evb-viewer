@@ -27,6 +27,8 @@ const MOST: usize = 64;
 /// Those of them that only files on a disk of this computer get (`volume::is_local`). Silent drives never
 /// have them all, however many folders they show.
 const RESERVE: usize = 16;
+/// How many files at once are asked where they are. An answer that does not come takes a thread for good.
+const ASKED: usize = 4;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -39,11 +41,19 @@ struct Running {
 }
 
 struct Waiting {
+    id: u64,
     file: PathBuf,
     folder: PathBuf,
     work: Work,
-    /// Asked only once the last places are given out.
-    is_local: Option<bool>,
+    place: Place,
+}
+
+/// Asked only once the last places are given out. Nothing but `Local` gets one of those.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Unknown,
+    Local,
+    Elsewhere,
 }
 
 struct Lanes {
@@ -54,6 +64,8 @@ struct Lanes {
     long: Duration,
     waiting: VecDeque<Waiting>,
     running: Vec<Running>,
+    /// The folders of the files that are asked now where they are.
+    asked: Vec<PathBuf>,
     /// A thread looks again when the next one of `running` has taken long.
     is_watched: bool,
 }
@@ -67,6 +79,7 @@ impl Lanes {
             long,
             waiting: VecDeque::new(),
             running: Vec::new(),
+            asked: Vec::new(),
             is_watched: false,
         }
     }
@@ -86,24 +99,47 @@ impl Lanes {
             if in_folder(&self.waiting[place].folder) + 1 >= self.places {
                 return false;
             }
-            let waiting = &mut self.waiting[place];
-            !is_reserved
-                || *waiting
-                    .is_local
-                    .get_or_insert_with(|| (self.is_local)(&waiting.file))
+            !is_reserved || self.waiting[place].place == Place::Local
         })?;
         let Waiting {
-            file, folder, work, ..
+            id,
+            file,
+            folder,
+            work,
+            ..
         } = self.waiting.remove(place)?;
-        self.next += 1;
         self.running.push(Running {
-            id: self.next,
+            id,
             folder,
             since: Instant::now(),
             #[cfg(windows)]
             thread: None,
         });
-        Some((self.next, file, work))
+        Some((id, file, work))
+    }
+
+    fn wait(&mut self, file: PathBuf, work: Work) {
+        self.next += 1;
+        self.waiting.push_back(Waiting {
+            id: self.next,
+            folder: folder(file.clone()),
+            file,
+            work,
+            place: Place::Unknown,
+        });
+    }
+
+    /// What has to be asked where it is, as only the last places are left.
+    fn ask(&mut self) -> Option<(u64, PathBuf, PathBuf)> {
+        if self.running.len() < MOST - RESERVE || self.asked.len() >= ASKED {
+            return None;
+        }
+        let asked = &self.asked;
+        let next = (self.waiting.iter())
+            .find(|next| next.place == Place::Unknown && !asked.contains(&next.folder))?;
+        let next = (next.id, next.file.clone(), next.folder.clone());
+        self.asked.push(next.2.clone());
+        Some(next)
     }
 
     /// When the next of `running` gives its place up.
@@ -125,12 +161,7 @@ fn folder(file: PathBuf) -> PathBuf {
 }
 
 fn submit(lanes: &'static Mutex<Lanes>, file: PathBuf, work: Work) {
-    lock(lanes).waiting.push_back(Waiting {
-        folder: folder(file.clone()),
-        file,
-        work,
-        is_local: None,
-    });
+    lock(lanes).wait(file, work);
     start(lanes);
 }
 
@@ -168,14 +199,37 @@ fn start(lanes: &'static Mutex<Lanes>) {
                 stderr_line!("evb-viewer-next: no thread for work on a file: {error}");
                 held.running.retain(|run| run.id != id);
                 let work = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
-                held.waiting.extend(work.map(|work| Waiting {
-                    folder: folder(file.clone()),
-                    file,
-                    work,
-                    is_local: None,
-                }));
+                if let Some(work) = work {
+                    held.wait(file, work);
+                }
                 break;
             }
+        }
+    }
+    // Links are read for the answer, and a disk that fails or is overlaid can hold that for good: so never
+    // under the lock.
+    let is_local = held.is_local;
+    while let Some((id, file, folder)) = held.ask() {
+        let asked = folder.clone();
+        let asker = thread::Builder::new()
+            .name("evb-file-place".into())
+            .spawn(move || {
+                let is_local = is_local(&file);
+                let mut held = lock(lanes);
+                held.asked.retain(|folder| *folder != asked);
+                if let Some(next) = held.waiting.iter_mut().find(|next| next.id == id) {
+                    next.place = if is_local {
+                        Place::Local
+                    } else {
+                        Place::Elsewhere
+                    };
+                }
+                drop(held);
+                start(lanes);
+            });
+        if asker.is_err() {
+            held.asked.retain(|asked| *asked != folder);
+            break;
         }
     }
     if held.waiting.is_empty() || held.is_watched {
@@ -243,6 +297,10 @@ fn answer<T: Send + 'static>(rx: oneshot::Receiver<thread::Result<T>>) -> Answer
     }))
 }
 
+/// The threads of `run_apart`, for `let_go`.
+#[cfg(windows)]
+static APART: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
 /// Runs `work` on a thread of its own at once, whatever else waits. For the drafts and the Save of a document:
 /// they are written while every place is taken, and there is never more than one of each for a document.
 pub(crate) fn run_apart<T: Send + 'static>(
@@ -266,10 +324,20 @@ pub(crate) fn run_apart<T: Send + 'static>(
                 work();
             }
         });
-    if thread.is_err()
-        && let Some(work) = take(&cell)
-    {
-        executor.spawn(async move { work() }).detach();
+    match thread {
+        #[cfg(windows)]
+        Ok(thread) => {
+            let mut apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
+            apart.retain(|thread| !thread.is_finished());
+            apart.push(thread);
+        }
+        #[cfg(not(windows))]
+        Ok(_) => {}
+        Err(_) => {
+            if let Some(work) = take(&cell) {
+                executor.spawn(async move { work() }).detach();
+            }
+        }
     }
     answer(rx)
 }
@@ -309,6 +377,9 @@ pub(crate) fn let_go() {
         if let Some(thread) = &run.thread {
             crate::store::reach::let_go(thread);
         }
+    }
+    for thread in APART.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        crate::store::reach::let_go(thread);
     }
 }
 
@@ -388,6 +459,42 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         assert_eq!(lock(lanes).running.len(), MOST - RESERVE);
         let near = hang(lanes, "/near/a.pdf", &begun);
+        begins.recv_timeout(SOON).unwrap();
+        drop((near, held));
+    }
+
+    /// The question where a file is can hang too, on a disk that fails or under an overlay.
+    #[test]
+    fn a_question_that_hangs_stops_no_other_file() {
+        let lanes: &'static Mutex<Lanes> = Box::leak(Box::new(Mutex::new(Lanes::new(
+            MOST,
+            Duration::from_millis(50),
+            |file| {
+                while file.starts_with("/hangs") {
+                    thread::park();
+                }
+                file.starts_with("/near")
+            },
+        ))));
+        let (begun, begins) = mpsc::channel();
+        let mut held: Vec<_> = (0..MOST)
+            .map(|n| hang(lanes, &format!("/far/{n}/a.pdf"), &begun))
+            .collect();
+        for _ in 0..MOST - RESERVE {
+            begins.recv_timeout(SOON).unwrap();
+        }
+        for n in 0..ASKED * 2 {
+            held.push(hang(
+                lanes,
+                &format!("/hangs/{}/a.pdf", n % (ASKED - 1)),
+                &begun,
+            ));
+        }
+        let near = hang(lanes, "/near/a.pdf", &begun);
+        begins.recv_timeout(SOON).unwrap();
+        assert_eq!(lock(lanes).running.len(), MOST - RESERVE + 1);
+        // A file that waits is still taken back, and a place that is free again still goes to the next one.
+        drop(held.remove(0));
         begins.recv_timeout(SOON).unwrap();
         drop((near, held));
     }

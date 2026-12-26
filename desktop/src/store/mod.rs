@@ -10,6 +10,7 @@
 //! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
+//! - `gate`: the end of this process's right to write into its store.
 //! - `held`: the user's files that stay open with their document.
 
 mod access;
@@ -17,6 +18,7 @@ mod attributes;
 pub mod directory;
 pub mod drill;
 pub mod fsio;
+pub(crate) mod gate;
 pub mod guard;
 pub(crate) mod held;
 pub(crate) mod installed;
@@ -153,16 +155,17 @@ static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
 
 /// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
 /// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
-/// the next start must not wait for that. Waits at most a second for this computer's own disk.
-///
-/// The other threads run on until the process is gone, and an update starts the app again at once. None of
-/// them can write into what the next start has: `end_changes` comes first.
+/// the next start must not wait for that. No thread writes into the store any more by then (`gate`). A write
+/// that does not end in time keeps everything: the system gives it back when the process is gone.
+/// Waits at most two seconds for this computer's own disk.
 pub(crate) fn release_owned() {
     let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let Some(owned) = owned.upgrade() else {
         return;
     };
-    reach::end_changes(std::time::Duration::from_millis(500));
+    if !gate::close(std::time::Duration::from_secs(1)) {
+        return;
+    }
     let (done, released) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("evb-release".into())
@@ -187,7 +190,7 @@ impl Ownership {
         let owned = Arc::new(self);
         *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&owned);
         #[cfg(unix)]
-        // SAFETY: the function takes nothing, does not unwind and ends within a second.
+        // SAFETY: the function takes nothing, does not unwind and ends within two seconds.
         unsafe {
             libc::atexit(release_at_exit);
         }
