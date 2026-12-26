@@ -1840,7 +1840,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.page,
+            self.live_anchor().page,
             self.navigation_rows(),
         )
     }
@@ -1850,7 +1850,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.page,
+            self.live_anchor().page,
             self.navigation_rows(),
         )
     }

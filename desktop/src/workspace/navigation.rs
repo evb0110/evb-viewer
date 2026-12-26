@@ -168,6 +168,7 @@ impl History {
         if rows.total < 1 {
             return None;
         }
+        let here = rows.clamp(here);
         let pending = self
             .rest
             .as_ref()
@@ -201,8 +202,7 @@ impl History {
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.
     pub fn step(&mut self, key: u64, step: Step, live: Anchor, rows: Rows) -> Option<Anchor> {
         self.resolve(key);
-        let here = rows.clamp(live.page);
-        let (rest, index) = self.peek(step, here, rows)?;
+        let (rest, index) = self.peek(step, live.page, rows)?;
         let target = match (step, rest) {
             (Step::Back, true) => {
                 self.forward = vec![live];

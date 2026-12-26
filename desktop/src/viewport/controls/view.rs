@@ -4363,6 +4363,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::navigation;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-anchor", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(navigation::SETTLE);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        settle(cx);
+        for earlier in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    viewer.set_view_mode(crate::layout::ViewMode::Single);
+                    viewer.zoom_to(super::super::Zoom::Manual(2.), viewer.centre());
+                    viewer.tab.history = navigation::History::default();
+                    viewer.jump(if earlier { 1 } else { 2 });
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            if earlier {
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(2, cx)));
+                settle(cx);
+            }
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(3, cx)));
+            settle(cx);
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    // Leave just the bottom of page two above the visible part of page three.
+                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                    viewer.scroll.top = rect.top + rect.height - 8.;
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
+                let back = Action::Reader(Command::NavigateBack);
+                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+            });
+            if earlier {
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+                let back = cx.debug_bounds("navigate-back").unwrap();
+                cx.simulate_click(back.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+            } else {
+                assert!(cx.debug_bounds("navigate-back").is_none());
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn an_empty_recent_list_says_what_to_do_and_has_no_search(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
         use crate::workspace::recent::Recent;
