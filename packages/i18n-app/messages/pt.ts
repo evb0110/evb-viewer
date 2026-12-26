@@ -2940,6 +2940,8 @@ export default {
             earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
+            changesLeftOutUnchecked:
+                'Existe uma cópia de alterações não guardadas em {path}, mas não foi possível verificá-la agora. O seu conteúdo pode não estar legível ou completo. A aplicação irá verificá-la novamente.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
             storeLeftOut: 'Parte do trabalho de uma sessão anterior está noutra pasta. A aplicação não a abriu. Foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
