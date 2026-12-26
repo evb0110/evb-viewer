@@ -400,7 +400,7 @@ pub(crate) fn allocate_split_annotations(
     let mut listed_by_page: HashMap<ObjectId, (HashSet<ObjectId>, PdfRect, i64)> = HashMap::new();
     for index in 0..pages.len() {
         let output = &pages[index];
-        let entries = source_annotation_entries(source, output.source_id);
+        let entries = source_annotation_entries(source, output.source_id)?;
         let mut kept = Vec::with_capacity(entries.len());
         let page_context = if entries.is_empty() {
             None
