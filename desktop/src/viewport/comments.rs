@@ -3229,4 +3229,104 @@ mod tests {
         assert!(crate::pilot_edit::locked(&entities[0]));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn rtl_comment_in_annotations_panel_renders_wrapped_rows_top_to_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rtl-comment-order", cx);
+        let words = [
+            "ראשון",
+            "שני",
+            "שלישי",
+            "רביעי",
+            "חמישי",
+            "שישי",
+            "שביעי",
+            "שמיני",
+            "תשיעי",
+            "עשירי",
+            "אחרון",
+        ];
+        let hebrew = words.join(" ");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = entity(
+                    "rtl-note",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": hebrew,
+                        "replies": [{"author": "Reviewer", "contents": hebrew}],
+                    }),
+                );
+                note.identity.pdf_ref = Some("5 0 R".into());
+                edits.import(vec![note], "rev-rtl").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (_, lines) = crate::ui::bidi_text::capture_painted_lines(|| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        });
+        // Comment preview (clamped to 3 rows) + reply (unclamped).
+        let split = lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| line.text.contains(words[0]))
+            .map(|(idx, _)| idx)
+            .expect(
+                "expected both the Hebrew comment preview and Hebrew reply to paint via BidiText",
+            );
+        let (preview_lines, reply_lines) = lines.split_at(split);
+        for (label, group, expect_last) in [
+            ("comment preview", preview_lines, false),
+            ("reply", reply_lines, true),
+        ] {
+            assert!(
+                group.len() >= 3,
+                "{label}: expected at least 3 wrapped rows, got {group:#?}"
+            );
+            for pair in group.windows(2) {
+                assert!(
+                    pair[0].y < pair[1].y,
+                    "{label}: rows must advance top-to-bottom: {group:#?}"
+                );
+            }
+            assert!(
+                group[0].text.contains(words[0]),
+                "{label}: row 0 (smallest y) must hold the first Hebrew word: {group:#?}"
+            );
+            assert!(
+                !group[0].text.contains(*words.last().unwrap()),
+                "{label}: row 0 must not hold the last Hebrew word: {group:#?}"
+            );
+            let first_positions: Vec<usize> = group
+                .iter()
+                .map(|line| {
+                    words
+                        .iter()
+                        .position(|w| line.text.contains(w))
+                        .unwrap_or_else(|| panic!("{label}: unexpected row text {:?}", line.text))
+                })
+                .collect();
+            for pair in first_positions.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{label}: words must progress in reading order across rows: {first_positions:?} ({group:#?})"
+                );
+            }
+            if expect_last {
+                assert!(
+                    group.last().unwrap().text.contains(*words.last().unwrap()),
+                    "{label}: bottom row (largest y) must hold the last Hebrew word: {group:#?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
