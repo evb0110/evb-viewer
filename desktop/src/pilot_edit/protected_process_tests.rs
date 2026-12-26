@@ -578,8 +578,16 @@ fn has_page1_highlight(path: &Path) -> bool {
 }
 
 fn open_with_page1_highlight(source: &Path, store: &Store) -> (PilotEdit, String, Arc<[PageBox]>) {
+    open_with_page1_highlight_pages(source, store, 2)
+}
+
+fn open_with_page1_highlight_pages(
+    source: &Path,
+    store: &Store,
+    expected_pages: usize,
+) -> (PilotEdit, String, Arc<[PageBox]>) {
     let pages = boxes(source);
-    assert_eq!(pages.len(), 2);
+    assert_eq!(pages.len(), expected_pages);
     let revision = engine::file_revision(source).unwrap();
     let mut edits = PilotEdit::new(source.to_path_buf(), Some(store.clone()));
     edits
@@ -1083,7 +1091,7 @@ fn automatic_repair_on_save_refuses_to_resurrect_freed_annotation() {
     // Opening reads zero live annotations (freed annotation 8 is not shown).
     let existing = PilotEdit::read_annotations(&source).unwrap();
     assert!(existing.is_empty(), "freed annotation must not be read");
-    let (mut edits, revision, pages) = open_with_page1_highlight(&source, &store);
+    let (mut edits, revision, pages) = open_with_page1_highlight_pages(&source, &store, 1);
 
     // Neither plain Save (automatic repair) nor explicit Repair PDF and Save may publish a
     // rebuild that resurrects freed annotation 8; original stays intact and drafts survive.
@@ -1141,7 +1149,7 @@ fn healthy_pdf_with_long_comment_before_endobj_saves_incrementally() {
     );
     fs::write(&source, &pdf).unwrap();
 
-    let (mut edits, revision, pages) = open_with_page1_highlight(&source, &store);
+    let (mut edits, revision, pages) = open_with_page1_highlight_pages(&source, &store, 1);
     let ticket = edits.begin_save(None, &revision, pages, false).unwrap();
     edits.finish_save(ticket.run()).unwrap();
     let saved = fs::read(&source).unwrap();
