@@ -2019,7 +2019,6 @@ fn page_edits_of_a_packed_file_stay_packed() {
         "pages": (0..200).map(|index| serde_json::json!({
             "sourcePageIndex": index,
             "rotationQuarterTurns": 0,
-            "wholePage": true,
             "outputs": [{ "cropRect": { "x": 0, "y": 0, "width": 612, "height": 792 } }],
         })).collect::<Vec<_>>(),
     });

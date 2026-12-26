@@ -117,7 +117,8 @@ export default {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
             controlsLabel: 'Strumenti per le zone manuali',
-            editorLabel: 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona.',
+            editorLabel:
+                'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',
             kindLabel: 'Tipo di nuova zona',
             picture: 'Immagine',
             fill: 'Riempimento',
@@ -627,6 +628,10 @@ export default {
         saveInterruptedDescription:
             'Android ha chiuso EVB Viewer prima che «{name}» venisse scritto, quindi il file potrebbe essere vuoto. Il documento non è stato modificato.',
         retryFailed: 'Impossibile riaprire il documento. Aprilo da File recenti e scegli di nuovo Salva con nome.',
+        resultUnsavedTitle: 'Impossibile salvare il risultato completato',
+        resultUnsavedDescription:
+            'Libera spazio su questo dispositivo e riprova. EVB conserva il risultato finché non lo salvi o lo elimini.',
+        discardResult: 'Elimina risultato',
     },
     localPdf: {
         saveCopy: 'Salva una copia',
@@ -677,6 +682,11 @@ export default {
         engineVisibility: 'Elaborazione in pausa. Mantieni EVB Viewer visibile o attiva le notifiche di elaborazione.',
         engineTimeout: 'Android ha sospeso il lavoro per il limite di tempo in background.',
         engineResume: 'Riprendi',
+        savedPhotos: 'Foto salvate',
+        choosePhoto: 'Scatta o scegli una foto',
+        keepPhoto: 'Questa foto rimane in EVB Viewer finché non la elimini.',
+        usePhoto: 'Usa foto',
+        deletePhoto: 'Elimina foto',
         engineDiscard: 'Scarta',
         updateReady: 'Aggiornamento pronto. Tocca per installare.',
         updateFailed: 'Download aggiornamento non riuscito',

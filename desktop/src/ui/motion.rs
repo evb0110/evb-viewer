@@ -10,13 +10,86 @@ use gpui::{
     Animation, AnimationElement, AnimationExt as _, App, Context, Div, ElementId, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SpringAnimation,
     SpringAnimationElement, SpringConfig, Styled, Svg, Task, TimedTransformation, Transformation,
-    canvas, div, fill, percentage, point, px, svg,
+    Window, canvas, div, fill, percentage, point, px, svg,
 };
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+
+/// Whether any window in this process renders through a software rasterizer (Windows WARP /
+/// Microsoft Basic Render Driver, graphics fallback, or software Vulkan/OpenGL such as llvmpipe).
+static SOFTWARE_RENDERER: AtomicBool = AtomicBool::new(false);
+
+/// Frame rate cap for continuous indicators (`circle-notch` spinner and `sweep` bar) when the
+/// window rasterizes on CPU: presenting the entire window 30-60 times a second on WARP doubles
+/// app CPU during background jobs, whereas 6 fps stays visibly animated at a fraction of the cost.
+const SOFTWARE_MAX_FPS: f32 = 6.;
+const HARDWARE_MAX_FPS: f32 = 30.;
+
+#[cfg(test)]
+thread_local! {
+    static SOFTWARE_FOR_TEST: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn window_in_software(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.gpu_specs().is_some_and(|gpu| {
+            gpu.is_software_emulated
+                || (cfg!(windows) && gpu.device_name.contains("Microsoft Basic Render Driver"))
+        })
+    }
+}
+
+fn process_in_software() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = SOFTWARE_FOR_TEST.get() {
+        return forced;
+    }
+    #[cfg(windows)]
+    if gpui_platform_windows::graphics_fallback::draws_in_software() {
+        return true;
+    }
+    SOFTWARE_RENDERER.load(Ordering::Relaxed)
+}
+
+/// Records when a window uses a software rasterizer so elements built without a `&Window`
+/// reference (such as [`icon`]) can step down their repaint rate too.
+pub(crate) fn note_window_renderer(window: &Window) {
+    if window_in_software(window) {
+        SOFTWARE_RENDERER.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether `window` draws on a CPU software rasterizer (WARP, graphics fallback, or llvmpipe).
+pub(crate) fn in_software(window: &Window) -> bool {
+    #[cfg(test)]
+    if let Some(forced) = SOFTWARE_FOR_TEST.get() {
+        return forced;
+    }
+    window_in_software(window) || process_in_software()
+}
+
+fn indicator_max_fps(software: bool) -> f32 {
+    if software {
+        SOFTWARE_MAX_FPS
+    } else {
+        HARDWARE_MAX_FPS
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_software_for_test(value: Option<bool>) {
+    SOFTWARE_FOR_TEST.set(value);
+}
 
 /// Shared reveal delay for loading indicators across the whole app. Fast
 /// operations finishing within 300 ms never flash a loading indicator.
@@ -133,9 +206,10 @@ pub fn icon(name: &'static str, size: Pixels, color: Hsla) -> Div {
     if name != "ph:circle-notch" {
         return place.child(svg().path(name).size_full().text_color(color));
     }
-    // Each step presents the whole window again: 30 a second look smooth at this size.
+    // Each step presents the whole window again: 30 a second look smooth on a GPU, while software
+    // rasterization steps down to 6 a second so a small spinner does not burn CPU during jobs.
     let turn = TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
-        .with_max_fps(30.);
+        .with_max_fps(indicator_max_fps(process_in_software()));
     // GPUI draws specks along the edges of a turned picture. This one is half as large again
     // around the same circle, so its edges stay outside the clip.
     place.relative().overflow_hidden().child(
@@ -212,7 +286,8 @@ pub fn sweep(track: Hsla, color: Hsla, radius: Pixels, soft: bool) -> impl IntoE
                 .with_timed_transformation(
                     TimedTransformation::new(Duration::from_secs(2))
                         .from(at(-half))
-                        .to(at(bounds.size.width)),
+                        .to(at(bounds.size.width))
+                        .with_max_fps(indicator_max_fps(in_software(window))),
                 )
                 .into_any_element();
             runner.prepaint_as_root(bounds.origin, size.into(), window, cx);
@@ -396,7 +471,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext, VisualTestContext, Window, prelude::*, px, size};
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, prelude::*, px, size};
     use std::cell::RefCell;
 
     #[test]
@@ -530,6 +605,58 @@ mod tests {
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.run_until_parked();
         assert_eq!(frames(&mut cx, &renders), 0);
+    }
+
+    struct SweepView(Rc<Cell<usize>>);
+
+    impl Render for SweepView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div()
+                .w(px(120.))
+                .h(px(6.))
+                .child(sweep(gpui::black(), gpui::red(), px(3.), false))
+        }
+    }
+
+    #[gpui::test]
+    fn software_rendering_steps_down_indicator_fps_without_rerendering_views(
+        cx: &mut TestAppContext,
+    ) {
+        struct ResetSoftware;
+        impl Drop for ResetSoftware {
+            fn drop(&mut self) {
+                set_software_for_test(None);
+            }
+        }
+        let _reset = ResetSoftware;
+
+        assert_eq!(indicator_max_fps(false), 30.);
+        assert_eq!(indicator_max_fps(true), 6.);
+
+        for software in [false, true] {
+            set_software_for_test(Some(software));
+            assert_eq!(process_in_software(), software);
+
+            let spinner_renders = Rc::new(Cell::new(0));
+            let spinner_handle = cx.open_window(size(px(100.), px(100.)), {
+                let spinner_renders = spinner_renders.clone();
+                |_, _| Loading(spinner_renders)
+            });
+            let mut spinner_cx = VisualTestContext::from_window(spinner_handle.into(), cx);
+            spinner_cx.run_until_parked();
+            assert_eq!(spinner_cx.update(|window, _| in_software(window)), software);
+            assert_eq!(frames(&mut spinner_cx, &spinner_renders), 0);
+
+            let sweep_renders = Rc::new(Cell::new(0));
+            let sweep_handle = cx.open_window(size(px(140.), px(40.)), {
+                let sweep_renders = sweep_renders.clone();
+                |_, _| SweepView(sweep_renders)
+            });
+            let mut sweep_cx = VisualTestContext::from_window(sweep_handle.into(), cx);
+            sweep_cx.run_until_parked();
+            assert_eq!(frames(&mut sweep_cx, &sweep_renders), 0);
+        }
     }
 
     #[test]
