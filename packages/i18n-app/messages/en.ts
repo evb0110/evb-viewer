@@ -775,6 +775,8 @@ export default {
         keptUncertain:
             'EVB Viewer cannot tell whether the result was applied. It is still available. Retry or Discard checks the stored copy first.',
         keptClosingTitle: 'Discard the OCR result for {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer could not check whether OCR was applied. Closing discards the temporary OCR result. Unverified recovery data stays on disk.',
         keptClosingDescription: 'Closing discards the finished OCR result.',
         discardPending: 'Discard the result',
     },
@@ -1930,6 +1932,7 @@ export default {
         discardPending: 'Discard the result',
         keptTitle: 'The combined PDF is ready',
         keptClosingTitle: 'Discard the combined PDF?',
+        unverifiedCopy: 'EVB Viewer could not clear the earlier working copy. It may appear when you reopen the app.',
         keptClosingDescription: 'Closing discards the finished combined PDF.',
         leaveWhileRunning: 'Cancel combining or wait for it to finish first.',
         matchImagePageWidths: 'Make image pages the same width',

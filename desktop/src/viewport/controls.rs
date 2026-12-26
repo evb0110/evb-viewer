@@ -2950,22 +2950,20 @@ impl Viewer {
                     }
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
-                    // A landed OCR replacement needs a fresh close decision about
-                    // the adopted document. An unknown one must remain available.
-                    let closing_ocr = changes
-                        .jobs
-                        .iter()
-                        .any(|job| job.kind == crate::workspace::close::JobKind::Ocr);
+                    // Never turn consent to stop a reader into consent to discard
+                    // a result that arrived while the question was open. A stale
+                    // answer goes through the ordinary close check, which asks again.
                     let scope = *scope;
                     let changes = changes.clone();
-                    if closing_ocr
-                        && let Some(shared) = self.shared().cloned()
+                    if let Some(shared) = self.shared().cloned()
+                        && let Some(job) = shared.read(cx).ocr_job()
+                        && changes.jobs.contains(&job)
                         && shared
                             .read(cx)
                             .ocr
                             .pending
                             .as_ref()
-                            .is_some_and(|p| p.uncertain)
+                            .is_some_and(|p| p.uncertain && !p.discard_unresolved)
                     {
                         self.dismiss(window, cx);
                         shared.update(cx, |doc, cx| doc.discard_kept_ocr(cx));

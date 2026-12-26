@@ -301,6 +301,9 @@ impl SharedDocument {
                         outline: result.outline.clone(),
                     };
                     doc.ocr.hold_kept(&run, Some(result), outcome);
+                    if let Some(pending) = &mut doc.ocr.pending {
+                        pending.discard_unresolved = true;
+                    }
                     cx.notify();
                 }
             });

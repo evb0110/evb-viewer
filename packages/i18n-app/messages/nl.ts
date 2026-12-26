@@ -1387,6 +1387,8 @@ export default {
         keptUncertain:
             'Het is onduidelijk of het resultaat is toegepast. Het blijft beschikbaar. EVB Viewer controleert eerst de opgeslagen kopie als u het opnieuw probeert of het resultaat verwerpt.',
         keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
+        unresolvedClosingDescription:
+            'EVB Viewer kon niet controleren of OCR is toegepast. Bij het sluiten gaat het tijdelijke OCR-resultaat verloren. Niet-geverifieerde herstelgegevens blijven op de schijf staan.',
         keptClosingDescription: 'Door te sluiten wordt het voltooide OCR-resultaat verwijderd.',
         discardPending: 'Resultaat verwijderen',
     },
@@ -1957,6 +1959,7 @@ export default {
         discardPending: 'Resultaat verwijderen',
         keptTitle: 'De samengevoegde PDF is klaar',
         keptClosingTitle: 'Samengevoegde PDF verwijderen?',
+        unverifiedCopy: 'EVB Viewer kon de eerdere werkkopie niet verwijderen. Deze kan weer verschijnen wanneer u de app opnieuw opent.',
         keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
         matchImagePageWidths: 'Afbeeldingspagina’s even breed maken',

@@ -59,6 +59,8 @@ pub struct Pending {
     pub checked: Option<Arc<KeptOcr>>,
     /// A changed view must not turn an unknown commit into an ordinary discard.
     pub uncertain: bool,
+    /// The last explicit discard could not tell which manifest landed.
+    pub discard_unresolved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -203,9 +205,11 @@ impl Session {
             run: run.clone(),
             checked: None,
             uncertain: false,
+            discard_unresolved: false,
         });
         if let Outcome::Kept { uncertain, .. } = &outcome {
             pending.uncertain = *uncertain;
+            pending.discard_unresolved = false;
         }
         if checked.is_some() {
             pending.checked = checked;

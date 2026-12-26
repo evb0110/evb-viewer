@@ -3907,6 +3907,18 @@ impl Viewer {
         cx: &App,
     ) -> (String, String) {
         let words = |kind| match kind {
+            JobKind::Ocr
+                if self.shared().is_some_and(|shared| {
+                    shared
+                        .read(cx)
+                        .ocr
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.discard_unresolved)
+                }) =>
+            {
+                ("ocr.keptClosingTitle", "ocr.unresolvedClosingDescription")
+            }
             JobKind::Ocr if self.ocr_has_kept(cx) => {
                 ("ocr.keptClosingTitle", "ocr.keptClosingDescription")
             }

@@ -1389,6 +1389,8 @@ export default {
         keptUncertain:
             'Não é possível saber se o resultado foi aplicado. Continua disponível. O EVB Viewer verifica a cópia guardada antes de tentar novamente ou descartar o resultado.',
         keptClosingTitle: 'Descartar o resultado de OCR para {name}?',
+        unresolvedClosingDescription:
+            'O EVB Viewer não conseguiu verificar se o OCR foi aplicado. Ao fechar, perde o resultado temporário do OCR. Os dados de recuperação não verificados ficam no disco.',
         keptClosingDescription: 'Ao fechar, o resultado de OCR concluído é descartado.',
         discardPending: 'Descartar o resultado',
     },
@@ -1954,6 +1956,7 @@ export default {
         discardPending: 'Descartar o resultado',
         keptTitle: 'O PDF combinado está pronto',
         keptClosingTitle: 'Descartar o PDF combinado?',
+        unverifiedCopy: 'O EVB Viewer não conseguiu remover a cópia de trabalho anterior. Esta poderá reaparecer ao reabrir a aplicação.',
         keptClosingDescription: 'Ao fechar, o PDF combinado concluído é descartado.',
         leaveWhileRunning: 'Cancele a combinação ou aguarde que termine.',
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',

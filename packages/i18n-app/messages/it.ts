@@ -1387,6 +1387,8 @@ export default {
         keptUncertain:
             'Non è chiaro se il risultato sia stato applicato. Resta disponibile. EVB Viewer verifica la copia salvata prima di riprovare o scartare il risultato.',
         keptClosingTitle: 'Scartare il risultato OCR per {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer non ha potuto verificare se è stato applicato l’OCR. Alla chiusura il risultato temporaneo dell’OCR andrà perso. I dati di recupero non verificati rimarranno sul disco.',
         keptClosingDescription: 'Chiudendo verrà scartato il risultato OCR completato.',
         discardPending: 'Scarta il risultato',
     },
@@ -1956,6 +1958,7 @@ export default {
         discardPending: 'Scarta il risultato',
         keptTitle: 'Il PDF unito è pronto',
         keptClosingTitle: 'Scartare il PDF unito?',
+        unverifiedCopy: 'EVB Viewer non ha potuto eliminare la copia di lavoro precedente. Potrebbe riapparire alla riapertura dell’app.',
         keptClosingDescription: 'Chiudendo verrà scartato il PDF unito completato.',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
         matchImagePageWidths: 'Uniforma la larghezza delle pagine immagine',

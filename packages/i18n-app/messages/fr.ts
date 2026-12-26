@@ -1392,6 +1392,8 @@ export default {
         keptUncertain:
             'Impossible de savoir si le résultat a été appliqué. Il reste disponible. EVB Viewer vérifie la copie enregistrée avant de réessayer ou d’abandonner.',
         keptClosingTitle: 'Abandonner le résultat OCR pour {name} ?',
+        unresolvedClosingDescription:
+            'EVB Viewer n’a pas pu vérifier si l’OCR a été appliquée. Fermer supprime le résultat temporaire de l’OCR. Les données de récupération non vérifiées restent sur le disque.',
         keptClosingDescription: 'La fermeture abandonne le résultat OCR terminé.',
         discardPending: 'Abandonner le résultat',
     },
@@ -1963,6 +1965,8 @@ export default {
         discardPending: 'Abandonner le résultat',
         keptTitle: 'Le PDF fusionné est prêt',
         keptClosingTitle: 'Abandonner le PDF fusionné ?',
+        unverifiedCopy:
+            'EVB Viewer n’a pas pu supprimer la copie de travail précédente. Elle peut réapparaître à la prochaine ouverture de l’application.',
         keptClosingDescription: 'La fermeture abandonne le PDF fusionné terminé.',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: 'Donner la même largeur aux pages d’images',

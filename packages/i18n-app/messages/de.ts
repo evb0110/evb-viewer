@@ -1393,6 +1393,8 @@ export default {
         keptUncertain:
             'Ob das Ergebnis übernommen wurde, ist unklar. Es bleibt verfügbar. Vor dem erneuten Versuch oder Verwerfen prüft EVB Viewer die gespeicherte Kopie.',
         keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
+        unresolvedClosingDescription:
+            'EVB Viewer konnte nicht prüfen, ob die Texterkennung übernommen wurde. Beim Schließen geht das vorläufige OCR-Ergebnis verloren. Ungeprüfte Wiederherstellungsdaten bleiben auf dem Datenträger.',
         keptClosingDescription: 'Beim Schließen wird das fertige OCR-Ergebnis verworfen.',
         discardPending: 'Ergebnis verwerfen',
     },
@@ -1969,6 +1971,7 @@ export default {
         discardPending: 'Ergebnis verwerfen',
         keptTitle: 'Das zusammengeführte PDF ist fertig',
         keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
+        unverifiedCopy: 'EVB Viewer konnte die frühere Arbeitskopie nicht entfernen. Sie erscheint möglicherweise beim nächsten Start.',
         keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',

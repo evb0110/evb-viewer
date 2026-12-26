@@ -3237,6 +3237,8 @@ mod tests {
                 "ocr.keptUncertain",
                 "ocr.keptClosingTitle",
                 "ocr.keptClosingDescription",
+                "ocr.unresolvedClosingDescription",
+                "combinePdf.unverifiedCopy",
                 "ocr.discardPending",
                 "common.retry",
             ] {
@@ -3261,6 +3263,131 @@ mod tests {
             );
             assert!(formatted.2[0].contains("/store"));
         }
+    }
+
+    #[gpui::test]
+    fn stale_stop_question_cannot_discard_an_uncertain_result(cx: &mut gpui::TestAppContext) {
+        uncertain_close(true, cx);
+    }
+
+    #[gpui::test]
+    fn unresolved_ocr_can_close_without_erasing_the_directory(cx: &mut gpui::TestAppContext) {
+        uncertain_close(false, cx);
+    }
+
+    fn uncertain_close(stale: bool, cx: &mut gpui::TestAppContext) {
+        use crate::{
+            ocr::{chooser::Pages, run, session::KeptOcr},
+            pilot_edit::PilotEdit,
+            store::{Store, drill::testing as hooks},
+            workspace::close::{Confirmations, Decision, Scope},
+        };
+        use std::{fs, sync::Arc};
+        let (pair, cx) = linked(cx, "ocr-close-unknown");
+        let (doc, view, dir) = cx.read(|cx| {
+            let p = pair.read(cx);
+            (p.shared.clone(), p.a.clone(), p.dir.clone())
+        });
+        let folder = dir.join("store");
+        let source = dir.join("pages.pdf");
+        let edits = PilotEdit::new(source.clone(), Some(Store::open(&folder).unwrap()));
+        let basis = Arc::new(edits.ocr_basis().unwrap());
+        let revision = basis.file_revision.clone().unwrap();
+        let _ = edits.adopt_ocr(&basis, &revision, &source, &Default::default(), &|| true);
+        let directory = folder.join("documents").join(edits.directory_id().unwrap());
+        let output = crate::jobs::Output::for_test(&dir.join("scratch"));
+        let path = output.path.clone();
+        fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let run = doc.update(cx, |d, _| {
+            d.edits = Some(edits.clone());
+            d.admit_ocr_for_test(Pages::All { count: 1 })
+        });
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _watch = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let ask = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, w, cx| {
+                v.may_close(Scope::Quit, false, &answers.borrow(), w, cx)
+            })
+        };
+        let answer = |row, cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, w, cx| v.activate_row(row, 1, w, cx));
+            cx.run_until_parked();
+        };
+        if stale {
+            assert_eq!(ask(cx), Decision::Prompted);
+        }
+        let restore = hooks::lose_change(directory.join("manifest.json"), false);
+        assert!(
+            edits
+                .adopt_ocr(&basis, &revision, &path, &Default::default(), &|| false)
+                .is_err()
+        );
+        hooks::clear();
+        assert!(edits.uncertain());
+        doc.update(cx, |d, cx| {
+            let kept = KeptOcr {
+                candidate: run::Candidate { output },
+                revision,
+                basis,
+                outline: Default::default(),
+                generation: d.generation,
+                bytes_version: edits.bytes(),
+                protected: d.protected,
+            };
+            d.ocr.hold_kept(
+                &run,
+                Some(Arc::new(kept)),
+                Outcome::Kept {
+                    folder,
+                    size_bytes: None,
+                    uncertain: true,
+                    outline: Default::default(),
+                },
+            );
+            cx.notify();
+        });
+        if stale {
+            restore();
+            answer(1, cx);
+            assert!(path.exists() && run.outcome().is_none());
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(0, cx);
+        } else {
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(1, cx);
+            assert!(path.exists() && answers.borrow().is_empty());
+            view.update_in(cx, |v, w, cx| v.dismiss(w, cx));
+            assert_eq!(ask(cx), Decision::Prompted);
+            view.update(cx, |v, cx| {
+                let Some(Dialog {
+                    panel: Panel::ConfirmClose { changes, .. },
+                    ..
+                }) = &v.controls.dialog
+                else {
+                    panic!("missing close decision")
+                };
+                assert_eq!(
+                    v.confirm_stop_copy(changes, cx).1,
+                    text(cx, "ocr.unresolvedClosingDescription")
+                );
+            });
+            answer(0, cx);
+            assert!(path.exists());
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(1, cx);
+            assert_eq!(ask(cx), Decision::Ready);
+            edits.retire(true).unwrap();
+            assert!(directory.join("manifest.away").exists());
+            restore();
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A refused writer can leave pages on the run before a PDF exists. The
