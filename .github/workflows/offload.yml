@@ -276,13 +276,13 @@ jobs:
           set -euo pipefail
           if [ -n "$INPUT_FILTER" ]; then
             if [ "$INPUT_FILTER" = "evb-scan-cleanup" ]; then
-              RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
+              RAYON_NUM_THREADS=1 cargo nextest run -E 'test(conformance)' --no-fail-fast --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
             else
-              cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p "$INPUT_FILTER"
+              cargo nextest run -E 'test(conformance)' --no-fail-fast --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p "$INPUT_FILTER"
             fi
           else
-            cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
-            RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
+            cargo nextest run -E 'test(conformance)' --no-fail-fast --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
+            RAYON_NUM_THREADS=1 cargo nextest run -E 'test(conformance)' --no-fail-fast --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
           fi
 
   desktop_build:
