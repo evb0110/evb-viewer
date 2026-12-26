@@ -527,10 +527,7 @@ pub(crate) fn remove_next(
     )
 }
 
-/// Shared with the Next farewell window. Check off the UI thread before
-/// offering removal and again before moving to Trash. Only Ok permits it.
-/// The caller must separately establish that this is a private installation.
-pub fn next_bundle_contents(app: &Path) -> Result<(), NextApp> {
+fn next_bundle_contents(app: &Path) -> Result<(), NextApp> {
     let info = bundle::info(app).map_err(|_| NextApp::Later)?;
     if info.identifier != Identity::Next.bundle_id() {
         return Err(NextApp::Later);
@@ -552,9 +549,23 @@ fn aside_for_next(app: &Path) -> PathBuf {
     app.with_file_name(format!(".{}.removed-0", Identity::Next.bundle_id()))
 }
 
-/// Only the normal private installation can belong unambiguously to this
-/// user. Discover every other location before starting a removal. A shared
-/// app, even a writable one, can still belong to somebody else's migration.
+pub(crate) fn removable_next_bundle(own: &Path) -> Option<PathBuf> {
+    removable_next_bundle_in(
+        own,
+        Path::new(APPLICATIONS),
+        &std::env::home_dir()?,
+        registered_bundles(Identity::Next.bundle_id()).ok()?,
+        Caller::Next(std::process::id()),
+        next_bundle_contents,
+    )
+    .ok()
+}
+
+enum Caller<'a> {
+    Next(u32),
+    Stable(&'a NextInstallation),
+}
+
 fn remove_next_with(
     own: &Path,
     applications: &Path,
@@ -565,20 +576,58 @@ fn remove_next_with(
     verified: impl FnOnce(&Path) -> Result<(), NextApp>,
 ) -> Result<NextApp, Error> {
     let failed = |error| Error::io("looking for EVB Viewer Next", error);
+    let private = home.join("Applications").join(app_name(Identity::Next));
+    let user = super::swap::this_user();
+    // A cut after rename may leave this exact folder out of sight. Never
+    // follow any path from a record or resume deletion. Still name added files.
+    let aside = aside_for_next(&private);
+    if user != 0
+        && source.path == private
+        && record.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && NextInstallation::folder_at(&aside).ok() == Some(source.folder)
+        && aside.canonicalize().is_ok_and(|real| real == aside)
+    {
+        return Ok(next_bundle_contents(&aside).err().unwrap_or(NextApp::Later));
+    }
+    match removable_next_bundle_in(
+        own,
+        applications,
+        home,
+        registered.map_err(failed)?,
+        Caller::Stable(source),
+        verified,
+    ) {
+        Ok(_) => remove_app(source, record, bundle_idle),
+        Err(kept) => Ok(kept),
+    }
+}
+
+/// Only the normal private installation can belong unambiguously to this
+/// user. Discover every other location before starting a removal. A shared
+/// app, even a writable one, can still belong to somebody else's migration.
+fn removable_next_bundle_in(
+    own: &Path,
+    applications: &Path,
+    home: &Path,
+    mut paths: Vec<PathBuf>,
+    caller: Caller<'_>,
+    verified: impl FnOnce(&Path) -> Result<(), NextApp>,
+) -> Result<PathBuf, NextApp> {
+    let failed = |_| NextApp::Later;
     let Some(sibling) = own.parent() else {
-        return Ok(NextApp::Later);
+        return Err(NextApp::Later);
     };
     if own
         .components()
         .any(|part| part == Component::Normal("AppTranslocation".as_ref()))
     {
-        return Ok(NextApp::Later);
+        return Err(NextApp::Later);
     }
     let name = app_name(Identity::Next);
     let bundle_id = Identity::Next.bundle_id();
     let user_apps = home.join("Applications");
     let private = user_apps.join(&name);
-    let mut paths = registered.map_err(failed)?;
+
     paths.retain(|path| !is_next_scratch(path, home));
     paths.extend([
         sibling.join(&name),
@@ -594,44 +643,49 @@ fn remove_next_with(
         };
         // A symlink in a shared location can expose even a private target.
         if real == private && path != private {
-            return Ok(NextApp::Later);
+            return Err(NextApp::Later);
         }
-        if !copies.contains(&real) && bundle::info(&real)?.identifier == bundle_id {
+        if !copies.contains(&real)
+            && bundle::info(&real).map_err(|_| NextApp::Later)?.identifier == bundle_id
+        {
             copies.insert(real);
         }
     }
     let user = super::swap::this_user();
-    // A cut after rename may leave this exact folder out of sight. Never
-    // follow any path from a record or resume deletion. Still name added files.
-    let aside = aside_for_next(&private);
-    if user != 0
-        && source.path == private
-        && record.symlink_metadata().is_ok_and(|meta| meta.is_file())
-        && NextInstallation::folder_at(&aside).ok() == Some(source.folder)
-        && aside.canonicalize().is_ok_and(|real| real == aside)
-    {
-        return Ok(next_bundle_contents(&aside).err().unwrap_or(NextApp::Later));
-    }
     if copies.is_empty() {
-        return Ok(NextApp::Gone);
+        return Err(NextApp::Gone);
     }
     let device = fs::metadata(home).map_err(failed)?.dev();
     if user == 0
         || copies.len() != 1
-        || source.path != private
         || !copies.contains(&private)
-        || NextInstallation::folder_at(&private).map_err(failed)? != source.folder
         || fs::metadata(&user_apps).map_err(failed)?.dev() != device
         || fs::metadata(&private).map_err(failed)?.dev() != device
         || fs::metadata(&user_apps).map_err(failed)?.uid() != user
         || fs::metadata(&private).map_err(failed)?.uid() != user
     {
-        return Ok(NextApp::Later);
+        return Err(NextApp::Later);
     }
-    if let Err(kept) = verified(&private) {
-        return Ok(kept);
+    match caller {
+        Caller::Next(_) if own != private => return Err(NextApp::Later),
+        Caller::Stable(source)
+            if source.path != private
+                || NextInstallation::folder_at(&private).map_err(failed)? != source.folder =>
+        {
+            return Err(NextApp::Later);
+        }
+        _ => {}
     }
-    remove_app(source, record, bundle_idle)
+    verified(&private)?;
+    if let Caller::Next(pid) = caller {
+        // Include proxies and helpers. Even one more image in this bundle
+        // belongs to another operation, regardless of the login session.
+        let running = super::process::processes_inside(&private).map_err(failed)?;
+        if !matches!(running.as_slice(), [(only, _)] if *only == pid) {
+            return Err(NextApp::Later);
+        }
+    }
+    Ok(private)
 }
 
 /// Throwaway extracted bundles inside Next's own verification scratch directory
@@ -1419,6 +1473,36 @@ mod tests {
     }
 
     #[test]
+    fn farewell_excludes_only_its_own_process_in_the_sole_private_bundle() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        let next = home.join("Applications").join(app_name(Identity::Next));
+        let shared = case.apps.join(app_name(Identity::Next));
+        app(&next, Identity::Next.bundle_id(), "private");
+        let mut caller = Running::start(&next.join("Contents/Helpers/Caller.app"), "caller");
+        let pid = caller.0.id();
+        let check =
+            |own: &Path| {
+                removable_next_bundle_in(own, &case.apps, &home, vec![], Caller::Next(pid), |_| {
+                    Ok(())
+                })
+                .ok()
+            };
+        assert_eq!(check(&next), Some(next.clone()));
+        assert_eq!(check(&case.staged), None);
+        app(&shared, Identity::Next.bundle_id(), "shared");
+        assert_eq!(check(&next), None);
+        fs::remove_dir_all(&shared).unwrap();
+        let mut second = Running::start(&next.join("Contents/Helpers/Other.app"), "other");
+        assert_eq!(check(&next), None);
+        assert!(second.stays());
+        drop(second);
+        assert_eq!(check(&next), Some(next.clone()));
+        assert!(caller.stays());
+        assert_eq!(mark(&next), "private");
+    }
+
+    #[test]
     fn a_shared_next_in_use_stays_even_when_this_user_owns_it() {
         let case = case();
         let home = case.apps.parent().unwrap().join("home");
@@ -1475,6 +1559,17 @@ mod tests {
         let extra = "Contents/Resources/notes.txt";
         fs::write(next.join(extra), "mine").unwrap();
         assert_eq!(retire(), NextApp::Kept(next.clone()));
+        assert_eq!(
+            removable_next_bundle_in(
+                &next,
+                &case.apps,
+                &home,
+                vec![],
+                Caller::Next(std::process::id()),
+                next_bundle_contents
+            ),
+            Err(NextApp::Kept(next.clone()))
+        );
         assert_eq!(fs::read_to_string(next.join(extra)).unwrap(), "mine");
         assert!(source.claim(&case.record()).unwrap());
         fs::rename(&next, &aside).unwrap();
