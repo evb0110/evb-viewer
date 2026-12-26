@@ -1068,7 +1068,7 @@ pub(crate) fn save_log(cx: &mut App) {
     });
 }
 
-pub(super) fn activate_if_inactive(window: &gpui::Window) {
+pub(crate) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }

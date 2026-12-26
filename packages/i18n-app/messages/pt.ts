@@ -2009,6 +2009,9 @@ export default {
         regex: 'Usar expressão regular',
         runSearch: 'Pesquisar',
         runSearchHint: 'Pesquisar (Enter)',
+        scopeLabel: 'Pesquisar em',
+        scopeCurrent: 'Este documento',
+        scopeAll: 'Todos abertos',
     },
     searchResults: {
         searching: 'A pesquisar…',
@@ -2016,6 +2019,14 @@ export default {
         enterSearchTerm: 'Introduza um termo de pesquisa',
         enterSearchHint:
             'A pesquisa é feita página a página, pelo que as expressões não podem abranger quebras de página. Utilize aspas duplas ("...") para preservar os espaços no início ou no fim.',
+        enterSearchAllHint: 'Pesquisa em todos os documentos abertos ao mesmo tempo.',
+        documentsProgress: '{processed} de {total} documentos',
+        inDocuments: plural({
+            zero: 'em {count} documentos',
+            one: 'em {count} documento',
+            other: 'em {count} documentos',
+        }),
+        documentTruncatedNotice: 'A mostrar até {limit} correspondências por documento.',
         typeMinChars: plural({
             one: 'Escreva pelo menos {count} caractere',
             other: 'Escreva pelo menos {count} caracteres',

@@ -1038,6 +1038,7 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
+                v.reconcile_search_visibility(shown, cx);
                 v.set_pane_visible(shown);
                 v.commit_open_if_ready(cx);
             });
@@ -5970,6 +5971,16 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
             if let Some(viewer) = w.active_viewer().cloned() {
                 viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
             }
         }))
         .on_action(

@@ -2024,6 +2024,9 @@ export default {
         regex: 'Regulären Ausdruck verwenden',
         runSearch: 'Suchen',
         runSearchHint: 'Suchen (Enter)',
+        scopeLabel: 'Suchen in',
+        scopeCurrent: 'Dieses Dokument',
+        scopeAll: 'Alle offenen',
     },
     searchResults: {
         searching: 'Suche läuft…',
@@ -2031,6 +2034,13 @@ export default {
         enterSearchTerm: 'Suchbegriff eingeben',
         enterSearchHint:
             'Die Suche erfolgt seitenweise; Phrasen können daher keine Seitenumbrüche übergreifen. Verwenden Sie doppelte Anführungszeichen ("..."), um Leerzeichen am Anfang oder Ende beizubehalten.',
+        enterSearchAllHint: 'Durchsucht alle geöffneten Dokumente gleichzeitig.',
+        documentsProgress: '{processed} von {total} Dokumenten',
+        inDocuments: plural({
+            one: 'in {count} Dokument',
+            other: 'in {count} Dokumenten',
+        }),
+        documentTruncatedNotice: 'Es werden bis zu {limit} Treffer pro Dokument angezeigt.',
         typeMinChars: plural({
             one: 'Mindestens {count} Zeichen eingeben',
             other: 'Mindestens {count} Zeichen eingeben',

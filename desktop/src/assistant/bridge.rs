@@ -1042,7 +1042,7 @@ mod tests {
         let cancel = Cancel::default();
         let mut pool = crate::search::Pool::default();
         let source = crate::search::Source::Pdf {
-            path: fixture,
+            grant: crate::application::grant::Grant::acquire(fixture).unwrap(),
             pages: 2,
         };
 

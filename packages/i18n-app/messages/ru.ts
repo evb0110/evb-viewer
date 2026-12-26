@@ -2060,6 +2060,9 @@ export default {
         regex: 'Регулярное выражение',
         runSearch: 'Найти',
         runSearchHint: 'Найти (Enter)',
+        scopeLabel: 'Искать в',
+        scopeCurrent: 'Этот документ',
+        scopeAll: 'Все открытые',
     },
     searchResults: {
         searching: 'Поиск…',
@@ -2067,6 +2070,15 @@ export default {
         enterSearchTerm: 'Введите поисковый запрос',
         enterSearchHint:
             'Поиск выполняется постранично, поэтому фразы не переходят через границы страниц. Используйте двойные кавычки ("..."), чтобы сохранить пробелы в начале или конце.',
+        enterSearchAllHint: 'Ищет сразу во всех открытых документах.',
+        documentsProgress: 'Документов: {processed} из {total}',
+        inDocuments: plural({
+            one: 'в {count} документе',
+            few: 'в {count} документах',
+            many: 'в {count} документах',
+            other: 'в {count} документах',
+        }),
+        documentTruncatedNotice: 'Показано до {limit} совпадений на документ.',
         typeMinChars: plural({
             one: 'Введите не менее {count} символа',
             few: 'Введите не менее {count} символов',

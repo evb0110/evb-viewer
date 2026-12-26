@@ -28,7 +28,7 @@ pub(in crate::workspace) fn use_profile(root: Option<PathBuf>, cx: &mut App) {
     cx.global_mut::<Session>().profile = root;
 }
 
-pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
+pub(crate) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
     crate::ui::install(cx);
@@ -2488,7 +2488,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
 
     // Open the page-navigation text field and type into it so it holds focus and its own undo history.
     let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-g"
+        "cmd-alt-g"
     } else {
         "ctrl-g"
     };
