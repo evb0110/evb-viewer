@@ -214,7 +214,7 @@ impl Instance {
     }
 
     /// None if the running app took the files, or the user chose to quit.
-    pub(super) fn claim(
+    pub(crate) fn claim(
         profile: &Path,
         paths: &[PathBuf],
         combine: bool,
