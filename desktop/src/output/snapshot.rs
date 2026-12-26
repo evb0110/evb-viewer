@@ -52,6 +52,12 @@ impl Source {
         paths
     }
 
+    #[cfg(test)]
+    pub(crate) fn snapshot_bytes_for_test(&self) -> Result<Vec<u8>, Error> {
+        let snapshot = self.snapshot(&Stop::default())?;
+        std::fs::read(&snapshot.inputs[0]).map_err(Into::into)
+    }
+
     pub(super) fn snapshot(&self, stop: &Stop) -> Result<Snapshot, Error> {
         check(stop)?;
         self.grant.recheck()?;

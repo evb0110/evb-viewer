@@ -35,7 +35,7 @@ use std::{
     fmt::Display,
     num::NonZeroU32,
     ptr::NonNull,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -75,7 +75,6 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
-        _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
@@ -324,7 +323,6 @@ pub struct X11WindowState {
     background_appearance: WindowBackgroundAppearance,
     maximized_vertical: bool,
     maximized_horizontal: bool,
-    hidden: bool,
     active: bool,
     /// Owned by the client's `WindowRef`, which combines the mapped state with
     /// `VisibilityNotify`; this is the last value it reported.
@@ -356,8 +354,8 @@ impl X11WindowState {
     }
 
     fn is_maximized(&self) -> bool {
-        // A maximized window that gets minimized will still retain its maximized state.
-        !self.hidden && self.maximized_vertical && self.maximized_horizontal
+        // Minimizing a maximized window adds `_NET_WM_STATE_HIDDEN` and keeps both of these.
+        self.maximized_vertical && self.maximized_horizontal
     }
 }
 
@@ -603,6 +601,31 @@ where
         .map_err(handle_connection_error)
         .and_then(|response| response.reply().map_err(|reply_error| anyhow!(reply_error)))
         .with_context(failure_context)
+}
+
+thread_local! {
+    static URGENT_X11_WINDOWS: RefCell<Vec<(xproto::Window, Weak<XCBConnection>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn track_x11_urgency(x_window: xproto::Window, xcb: &Rc<XCBConnection>) {
+    URGENT_X11_WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|(id, conn)| *id != x_window && conn.strong_count() > 0);
+        windows.push((x_window, Rc::downgrade(xcb)));
+    });
+}
+
+fn untrack_x11_urgency(x_window: xproto::Window) {
+    URGENT_X11_WINDOWS.with_borrow_mut(|windows| windows.retain(|(id, _)| *id != x_window));
+}
+
+pub(crate) fn cancel_x11_attention() {
+    let windows = URGENT_X11_WINDOWS.with_borrow_mut(std::mem::take);
+    for (x_window, weak_xcb) in windows {
+        if let Some(xcb) = weak_xcb.upgrade() {
+            set_wm_hints_urgency(&xcb, x_window, false);
+        }
+    }
 }
 
 /// Sets or clears the ICCCM WM_HINTS urgency flag, preserving the other hints.
@@ -1093,7 +1116,6 @@ impl X11WindowState {
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
-                hidden: false,
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -1410,12 +1432,11 @@ impl X11WindowStatePtr {
             .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
 
         let was_active = state.active;
-        let was_maximized = state.maximized_vertical && state.maximized_horizontal;
+        let was_maximized = state.is_maximized();
         state.active = false;
         state.fullscreen = false;
         state.maximized_vertical = false;
         state.maximized_horizontal = false;
-        state.hidden = false;
 
         for atom in atoms {
             if atom == state.atoms._NET_WM_STATE_FOCUSED {
@@ -1426,8 +1447,6 @@ impl X11WindowStatePtr {
                 state.maximized_vertical = true;
             } else if atom == state.atoms._NET_WM_STATE_MAXIMIZED_HORZ {
                 state.maximized_horizontal = true;
-            } else if atom == state.atoms._NET_WM_STATE_HIDDEN {
-                state.hidden = true;
             }
         }
 
@@ -1435,12 +1454,11 @@ impl X11WindowStatePtr {
         // the client, and focus is the conventional means for the user to zero it.
         if state.active && !was_active {
             set_wm_hints_urgency(&self.xcb, self.x_window, false);
+            untrack_x11_urgency(self.x_window);
         }
 
         // Maximized changes without a geometry change get no ConfigureNotify, so report them as a move.
-        // This ignores `hidden`, since minimizing shouldn't notify bounds observers.
-        let maximized_changed =
-            (state.maximized_vertical && state.maximized_horizontal) != was_maximized;
+        let maximized_changed = state.is_maximized() != was_maximized;
         drop(state);
         if maximized_changed {
             let callback = self.callbacks.borrow_mut().moved.take();
@@ -1464,6 +1482,7 @@ impl X11WindowStatePtr {
     }
 
     pub fn close(&self) {
+        untrack_x11_urgency(self.x_window);
         let state = self.state.borrow();
         let client = state.client.clone();
         let children = state.children.clone();
@@ -1565,7 +1584,7 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            input_handler.replace_and_mark_text_in_range(None, &text, None);
+            show_preedit(&mut input_handler, &text);
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         }
@@ -1960,6 +1979,7 @@ impl PlatformWindow for X11Window {
         }
 
         set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
+        track_x11_urgency(self.0.x_window, &self.0.xcb);
     }
 
     fn is_active(&self) -> bool {
@@ -2443,6 +2463,14 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     }
 }
 
+/// An empty preedit can arrive after a press has ended the composition. The field may have a
+/// selection by then, which replacing it with nothing would delete. GPUI #944.
+fn show_preedit(input_handler: &mut PlatformInputHandler, text: &str) {
+    if !text.is_empty() || input_handler.marked_text_range().is_some() {
+        input_handler.replace_and_mark_text_in_range(None, text, None);
+    }
+}
+
 fn scaled_min_size(size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
     let min_size = size.to_device_pixels(scale_factor);
     (min_size.width.0, min_size.height.0)
@@ -2537,6 +2565,105 @@ fn room(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    /// A field that counts the edits an input method makes.
+    #[derive(Clone, Default)]
+    struct Field {
+        marked: Rc<Cell<bool>>,
+        edits: Rc<Cell<usize>>,
+    }
+
+    impl gpui::InputHandler for Field {
+        fn selected_text_range(
+            &mut self,
+            _: bool,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> Option<gpui::UTF16Selection> {
+            None
+        }
+
+        fn marked_text_range(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> Option<std::ops::Range<usize>> {
+            self.marked.get().then_some(0..1)
+        }
+
+        fn text_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut Option<std::ops::Range<usize>>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> Option<String> {
+            None
+        }
+
+        fn replace_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            _: &str,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) {
+            self.edits.update(|edits| edits + 1);
+        }
+
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            text: &str,
+            _: Option<std::ops::Range<usize>>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) {
+            self.edits.update(|edits| edits + 1);
+            self.marked.set(!text.is_empty());
+        }
+
+        fn unmark_text(&mut self, _: &mut gpui::Window, _: &mut gpui::App) {
+            self.marked.set(false);
+        }
+
+        fn bounds_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> Option<Bounds<Pixels>> {
+            None
+        }
+
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_preedit_only_clears_a_composition(cx: &mut gpui::TestAppContext) {
+        let field = Field::default();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let cx = window
+            .update(cx, |_, window, cx| window.to_async(cx))
+            .unwrap();
+        let mut handler = PlatformInputHandler::new(cx, Box::new(field.clone()));
+
+        show_preedit(&mut handler, "k");
+        assert_eq!((field.marked.get(), field.edits.get()), (true, 1));
+        show_preedit(&mut handler, "");
+        assert_eq!((field.marked.get(), field.edits.get()), (false, 2));
+        // The input method answers late, when the field may have a selection.
+        show_preedit(&mut handler, "");
+        assert_eq!(field.edits.get(), 2);
+    }
 
     #[test]
     fn scaled_min_size_converts_logical_to_device_pixels() {

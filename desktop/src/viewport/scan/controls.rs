@@ -13,7 +13,7 @@ use crate::{
         job::{
             Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes, SizeReviewRole,
         },
-        preferences::{DOCUMENT_MAX_PAGES, NotStored},
+        preferences::DOCUMENT_MAX_PAGES,
         settings::{
             AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Alignment, Binarization, CopyScope,
             Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES, MANUAL_SKEW_MIN_DEGREES,
@@ -2822,13 +2822,8 @@ impl Viewer {
                 )
             })
             .when_some(not_stored, |el, reason| {
-                let key = match reason {
-                    NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
-                    NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
-                    NotStored::Failed => "scanCleanup.choicesNotStored.failed",
-                };
                 let detail = fill(
-                    strings.text(key),
+                    strings.text(reason.detail_key()),
                     &[("max", DOCUMENT_MAX_PAGES.to_string())],
                 );
                 let title = strings

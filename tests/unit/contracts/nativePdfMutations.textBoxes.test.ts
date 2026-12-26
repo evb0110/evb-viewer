@@ -82,6 +82,12 @@ describe('native PDF text-box mutation contracts', () => {
         );
     });
 
+    it.each([45, '90', null])('rejects an invalid imported label page frame %j', (pageRotation) => {
+        expect(() =>
+            normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, annotationId: '10R', pageRotation }] }, 'mutations'),
+        ).toThrow('pageRotation must be 0, 90, 180, or 270');
+    });
+
     it('keeps an epoch-zero modification timestamp and rejects a negative fraction before truncation', () => {
         expect(normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, modifiedAt: 0 }] }, 'mutations').textBoxes?.[0]?.modifiedAt).toBe(
             0,

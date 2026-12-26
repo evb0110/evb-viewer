@@ -109,7 +109,11 @@ export async function savedNotes(file: string) {
     return notes;
 }
 
-export async function saveAndQuit(reader: TInstalledReader, file: string, expected: readonly IInstalledNote[]) {
+export async function saveAndQuit(
+    reader: Pick<TInstalledReader, 'keys' | 'profile' | 'stopped'>,
+    file: string,
+    expected: readonly IInstalledNote[],
+) {
     const before = await fingerprint(file);
     await reader.keys('commit');
     // The editor commits asynchronously. Retrying Save could cause a second
