@@ -1734,7 +1734,7 @@ fn assemble_icc_profile(mut chunks: Vec<(u8, u8, Vec<u8>)>) -> Result<Option<Vec
     Ok(Some(profile))
 }
 
-fn read_jpeg_marker(bytes: &[u8], offset: &mut usize) -> Result<u8> {
+pub(crate) fn read_jpeg_marker(bytes: &[u8], offset: &mut usize) -> Result<u8> {
     if bytes.get(*offset) != Some(&0xFF) {
         return Err("Invalid JPEG marker prefix".into());
     }

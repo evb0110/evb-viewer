@@ -7,7 +7,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -99,7 +99,7 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
     let mut left = length;
     while left > 0 {
         let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
-        let read = file.read(&mut buffer[..want])?;
+        let read = fill(file, &mut buffer[..want])?;
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -110,9 +110,20 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
         super::drill::testing::count_read(read as u64);
         each(&buffer[..read]);
         left -= read as u64;
-        super::lease::beat();
     }
     Ok(())
+}
+
+/// Reads until `into` is full or the file ends, in small pieces: others see that a slow drive goes on.
+fn fill(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < into.len() {
+        match super::fsio::read_piece(file, &mut into[filled..])? {
+            0 => break,
+            read => filled += read,
+        }
+    }
+    Ok(filled)
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
@@ -292,8 +303,11 @@ fn compare(
     let mut rest = length;
     while rest > 0 {
         let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
-        left.read_exact(&mut buffers.0[..count])?;
-        right.read_exact(&mut buffers.1[..count])?;
+        if fill(&mut left, &mut buffers.0[..count])? < count
+            || fill(right, &mut buffers.1[..count])? < count
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         #[cfg(test)]
         super::drill::testing::count_read(count as u64);
         if buffers.0[..count] != buffers.1[..count] {
@@ -301,7 +315,6 @@ fn compare(
         }
         each(&buffers.0[..count]);
         rest -= count as u64;
-        super::lease::beat();
     }
     Ok(true)
 }

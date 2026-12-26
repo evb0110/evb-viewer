@@ -248,7 +248,6 @@ impl CombinePage {
         if self.is_busy() {
             return (0, Vec::new());
         }
-        self.reordered &= !self.files.is_empty();
         let mut skipped = 0usize;
         let mut added = Vec::new();
         for path in paths {
@@ -256,31 +255,35 @@ impl CombinePage {
                 skipped += 1;
                 continue;
             }
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            // A late size must not reach a reopened page, even for the same path.
-            static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            added.push((id, path.clone()));
-            self.files.push(CombineFile {
-                id,
-                is_image: crate::pilot_edit::combine::is_image(&path),
-                path,
-                name,
-                size: None,
-                sent: false,
-            });
+            let id = self.append(path.clone(), None);
+            added.push((id, path));
         }
         if skipped > 0 {
             self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
         }
-        if self.selected.is_none() && !self.files.is_empty() {
-            self.selected = Some(0);
-        }
         (skipped, added)
+    }
+
+    fn append(&mut self, path: PathBuf, size: Option<u64>) -> u64 {
+        self.reordered &= !self.files.is_empty();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        // A late size must not reach a reopened page, even for the same path.
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.files.push(CombineFile {
+            id,
+            is_image: crate::pilot_edit::combine::is_image(&path),
+            path,
+            name,
+            size,
+            sent: false,
+        });
+        self.selected.get_or_insert(0);
+        id
     }
 
     /// Takes the sizes read for added files. An empty or unreadable file (size 0) leaves the queue,
@@ -316,12 +319,17 @@ impl CombinePage {
     /// so these rows go by name among themselves. Rows the user added keep their places.
     fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> Additions {
         let before = self.files.len();
-        let skipped = self.add_paths(paths, strings);
+        let additions = self.add_paths(paths, strings);
+        self.sort_sent(before);
+        additions
+    }
+
+    fn sort_sent(&mut self, before: usize) {
         for file in &mut self.files[before..] {
             file.sent = true;
         }
         if self.reordered {
-            return skipped;
+            return;
         }
         // The user can be choosing or dragging a row while more arrive.
         let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
@@ -343,7 +351,6 @@ impl CombinePage {
             self.files.iter().position(|file| file.id == id)
         };
         (self.selected, self.drag_from) = (row(selected), row(dragged));
-        skipped
     }
 
     pub(super) fn clear_files(&mut self) -> bool {
@@ -473,6 +480,28 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.combine_add(paths, CombinePage::add_paths, cx);
+    }
+
+    pub(crate) fn combine_file_size(path: &Path) -> Option<u64> {
+        let metadata = std::fs::metadata(path).ok()?;
+        (combine::combinable(path) && metadata.is_file() && metadata.len() > 0)
+            .then_some(metadata.len())
+    }
+
+    /// Already checked together off the foreground thread.
+    pub(crate) fn combine_admit(&mut self, files: Vec<(PathBuf, u64)>, cx: &mut Context<Self>) {
+        let page = self
+            .controls
+            .combine_page
+            .as_mut()
+            .expect("idle Combine list");
+        let before = page.files.len();
+        for (path, size) in files {
+            page.append(path, Some(size));
+        }
+        page.sort_sent(before);
+        self.record(json!({"event": "combine-files", "skipped": 0}));
+        cx.notify();
     }
 
     /// Files from outside the app: `CombinePage::add_sent`.
@@ -2001,11 +2030,17 @@ mod tests {
                     (unread, false),
                     "nothing is read on this thread"
                 );
+                // A handover can arrive while the previous drop is still being sized.
+                viewer.combine_admit(vec![(dir.join("sent.pdf"), 42)], cx);
+                assert_eq!(rows(viewer).0.last().unwrap().1, Some(42));
             });
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, _| {
-            let read = vec![("full.pdf".to_owned(), Some(9))];
+            let read = vec![
+                ("full.pdf".to_owned(), Some(9)),
+                ("sent.pdf".to_owned(), Some(42)),
+            ];
             assert_eq!(rows(viewer), (read, true));
         });
         let _ = std::fs::remove_dir_all(dir);

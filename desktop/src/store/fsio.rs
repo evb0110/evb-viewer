@@ -5,7 +5,7 @@ use super::witness;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `WINDOWS_TRANSIENT_LOCK_RETRY_DELAYS_MS`.
 const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
@@ -251,46 +251,69 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A larger file is copied in pieces, so that others see that its Save goes on (`lease::beat`).
-const LARGE: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
-const PIECE: u64 = if cfg!(test) { 16 << 10 } else { 1 << 20 };
-/// So much is brought to the disk at once, or the last flush would show no progress.
-const FLUSHED: u64 = 32 << 20;
+/// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
+const PIECE: usize = 64 << 10;
+/// Bytes that wait for one flush. A flush shows no progress, so a slow drive gets fewer of them.
+const FLUSHED: std::ops::RangeInclusive<usize> = PIECE..=32 << 20;
 
 fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
-    let from = File::open(source)?;
-    let found = from.metadata()?;
-    if found.len() <= LARGE {
-        return fs::copy(source, target).map(drop);
-    }
-    if reflink_copy::reflink(source, target).is_ok() {
-        return fs::set_permissions(target, found.permissions());
+    let mut from = File::open(source)?;
+    let permissions = from.metadata()?.permissions();
+    if clone(source, target).is_ok() {
+        // macOS has copied them, and a file locked in Finder takes none.
+        if fs::metadata(target)?.permissions() == permissions {
+            return Ok(());
+        }
+        return fs::set_permissions(target, permissions);
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.mode(found.permissions().mode());
+        options.mode(permissions.mode());
     }
-    let to = options.open(target)?;
-    let mut unflushed = 0;
+    let mut to = options.open(target)?;
+    let mut piece = vec![0; PIECE];
+    let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
     loop {
         super::reach::still_wanted()?;
-        let copied = io::copy(&mut (&from).take(PIECE), &mut &to)?;
-        if copied == 0 {
+        let read = read_piece(&mut from, &mut piece)?;
+        if read == 0 {
             break;
         }
+        to.write_all(&piece[..read])?;
         super::drill::point("piece-copied")?;
-        unflushed += copied;
-        if unflushed >= FLUSHED {
-            // The flush that counts comes with the last step.
-            let _ = to.sync_data();
-            unflushed = 0;
-        }
         super::lease::beat();
+        unflushed += read;
+        if unflushed >= at_once {
+            let since = Instant::now();
+            // The system can tell of lost bytes only once: the last flush may succeed after it.
+            sync_file(&to)?;
+            super::lease::beat();
+            unflushed = 0;
+            at_once = match since.elapsed().as_millis() {
+                ..50 => (at_once * 2).min(*FLUSHED.end()),
+                250.. => (at_once / 2).max(*FLUSHED.start()),
+                _ => at_once,
+            };
+        }
     }
-    to.set_permissions(found.permissions())
+    to.set_permissions(permissions)
+}
+
+/// Reads the next bytes, up to a piece, and shows others that this goes on. 0 at the end of the file.
+pub(super) fn read_piece(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+    let most = into.len().min(PIECE);
+    loop {
+        match file.read(&mut into[..most]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => {
+                super::lease::beat();
+                return read;
+            }
+        }
+    }
 }
 
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
@@ -303,14 +326,18 @@ pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
 pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    place_copy(target, |target| {
+        clone(source, target)?;
+        own(target)
+    })
+}
+
+fn clone(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(test)]
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    place_copy(target, |target| {
-        reflink_copy::reflink(source, target)?;
-        own(target)
-    })
+    reflink_copy::reflink(source, target)
 }
 
 #[cfg(test)]
