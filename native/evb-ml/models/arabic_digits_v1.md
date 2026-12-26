@@ -86,15 +86,21 @@ identifier is the last part of `https://archive.org/details/...`.
 
 Numbers in the text of the whole Arabic reader, without and with this network:
 
-| Pages | Numbers | Without | Only wrong digits replaced | Missing digits filled in too |
-| --- | --- | --- | --- | --- |
-| Tuning, shares books with the training | 674 | 95 | 219 | 264 |
-| Set C, 54 pages, seen during the work | 520 | 89 | 128 | 150 |
-| Set D, 49 pages of 13 books, judged once | 317 | 66 | 98 | 108 |
+| Pages | Numbers | Without | With |
+| --- | --- | --- | --- |
+| Tuning, shares books with the training | 674 | 95 | 259 |
+| Set C, 54 pages, seen during the work | 520 | 89 | 147 |
+| Set D, 49 pages of 13 books, now a regression check | 317 | 66 | 108 |
+| Set E, 11 pages of tables, judged once | 899 | 20 | 32 |
 
-Sets C and D share no book with the training. On set D no wrong number was put in
-and no letter changed. The French, English, Hebrew and Persian pages without
-Arabic-Indic digits (13 in set C, 17 in set D) stayed as they were.
+Sets C, D and E share no book with the training. On sets D and E no wrong number
+was put in and no letter changed. The French, English, Hebrew and Persian pages
+without Arabic-Indic digits (13 in set C, 17 in set D) stayed as they were.
+
+Set E checks the place of the numbers. `arabicIndicAt` holds the place of each
+one from the left and top in thousandths of the page. Every change stands where
+the number is printed, and no right number was lost. The set also has 16 Arabic
+pages with Western digits and 2 with rotated digits, and none of them changed.
 
 ## Test picture
 
