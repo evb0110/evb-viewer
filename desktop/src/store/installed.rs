@@ -252,12 +252,6 @@ impl Chosen {
         Ok(Self { root, aside, lock })
     }
 
-    pub(crate) fn namespace(&self) -> &Path {
-        self.root
-            .parent()
-            .expect("namespace contains document-store")
-    }
-
     /// Makes the folder of the store if needed, keeps other users out of it and locks it.
     fn own(&mut self) -> io::Result<()> {
         let namespace = self
