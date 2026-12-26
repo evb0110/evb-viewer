@@ -154,11 +154,28 @@ struct StrokeBudgetComponent {
     ridge_width_px: f64,
 }
 
+/// Minimum consecutive solid bars required to treat a run as a 1D barcode.
+/// Standard linear barcodes carry at least 12 bars (Codabar 1-char = 12,
+/// Code 128 1-char = 13, ITF 4-digit = 14, Code 39 1-char = 15, EAN-8 = 22,
+/// EAN-13/UPC-A = 30), staying clear of short vertical punctuation/table marks.
+const BARCODE_RUN_MINIMUM_BARS: usize = 12;
+/// Maximum bar or baseline slant |dx/dy| (~7 degrees) tolerated for a slightly skewed scan.
+const BARCODE_BAR_MAX_SLOPE: f64 = 0.12;
+/// Narrow bars in a 1D barcode are distinctly taller than they are wide.
+const BARCODE_MIN_HEIGHT_TO_NARROW_WIDTH: f64 = 2.2;
+/// Widest bar or space relative to the narrow (1-module) bar width. Standard
+/// 1D symbologies use up to 4 modules (Code 128, EAN/UPC, Code 93); the extra
+/// margin covers +/- 1-2 px thresholding jitter on noisy scans.
+const BARCODE_MAX_WIDTH_TO_NARROW_RATIO: f64 = 5.2;
+const BARCODE_MAX_GAP_TO_NARROW_RATIO: f64 = 5.2;
+const BARCODE_MAX_MEDIAN_GAP_TO_NARROW_RATIO: f64 = 2.8;
+
 #[derive(Clone, Debug)]
 struct StrokeBudgetLine {
     center_y: f64,
     intervention_enabled: bool,
     components: Vec<StrokeBudgetComponent>,
+    excluded_x_ranges: Vec<(f64, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -351,7 +368,17 @@ impl LineStrokeBudget {
                 continue;
             }
             group.sort_by(|left, right| left.1.center_x.total_cmp(&right.1.center_x));
-            let components = group
+            let (barcode_exempt, excluded_x_ranges) =
+                detect_barcode_runs_in_line(&group, &map, &runs);
+            let kept_group: Vec<(u32, StrokeBudgetComponent)> = group
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, item)| (!barcode_exempt[index]).then_some(item))
+                .collect();
+            if kept_group.len() < STROKE_BUDGET_MINIMUM_LINE_COMPONENTS {
+                continue;
+            }
+            let components = kept_group
                 .iter()
                 .map(|(_, component)| component.clone())
                 .collect::<Vec<_>>();
@@ -359,9 +386,10 @@ impl LineStrokeBudget {
                 center_y,
                 intervention_enabled: true,
                 components,
+                excluded_x_ranges,
             };
             let mut line_offenders = Vec::new();
-            for (label, component) in &group {
+            for (label, component) in &kept_group {
                 if let Some(local_budget) = local_stroke_budget_with_scratch(
                     &line,
                     component.center_x,
@@ -380,7 +408,7 @@ impl LineStrokeBudget {
             line.intervention_enabled = line_offenders
                 .len()
                 .saturating_mul(STROKE_BUDGET_SYSTEMIC_OFFENDER_DENOMINATOR)
-                < group.len();
+                < kept_group.len();
             if line.intervention_enabled {
                 offenders.extend(line_offenders);
             }
@@ -435,6 +463,13 @@ fn local_stroke_budget_with_scratch(
     dpi: f64,
     widths: &mut Vec<f64>,
 ) -> Option<LocalStrokeBudget> {
+    if line
+        .excluded_x_ranges
+        .iter()
+        .any(|&(left, right)| (left..=right).contains(&center_x))
+    {
+        return None;
+    }
     let window_px = STROKE_BUDGET_LOCAL_WINDOW_MM * dpi.max(1.0) / 25.4;
     let start = line
         .components
@@ -460,6 +495,366 @@ fn local_stroke_budget_with_scratch(
             median_width_px,
             maximum_width_px: median_width_px * STROKE_BUDGET_TOLERANCE_RATIO,
         })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BarcodeBar {
+    group_index: usize,
+    left: usize,
+    right: usize,
+    top: usize,
+    bottom: usize,
+    center_x: f64,
+    ref_y: f64,
+    ref_cx: f64,
+    slope: f64,
+    height: usize,
+    median_row_width: f64,
+}
+
+impl BarcodeBar {
+    fn center_x_at(&self, y: f64) -> f64 {
+        self.ref_cx + self.slope * (y - self.ref_y)
+    }
+}
+
+/// Horizontal gap between two adjacent bars along their shared middle row so
+/// skewed bars whose axis-aligned bounding boxes overlap still keep their true
+/// positive module gap.
+fn barcode_bar_gap(prev: BarcodeBar, curr: BarcodeBar) -> f64 {
+    let band_top = prev.top.max(curr.top) as f64;
+    let band_bottom = prev.bottom.min(curr.bottom) as f64;
+    let shared_y = 0.5 * (band_top + band_bottom);
+    (curr.center_x_at(shared_y) - prev.center_x_at(shared_y))
+        - 0.5 * (prev.median_row_width + curr.median_row_width)
+}
+
+/// Detects horizontal 1D linear barcode runs within one stroke-budget line so
+/// wide barcode bars are never eroded to match narrow bars.
+///
+/// Scope and limits: covers upright or mildly skewed (<= ~7 deg) horizontal 1D
+/// barcodes with at least 12 distinct bars, including noisy scans and taller
+/// EAN/UPC guard bars. Does not cover 2D barcodes (QR/DataMatrix/PDF417),
+/// tiny <12-bar codes (such as 2-digit ITF), or heavily merged barcodes whose
+/// bars fused into fewer than 12 components.
+fn detect_barcode_runs_in_line(
+    group: &[(u32, StrokeBudgetComponent)],
+    map: &ComponentMap,
+    runs: &scan_primitives::ComponentRuns,
+) -> (Vec<bool>, Vec<(f64, f64)>) {
+    let mut exempt = vec![false; group.len()];
+    let mut excluded_x_ranges = Vec::new();
+    if group.len() < BARCODE_RUN_MINIMUM_BARS {
+        return (exempt, excluded_x_ranges);
+    }
+    let components = map.components();
+    let mut widths_scratch = Vec::new();
+    let mut centers_scratch = Vec::new();
+    let mut candidates = Vec::new();
+    let mut non_bars = Vec::new();
+    for (group_index, &(label, _)) in group.iter().enumerate() {
+        let component = &components[label as usize - 1];
+        if let Some(bar) = analyze_barcode_bar(
+            group_index,
+            component,
+            runs.runs_for(label),
+            &mut widths_scratch,
+            &mut centers_scratch,
+        ) {
+            candidates.push(bar);
+        } else {
+            non_bars.push((
+                component.left,
+                component.right,
+                component.top,
+                component.bottom,
+            ));
+        }
+    }
+    if candidates.len() < BARCODE_RUN_MINIMUM_BARS {
+        return (exempt, excluded_x_ranges);
+    }
+    let mut mid_ys: Vec<f64> = candidates
+        .iter()
+        .map(|bar| 0.5 * (bar.top + bar.bottom) as f64)
+        .collect();
+    if let Some(line_mid_y) = median_f64(&mut mid_ys) {
+        candidates.sort_by(|left, right| {
+            left.center_x_at(line_mid_y)
+                .total_cmp(&right.center_x_at(line_mid_y))
+        });
+    }
+
+    // Partition candidate bars into contiguous horizontal runs, breaking on
+    // wide gaps, vertical misalignment, or an intervening non-bar glyph at the
+    // same vertical band (while ignoring digits sitting purely below the bars).
+    let mut run_start = 0usize;
+    for index in 1..=candidates.len() {
+        let split_here = if index == candidates.len() {
+            true
+        } else {
+            let prev = candidates[index - 1];
+            let curr = candidates[index];
+            let min_height = prev.height.min(curr.height);
+            let max_top_step = (0.18 * min_height as f64).round().max(3.0) as usize;
+            let max_bottom_step = (0.30 * min_height as f64).round().max(4.0) as usize;
+            let gap = barcode_bar_gap(prev, curr);
+            let separated = gap < -0.5 || gap > min_height.max(4) as f64;
+            let inline_non_bar = !separated && {
+                let band_top = prev.top.max(curr.top);
+                let band_bottom = prev.bottom.min(curr.bottom);
+                let band_height = band_bottom.saturating_sub(band_top);
+                let shared_y = 0.5 * (band_top + band_bottom) as f64;
+                let prev_edge = prev.center_x_at(shared_y) + 0.5 * prev.median_row_width;
+                let curr_edge = curr.center_x_at(shared_y) - 0.5 * curr.median_row_width;
+                band_height > 0
+                    && non_bars.iter().any(|&(nl, nr, nt, nb)| {
+                        let nc = (nl + nr) as f64 * 0.5;
+                        if nc < prev_edge || nc > curr_edge || nt >= band_bottom || nb <= band_top {
+                            return false;
+                        }
+                        let overlap = band_bottom.min(nb).saturating_sub(band_top.max(nt));
+                        overlap.saturating_mul(4) >= band_height
+                    })
+            };
+            separated
+                || inline_non_bar
+                || curr.top.abs_diff(prev.top) > max_top_step
+                || curr.bottom.abs_diff(prev.bottom) > max_bottom_step
+        };
+        if split_here {
+            collect_valid_barcode_subruns(
+                &candidates[run_start..index],
+                &mut exempt,
+                &mut excluded_x_ranges,
+            );
+            run_start = index;
+        }
+    }
+    (exempt, excluded_x_ranges)
+}
+
+fn analyze_barcode_bar(
+    group_index: usize,
+    component: &scan_primitives::Component,
+    comp_runs: &[(u32, u32, u32)],
+    widths: &mut Vec<f64>,
+    centers: &mut Vec<(usize, f64)>,
+) -> Option<BarcodeBar> {
+    let width = component.right - component.left + 1;
+    let height = component.bottom - component.top + 1;
+    if height < 8 || height * 4 < width * 3 {
+        return None;
+    }
+    let trim = if height >= 10 {
+        (height / 10).clamp(1, 3)
+    } else {
+        0
+    };
+    let interior_top = component.top + trim;
+    let interior_bottom = component.bottom.saturating_sub(trim);
+    if interior_bottom < interior_top + 3 {
+        return None;
+    }
+    let interior_rows = interior_bottom - interior_top + 1;
+    widths.clear();
+    centers.clear();
+    let mut cursor = 0usize;
+    while cursor < comp_runs.len() {
+        let y = comp_runs[cursor].0 as usize;
+        let mut end = cursor + 1;
+        while end < comp_runs.len() && comp_runs[end].0 as usize == y {
+            end += 1;
+        }
+        if (interior_top..=interior_bottom).contains(&y) && end - cursor == 1 {
+            let (_, x0, x1) = comp_runs[cursor];
+            let run_width = (x1 - x0) as f64;
+            widths.push(run_width);
+            centers.push((y, (x0 + x1) as f64 * 0.5));
+        }
+        cursor = end;
+    }
+    let single_rows = widths.len();
+    if single_rows * 10 < interior_rows * 9 || centers.len() < 4 {
+        return None;
+    }
+    let mut sorted_widths = widths.clone();
+    let median_row_width = median_f64(&mut sorted_widths)?;
+    if median_row_width < 1.0 {
+        return None;
+    }
+    let width_tol = (0.22 * median_row_width).max(1.25);
+    let consistent_rows = widths
+        .iter()
+        .filter(|&&w| (w - median_row_width).abs() <= width_tol)
+        .count();
+    if consistent_rows * 20 < single_rows * 17 {
+        return None;
+    }
+    let sample = (centers.len() / 4).clamp(1, 3);
+    let top_y = centers[..sample]
+        .iter()
+        .map(|&(y, _)| y as f64)
+        .sum::<f64>()
+        / sample as f64;
+    let top_cx = centers[..sample].iter().map(|&(_, cx)| cx).sum::<f64>() / sample as f64;
+    let bot_slice = &centers[centers.len() - sample..];
+    let bot_y = bot_slice.iter().map(|&(y, _)| y as f64).sum::<f64>() / sample as f64;
+    let bot_cx = bot_slice.iter().map(|&(_, cx)| cx).sum::<f64>() / sample as f64;
+    let slope = (bot_cx - top_cx) / (bot_y - top_y).max(1.0);
+    if slope.abs() > BARCODE_BAR_MAX_SLOPE {
+        return None;
+    }
+    let center_tol = (0.25 * median_row_width).max(1.5);
+    let straight_rows = centers
+        .iter()
+        .filter(|&&(y, cx)| (cx - (top_cx + slope * (y as f64 - top_y))).abs() <= center_tol)
+        .count();
+    if straight_rows * 10 < centers.len() * 9 {
+        return None;
+    }
+    let drift = (slope * height.saturating_sub(1) as f64).abs();
+    let overhang_tol = (0.30 * median_row_width).max(2.2);
+    if width as f64 > median_row_width + drift + overhang_tol {
+        return None;
+    }
+    if (component.area as f64) < 0.78 * median_row_width * height as f64 {
+        return None;
+    }
+    Some(BarcodeBar {
+        group_index,
+        left: component.left,
+        right: component.right,
+        top: component.top,
+        bottom: component.bottom,
+        center_x: (component.left + component.right) as f64 * 0.5,
+        ref_y: top_y,
+        ref_cx: top_cx,
+        slope,
+        height,
+        median_row_width,
+    })
+}
+
+fn collect_valid_barcode_subruns(
+    run: &[BarcodeBar],
+    exempt: &mut [bool],
+    excluded_x_ranges: &mut Vec<(f64, f64)>,
+) {
+    if run.len() < BARCODE_RUN_MINIMUM_BARS {
+        return;
+    }
+    let mut widths: Vec<f64> = run.iter().map(|bar| bar.median_row_width).collect();
+    widths.sort_by(f64::total_cmp);
+    let narrow_width = widths[widths.len() / 10];
+    let max_allowed_gap = BARCODE_MAX_GAP_TO_NARROW_RATIO * narrow_width + 2.5;
+    if let Some((split_idx, _)) = run
+        .windows(2)
+        .enumerate()
+        .filter_map(|(index, pair)| {
+            let gap = barcode_bar_gap(pair[0], pair[1]);
+            (gap > max_allowed_gap).then_some((index + 1, gap))
+        })
+        .max_by(|left, right| left.1.total_cmp(&right.1))
+    {
+        collect_valid_barcode_subruns(&run[..split_idx], exempt, excluded_x_ranges);
+        collect_valid_barcode_subruns(&run[split_idx..], exempt, excluded_x_ranges);
+        return;
+    }
+    if is_valid_barcode_run(run, narrow_width) {
+        for bar in run {
+            exempt[bar.group_index] = true;
+        }
+        let min_left = run.iter().map(|bar| bar.left).min().unwrap() as f64;
+        let max_right = run.iter().map(|bar| bar.right).max().unwrap() as f64 + 1.0;
+        excluded_x_ranges.push((min_left, max_right));
+    }
+}
+
+fn is_valid_barcode_run(run: &[BarcodeBar], narrow_width: f64) -> bool {
+    if run.len() < BARCODE_RUN_MINIMUM_BARS || narrow_width < 1.0 {
+        return false;
+    }
+    let mut heights: Vec<f64> = run.iter().map(|bar| bar.height as f64).collect();
+    let Some(median_height) = median_f64(&mut heights) else {
+        return false;
+    };
+    if median_height < BARCODE_MIN_HEIGHT_TO_NARROW_WIDTH * narrow_width {
+        return false;
+    }
+    let min_bar_width = (0.55 * narrow_width - 1.0).max(1.0);
+    let max_bar_width = BARCODE_MAX_WIDTH_TO_NARROW_RATIO * narrow_width + 1.5;
+    let mut wide_bars = 0usize;
+    for bar in run {
+        if !(min_bar_width..=max_bar_width).contains(&bar.median_row_width) {
+            return false;
+        }
+        if bar.median_row_width >= 1.45 * narrow_width {
+            wide_bars += 1;
+        }
+    }
+    // Every standard 1D symbology carries multiple wide bars (start/stop + data).
+    // Requiring at least two rejects uniform vertical-stem runs with one bloated glyph.
+    if wide_bars < 2 {
+        return false;
+    }
+    let mut gaps: Vec<f64> = run
+        .windows(2)
+        .map(|pair| barcode_bar_gap(pair[0], pair[1]).max(0.0))
+        .collect();
+    let Some(median_gap) = median_f64(&mut gaps) else {
+        return false;
+    };
+    if median_gap > BARCODE_MAX_MEDIAN_GAP_TO_NARROW_RATIO * narrow_width + 2.0 {
+        return false;
+    }
+    let end_sample = (run.len() / 4).clamp(1, 3);
+    let mut start_tops: Vec<f64> = run[..end_sample].iter().map(|b| b.top as f64).collect();
+    let mut end_tops: Vec<f64> = run[run.len() - end_sample..]
+        .iter()
+        .map(|b| b.top as f64)
+        .collect();
+    let (Some(start_top), Some(end_top)) = (median_f64(&mut start_tops), median_f64(&mut end_tops))
+    else {
+        return false;
+    };
+    let start_x = run[..end_sample].iter().map(|b| b.center_x).sum::<f64>() / end_sample as f64;
+    let end_x = run[run.len() - end_sample..]
+        .iter()
+        .map(|b| b.center_x)
+        .sum::<f64>()
+        / end_sample as f64;
+    let top_slope = (end_top - start_top) / (end_x - start_x).max(1.0);
+    if top_slope.abs() > BARCODE_BAR_MAX_SLOPE {
+        return false;
+    }
+    let top_tol = (0.12 * median_height).max(3.0);
+    let mut bottom_offsets = Vec::with_capacity(run.len());
+    for bar in run {
+        let expected_top = start_top + top_slope * (bar.center_x - start_x);
+        if (bar.top as f64 - expected_top).abs() > top_tol {
+            return false;
+        }
+        bottom_offsets.push(bar.bottom as f64 - expected_top);
+    }
+    let mut sorted_bottoms = bottom_offsets.clone();
+    let Some(median_bottom) = median_f64(&mut sorted_bottoms) else {
+        return false;
+    };
+    let tight_bottom_tol = (0.12 * median_height).max(3.0);
+    let guard_bottom_tol = (0.28 * median_height).max(4.0);
+    let min_bottom = median_bottom - tight_bottom_tol;
+    let max_bottom = median_bottom + guard_bottom_tol;
+    let mut tight_bottom_count = 0usize;
+    for offset in bottom_offsets {
+        if !(min_bottom..=max_bottom).contains(&offset) {
+            return false;
+        }
+        if (offset - median_bottom).abs() <= tight_bottom_tol {
+            tight_bottom_count += 1;
+        }
+    }
+    tight_bottom_count * 4 >= run.len() * 3
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8376,6 +8771,373 @@ mod tests {
         assert!(
             kept >= 60,
             "expected faint 224-on-240 print to stay black under page fallback, got {kept}"
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_1d_barcode(
+        image: &mut BinaryImage,
+        start_x: usize,
+        top_y: usize,
+        bar_height: usize,
+        module_px: usize,
+        widths_in_modules: &[usize],
+        guard_bar_indices: &[usize],
+        skew_dx_per_row: f64,
+        noisy: bool,
+    ) -> Vec<(usize, usize, usize)> {
+        let mut bars = Vec::new();
+        let mut x_cursor = start_x;
+        let mut bar_index = 0usize;
+        for (slot, &modules) in widths_in_modules.iter().enumerate() {
+            let span = modules * module_px;
+            if slot % 2 == 0 {
+                let extra_bottom = if guard_bar_indices.contains(&bar_index) {
+                    (bar_height * 18) / 100
+                } else {
+                    0
+                };
+                let bar_top = (top_y as f64 + (x_cursor - start_x) as f64 * skew_dx_per_row)
+                    .round()
+                    .max(1.0) as usize;
+                let bar_bottom = bar_top + bar_height + extra_bottom;
+                for y in bar_top..bar_bottom {
+                    let row_shift = -((y - bar_top) as f64 * skew_dx_per_row).round() as isize;
+                    let left_jitter = isize::from(noisy && (y + bar_index).is_multiple_of(7));
+                    let right_jitter = -isize::from(noisy && (y + bar_index * 3).is_multiple_of(9));
+                    let x0 = (x_cursor as isize + row_shift + left_jitter).max(0) as usize;
+                    let x1 = ((x_cursor + span) as isize + row_shift + right_jitter)
+                        .max(x0 as isize + 1) as usize;
+                    for x in x0..x1.min(image.width()) {
+                        if y < image.height() {
+                            image.set(x, y, true);
+                        }
+                    }
+                }
+                bars.push((x_cursor, span, bar_top + bar_height / 2));
+                bar_index += 1;
+            }
+            x_cursor += span;
+        }
+        bars
+    }
+
+    #[test]
+    fn linear_1d_barcodes_keep_wide_bars_in_stroke_budget() {
+        // Real 1D barcodes where median bar width is 2 modules and only the
+        // 4-module bars (< 25% of bars) exceed 1.6x median, so without barcode
+        // exemption LineStrokeBudget erodes every 4-module bar.
+        let code128_short: &[usize] = &[
+            2, 1, 1, 2, 3, 2, 1, 1, 2, 2, 3, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 2, 4, 1, 2, 3, 3, 1, 1,
+            1, 2,
+        ];
+        let code128_long: &[usize] = &[
+            2, 1, 1, 2, 3, 2, // Start C
+            2, 2, 2, 1, 2, 2, // 01
+            2, 2, 2, 2, 2, 1, // 02
+            1, 2, 1, 4, 2, 1, // 66
+            1, 1, 2, 2, 1, 4, // 69
+            4, 1, 1, 1, 1, 3, // 97 (4-module bar)
+            2, 2, 1, 2, 1, 3, // 09
+            4, 1, 1, 2, 1, 2, // 86 (4-module bar)
+            2, 3, 3, 1, 1, 1, 2, // Stop
+        ];
+        let code93_modules: &[usize] = &[
+            1, 1, 1, 1, 4, 1, // Start (4-module bar)
+            1, 2, 2, 1, 2, 1, // A
+            2, 1, 2, 1, 2, 1, // B
+            2, 1, 1, 2, 2, 1, // C
+            2, 2, 1, 1, 2, 1, // D
+            1, 1, 2, 1, 2, 2, // E
+            1, 1, 1, 1, 4, 1, 1, // Stop (4-module bar)
+        ];
+        // EAN-13 with taller guard bars and two 4-module bars in the left half.
+        let ean13_modules: &[usize] = &[
+            1, 1, 1, // left guard (bars 0, 1)
+            2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1, 1, 4, 1, 4, 1, 1, 2, 2, 1, 2, 1, 1, 1, 1,
+            1, // center guard (bars 14, 15)
+            2, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1, 3, 2, 2, 2, 1, 2, 1, 2, 2, 1, 1, 1, 4, 1, 1,
+            1, // right guard (bars 28, 29)
+        ];
+
+        for (name, modules, module_px, bar_height, guard_indices, skew, noisy) in [
+            (
+                "code128-clean",
+                code128_short,
+                2usize,
+                60usize,
+                &[][..],
+                0.0,
+                false,
+            ),
+            (
+                "code128-noisy-skewed",
+                code128_long,
+                3,
+                48,
+                &[][..],
+                0.03,
+                true,
+            ),
+            (
+                "code128-skewed-overlapping-bboxes",
+                code128_short,
+                2,
+                60,
+                &[][..],
+                0.07,
+                true,
+            ),
+            ("code93-clean", code93_modules, 2, 52, &[][..], 0.0, false),
+            (
+                "ean13-guard-bars-noisy",
+                ean13_modules,
+                3,
+                48,
+                &[0usize, 1, 14, 15, 28, 29][..],
+                0.0,
+                true,
+            ),
+        ] {
+            let mut source = BinaryImage::new(720, 160);
+            let bars = draw_1d_barcode(
+                &mut source,
+                48,
+                32,
+                bar_height,
+                module_px,
+                modules,
+                guard_indices,
+                skew,
+                noisy,
+            );
+            assert!(
+                LineStrokeBudget::from_binary(&source, 300.0).is_none(),
+                "{name}: standalone 1D barcode should be completely exempt from LineStrokeBudget"
+            );
+            let (normalized, _, interventions) =
+                establish_line_stroke_budget_with_map(&source, None, 300.0);
+            assert_eq!(
+                interventions.source_components_normalized, 0,
+                "{name}: barcode wide bars were normalized ({interventions:?})"
+            );
+            assert_binary_eq(&normalized, &source);
+            assert!(
+                bars.iter().any(|&(_, span, _)| span >= 4 * module_px),
+                "{name}: test fixture must contain 4-module wide bars"
+            );
+        }
+
+        // Also exercise the full threshold + postprocess + line-budget B&W path
+        // on the Code 128 barcode.
+        let mut expected = BinaryImage::new(384, 240);
+        draw_1d_barcode(&mut expected, 96, 80, 60, 2, code128_short, &[], 0.0, false);
+        let source = binary_to_gray(&expected);
+        let options = CleanupOptions {
+            dpi: 300.0,
+            normalize_illumination: false,
+            binarization: BinarizationMode::Otsu,
+            ..CleanupOptions::default()
+        };
+        let calibration =
+            PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default());
+        let smoothed = smooth_for_binarization(&source, options.dpi);
+        let thresholded = threshold_with_mode(
+            Some(&smoothed),
+            &source,
+            None,
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            None,
+        );
+        let (actual, _, interventions) = finish_thresholded_with_line_budget(
+            &thresholded,
+            &source,
+            &source,
+            &options,
+            calibration,
+            None,
+            None,
+            None,
+            None,
+            options.binarization,
+            BinarizationMode::Otsu,
+            false,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert_eq!(
+            interventions.source_components_normalized, 0,
+            "full B&W path must not normalize Code 128 barcode bars ({interventions:?})"
+        );
+        for y in 95..125 {
+            for x in 0..384 {
+                assert_eq!(
+                    actual.get(x, y),
+                    expected.get(x, y),
+                    "Code 128 central row pixel ({x}, {y}) changed in B&W output"
+                );
+            }
+        }
+
+        // End-to-end 300-DPI clean_page on a small 28-px barcode that stays
+        // within LineStrokeBudget height even after 2x bilevel enlargement.
+        let mut small_page = BinaryImage::new(600, 320);
+        draw_1d_barcode(
+            &mut small_page,
+            120,
+            120,
+            28,
+            2,
+            code128_short,
+            &[],
+            0.0,
+            false,
+        );
+        let small_gray = binary_to_gray(&small_page);
+        let cleaned = crate::engine::render::clean_page(
+            &small_gray,
+            &CleanupOptions {
+                dpi: 300.0,
+                layout: crate::LayoutMode::Single,
+                output_mode: crate::OutputMode::Bw,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                normalize_illumination: false,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .expect("clean_page B&W succeeded");
+        let output_gray = cleaned.outputs[0].image.to_gray();
+        let scale = output_gray.width() / small_gray.width();
+        assert!(scale >= 1);
+        let mid_y = 134 * scale;
+        let mut runs = Vec::new();
+        let mut x = 0usize;
+        while x < output_gray.width() {
+            if output_gray.get(x, mid_y) < 128 {
+                let start = x;
+                while x < output_gray.width() && output_gray.get(x, mid_y) < 128 {
+                    x += 1;
+                }
+                runs.push(x - start);
+            } else {
+                x += 1;
+            }
+        }
+        let expected_bars: Vec<usize> = code128_short
+            .iter()
+            .step_by(2)
+            .map(|&m| m * 2 * scale)
+            .collect();
+        assert_eq!(
+            runs.len(),
+            expected_bars.len(),
+            "clean_page changed bar count: got {runs:?}, expected {expected_bars:?}"
+        );
+        let max_bar_run = runs.iter().copied().max().unwrap_or(0);
+        let expected_max = expected_bars.iter().copied().max().unwrap_or(0);
+        assert!(
+            max_bar_run + scale >= expected_max,
+            "clean_page eroded wide barcode bar: got max {max_bar_run}px vs expected {expected_max}px (runs={runs:?})"
+        );
+    }
+
+    #[test]
+    fn inline_barcode_stays_intact_while_bloated_text_on_same_row_is_normalized() {
+        let mut source = BinaryImage::new(1120, 120);
+        let code128_short: &[usize] = &[
+            2, 1, 1, 2, 3, 2, 1, 1, 2, 2, 3, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 2, 4, 1, 2, 3, 3, 1, 1,
+            1, 2,
+        ];
+        draw_1d_barcode(&mut source, 24, 24, 52, 2, code128_short, &[], 0.0, false);
+
+        // Ten hollow 'O'-like glyphs on the same horizontal band; the last one is bloated.
+        let mut draw_hollow = |left: usize, stroke: usize, outer_w: usize| {
+            for y in 30..70 {
+                for x in left..left + outer_w {
+                    let on_border = y < 30 + stroke
+                        || y >= 70 - stroke
+                        || x < left + stroke
+                        || x >= left + outer_w - stroke;
+                    if on_border {
+                        source.set(x, y, true);
+                    }
+                }
+            }
+        };
+        for i in 0..9 {
+            draw_hollow(420 + i * 40, 4, 24);
+        }
+        draw_hollow(420 + 9 * 40, 9, 30);
+
+        let (normalized, _, interventions) =
+            establish_line_stroke_budget_with_map(&source, None, 300.0);
+        assert!(
+            interventions.source_components_normalized >= 1,
+            "bloated text glyph on the same row as a barcode should still normalize: {interventions:?}"
+        );
+        // Every pixel inside the barcode region must be unchanged.
+        for y in 0..source.height() {
+            for x in 0..380 {
+                assert_eq!(
+                    normalized.get(x, y),
+                    source.get(x, y),
+                    "barcode pixel ({x}, {y}) was modified"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn serifed_and_uniform_vertical_stems_are_not_exempt_as_barcodes() {
+        // 14 serifed 'I' glyphs (tightly spaced), last one bloated -> must normalize.
+        let mut serifed = BinaryImage::new(400, 96);
+        for i in 0..14 {
+            let left = 16 + i * 24;
+            let stem = if i == 13 { 8 } else { 4 };
+            let serif = stem + 8;
+            for y in 24..64 {
+                let is_serif = !(27..61).contains(&y);
+                let (x0, x1) = if is_serif {
+                    (left, left + serif)
+                } else {
+                    (left + 4, left + 4 + stem)
+                };
+                for x in x0..x1 {
+                    serifed.set(x, y, true);
+                }
+            }
+        }
+        let (_, _, serif_interventions) =
+            establish_line_stroke_budget_with_map(&serifed, None, 300.0);
+        assert!(
+            serif_interventions.source_components_normalized >= 1,
+            "bloated serifed 'I' should still normalize: {serif_interventions:?}"
+        );
+
+        // 14 tightly spaced sans-serif narrow stems with only ONE bloated stem -> must normalize.
+        let mut uniform = BinaryImage::new(320, 96);
+        let mut x_cursor = 20usize;
+        for i in 0..14 {
+            let width = if i == 13 { 9 } else { 4 };
+            for y in 24..64 {
+                for x in x_cursor..x_cursor + width {
+                    uniform.set(x, y, true);
+                }
+            }
+            x_cursor += width + 6;
+        }
+        let (_, _, uniform_interventions) =
+            establish_line_stroke_budget_with_map(&uniform, None, 300.0);
+        assert!(
+            uniform_interventions.source_components_normalized >= 1,
+            "single bloated vertical stem among uniform stems should still normalize: {uniform_interventions:?}"
         );
     }
 }

@@ -229,6 +229,9 @@ pub(crate) const LOCAL_REPAIR_REACH_FRACTION: f64 = 0.075;
 /// The central band a local repair may move a cut within.
 pub(crate) const LOCAL_REPAIR_DOMAIN: (f64, f64) = (0.28, 0.72);
 
+/// Pixels darker than this cannot be the trough of a tonal fold.
+pub(crate) const MIN_FOLD_PAPER: u8 = 64;
+
 /// Adds tonal shadow support inside a measured fold. A repeatable, gradual
 /// cross-fold luminance profile is evidence of paper shading. Darker taps
 /// that depart from that profile remain available to protect authored ink.
@@ -267,7 +270,10 @@ pub(crate) fn own_tonal_fold(
             .count()
             == 3
     };
-    if trough < 64.0 || !gradual(0, base, -1.0) || !gradual(base, paper.len() - 1, 1.0) {
+    if trough < f64::from(MIN_FOLD_PAPER)
+        || !gradual(0, base, -1.0)
+        || !gradual(base, paper.len() - 1, 1.0)
+    {
         return;
     }
     for (offset, &expected) in paper.iter().enumerate() {
