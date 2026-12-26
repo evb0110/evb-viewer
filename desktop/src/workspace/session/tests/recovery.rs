@@ -462,6 +462,77 @@ fn unapplied_text_survives_a_crash_only_on_its_original_page(cx: &mut TestAppCon
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let root = crate::store::testing::scratch("linked-review-restart");
+    let disk = Disk::open(&root, cx);
+    let page = crate::ocr::review::Page {
+        number: 1,
+        text: "Helo Wold".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "reading".into(),
+    };
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    let fields = handle
+        .update(cx, |workspace, _, cx| {
+            let tabs = workspace.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_ne!(tabs[0].1, tabs[1].1);
+            tabs.iter()
+                .map(|tab| {
+                    tab.3.update(cx, |viewer, cx| {
+                        viewer.first_review_field_for_test(page.clone(), cx)
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    for (field, range, word) in [(&fields[0], 0..4, "Help"), (&fields[1], 5..9, "Word")] {
+        handle
+            .update(cx, |_, window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(Some(range), word, window, cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    disk.settle(cx);
+    cx.read(|cx| {
+        for field in &fields {
+            assert_eq!(field.read(cx).text(), "Help Word");
+        }
+    });
+    drop(fields);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 2);
+        for tab in tabs {
+            let doc = tab.3.read(cx).shared().unwrap().read(cx);
+            assert_eq!(doc.review.get(&page).paragraphs[0].text, "Help Word");
+            assert!(doc.unsaved());
+        }
+    });
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: the reader emptied a restyled label. The style is kept through two crashes, and the label
 /// alone does not make its file unsaved.
 #[gpui::test]

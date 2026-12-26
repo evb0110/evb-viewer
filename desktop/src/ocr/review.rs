@@ -858,17 +858,6 @@ impl Drafts {
         Some(())
     }
 
-    /// Apply has committed. Keep the old reading only to carry paragraph directions
-    /// when the updated page arrives. A linked view may already have a newer draft.
-    pub fn applied(&mut self, page: &Page) {
-        if let Some(stored) = self.pages.get_mut(&page.number)
-            && stored.matches(page)
-        {
-            Arc::make_mut(stored).pending = false;
-            self.generation += 1;
-        }
-    }
-
     /// Remaps pending drafts across a page-structure change or its Undo/Redo using the same page
     /// map and file checkpoint that Scan Cleanup receives. When the map is unknown, pending drafts
     /// are kept in memory without being applied to or exported for any page.
@@ -931,43 +920,47 @@ impl Drafts {
         self.unmapped.len()
     }
 
-    /// After Apply: the page reads again, so its draft goes. Directions chosen for paragraphs whose
-    /// corrected text the new reading shows again come across.
-    pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
-        let previous = match self.pages.get(&page.number) {
-            Some(stored) if stored.matches(page) => self
-                .pages
-                .remove(&page.number)
-                .map(|s| Arc::unwrap_or_clone(s).draft),
-            _ => None,
+    /// Prepare the checkpoint for the corrected bytes on the worker. Apply writes only
+    /// the words. Explicit paragraph directions still belong to Review and Word export.
+    pub(crate) fn applied(
+        &mut self,
+        page: &Page,
+        read: impl FnOnce() -> Result<super::catalog::Read, crate::engine::Error>,
+    ) -> Result<(), crate::engine::Error> {
+        let mismatch = || {
+            crate::engine::Error::new("correction", "The corrected paragraph could not be matched")
         };
-        let (Some(previous), Some(updated)) = (previous, updated) else {
-            return;
-        };
-        if updated.number != page.number
-            || previous
-                .paragraphs
-                .iter()
-                .all(|p| p.direction == Choice::Auto)
+        let previous = self.applicable(page).ok_or_else(mismatch)?;
+        if previous
+            .paragraphs
+            .iter()
+            .all(|p| p.direction == Choice::Auto)
         {
-            return;
+            self.pages.remove(&page.number);
+            self.generation += 1;
+            return Ok(());
         }
-        let mut next = Draft::new(updated);
-        for paragraph in &mut next.paragraphs {
-            if let Some(edited) = previous.paragraphs.get(paragraph.id)
-                && edited.text == paragraph.source
-            {
-                paragraph.direction = edited.direction;
-            }
+        let super::catalog::Read::Page(updated) = read()? else {
+            return Err(mismatch());
+        };
+        if updated.number != page.number {
+            return Err(mismatch());
         }
-        self.pages.insert(
-            updated.number,
-            Arc::new(StoredDraft {
-                source: updated.clone(),
-                draft: next,
-                pending: false,
-            }),
-        );
+        let mut next = Draft::new(&updated);
+        for edited in previous
+            .paragraphs
+            .iter()
+            .filter(|p| p.direction != Choice::Auto)
+        {
+            let paragraph = next
+                .paragraphs
+                .get_mut(edited.id)
+                .filter(|paragraph| paragraph.source == edited.text)
+                .ok_or_else(mismatch)?;
+            paragraph.direction = edited.direction;
+        }
+        self.put(&updated, next);
+        Ok(())
     }
 }
 
@@ -1089,8 +1082,24 @@ Per"
             digest: "e".into(),
             ..reviewed.clone()
         };
-        drafts.committed(&reviewed, Some(&updated));
+        // An unrecognizable result cannot erase the choices in the old draft.
+        assert!(
+            drafts
+                .applied(&reviewed, || Ok(crate::ocr::catalog::Read::Page(
+                    reviewed.clone()
+                )))
+                .is_err()
+        );
+        assert!(drafts.correction(&reviewed).is_some());
+        drafts
+            .applied(&reviewed, || {
+                Ok(crate::ocr::catalog::Read::Page(updated.clone()))
+            })
+            .unwrap();
         assert_eq!(drafts.get(&updated).paragraphs[0].direction, Choice::Rtl);
+        assert!(drafts.correction(&updated).is_none());
+        assert!(drafts.pending().is_some());
+        assert!(drafts.applicable(&reviewed).is_none());
     }
 
     #[test]

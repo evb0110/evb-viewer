@@ -191,7 +191,6 @@ impl SharedDocument {
         }
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
-        edits.review.applied(&page);
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
@@ -199,7 +198,7 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let committed = cx
             .background_executor()
-            .spawn(async move { edits.correct_ocr(&basis, &revision, &correction, &notes) });
+            .spawn(async move { edits.correct_ocr(&basis, &revision, &page, &correction, &notes) });
         Some(cx.spawn(async move |this, cx| {
             let committed = committed.await;
             this.update(cx, |document, cx| {
@@ -209,8 +208,8 @@ impl SharedDocument {
                     cx,
                 );
                 match committed {
-                    Ok(adopted) => {
-                        document.review.applied(&page);
+                    Ok((adopted, review)) => {
+                        document.review = review;
                         document.bytes_committed(adopted, cx);
                         Ok(())
                     }

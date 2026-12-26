@@ -140,8 +140,6 @@ pub(super) struct Review {
     toast: Option<ReviewToast>,
     toast_seq: u64,
     applying: bool,
-    /// The page whose corrections were applied, to carry its paragraph directions to the new reading.
-    applied: Option<Rc<Page>>,
     draft_popover: Option<Entity<ui::Popover>>,
     _draft_popover_obs: Option<Subscription>,
     direction_select: Option<Entity<ui::Select<Choice>>>,
@@ -166,7 +164,6 @@ impl Default for Review {
             toast: None,
             toast_seq: 0,
             applying: false,
-            applied: None,
             draft_popover: None,
             _draft_popover_obs: None,
             direction_select: None,
@@ -644,13 +641,6 @@ impl Viewer {
         self.review.active = None;
         let content = match read {
             Ok(Read::Page(page)) => {
-                if let (Some(applied), Some(shared)) =
-                    (self.review.applied.take(), self.shared().cloned())
-                {
-                    shared.update(cx, |document, _| {
-                        document.review.committed(&applied, Some(&page))
-                    });
-                }
                 let page = Rc::new(page);
                 let fields = self.review_fields(&page, cx);
                 Content::Ready { page, fields }
@@ -1278,17 +1268,11 @@ impl Viewer {
         self.sync_review_read_only(cx);
     }
 
-    fn finish_review_apply(
-        &mut self,
-        page: Rc<Page>,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_review_apply(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.review.applying = false;
         self.sync_review_read_only(cx);
         match result {
             Ok(()) => {
-                self.review.applied = Some(page);
                 self.push_review_toast("textReview.applied", false);
             }
             Err(reason) => {
@@ -1330,7 +1314,7 @@ impl Viewer {
         cx.spawn(async move |viewer, cx| {
             let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.finish_review_apply(page, result, cx);
+                viewer.finish_review_apply(result, cx);
             });
         })
         .detach();
@@ -3322,6 +3306,18 @@ pub(super) mod tests {
         viewer.review_read(Ok(Read::Page(page)), cx);
     }
 
+    impl Viewer {
+        /// A real paragraph with the catalog read supplied by the recovery test.
+        pub(crate) fn first_review_field_for_test(
+            &mut self,
+            page: Page,
+            cx: &mut Context<Self>,
+        ) -> Entity<Field> {
+            open_seeded_review(self, page, cx);
+            paragraph_fields(self)[0].clone()
+        }
+    }
+
     fn paragraph_fields(viewer: &Viewer) -> Vec<Entity<Field>> {
         match viewer.review.content.shown() {
             Some(Content::Ready { fields, .. }) => fields.clone(),
@@ -3747,7 +3743,7 @@ pub(super) mod tests {
 
         // Apply error clears read-only, routes the failure toast, and re-enables editing.
         view.update(cx, |viewer, cx| {
-            viewer.finish_review_apply(expected_page.clone(), Err("engine".into()), cx);
+            viewer.finish_review_apply(Err("engine".into()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
@@ -3784,7 +3780,7 @@ pub(super) mod tests {
         // Apply success also clears read-only and routes the applied toast intact.
         view.update(cx, |viewer, cx| {
             viewer.begin_review_apply(cx);
-            viewer.finish_review_apply(expected_page.clone(), Ok(()), cx);
+            viewer.finish_review_apply(Ok(()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
