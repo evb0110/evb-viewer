@@ -827,12 +827,15 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     Ok(sizes)
 }
 
+#[cfg(test)]
+pub(crate) const NO_TEST_ENGINE: &str = "no-evb-engine-in-this-test";
+
 pub fn engine_path() -> io::Result<PathBuf> {
     // An earlier job can leave an engine in a reused build folder. Only the ignored
     // tests require one, so any other test finds none, whatever lies there.
     #[cfg(test)]
     if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
-        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+        return Ok(env::current_exe()?.with_file_name(NO_TEST_ENGINE));
     }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
