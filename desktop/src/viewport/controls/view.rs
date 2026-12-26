@@ -3805,6 +3805,12 @@ impl Viewer {
                                 _ => ["tabs.keepJobRunning", "tabs.closeAndStopJob"],
                             };
                             (title, description, labels.map(|key| text(cx, key)).to_vec())
+                        } else if changes.review.is_some() {
+                            (
+                                text(cx, "textReview.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+                            )
                         } else {
                             (
                                 text(cx, "scanCleanup.choicesNotStored.title"),
@@ -3815,6 +3821,12 @@ impl Viewer {
                         if !without_save && !changes.jobs.is_empty() {
                             description =
                                 format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
+                        if changes.review.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(&text(cx, "textReview.draft"));
                         }
                         if changes.scan.is_some() {
                             if !description.is_empty() {

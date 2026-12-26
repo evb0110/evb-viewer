@@ -310,6 +310,7 @@ impl SharedDocument {
         let prior_agent_removals = by_agent.then(|| self.agent_removed_count());
         let edits = self.edits.as_mut().expect("checked above");
         let mut ticket = edits.begin_pages(op, &revision, pages)?;
+        ticket.review = self.review.snapshot();
         if let Some(prior) = prior_agent_removals {
             ticket = ticket.by_agent(prior);
         }
@@ -398,6 +399,7 @@ impl SharedDocument {
         edits.set_paging(true);
         self.paging = true;
         cx.notify();
+        ticket.set_review(self.review.snapshot());
         let task = cx.background_executor().spawn(async move { ticket.run() });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;

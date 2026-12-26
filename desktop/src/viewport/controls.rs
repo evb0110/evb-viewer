@@ -1091,6 +1091,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1130,6 +1136,7 @@ impl Viewer {
         if !unresolved
             && self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -2966,6 +2973,8 @@ impl Viewer {
                         crate::workspace::close::JobKind::Combine => !self.combine_has_kept(),
                         _ => true,
                     });
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }

@@ -168,7 +168,7 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         let retry = self.ocr.has_kept();
-        let Some(edits) = self
+        let Some(mut edits) = self
             .edits
             .as_ref()
             .filter(|edits| {
@@ -188,6 +188,7 @@ impl SharedDocument {
             }
             return;
         };
+        edits.review = self.review.snapshot();
         self.ocr.status = Status::Applying;
         session::log(json!({"event": "ocr-applying", "retry": retry}), cx);
         cx.notify();
@@ -348,13 +349,15 @@ impl SharedDocument {
     /// answers once the document holds them, or why not.
     pub fn apply_correction(
         &mut self,
+        page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
-        let edits = self.edits.clone()?;
+        let mut edits = self.edits.clone()?;
+        edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
@@ -362,7 +365,7 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let committed = cx
             .background_executor()
-            .spawn(async move { edits.correct_ocr(&basis, &revision, &correction, &notes) });
+            .spawn(async move { edits.correct_ocr(&basis, &revision, &page, &correction, &notes) });
         Some(cx.spawn(async move |this, cx| {
             let committed = committed.await;
             this.update(cx, |document, cx| {
@@ -372,7 +375,8 @@ impl SharedDocument {
                     cx,
                 );
                 match committed {
-                    Ok(adopted) => {
+                    Ok((adopted, review)) => {
+                        document.review = review;
                         document.bytes_committed(adopted, cx);
                         Ok(())
                     }
