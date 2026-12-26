@@ -1,14 +1,14 @@
 //! Isolated HTTPS. Every server has its own key, CA, ephemeral port and routes.
 //! No OS trust store, proxy, external network, profile or installer is involved.
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
@@ -17,7 +17,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs
 pub struct Response {
     pub status: u16,
     headers: String,
-    declared_len: usize,
+    declared_len: Option<usize>,
     stalled: bool,
     pause: Duration,
     pub body: Vec<u8>,
@@ -26,10 +26,11 @@ pub struct Response {
 impl Response {
     pub fn ok(body: impl Into<Vec<u8>>) -> Self {
         let body = body.into();
+        let len = body.len();
         Self {
             status: 200,
             headers: String::new(),
-            declared_len: body.len(),
+            declared_len: Some(len),
             stalled: false,
             pause: Duration::ZERO,
             body,
@@ -46,8 +47,17 @@ impl Response {
     /// Announces one more byte than it sends and waits for the client to leave.
     #[allow(dead_code)] // Only the app's tests cancel a transfer.
     pub fn stalled(mut self) -> Self {
-        self.declared_len += 1;
+        if let Some(len) = &mut self.declared_len {
+            *len += 1;
+        }
         self.stalled = true;
+        self
+    }
+
+    /// Omits Content-Length so the end of the body is only the close of the stream.
+    #[allow(dead_code)] // Only the updater's own tests omit Content-Length.
+    pub fn without_content_length(mut self) -> Self {
+        self.declared_len = None;
         self
     }
 
@@ -126,65 +136,21 @@ impl Server {
         let state = server.state.clone();
         let stopping = server.stopping.clone();
         let handle = thread::spawn(move || {
+            let mut workers = Vec::new();
             for stream in listener.incoming() {
                 if stopping.load(Ordering::Acquire) {
                     break;
                 }
                 let stream = stream.unwrap();
-                let timeout = Some(Duration::from_secs(5));
-                // macOS refuses a limit once the client is gone.
-                if (stream.set_read_timeout(timeout))
-                    .and_then(|()| stream.set_write_timeout(timeout))
-                    .is_err()
-                {
-                    continue;
-                }
-                let mut tls = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), stream);
-                let mut lines = BufReader::new(&mut tls).lines();
-                // The unknown-CA test fails the handshake before sending a request.
-                let Some(Ok(first)) = lines.next() else {
-                    continue;
-                };
-                let path = first.split_whitespace().nth(1).unwrap();
-                let headers = lines
-                    .map(Result::unwrap)
-                    .take_while(|line| !line.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let reply = {
-                    let mut state = state.lock().unwrap();
-                    state.requests.push((path.to_owned(), headers));
-                    state
-                        .first
-                        .get_mut(path)
-                        .and_then(VecDeque::pop_front)
-                        .or_else(|| state.routes.get(path).cloned())
-                        .unwrap_or_else(|| Response::status(404))
-                };
-                let head = format!(
-                    "HTTP/1.1 {} Test\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    reply.status, reply.headers, reply.declared_len
-                );
-                // A client refusing length or status may close immediately.
-                let _ = tls.write_all(head.as_bytes()).and_then(|()| {
-                    if reply.pause.is_zero() {
-                        tls.write_all(&reply.body)?;
-                    } else {
-                        for part in reply.body.chunks(4) {
-                            tls.flush()?;
-                            thread::sleep(reply.pause);
-                            tls.write_all(part)?;
-                        }
-                    }
-                    tls.flush()
-                });
-                if reply.stalled {
-                    let limit = Some(Duration::from_secs(30));
-                    // Without a limit it must not wait.
-                    if tls.sock.set_read_timeout(limit).is_ok() {
-                        let _ = tls.read(&mut [0]);
-                    }
-                }
+                let state = state.clone();
+                let tls = tls.clone();
+                let stopping = stopping.clone();
+                workers.push(thread::spawn(move || {
+                    handle_connection(stream, &state, &tls, &stopping);
+                }));
+            }
+            for worker in workers {
+                let _ = worker.join();
             }
         });
         server.handle = Some(handle);
@@ -227,6 +193,91 @@ impl Drop for Server {
         let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(2));
         if let Some(handle) = self.handle.take() {
             handle.join().unwrap();
+        }
+    }
+}
+
+fn handle_connection(
+    stream: TcpStream,
+    state: &Mutex<State>,
+    tls: &Arc<ServerConfig>,
+    stopping: &AtomicBool,
+) {
+    let timeout = Some(Duration::from_secs(5));
+    // macOS refuses a limit once the client is gone.
+    if (stream.set_read_timeout(timeout))
+        .and_then(|()| stream.set_write_timeout(timeout))
+        .is_err()
+    {
+        return;
+    }
+    let mut tls = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), stream);
+    let mut lines = BufReader::new(&mut tls).lines();
+    // The unknown-CA test fails the handshake before sending a request.
+    let Some(Ok(first)) = lines.next() else {
+        return;
+    };
+    let path = first.split_whitespace().nth(1).unwrap();
+    let headers = lines
+        .map(Result::unwrap)
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let reply = {
+        let mut state = state.lock().unwrap();
+        state.requests.push((path.to_owned(), headers));
+        state
+            .first
+            .get_mut(path)
+            .and_then(VecDeque::pop_front)
+            .or_else(|| state.routes.get(path).cloned())
+            .unwrap_or_else(|| Response::status(404))
+    };
+    let length = reply
+        .declared_len
+        .map_or_else(String::new, |len| format!("Content-Length: {len}\r\n"));
+    let head = format!(
+        "HTTP/1.1 {} Test\r\n{}{length}Connection: close\r\n\r\n",
+        reply.status, reply.headers
+    );
+    // A client refusing length or status may close immediately.
+    let _ = tls.write_all(head.as_bytes()).and_then(|()| {
+        if reply.pause.is_zero() {
+            tls.write_all(&reply.body)?;
+        } else {
+            for part in reply.body.chunks(4) {
+                tls.flush()?;
+                let deadline = Instant::now() + reply.pause;
+                while !stopping.load(Ordering::Acquire) {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    thread::sleep(left.min(Duration::from_millis(50)));
+                }
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                tls.write_all(part)?;
+            }
+        }
+        tls.flush()
+    });
+    if reply.stalled {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let poll = Some(Duration::from_millis(100));
+        // Without a limit it must not wait.
+        if tls.sock.set_read_timeout(poll).is_ok() {
+            while !stopping.load(Ordering::Acquire) && Instant::now() < deadline {
+                match tls.read(&mut [0]) {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    _ => break,
+                }
+            }
         }
     }
 }

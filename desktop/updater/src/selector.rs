@@ -21,7 +21,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::transport::{Endpoints, Route, Sink, Transport, TransportError};
+use crate::transport::{DownloadOutcome, Endpoints, Pace, Route, Sink, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
 use crate::{Identity, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target};
 
@@ -804,19 +804,71 @@ impl Updater {
         dir: &Path,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
-        first_reachable(
-            self.sources(&candidate.tag, &candidate.artifact.name),
-            |source| self.download_from(source, &candidate.artifact, dir, &mut progress),
-        )
+        let mut reported = 0_u8;
+        let mut progress = |tick: Option<u8>| {
+            let tick = tick.filter(|&percent| {
+                if percent > reported {
+                    reported = percent;
+                    true
+                } else {
+                    false
+                }
+            });
+            progress(tick)
+        };
+        let sources = self.sources(&candidate.tag, &candidate.artifact.name);
+        let [primary, rest @ ..] = sources.as_slice() else {
+            unreachable!("sources always contains GitHub");
+        };
+        let mirror = rest.first();
+        let mut tried_mirror = false;
+        let mut try_mirror =
+            |primary_eta_us: Option<u128>, progress: &mut _| -> Result<bool, TransportError> {
+                tried_mirror = true;
+                let Some(mirror) = mirror else {
+                    return Ok(false);
+                };
+                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress)
+            };
+        let pace = if mirror.is_some() {
+            Pace::primary(&mut try_mirror)
+        } else {
+            Pace::Unlimited
+        };
+        let result = self.download_from(primary, &candidate.artifact, dir, pace, &mut progress);
+        match result {
+            Err(Refusal::Unavailable(first)) if !tried_mirror => {
+                let Some(mirror) = mirror else {
+                    return Err(Refusal::Unavailable(first));
+                };
+                match self.download_from(
+                    mirror,
+                    &candidate.artifact,
+                    dir,
+                    Pace::Unlimited,
+                    &mut progress,
+                ) {
+                    Err(Refusal::Unavailable(second)) => {
+                        Err(Refusal::Unavailable(format!("{first}; {second}")))
+                    }
+                    other => other,
+                }
+            }
+            other => other,
+        }
     }
 
-    fn download_from(
+    fn download_from<P>(
         &self,
         source: &Source,
         asset: &Asset,
         dir: &Path,
-        progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
-    ) -> Result<(), Refusal> {
+        pace: Pace<'_, P>,
+        progress: &mut P,
+    ) -> Result<(), Refusal>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
         let partial = dir.join(format!("{}.partial", asset.name));
         let file = File::create_new(&partial).map_err(storage)?;
         let mut sink = HashingWriter::new(file);
@@ -825,19 +877,26 @@ impl Updater {
             Route::Origins(&source.origins),
             asset.size,
             &mut sink,
+            pace,
             progress,
         );
         let (file, sha256, sha512) = sink.finish();
+        if matches!(result, Ok(DownloadOutcome::OtherSource)) {
+            drop(file);
+            fs::remove_file(&partial).map_err(storage)?;
+            return Ok(());
+        }
         let failure = match result {
-            Ok(()) if asset.is((asset.size, sha256, sha512)) => {
+            Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 crate::sync_file(&file).map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
                 return sync_dir(dir);
             }
-            Ok(()) => {
+            Ok(DownloadOutcome::Completed) => {
                 Refusal::Integrity("the installer differs from the authenticated digests".into())
             }
+            Ok(DownloadOutcome::OtherSource) => unreachable!(),
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
             Err(TransportError::Cancelled) => Refusal::Cancelled,
             Err(TransportError::Sink(message)) => Refusal::Storage(message),
@@ -846,6 +905,59 @@ impl Updater {
         drop(file);
         fs::remove_file(&partial).map_err(storage)?;
         Err(failure)
+    }
+
+    fn try_faster_source<P>(
+        &self,
+        source: &Source,
+        asset: &Asset,
+        dir: &Path,
+        primary_eta_us: Option<u128>,
+        progress: &mut P,
+    ) -> Result<bool, TransportError>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
+        let partial = dir.join(format!("{}.mirror.partial", asset.name));
+        let Ok(file) = File::create_new(&partial) else {
+            return Ok(false);
+        };
+        let mut sink = HashingWriter::new(file);
+        let result = self.transport.download(
+            &source.url,
+            Route::Origins(&source.origins),
+            asset.size,
+            &mut sink,
+            Pace::challenger(primary_eta_us),
+            progress,
+        );
+        let (file, sha256, sha512) = sink.finish();
+        match result {
+            Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
+                let synced = crate::sync_file(&file);
+                drop(file);
+                let staged = synced.and_then(|()| fs::rename(&partial, dir.join(&asset.name)));
+                match staged {
+                    Ok(()) => sync_dir(dir)
+                        .map(|()| true)
+                        .map_err(|error| TransportError::Sink(error.to_string())),
+                    Err(error) => {
+                        let _ = fs::remove_file(&partial);
+                        Err(TransportError::Sink(error.to_string()))
+                    }
+                }
+            }
+            Err(TransportError::Cancelled) => {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                Err(TransportError::Cancelled)
+            }
+            _ => {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                Ok(false)
+            }
+        }
     }
 
     /// Re-hashes the bytes on disk against the fresh candidate and verifies the publisher.

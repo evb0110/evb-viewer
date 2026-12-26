@@ -17,7 +17,14 @@ use evb_updater::{
 use serde_json::{Value, json};
 use server::{Response, Server};
 use sha2::{Digest, Sha256, Sha512};
-use std::{fs, ops::ControlFlow, path::Path, time::Duration};
+use std::{
+    fs,
+    ops::ControlFlow,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
 const LATEST: &str = "/landing/api/releases/latest";
 const NEXT: &str = "/landing/api/releases/next";
@@ -826,16 +833,24 @@ impl Release {
             .collect()
     }
 
-    /// Downloads the update as a Next app and returns the percentages it reported.
+    /// Downloads the update and returns the percentages it reported.
     fn fetch(&self) -> (Result<(), Refusal>, Vec<u8>) {
+        if self.tag.starts_with("next-") {
+            let running = tag(STABLE);
+            self.fetch_with(&check(&running))
+        } else {
+            let running = tag(NATIVE);
+            self.fetch_with(&stable(&running))
+        }
+    }
+
+    fn fetch_with(&self, request: &CheckRequest<'_>) -> (Result<(), Refusal>, Vec<u8>) {
         let updater = self.updater(WIN, UNSIGNED);
-        let running = tag(STABLE);
-        let request = check(&running);
-        let candidate = available(&updater, &request);
+        let candidate = available(&updater, request);
         let root = tempfile::tempdir().unwrap();
         let mut progress = Vec::new();
         let result = updater
-            .stage(&request, &candidate, root.path(), &Signer(""), |percent| {
+            .stage(request, &candidate, root.path(), &Signer(""), |percent| {
                 progress.extend(percent);
                 ControlFlow::Continue(())
             })
@@ -849,6 +864,12 @@ impl Release {
             !root
                 .path()
                 .join(format!("{}.partial", self.artifact))
+                .exists()
+        );
+        assert!(
+            !root
+                .path()
+                .join(format!("{}.mirror.partial", self.artifact))
                 .exists()
         );
         (result, progress)
@@ -918,10 +939,297 @@ fn a_slow_download_that_keeps_moving_is_left_alone() {
     let release = Release::new(WIN, TAG);
     let asset = release.asset();
     // Three seconds in all. The fixture's limit for silence is two.
-    let slow = Response::ok(BYTES).slowly(Duration::from_millis(500));
+    let slow = Response::ok(BYTES).slowly(Duration::from_millis(550));
     release.server.set(&asset, slow);
-    assert_eq!(release.fetch().0, Ok(()));
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
     assert_eq!(release.ranges(&asset).len(), 1);
+    assert!(
+        !release
+            .server
+            .requests()
+            .iter()
+            .any(|(path, _)| path.starts_with("/mirror/") || path.starts_with("/objects/"))
+    );
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+}
+
+#[test]
+fn a_slow_stable_download_switches_to_a_fast_mirror() {
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    let started = Instant::now();
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&mirrored), [Vec::<String>::new()]);
+    assert_eq!(release.ranges(&asset).len(), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "expected fast mirror takeover, took {:?}",
+        started.elapsed()
+    );
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+}
+
+#[test]
+fn a_slow_stable_download_continues_without_losing_bytes_when_the_mirror_is_away() {
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    release.server.set(&mirrored, Response::status(503));
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&asset).len(), 1);
+    assert_eq!(release.ranges(&mirrored).len(), 1);
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+}
+
+#[test]
+fn a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_faster() {
+    for mirror in [
+        Response::ok(vec![0; BYTES.len()]),
+        Response::ok(vec![0; BYTES.len() - 1]),
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    ] {
+        let release = Release::new(WIN, LATER);
+        let asset = release.asset();
+        let mirrored = release.mirrored(&release.artifact);
+        release.server.set(
+            &asset,
+            Response::ok(BYTES).slowly(Duration::from_millis(550)),
+        );
+        release.server.set(&mirrored, mirror);
+        let (result, progress) = release.fetch();
+        assert_eq!(result, Ok(()));
+        assert_eq!(release.ranges(&asset).len(), 1);
+        assert_eq!(release.ranges(&mirrored).len(), 1);
+        assert!(progress.is_sorted(), "{progress:?}");
+        assert_eq!(progress.last(), Some(&100));
+    }
+}
+
+#[test]
+fn a_clean_early_close_continues_with_a_strong_etag_and_restarts_without_one() {
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    release.server.first(
+        &asset,
+        [
+            tagged(
+                Response::ok(&BYTES[..HALF]).without_content_length(),
+                "\"a\"",
+            ),
+            second_half("\"a\""),
+        ],
+    );
+    release.server.set(&asset, Response::status(500));
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        release.ranges(&asset),
+        [
+            vec![],
+            vec![format!("range: bytes={HALF}-"), "if-range: \"a\"".into()],
+        ]
+    );
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    release.server.first(
+        &asset,
+        [
+            Response::ok(&BYTES[..HALF]).without_content_length(),
+            Response::ok(BYTES),
+        ],
+    );
+    release.server.set(&asset, Response::status(500));
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        release.ranges(&asset),
+        [Vec::<String>::new(), Vec::<String>::new()]
+    );
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+
+    // A declared wrong length and too many bytes without Content-Length stay refusals.
+    for bad in [
+        Response::ok(&BYTES[..HALF]),
+        Response::ok(vec![0; BYTES.len() + 1]).without_content_length(),
+    ] {
+        let release = Release::new(WIN, TAG);
+        let asset = release.asset();
+        release.server.set(&asset, bad);
+        assert!(matches!(release.fetch().0, Err(Refusal::Integrity(_))));
+        assert_eq!(release.ranges(&asset).len(), 1);
+    }
+}
+
+#[test]
+fn a_stalled_end_after_the_last_byte_finishes_without_asking_again() {
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    release.server.first(
+        &asset,
+        [tagged(
+            Response::ok(BYTES)
+                .without_content_length()
+                .silent_after(BYTES.len()),
+            "\"a\"",
+        )],
+    );
+    release.server.set(&asset, Response::status(416));
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&asset).len(), 1);
+    assert_eq!(progress.last(), Some(&100));
+
+    // Extra bytes arriving after the expected length without Content-Length are still refused.
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    let mut oversized = BYTES.to_vec();
+    oversized.push(b'!');
+    release.server.set(
+        &asset,
+        Response::ok(oversized)
+            .without_content_length()
+            .slowly(Duration::from_millis(10)),
+    );
+    assert!(matches!(release.fetch().0, Err(Refusal::Integrity(_))));
+    assert_eq!(release.ranges(&asset).len(), 1);
+}
+
+#[test]
+fn cancelling_during_the_mirror_try_aborts_promptly_and_cleans_up() {
+    // Cancel via close() while the mirror is silent.
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    release
+        .server
+        .set(&mirrored, Response::ok(BYTES).silent_after(0));
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let (result, saw_mirror, elapsed) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if release
+                    .server
+                    .requests()
+                    .iter()
+                    .any(|(path, _)| path == &mirrored)
+                {
+                    let at = Instant::now();
+                    cancelled.store(true, Ordering::Release);
+                    updater.close();
+                    return (true, at);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            (false, Instant::now())
+        });
+        let result = updater
+            .stage(&request, &candidate, root.path(), &Signer(""), |_| {
+                if cancelled.load(Ordering::Acquire) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .map(drop);
+        let finished = Instant::now();
+        let (saw_mirror, at) = watcher.join().unwrap();
+        (result, saw_mirror, finished.saturating_duration_since(at))
+    });
+    assert!(saw_mirror, "expected download to try the mirror");
+    assert_eq!(result, Err(Refusal::Cancelled));
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "cancel during mirror try took {elapsed:?}"
+    );
+    assert!(
+        !root
+            .path()
+            .join(format!("{}.partial", release.artifact))
+            .exists()
+    );
+    assert!(
+        !root
+            .path()
+            .join(format!("{}.mirror.partial", release.artifact))
+            .exists()
+    );
+    assert!(!root.path().join(&release.artifact).exists());
+
+    // Cancel on a chunk while the mirror is streaming.
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    release.server.set(
+        &mirrored,
+        Response::ok(BYTES).slowly(Duration::from_millis(50)),
+    );
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    let result = updater
+        .stage(&request, &candidate, root.path(), &Signer(""), |_| {
+            if release
+                .server
+                .requests()
+                .iter()
+                .any(|(path, _)| path == &mirrored)
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .map(drop);
+    assert_eq!(result, Err(Refusal::Cancelled));
+    assert_eq!(release.ranges(&mirrored).len(), 1);
+    assert!(
+        !root
+            .path()
+            .join(format!("{}.partial", release.artifact))
+            .exists()
+    );
+    assert!(
+        !root
+            .path()
+            .join(format!("{}.mirror.partial", release.artifact))
+            .exists()
+    );
+    assert!(!root.path().join(&release.artifact).exists());
 }
 
 #[test]

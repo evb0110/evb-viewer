@@ -12,11 +12,26 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a download may go without a single byte. A slow one that still
-/// moves has no limit.
+/// moves has no limit unless another source exists for this download.
 #[cfg(not(feature = "fixture"))]
 const DOWNLOAD_SILENCE: Duration = Duration::from_secs(30);
 #[cfg(feature = "fixture")]
 const DOWNLOAD_SILENCE: Duration = Duration::from_secs(2);
+/// How long a download must run before its rate can trigger a second source.
+#[cfg(not(feature = "fixture"))]
+const SLOW_AFTER: Duration = Duration::from_secs(60);
+#[cfg(feature = "fixture")]
+const SLOW_AFTER: Duration = Duration::from_millis(500);
+/// Remaining time above which a slow download tries its second source.
+#[cfg(not(feature = "fixture"))]
+const SLOW_REMAINING: Duration = Duration::from_secs(30 * 60);
+#[cfg(feature = "fixture")]
+const SLOW_REMAINING: Duration = Duration::from_millis(1500);
+/// How long the second source is measured before deciding whether it is faster.
+#[cfg(not(feature = "fixture"))]
+const MIRROR_PROBE: Duration = Duration::from_secs(15);
+#[cfg(feature = "fixture")]
+const MIRROR_PROBE: Duration = Duration::from_millis(400);
 /// The waits before each new try of a download that broke off. They start
 /// again whenever a try gets further than all before it.
 #[cfg(not(feature = "fixture"))]
@@ -125,6 +140,56 @@ impl std::fmt::Display for TransportError {
 pub(crate) trait Sink: Write {
     /// Forgets everything written so far.
     fn restart(&mut self) -> io::Result<()>;
+}
+
+/// Which source finished a download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownloadOutcome {
+    /// Bytes were streamed into this call's `sink`.
+    Completed,
+    /// The fallback hook finished and staged the file from another source.
+    OtherSource,
+}
+
+/// Hook invoked once when a slow primary download has a second source to try.
+type TryOther<'a, P> = &'a mut dyn FnMut(Option<u128>, &mut P) -> Result<bool, TransportError>;
+
+/// Speed monitoring for a download. Only active when a second source exists.
+pub(crate) enum Pace<'a, P> {
+    /// No speed limit (no second source, or already committed to this source).
+    Unlimited,
+    /// Primary with a second source waiting. After `SLOW_AFTER`, if the rest
+    /// would take longer than `SLOW_REMAINING`, try the other source once.
+    Primary {
+        window_start: Option<Instant>,
+        window_bytes: u64,
+        try_other: TryOther<'a, P>,
+    },
+    /// Speculative try of the second source. Must prove faster than the first
+    /// within `MIRROR_PROBE`, or we abort and continue the first.
+    Challenger {
+        started: Instant,
+        bytes: u64,
+        primary_eta_us: Option<u128>,
+    },
+}
+
+impl<'a, P> Pace<'a, P> {
+    pub(crate) fn primary(try_other: TryOther<'a, P>) -> Self {
+        Self::Primary {
+            window_start: None,
+            window_bytes: 0,
+            try_other,
+        }
+    }
+
+    pub(crate) fn challenger(primary_eta_us: Option<u128>) -> Self {
+        Self::Challenger {
+            started: Instant::now(),
+            bytes: 0,
+            primary_eta_us,
+        }
+    }
 }
 
 /// What a download keeps from one try to the next.
@@ -274,23 +339,36 @@ impl Transport {
     /// Calls `progress` on every chunk (with `Some(percent)` when whole
     /// percentage advances and `None` otherwise) and aborts immediately when
     /// `progress` returns `ControlFlow::Break(())`.
-    pub fn download(
+    pub fn download<P>(
         &self,
         url: &str,
         route: Route<'_>,
         expected: u64,
         sink: &mut dyn Sink,
-        mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
-    ) -> Result<(), TransportError> {
+        mut pace: Pace<'_, P>,
+        progress: &mut P,
+    ) -> Result<DownloadOutcome, TransportError>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
         let mut transfer = Transfer::default();
         let mut pauses = DOWNLOAD_PAUSES.iter();
         loop {
             let before = transfer.furthest;
-            let result =
-                self.try_download(url, route, expected, &mut transfer, sink, &mut progress);
-            // A source that never sent the file is not worth waiting for: the
-            // caller may have another one.
-            if transfer.furthest.is_none() || !matches!(result, Err(TransportError::Unavailable(_)))
+            let result = self.try_download(
+                url,
+                route,
+                expected,
+                &mut transfer,
+                sink,
+                &mut pace,
+                progress,
+            );
+            // A source that never sent the file, or a speculative mirror try
+            // that has not yet proven faster, is not worth waiting for.
+            if transfer.furthest.is_none()
+                || matches!(pace, Pace::Challenger { .. })
+                || !matches!(result, Err(TransportError::Unavailable(_)))
             {
                 return result;
             }
@@ -314,15 +392,20 @@ impl Transport {
         }
     }
 
-    fn try_download(
+    #[allow(clippy::too_many_arguments)]
+    fn try_download<P>(
         &self,
         url: &str,
         route: Route<'_>,
         expected: u64,
         transfer: &mut Transfer,
         sink: &mut dyn Sink,
-        progress: &mut impl FnMut(Option<u8>) -> ControlFlow<()>,
-    ) -> Result<(), TransportError> {
+        pace: &mut Pace<'_, P>,
+        progress: &mut P,
+    ) -> Result<DownloadOutcome, TransportError>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
         if progress(None).is_break() {
             return Err(TransportError::Cancelled);
         }
@@ -337,6 +420,9 @@ impl Transport {
             Ok(response) => response,
             Err(error) => {
                 transfer.etag = known;
+                if progress(None).is_break() {
+                    return Err(TransportError::Cancelled);
+                }
                 return Err(error);
             }
         };
@@ -356,6 +442,9 @@ impl Transport {
                     })?;
                     transfer.received = 0;
                     transfer.reported = 0;
+                    if let Pace::Primary { window_bytes, .. } = pace {
+                        *window_bytes = 0;
+                    }
                 }
                 transfer.furthest = transfer.furthest.max(Some(0));
             }
@@ -384,15 +473,23 @@ impl Transport {
                 "{url} declares {length} bytes, expected {remaining}"
             )));
         }
+        if let Pace::Primary { window_start, .. } = pace {
+            window_start.get_or_insert_with(Instant::now);
+        }
         let mut reader = response.body_mut().as_reader().take(remaining + 1);
         let mut buffer = vec![0_u8; 256 * 1024];
         loop {
             if progress(None).is_break() {
                 return Err(TransportError::Cancelled);
             }
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))?;
+            let read = match reader.read(&mut buffer) {
+                Ok(read) => read,
+                Err(_) if progress(None).is_break() => return Err(TransportError::Cancelled),
+                Err(_) if transfer.received == expected => break,
+                Err(error) => {
+                    return Err(TransportError::Unavailable(format!("{url}: {error}")));
+                }
+            };
             if read == 0 {
                 break;
             }
@@ -418,14 +515,63 @@ impl Transport {
             if progress(tick).is_break() {
                 return Err(TransportError::Cancelled);
             }
+            let left = expected - transfer.received;
+            if left > 0 {
+                match pace {
+                    Pace::Unlimited => {}
+                    Pace::Primary {
+                        window_start,
+                        window_bytes,
+                        ..
+                    } => {
+                        *window_bytes += read as u64;
+                        let start = *window_start.get_or_insert_with(Instant::now);
+                        let elapsed = start.elapsed();
+                        if elapsed >= SLOW_AFTER {
+                            let primary_eta = eta_us(left, *window_bytes, elapsed);
+                            if is_too_slow(primary_eta) {
+                                let Pace::Primary { try_other, .. } =
+                                    std::mem::replace(pace, Pace::Unlimited)
+                                else {
+                                    unreachable!();
+                                };
+                                if try_other(primary_eta, progress)? {
+                                    return Ok(DownloadOutcome::OtherSource);
+                                }
+                            } else {
+                                *window_start = Some(Instant::now());
+                                *window_bytes = 0;
+                            }
+                        }
+                    }
+                    Pace::Challenger {
+                        started,
+                        bytes,
+                        primary_eta_us,
+                    } => {
+                        *bytes += read as u64;
+                        let elapsed = started.elapsed();
+                        if elapsed >= MIRROR_PROBE {
+                            let mirror_eta = eta_us(left, *bytes, elapsed);
+                            if is_faster_than_primary(mirror_eta, *primary_eta_us) {
+                                *pace = Pace::Unlimited;
+                            } else {
+                                return Err(TransportError::Unavailable(format!(
+                                    "{url} is no faster than the first source"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if transfer.received != expected {
-            return Err(TransportError::Length(format!(
-                "{url} sent {} of {expected} bytes",
+        if transfer.received < expected {
+            return Err(TransportError::Unavailable(format!(
+                "{url} ended after {} of {expected} bytes",
                 transfer.received
             )));
         }
-        Ok(())
+        Ok(DownloadOutcome::Completed)
     }
 
     /// The redirect target gets the same headers. A request that carries a
@@ -493,6 +639,29 @@ impl Transport {
             .call()
             .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))
     }
+}
+
+fn eta_us(remaining: u64, bytes: u64, elapsed: Duration) -> Option<u128> {
+    if remaining == 0 {
+        return Some(0);
+    }
+    if bytes == 0 {
+        return None;
+    }
+    let elapsed_us = elapsed.as_micros().max(1);
+    Some(u128::from(remaining).saturating_mul(elapsed_us) / u128::from(bytes))
+}
+
+fn is_too_slow(eta: Option<u128>) -> bool {
+    eta.is_none_or(|eta| eta > SLOW_REMAINING.as_micros())
+}
+
+fn is_faster_than_primary(mirror_eta: Option<u128>, primary_eta: Option<u128>) -> bool {
+    let Some(mirror_eta) = mirror_eta else {
+        return false;
+    };
+    !is_too_slow(Some(mirror_eta))
+        || primary_eta.is_none_or(|primary_eta| mirror_eta.saturating_mul(2) <= primary_eta)
 }
 
 fn content_length(
