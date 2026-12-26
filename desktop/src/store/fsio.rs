@@ -535,6 +535,15 @@ pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
     Some(&located.folder)
 }
 
+/// The largest record of the store that a start reads. `--inspect-profile` has the same bound.
+pub fn max_record() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = super::drill::testing::record_limit() {
+        return limit;
+    }
+    512 * 1024 * 1024
+}
+
 pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }

@@ -54,7 +54,7 @@ pub fn install(cx: &mut App) {
         session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::show_about(cx);
+        session::show_acknowledgements(cx);
     });
     cx.on_action(|_: &commands::Guide, cx| {
         let language = catalog::LANGUAGES[cx.global::<Settings>().active.strings.language].0;
@@ -111,7 +111,10 @@ pub fn install(cx: &mut App) {
             && window.is_window_active()
         {
             cx.stop_propagation();
-            toggle_fullscreen(window);
+            // A page number being typed takes the first one.
+            if !crate::workspace::window::drop_page_entry(window, cx) {
+                toggle_fullscreen(window);
+            }
         }
     })
     .detach();

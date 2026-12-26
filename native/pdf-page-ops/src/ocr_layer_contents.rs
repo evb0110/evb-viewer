@@ -53,32 +53,19 @@ fn rendering_mode(operation: &ContentOperation) -> Option<i64> {
 }
 
 /// The graphics state `q` saves and `Q` restores that decides what text shows.
-#[derive(Clone, Copy)]
 pub(crate) struct TextPaintState {
     pub(crate) mode: i64,
     /// The current transformation matrix, `None` once a `cm` could not be read.
     ctm: Option<PdfMatrix>,
     /// No clip or `gs` is in effect, so an image draws as its dictionary says.
     plain: bool,
-    /// Intersection of single-rectangle `re W`/`W*` clips active in this state.
-    clip: Option<PdfRect>,
+    clip: Clip,
 }
 
-#[derive(Clone, Copy)]
-enum PendingClipRect {
-    Empty,
-    Rect(PdfRect),
-    Other,
-}
-
-fn intersect_clip_rect(left: PdfRect, right: PdfRect) -> PdfRect {
-    PdfRect {
-        x1: left.x1.max(right.x1),
-        y1: left.y1.max(right.y1),
-        x2: left.x2.min(right.x2),
-        y2: left.y2.min(right.y2),
-    }
-}
+#[path = "ocr_layer_clip.rs"]
+mod clip;
+pub(crate) use clip::Clip;
+use clip::ClipPath;
 
 /// One page's text read the way a PDF consumer paints it. The rendering mode
 /// is graphics state: `q` saves it and `Q` restores it, across the page's
@@ -89,8 +76,8 @@ pub(crate) struct PageTextScan {
     pub(crate) mode: i64,
     ctm: Option<PdfMatrix>,
     plain: bool,
-    clip: Option<PdfRect>,
-    pending_rect: PendingClipRect,
+    pub(crate) clip: Clip,
+    path: ClipPath,
     saved: Vec<TextPaintState>,
     /// Open marked-content sequences, each true when it names optional content.
     marked_optional: Vec<bool>,
@@ -122,8 +109,8 @@ impl Default for PageTextScan {
             mode: 0,
             ctm: Some(PdfMatrix::IDENTITY),
             plain: true,
-            clip: None,
-            pending_rect: PendingClipRect::Empty,
+            clip: Clip::default(),
+            path: ClipPath::default(),
             saved: Vec::new(),
             marked_optional: Vec::new(),
             streams: 0,
@@ -148,17 +135,36 @@ impl PageTextScan {
         }
     }
 
+    /// Keep Form paths in page space, including the clip inherited at Do.
+    pub(crate) fn in_form(
+        mode: i64,
+        ctm: Option<PdfMatrix>,
+        parent: Clip,
+        bounds: Option<[f64; 4]>,
+    ) -> Self {
+        let clip = match (ctm, bounds) {
+            (Some(matrix), Some(rect)) => ClipPath::form_box(matrix, rect, &parent),
+            _ => parent,
+        };
+        Self {
+            mode,
+            ctm,
+            clip,
+            ..Self::default()
+        }
+    }
+
     /// Reads the page's next content stream and returns the indices of its
     /// hidden text-show operations: `3 Tr` text, and painted text an opaque
     /// scan later in the stream covers. `on_draw` receives each `Do`'s validated
     /// single-name operand (or `None` when malformed), the rendering mode a Form
-    /// XObject drawn there inherits, the current CTM, any active single-rect
-    /// clip, and whether an opaque cover check is eligible; returning `true`
+    /// XObject drawn there inherits, the current CTM, the confirmed clip
+    /// interior, and whether an opaque cover check is eligible; returning `true`
     /// confirms that draw covers the visible page.
     pub(crate) fn scan_stream(
         &mut self,
         operations: &[ContentOperation],
-        mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Option<PdfRect>, bool) -> bool,
+        mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Clip, bool) -> bool,
     ) -> Vec<usize> {
         let stream = self.streams;
         self.streams += 1;
@@ -169,7 +175,7 @@ impl PageTextScan {
                     mode: self.mode,
                     ctm: self.ctm,
                     plain: self.plain,
-                    clip: self.clip,
+                    clip: self.clip.clone(),
                 }),
                 "Q" => {
                     if let Some(state) = self.saved.pop() {
@@ -184,44 +190,19 @@ impl PageTextScan {
                         .map(|(ctm, matrix)| ctm.concat(matrix))
                         .filter(is_finite_pdf_matrix);
                 }
-                "re" => {
-                    self.pending_rect = match (self.pending_rect, self.ctm) {
-                        (PendingClipRect::Empty, Some(ctm)) if operation.operands.len() == 4 => {
-                            let nums: Option<[f64; 4]> = (0..4)
-                                .map(|i| {
-                                    object_to_f64(&operation.operands[i])
-                                        .ok()
-                                        .filter(|v| v.is_finite())
-                                })
-                                .collect::<Option<Vec<_>>>()
-                                .and_then(|v| v.try_into().ok());
-                            nums.and_then(|[x, y, w, h]| {
-                                crate::ocr_layer::visibility::transform_rect_bbox(
-                                    ctm,
-                                    PdfRect {
-                                        x1: x.min(x + w),
-                                        y1: y.min(y + h),
-                                        x2: x.max(x + w),
-                                        y2: y.max(y + h),
-                                    },
-                                )
-                            })
-                            .map_or(PendingClipRect::Other, PendingClipRect::Rect)
-                        }
-                        _ => PendingClipRect::Other,
-                    };
+                "W" | "W*" => self.path.append(operation, self.ctm),
+                "re" | "m" | "l" | "c" | "v" | "y" | "h" if !self.clip.is_empty() => {
+                    self.path.append(operation, self.ctm);
                 }
-                "m" | "l" | "c" | "v" | "y" | "h" => self.pending_rect = PendingClipRect::Other,
                 "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                    self.pending_rect = PendingClipRect::Empty;
-                }
-                "W" | "W*" => {
-                    self.plain = false;
-                    if let PendingClipRect::Rect(rect) = self.pending_rect {
-                        self.clip = Some(match self.clip {
-                            Some(current) => intersect_clip_rect(current, rect),
-                            None => rect,
-                        });
+                    // W and W* only select a winding rule. The entire path is
+                    // applied after painting, even across content streams.
+                    let path = std::mem::take(&mut self.path);
+                    if let Some(rule) = path.rule {
+                        self.plain = false;
+                        if !self.clip.is_empty() {
+                            self.clip = path.intersect(&self.clip, rule);
+                        }
                     }
                 }
                 "gs" => self.plain = false,
@@ -250,7 +231,7 @@ impl PageTextScan {
                         && !self.uncovered.is_empty()
                         && name.is_some()
                         && self.ctm.is_some();
-                    if on_draw(name, self.mode, self.ctm, self.clip, can_cover)
+                    if on_draw(name, self.mode, self.ctm, self.clip.clone(), can_cover)
                         && can_cover
                         && !self.uncovered.is_empty()
                     {

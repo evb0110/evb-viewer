@@ -234,10 +234,13 @@ mod platform {
     use crate::engine::Error;
     use futures_lite::{StreamExt, future::block_on};
     use serde_json::{Value, json};
-    use std::{collections::HashMap, fs::File, os::fd::AsFd, path::Path, process::Command};
+    use std::{
+        collections::HashMap, fs::File, num::NonZeroUsize, os::fd::AsFd, path::Path,
+        process::Command,
+    };
     use zbus::{
-        Connection, MatchRule, MessageStream, Proxy, message,
-        zvariant::{self, Fd, OwnedValue},
+        Connection, DynamicType, Fd, MatchRule, MessageStream, OwnedVariant, Proxy, Variant,
+        message,
     };
 
     /// The print portal shows the dialog and spools. Without a portal the
@@ -397,13 +400,44 @@ mod platform {
         );
     }
 
+    #[test]
+    fn portal_errors_keep_refusals_separate_from_other_failures() {
+        let reply = |name: &str| -> zbus::Error {
+            zbus::Message::error_for_serial(":1.1", std::num::NonZeroU32::new(1).unwrap(), name)
+                .build(&"refused")
+                .unwrap()
+                .into()
+        };
+
+        // zbus 6 converts org.freedesktop.DBus.Error.AccessDenied replies into Error::FDO.
+        let access_denied = reply("org.freedesktop.DBus.Error.AccessDenied");
+        assert!(matches!(
+            &access_denied,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
+        ));
+        assert_eq!(portal_error(access_denied).code, "denied");
+
+        // Portal-specific NotAllowed remains a MethodError.
+        let not_allowed = reply("org.freedesktop.portal.Error.NotAllowed");
+        assert!(matches!(&not_allowed, zbus::Error::MethodError(..)));
+        assert_eq!(portal_error(not_allowed).code, "denied");
+
+        // Other FDO and portal failures do not report as denied so CUPS fallback still works.
+        assert_eq!(
+            portal_error(reply("org.freedesktop.DBus.Error.ServiceUnknown")).code,
+            "portal"
+        );
+        assert_eq!(
+            portal_error(reply("org.freedesktop.portal.Error.Failed")).code,
+            "portal"
+        );
+    }
+
     fn portal_error(error: zbus::Error) -> Error {
         let denied = match &error {
-            zbus::Error::MethodError(name, ..) => matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.AccessDenied"
-                    | "org.freedesktop.portal.Error.NotAllowed"
-            ),
+            zbus::Error::MethodError(name, ..) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotAllowed"
+            }
             zbus::Error::FDO(inner) => matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)),
             _ => false,
         };
@@ -462,7 +496,7 @@ mod platform {
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
         let options = |handle: &'static str| {
-            HashMap::<&str, zvariant::Value>::from([
+            HashMap::<&str, Variant>::from([
                 ("handle_token", handle.into()),
                 ("modal", true.into()),
                 ("supported_output_file_formats", vec!["pdf"].into()),
@@ -471,7 +505,7 @@ mod platform {
         let mut print_options = options("evb_print");
         let single = gtk_dialog(connection).await;
         if !single {
-            let empty = HashMap::<&str, zvariant::Value>::new();
+            let empty = HashMap::<&str, Variant>::new();
             let (code, prepared) = call(
                 connection,
                 portal,
@@ -519,8 +553,8 @@ mod platform {
         portal: &Proxy<'_>,
         method: &str,
         handle: &str,
-        body: &(impl serde::Serialize + zvariant::DynamicType),
-    ) -> Result<(u32, HashMap<String, OwnedValue>), Error> {
+        body: &(impl serde::Serialize + DynamicType),
+    ) -> Result<(u32, HashMap<String, OwnedVariant>), Error> {
         let sender = connection
             .unique_name()
             .ok_or_else(|| Error::new("portal", "no bus name"))?
@@ -530,11 +564,11 @@ mod platform {
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .interface("org.freedesktop.portal.Request")
-            .and_then(|rule| rule.member("Response"))
-            .and_then(|rule| rule.path(request))
-            .map_err(portal_error)?
-            .build();
-        let mut responses = MessageStream::for_match_rule(rule, connection, Some(1))
+            .member("Response")
+            .path(request)
+            .build()
+            .map_err(portal_error)?;
+        let mut responses = MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(1))
             .await
             .map_err(portal_error)?;
         portal
