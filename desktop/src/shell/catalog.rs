@@ -240,6 +240,12 @@ impl Strings {
         self.entries.get(key).and_then(Value::as_str).unwrap_or(key)
     }
 
+    pub fn is_rtl(&self) -> bool {
+        let code = LANGUAGES[self.language].0;
+        let base = code.split(['-', '_']).next().unwrap_or(code);
+        matches!(base, "ar" | "he" | "fa" | "ur")
+    }
+
     pub fn count(&self, key: &'static str, count: usize) -> String {
         let Some(leaf) = self.entries.get(key) else {
             return key.to_owned();

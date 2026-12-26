@@ -666,7 +666,7 @@ impl Preferences {
             default_annotation_color,
             annotation_styles: AnnotationStyles::from_json(&data["annotationStyles"]),
             author_name,
-            remember_view: data["rememberDocumentView"] == true,
+            remember_view: data["rememberDocumentView"].as_bool().unwrap_or(true),
             system_title_bar: data["systemTitleBar"] == true,
             tab_memory_policy: data["tabMemoryPolicy"]
                 .as_str()
@@ -1378,6 +1378,7 @@ impl Settings {
             return;
         }
         let mut rebuild_menus = false;
+        let mut clear_last_session = false;
         Preferences::migrate(&mut store.data);
         match edit {
             PreferenceEdit::Locale(index) => {
@@ -1411,6 +1412,9 @@ impl Settings {
             PreferenceEdit::RememberDocumentView(remember) => {
                 store.active.remember_view = remember;
                 store.data["rememberDocumentView"] = remember.into();
+                if !remember {
+                    clear_last_session = true;
+                }
             }
             PreferenceEdit::EqualizePageWidths(equalize) => {
                 store.active.equalize_page_widths = equalize;
@@ -1519,6 +1523,9 @@ impl Settings {
         }
         store.pending = true;
         Self::flush(cx);
+        if clear_last_session {
+            crate::workspace::session::on_remember_view_disabled(cx);
+        }
         if rebuild_menus {
             super::menus(cx);
         }
@@ -1586,8 +1593,12 @@ impl Settings {
         }
         store.active.change(row, delta);
         store.active.patch(&mut store.data, row);
+        let clear_last_session = row == 5 && !store.active.remember_view;
         store.pending = true;
         Self::flush(cx);
+        if clear_last_session {
+            crate::workspace::session::on_remember_view_disabled(cx);
+        }
         if row == 0 {
             super::menus(cx);
         }
@@ -2604,5 +2615,31 @@ mod tests {
         assert!(present.writable);
         assert!(present.active.dark);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[test]
+    fn remember_document_view_defaults_on_and_respects_explicit_false() {
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(Settings::load(Some(fresh.path())).active.remember_view);
+
+        let unset = tempfile::tempdir().unwrap();
+        fs::write(unset.path().join("settings.json"), r#"{"version":2}"#).unwrap();
+        assert!(Settings::load(Some(unset.path())).active.remember_view);
+
+        let opted_out = tempfile::tempdir().unwrap();
+        fs::write(
+            opted_out.path().join("settings.json"),
+            r#"{"version":2,"rememberDocumentView":false}"#,
+        )
+        .unwrap();
+        assert!(!Settings::load(Some(opted_out.path())).active.remember_view);
+
+        let opted_in = tempfile::tempdir().unwrap();
+        fs::write(
+            opted_in.path().join("settings.json"),
+            r#"{"version":2,"rememberDocumentView":true}"#,
+        )
+        .unwrap();
+        assert!(Settings::load(Some(opted_in.path())).active.remember_view);
     }
 }

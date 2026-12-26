@@ -79,6 +79,7 @@ impl Viewer {
         let Some((number, at)) = self.link_place(target) else {
             return;
         };
+        self.dismiss_reopened_page_notice();
         self.input("link", json!({"page":number, (source):true}));
         self.follow_link(number, cx);
         if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {

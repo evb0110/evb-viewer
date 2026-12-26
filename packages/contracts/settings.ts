@@ -93,7 +93,7 @@ export const DEFAULT_SETTINGS: ISettingsData = {
     defaultZoomPreset: 'fit-width',
     defaultViewMode: 'single',
     defaultContinuousScroll: true,
-    rememberDocumentView: false,
+    rememberDocumentView: true,
     equalizePageWidths: false,
     defaultAnnotationColor: DEFAULT_ANNOTATION_COLOR,
     uiScale: 'auto',
@@ -199,7 +199,7 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
         defaultContinuousScroll: isBoolean(value?.defaultContinuousScroll)
             ? value.defaultContinuousScroll
             : DEFAULT_SETTINGS.defaultContinuousScroll,
-        rememberDocumentView: value?.rememberDocumentView === true,
+        rememberDocumentView: isBoolean(value?.rememberDocumentView) ? value.rememberDocumentView : DEFAULT_SETTINGS.rememberDocumentView,
         equalizePageWidths: value?.equalizePageWidths === true,
         defaultAnnotationColor: normalizeDefaultAnnotationColor(value?.defaultAnnotationColor),
         uiScale: isOneOf(UI_SCALE_PREFERENCES, value?.uiScale) ? value.uiScale : DEFAULT_SETTINGS.uiScale,

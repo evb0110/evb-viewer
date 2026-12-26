@@ -2382,7 +2382,7 @@ impl Viewer {
                                 {
                                     let path = shared.read(cx).view_path();
                                     viewer.editor.reset_tools();
-                                    viewer.start_open(path, cx);
+                                    viewer.start_open(path, None, cx);
                                 }
                                 return;
                             }
@@ -2802,9 +2802,12 @@ impl Viewer {
             .clone();
         let query = search.read(cx).text(cx).to_owned();
         let entries = session::recent_entries(cx);
+        let has_last_session = session::has_last_session(cx);
         let load_failed = session::recent_load_failed(cx);
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
-        let strings = &cx.global::<Settings>().active.strings;
+        let active_settings = &cx.global::<Settings>().active;
+        let strings = &active_settings.strings;
+        let remember_view = active_settings.remember_view;
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
         let narrow_controls = main_width <= 520.0 * scale;
@@ -2889,7 +2892,7 @@ impl Viewer {
                                 }),
                         )
                     })
-                    .when(!entries.is_empty(), |row| {
+                    .when(!entries.is_empty() || has_last_session, |row| {
                         row.child(
                             div()
                                 .id("clear-history")
@@ -3085,6 +3088,15 @@ impl Viewer {
                     now_ms,
                     strings,
                 );
+                let progress = remember_view
+                    .then(|| entry.reading_progress())
+                    .flatten()
+                    .map(|(page, total)| {
+                        strings
+                            .text("emptyState.recentReadingProgress")
+                            .replace("{page}", &strings.format_uint(page as u64))
+                            .replace("{total}", &strings.format_uint(total as u64))
+                    });
                 let tip = entry.original_path.clone();
                 let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
@@ -3137,14 +3149,28 @@ impl Viewer {
                             )
                             .child(text(cx, "emptyState.fileUnavailable")),
                     );
-                }
-                if compact_table {
+                } else if !compact_table && let Some(progress) = &progress {
                     name_details = name_details.child(
                         div()
+                            .debug_selector(move || format!("recent-progress-{index}"))
                             .text_size(px(tokens::TEXT_SIZE_META * scale))
                             .text_color(theme.muted)
                             .truncate()
-                            .child(opened.clone()),
+                            .child(progress.clone()),
+                    );
+                }
+                if compact_table {
+                    let meta = match &progress {
+                        Some(progress) => format!("{opened} · {progress}"),
+                        None => opened.clone(),
+                    };
+                    name_details = name_details.child(
+                        div()
+                            .debug_selector(move || format!("recent-meta-{index}"))
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(meta),
                     );
                 }
 
@@ -3190,12 +3216,16 @@ impl Viewer {
                         }),
                     );
 
+                let row_aria = match &progress {
+                    Some(progress) => format!("{name}  ·  {progress}  ·  {location}  ·  {opened}"),
+                    None => format!("{name}  ·  {location}  ·  {opened}"),
+                };
                 let mut row = div()
                     .id(SharedString::from(format!("recent-file:{tip}")))
                     .debug_selector(|| format!("recent-row-{index}"))
                     .role(Role::Button)
                     .keyboard_control(theme)
-                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
+                    .aria_label(row_aria)
                     .aria_description(shown_path.clone())
                     .app_tooltip(shown_path.clone(), "")
                     .flex()
@@ -3407,6 +3437,131 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// Quiet one-row offer above Recent Files to reopen the documents that were
+    /// open at the last normal quit.
+    fn start_last_session(
+        &self,
+        theme: Theme,
+        scale: f32,
+        main_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let last = session::last_session(cx)?;
+        let count = last.document_count();
+        if count == 0 {
+            return None;
+        }
+        let reopening = session::reopening_last_session(cx);
+        let strings = &cx.global::<Settings>().active.strings;
+        let is_rtl = strings.is_rtl();
+        let title = strings.count("emptyState.lastSessionTitle", count);
+        let names: String = last
+            .document_names()
+            .into_iter()
+            .map(|name| format!("\u{2068}{name}\u{2069}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let button_label = strings
+            .text(if reopening {
+                "emptyState.reopeningSession"
+            } else {
+                "emptyState.reopenSession"
+            })
+            .to_owned();
+        let narrow = main_width <= 520.0 * scale;
+
+        let mut reopen_btn = div()
+            .id("start-last-session-reopen")
+            .debug_selector(|| "start-last-session-reopen".into())
+            .role(Role::Button)
+            .aria_label(format!("{button_label}: {title}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .px(px(tokens::SPACE_12XL * scale))
+            .py(px(tokens::SPACE_MD * scale))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated)
+            .text_size(px(tokens::TEXT_SIZE_UI * scale))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text)
+            .whitespace_nowrap()
+            .child(button_label);
+        if reopening {
+            reopen_btn = reopen_btn
+                .opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+        } else {
+            reopen_btn = reopen_btn
+                .keyboard_control(theme)
+                .map(crate::ui::navigation_cursor)
+                .hover(move |s| s.bg(theme.hover))
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    if viewer.opening_in_progress(cx) || session::reopening_last_session(cx) {
+                        return;
+                    }
+                    cx.emit(super::super::TabEvent::ReopenLastSession);
+                }));
+        }
+
+        Some(
+            div()
+                .id("start-last-session")
+                .debug_selector(|| "start-last-session".into())
+                .flex()
+                .flex_none()
+                .when(narrow && !is_rtl, |d| d.flex_col().items_start())
+                .when(narrow && is_rtl, |d| d.flex_col().items_end())
+                .when(!narrow && !is_rtl, |d| {
+                    d.flex_row().items_center().justify_between()
+                })
+                .when(!narrow && is_rtl, |d| {
+                    d.flex_row_reverse().items_center().justify_between()
+                })
+                .gap(px(tokens::SPACE_9XL * scale))
+                .w_full()
+                .px(px(tokens::SPACE_12XL * scale))
+                .py(px(tokens::SPACE_9XL * scale))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.elevated)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .w_full()
+                        .gap(px(tokens::SPACE_XS * scale))
+                        .child(
+                            div()
+                                .id("start-last-session-title")
+                                .debug_selector(|| "start-last-session-title".into())
+                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .id("start-last-session-names")
+                                .debug_selector(|| "start-last-session-names".into())
+                                .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+                                .text_color(theme.muted)
+                                .truncate()
+                                .child(names),
+                        ),
+                )
+                .child(reopen_btn)
+                .into_any_element(),
+        )
+    }
+
     /// Full-page surface shown in place of a document (Settings, Combine, Task Manager, or Start).
     /// Rendered beneath modal dialogs so opening a dialog never blanks the page behind its scrim.
     pub(in crate::viewport) fn page_surface(
@@ -3440,6 +3595,7 @@ impl Viewer {
         let subtitle = text(cx, "emptyState.openSubtitle");
         let pane_width = self.effective_pane_width(window);
         let start_layout = super::settings_page::start_layout(pane_width, scale);
+        let last_session = self.start_last_session(theme, scale, start_layout.main_width, cx);
         let recent = self.start_recent(
             theme,
             scale,
@@ -3514,6 +3670,7 @@ impl Viewer {
             .min_h_0()
             .gap(px(tokens::SPACE_9XL * scale))
             .child(open_panel)
+            .children(last_session)
             .child(recent)
             .into_any_element();
         Some(self.start_shell(

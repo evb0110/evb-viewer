@@ -2492,3 +2492,14 @@ fn a_new_name_counts_on_from_the_old_number() {
         assert_eq!(numbered(name, step), expected);
     }
 }
+
+#[test]
+fn last_session_file_is_owned_by_next_and_not_listed_as_unknown() {
+    let pair = Pair::filled();
+    write(
+        &pair.next.join(crate::workspace::last_session::FILE),
+        br#"{"version":1,"windows":[]}"#,
+    );
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+    assert_eq!(pair.records()[0]["left"], json!([]));
+}

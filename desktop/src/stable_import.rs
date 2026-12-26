@@ -850,7 +850,7 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
     // Booleans with Next defaults
     let bool_fields: &[(&str, bool)] = &[
         ("defaultContinuousScroll", true),
-        ("rememberDocumentView", false),
+        ("rememberDocumentView", true),
         ("equalizePageWidths", false),
         ("systemTitleBar", false),
         ("optimizePdfOnSaveAs", false),
@@ -3197,5 +3197,51 @@ mod tests {
         assert!(merge_profile(&from, &blocked).is_err());
         assert!(!blocked_settings.exists());
         assert_eq!(fs::read(&journal).unwrap(), before);
+    }
+
+    #[test]
+    fn explicit_remember_document_view_false_from_stable_stays_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("Next");
+        fs::create_dir_all(&stable).unwrap();
+        write_json(
+            &stable.join("settings.json"),
+            &json!({
+                "version": 2,
+                "rememberDocumentView": false
+            }),
+        );
+        let outcome = run_sync(&stable, &next);
+        assert_eq!(outcome.copied, vec![Part::Settings]);
+        let imported = read_json(&next.join("settings.json"));
+        assert_eq!(
+            imported["rememberDocumentView"],
+            json!(false),
+            "explicit false from 0.1.637/0.2.0 must be written to Next settings.json"
+        );
+        let loaded = crate::shell::settings::Settings::load(Some(&next));
+        assert!(
+            !loaded.active.remember_view,
+            "imported explicit false must stay off in Settings::load"
+        );
+
+        // When Stable omitted rememberDocumentView, Next keeps its default (true).
+        let stable_omitted = dir.path().join("EVB Viewer Omitted");
+        let next_omitted = dir.path().join("Next Omitted");
+        fs::create_dir_all(&stable_omitted).unwrap();
+        write_json(
+            &stable_omitted.join("settings.json"),
+            &json!({
+                "version": 2,
+                "theme": "dark"
+            }),
+        );
+        run_sync(&stable_omitted, &next_omitted);
+        assert!(
+            crate::shell::settings::Settings::load(Some(&next_omitted))
+                .active
+                .remember_view
+        );
     }
 }
