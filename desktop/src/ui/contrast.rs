@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{App, Hsla, rgba};
+use gpui::{App, HighlightStyle, Hsla, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -27,6 +27,20 @@ pub fn palette(dark: bool) -> Palette {
         Some(colors) => colors.palette(),
         None if dark => DARK,
         None => LIGHT,
+    }
+}
+
+/// A translucent match can obscure the selected caption's accent ink.
+pub fn search_match(palette: &Palette) -> HighlightStyle {
+    let (ink, fill) = if active() {
+        (Some(rgba(palette.primary_fg).into()), palette.primary)
+    } else {
+        (None, palette.search_highlight_bg)
+    };
+    HighlightStyle {
+        color: ink,
+        background_color: Some(rgba(fill).into()),
+        ..Default::default()
     }
 }
 
@@ -331,6 +345,30 @@ pub(crate) mod tests {
         let color = Rgba::from(color);
         let byte = |c: f32| (c * 255.).round() as u8;
         u32::from_be_bytes([byte(color.r), byte(color.g), byte(color.b), byte(color.a)])
+    }
+
+    #[gpui::test]
+    fn matched_selected_annotation_caption_stays_readable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            for colors in THEMES {
+                set(Some(colors), cx);
+                let bar = Theme::new(false).bar;
+                let style = search_match(&palette(false));
+                let ink = style.color.unwrap_or(bar.on_ink);
+                let highlight = style.background_color.expect("matched caption");
+                for (state, fill) in [
+                    ("rest", bar.on),
+                    ("hover", bar.on_hover),
+                    ("pressed", bar.pressed),
+                ] {
+                    let found = ratio(hex(ink), hex(fill.blend(highlight)));
+                    assert!(found >= 4.5, "{state}: {found}, {colors:x?}");
+                }
+            }
+            set(None, cx);
+        });
     }
 
     #[gpui::test]
