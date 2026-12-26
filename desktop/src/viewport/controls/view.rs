@@ -2191,6 +2191,12 @@ impl Viewer {
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
 
+    fn can_undo_annotation_removal(&self, generation: u64, cx: &App) -> bool {
+        self.shared()
+            .and_then(|shared| shared.read(cx).edits.as_ref())
+            .is_some_and(|edits| edits.generation() == generation && edits.can_undo())
+    }
+
     pub(in crate::viewport) fn notice_toasts(
         &self,
         tab_id: &str,
@@ -2229,11 +2235,7 @@ impl Viewer {
         }
 
         if let Some(notice) = self.controls.annotation_removed
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .is_some_and(|edits| edits.generation() == notice.generation && edits.can_undo())
+            && self.can_undo_annotation_removal(notice.generation, cx)
         {
             let seq = notice.seq;
             let undo_viewer = weak.clone();
@@ -2253,13 +2255,12 @@ impl Viewer {
                             if let Some(notice) = viewer.controls.annotation_removed
                                 && notice.seq == seq
                             {
-                                viewer.history(false, cx);
-                                let unchanged = viewer
-                                    .document
-                                    .as_ref()
-                                    .and_then(|doc| doc.edits.as_ref())
-                                    .is_some_and(|edits| edits.generation() == notice.generation);
-                                if !unchanged {
+                                // Another pane can advance shared history after this toast renders.
+                                if viewer.can_undo_annotation_removal(notice.generation, cx) {
+                                    viewer.history(false, cx);
+                                }
+                                // Keep the action if a busy editor temporarily blocked Undo.
+                                if !viewer.can_undo_annotation_removal(notice.generation, cx) {
                                     viewer.controls.annotation_removed = None;
                                     cx.notify();
                                 }

@@ -3286,6 +3286,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn stale_undo_toast_cannot_reverse_another_panes_deletion(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::NoteDraft;
+
+        let (views, cx) = crate::viewport::tab::tests::linked(cx, "stale-annotation-undo");
+        let (a, b, shared, dir) = cx.read(|cx| {
+            let v = views.read(cx);
+            (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
+        });
+        let ids = cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+                for (x, text) in [(100., "Alpha"), (320., "Beta")] {
+                    let mut note =
+                        NoteDraft::sticky(0, doc.pages[0], [x, 680.], "#f59e0b").unwrap();
+                    note.text = text.into();
+                    edits.accept_sticky(note).unwrap();
+                }
+                let ids: Vec<_> = edits.live().map(|e| e.identity.id.clone()).collect();
+                viewer.commit_edits(edits, cx);
+                ids
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| viewer.delete_note(&ids[0], window, cx));
+        });
+        cx.run_until_parked();
+        let undo = cx.read(|cx| {
+            a.read(cx)
+                .collect_toasts("tab-a", &a, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-a")
+                .unwrap()
+                .actions[0]
+                .on_click
+                .clone()
+        });
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| viewer.delete_note(&ids[1], window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            assert_eq!(edits.live().count(), 0);
+            assert!(edits.can_undo());
+            let generation = edits.generation();
+            undo(window, cx);
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            assert_eq!(
+                edits.live().count(),
+                0,
+                "stale Undo restored the other pane's note"
+            );
+            assert_eq!(edits.generation(), generation);
+            assert!(a.read(cx).controls.annotation_removed.is_none());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn undo_toast_handles_open_note_and_stays_when_busy_picture_blocks_undo(
         cx: &mut gpui::TestAppContext,
     ) {
