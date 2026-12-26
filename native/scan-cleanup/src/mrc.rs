@@ -798,10 +798,10 @@ pub(crate) fn derive_halftone_zones_with_wolf(
     complete_adjacent_dark_zones(gray, &accepted, binary, &closed, dpi)
 }
 
-fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
+pub(crate) fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
     let width = image.width();
     let height = image.height();
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || radius == 0 {
         return image.clone();
     }
     // Zero-allocation sliding 3x3 fast path for the common `radius == 1` blur

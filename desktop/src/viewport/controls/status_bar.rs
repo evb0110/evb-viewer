@@ -4,6 +4,7 @@
 //! app version / update pill on the right (C5, W44).
 use super::{Action, Command, Origin, Settings, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::workspace::document::{SaveFailure, SaveKind};
 use crate::{
     application::update,
@@ -260,7 +261,7 @@ impl Viewer {
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
             folder_btn = folder_btn
                 .keyboard_control(theme)
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                .control_states(theme.bar.lifting(theme.text), false)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
                     let _ = reveal::reveal_in_folder(&path, cx);
@@ -380,7 +381,7 @@ impl Viewer {
                 let down = press.clone();
                 save_btn = save_btn
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         down.read(cx).set(Some(target));
                         window.prevent_default();
@@ -464,10 +465,10 @@ impl Viewer {
                     .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
                     .keyboard_control(theme)
-                    .hover(move |s| {
-                        s.bg(theme.hover)
-                            .text_color(if is_idle { theme.text } else { tint })
-                    })
+                    .control_states(
+                        theme.bar.lifting(if is_idle { theme.text } else { tint }),
+                        false,
+                    )
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(
                         move |viewer, _: &ClickEvent, window, cx| match action {

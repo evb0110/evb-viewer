@@ -7,6 +7,7 @@
 
 use super::tokens;
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -86,29 +87,22 @@ impl Badge {
         self.size = size;
         self
     }
-}
 
-impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+    pub(super) fn colors(&self, dark: bool) -> (Hsla, Hsla, Hsla) {
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let s = |v: f32| px(v * scale);
 
         let tone_color: Hsla = match self.tone {
             BadgeTone::Primary => theme.primary,
             BadgeTone::Neutral => theme.text,
             BadgeTone::Success => theme.success,
             BadgeTone::Info => theme.info,
-            BadgeTone::Warning => rgba(palette.warning).into(),
+            BadgeTone::Warning => theme.warning,
             BadgeTone::Error => theme.error,
         };
 
-        let (bg, fg, border): (Hsla, Hsla, Hsla) = if self.tone == BadgeTone::Neutral {
+        let high_contrast = crate::ui::contrast::active();
+        if self.tone == BadgeTone::Neutral {
             match self.variant {
                 BadgeVariant::Solid => (
                     rgba(palette.bg_inverted).into(),
@@ -116,8 +110,39 @@ impl RenderOnce for Badge {
                     gpui::transparent_black(),
                 ),
                 BadgeVariant::Outline => (theme.chrome, theme.text, theme.strong_border),
-                BadgeVariant::Soft => (theme.elevated, theme.text, gpui::transparent_black()),
-                BadgeVariant::Subtle => (theme.elevated, theme.text, theme.strong_border),
+                BadgeVariant::Soft => (
+                    if high_contrast {
+                        theme.chrome
+                    } else {
+                        theme.elevated
+                    },
+                    theme.text,
+                    if high_contrast {
+                        theme.border
+                    } else {
+                        gpui::transparent_black()
+                    },
+                ),
+                BadgeVariant::Subtle => (
+                    if high_contrast {
+                        theme.chrome
+                    } else {
+                        theme.elevated
+                    },
+                    theme.text,
+                    theme.strong_border,
+                ),
+            }
+        } else if high_contrast {
+            match self.variant {
+                BadgeVariant::Solid => (
+                    tone_color,
+                    rgba(palette.text_inverted).into(),
+                    gpui::transparent_black(),
+                ),
+                BadgeVariant::Outline | BadgeVariant::Soft | BadgeVariant::Subtle => {
+                    (theme.chrome, tone_color, tone_color)
+                }
             }
         } else {
             match self.variant {
@@ -133,16 +158,28 @@ impl RenderOnce for Badge {
                 ),
                 BadgeVariant::Soft => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     gpui::transparent_black(),
                 ),
                 BadgeVariant::Subtle => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     tone_color.opacity(0.25),
                 ),
             }
-        };
+        }
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let (bg, fg, border) = self.colors(dark);
+        let s = |v: f32| px(v * scale);
 
         let (py, px_pad, radius, font_size) = match self.size {
             BadgeSize::Xs => (
@@ -307,6 +344,8 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     compact: bool,
     spaced: bool,
     disabled: bool,
+    controlled_focus: Option<(FocusHandle, bool)>,
+    reveal_selected: Option<gpui::ScrollHandle>,
     on_change: Option<CardChangeHandler<T>>,
 }
 
@@ -330,6 +369,8 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             compact: false,
             spaced: false,
             disabled: false,
+            controlled_focus: None,
+            reveal_selected: None,
             on_change: None,
         }
     }
@@ -373,6 +414,20 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Keeps focus on a caller-owned handle (such as a dialog surface) instead of creating
+    /// per-card focus handles, reporting `aria_active_descendant` and painting the focus ring
+    /// on the selected card whenever `active` is true.
+    pub fn controlled_focus(mut self, focus: FocusHandle, active: bool) -> Self {
+        self.controlled_focus = Some((focus, active));
+        self
+    }
+
+    /// Reveal the selected row in an enclosing scrollable dialog after keyboard navigation.
+    pub fn reveal_selected(mut self, scroll: Option<gpui::ScrollHandle>) -> Self {
+        self.reveal_selected = scroll;
         self
     }
 
@@ -430,12 +485,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
-        let selected_bg: Hsla = rgba(palette.choice_selected_bg).into();
-        let selected_border: Hsla = rgba(palette.choice_selected_border).into();
-        let hover_bg: Hsla = match self.variant {
-            RadioCardVariant::Table => rgba(palette.toolbar_control_hover_bg).into(),
-            RadioCardVariant::Card => Hsla::from(rgba(palette.bg_elevated)).opacity(0.5),
-        };
         let group_disabled = self.disabled;
         let selected_ix = self
             .selected
@@ -444,18 +493,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .or_else(|| self.options.iter().position(|o| !o.disabled))
             .unwrap_or(0);
 
-        let handles: Vec<FocusHandle> = (0..self.options.len())
-            .map(|ix| {
-                let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
-                let is_tab_stop =
-                    !group_disabled && !self.options[ix].disabled && ix == selected_ix;
-                window
-                    .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
-                    .read(cx)
-                    .clone()
-                    .tab_stop(is_tab_stop)
-            })
-            .collect();
+        let controlled_focus = self.controlled_focus;
+        let handles: Option<Vec<FocusHandle>> = controlled_focus.is_none().then(|| {
+            (0..self.options.len())
+                .map(|ix| {
+                    let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
+                    let is_tab_stop =
+                        !group_disabled && !self.options[ix].disabled && ix == selected_ix;
+                    window
+                        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+                        .read(cx)
+                        .clone()
+                        .tab_stop(is_tab_stop)
+                })
+                .collect()
+        });
 
         let is_table = self.variant == RadioCardVariant::Table;
         let compact_table = is_table && self.compact;
@@ -491,27 +543,60 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .min_w_0()
             .when(has_gap, |el| el.gap(s(tokens::SPACE_3XL)));
 
+        if let Some(scroll) = self.reveal_selected {
+            list = list.on_children_prepainted(move |rows, window, cx| {
+                let Some(row) = rows.get(selected_ix) else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let delta = (viewport.top() - row.top()).max(px(0.))
+                    + (viewport.bottom() - row.bottom()).min(px(0.));
+                if delta != px(0.) {
+                    let scroll = scroll.clone();
+                    window.defer(cx, move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y += delta;
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                }
+            });
+        }
+
         let count = self.options.len();
         let all_options = self.options;
         for (ix, opt) in all_options.iter().enumerate() {
             let is_selected = self.selected.as_ref() == Some(&opt.value);
             let item_disabled = group_disabled || opt.disabled;
-            let handle = handles[ix].clone();
-            let focused = handle.is_focused(window) && window.last_input_was_keyboard();
+            let (focused, active_descendant) = match (&controlled_focus, &handles) {
+                (Some((owner, active)), _) => (
+                    *active
+                        && is_selected
+                        && owner.is_focused(window)
+                        && window.last_input_was_keyboard(),
+                    *active && is_selected && !item_disabled,
+                ),
+                (None, Some(handles)) => (
+                    handles[ix].is_focused(window) && window.last_input_was_keyboard(),
+                    false,
+                ),
+                (None, None) => (false, false),
+            };
             let value = opt.value.clone();
             let on_click = self.on_change.clone();
-            let on_key = self.on_change.clone();
-            let nav_options = all_options.clone();
-            let nav_handles = handles.clone();
-            let click_focus = handle.clone();
+            let controlled_click_focus = controlled_focus.as_ref().map(|(owner, _)| owner.clone());
+            let own_handle = handles.as_ref().map(|handles| handles[ix].clone());
+            let own_key_state = handles
+                .as_ref()
+                .map(|handles| (self.on_change.clone(), all_options.clone(), handles.clone()));
 
             let (bg, border) = if is_selected {
                 (
-                    selected_bg,
+                    theme.raised.on,
                     if is_table {
                         field_border
                     } else {
-                        selected_border
+                        theme.primary
                     },
                 )
             } else {
@@ -545,10 +630,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     Toggled::False
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
+                .when(active_descendant, |el| el.aria_active_descendant())
                 .when(item_disabled, |el| {
                     el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .track_focus(&handle)
+                .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
                 .when_else(
@@ -584,13 +670,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
                 .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                .when(!item_disabled && !is_selected, |el| {
-                    let hover_border = if is_table {
-                        field_border
-                    } else {
-                        theme.strong_border
-                    };
-                    el.hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                // Its own ink: the card holds more than its title.
+                .when(!item_disabled, |el| {
+                    el.control_states(theme.raised, is_selected)
+                        .text_color(theme.text)
                 })
                 .when(focused && !item_disabled, |el| {
                     el.shadow(vec![
@@ -604,40 +687,55 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     if item_disabled {
                         return;
                     }
-                    window.focus(&click_focus, cx);
+                    if let Some(owner) = &controlled_click_focus {
+                        window.focus(owner, cx);
+                        if let Some(handler) = &on_click {
+                            handler(value.clone(), window, cx);
+                        }
+                        return;
+                    }
+                    if let Some(click_focus) = &own_handle {
+                        window.focus(click_focus, cx);
+                    }
                     if !is_selected && let Some(handler) = &on_click {
                         handler(value.clone(), window, cx);
                     }
                 })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if group_disabled {
-                        return;
-                    }
-                    if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                        if !item_disabled {
+                .when_some(own_key_state, |el, (on_key, nav_options, nav_handles)| {
+                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if group_disabled {
+                            return;
+                        }
+                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                            if !item_disabled {
+                                cx.stop_propagation();
+                                if !is_selected && let Some(handler) = &on_key {
+                                    handler(nav_options[ix].value.clone(), window, cx);
+                                }
+                            }
+                            return;
+                        }
+                        let target = match event.keystroke.key.as_str() {
+                            "down" | "right" => {
+                                next_enabled_card(&nav_options, ix, 1, group_disabled)
+                            }
+                            "up" | "left" => {
+                                next_enabled_card(&nav_options, ix, -1, group_disabled)
+                            }
+                            "home" => edge_enabled_card(&nav_options, false, group_disabled),
+                            "end" => edge_enabled_card(&nav_options, true, group_disabled),
+                            _ => None,
+                        };
+                        if let Some(next_ix) = target {
                             cx.stop_propagation();
-                            if !is_selected && let Some(handler) = &on_key {
-                                handler(nav_options[ix].value.clone(), window, cx);
+                            window.focus(&nav_handles[next_ix], cx);
+                            if (next_ix != ix || !is_selected)
+                                && let Some(handler) = &on_key
+                            {
+                                handler(nav_options[next_ix].value.clone(), window, cx);
                             }
                         }
-                        return;
-                    }
-                    let target = match event.keystroke.key.as_str() {
-                        "down" | "right" => next_enabled_card(&nav_options, ix, 1, group_disabled),
-                        "up" | "left" => next_enabled_card(&nav_options, ix, -1, group_disabled),
-                        "home" => edge_enabled_card(&nav_options, false, group_disabled),
-                        "end" => edge_enabled_card(&nav_options, true, group_disabled),
-                        _ => None,
-                    };
-                    if let Some(next_ix) = target {
-                        cx.stop_propagation();
-                        window.focus(&nav_handles[next_ix], cx);
-                        if (next_ix != ix || !is_selected)
-                            && let Some(handler) = &on_key
-                        {
-                            handler(nav_options[next_ix].value.clone(), window, cx);
-                        }
-                    }
+                    })
                 });
 
             if self.indicator == RadioIndicator::Start {
@@ -833,7 +931,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// A wrapping ghost button with Stable's inset leading accent when selected.
+/// A wrapping choice row that shows selection with the raised `on` state fill.
 /// Pass it to a RadioGroup to display the same option as a labelled radio.
 #[derive(IntoElement)]
 pub struct ChoiceRow {
@@ -889,7 +987,7 @@ impl RenderOnce for ChoiceRow {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
-        let colors = crate::ui::contrast::palette(theme.is_dark());
+        let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
         let selected = self.selected;
         let focused = self.keyboard_focus && window.last_input_was_keyboard();
@@ -901,17 +999,8 @@ impl RenderOnce for ChoiceRow {
             .line_height(relative(tokens::LINE_HEIGHT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
-            .when_else(
-                selected,
-                |row| {
-                    row.bg(rgba(colors.control_active_bg))
-                        .text_color(theme.primary)
-                        .border_l(pad(tokens::DROP_INDICATOR_HEIGHT))
-                        .border_color(theme.primary)
-                        .pl(pad(tokens::SPACE_6XL - tokens::DROP_INDICATOR_HEIGHT))
-                },
-                |row| row.hover(move |s| s.bg(rgba(colors.chrome_hover))),
-            )
+            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .control_states(states, selected)
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
                 row.aria_active_descendant()
@@ -1131,8 +1220,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keyboard_outline_is_opt_in_and_click_restores_the_leading_accent(cx: &mut TestAppContext) {
-        use gpui::{Edges, ScaledPixels, VisualTestContext};
+    fn keyboard_outline_is_opt_in_and_click_clears_it(cx: &mut TestAppContext) {
+        use crate::shell::theme::Theme;
+        use gpui::{Background, Edges, ScaledPixels, VisualTestContext};
         use gpui_component::ActiveTheme;
 
         cx.update(|cx| {
@@ -1151,22 +1241,36 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
                 let width = ScaledPixels(2. * scale);
-                let accent = Edges {
-                    left: width,
-                    ..Default::default()
-                };
-                for (bounds, widths) in [
-                    (active, if keyboard { Edges::all(width) } else { accent }),
-                    (other, accent),
-                ] {
+                let states = Theme::new(cx.theme().is_dark()).raised;
+                let active_fill: Background =
+                    if keyboard { states.on } else { states.on_hover }.into();
+                let other_fill: Background = states.on.into();
+                let quads = window.painted_quads();
+                for (bounds, fill, outlined) in
+                    [(active, active_fill, keyboard), (other, other_fill, false)]
+                {
+                    let scaled = bounds.scale(scale);
                     assert!(
-                        window.painted_quads().iter().any(|quad| {
-                            quad.bounds == bounds.scale(scale)
-                                && quad.border_color == cx.theme().primary
-                                && quad.border_widths == widths
+                        quads.iter().any(|quad| {
+                            quad.bounds == scaled
+                                && quad.background == fill
+                                && quad.border_widths == Edges::default()
                         }),
-                        "expected {widths:?} at {bounds:?}"
+                        "expected state fill {fill:?} at {bounds:?}"
                     );
+                    let border_quad = quads.iter().find(|quad| {
+                        quad.bounds == scaled && quad.border_widths != Edges::default()
+                    });
+                    if outlined {
+                        let quad = border_quad.expect("missing keyboard outline quad");
+                        assert_eq!(quad.border_color, cx.theme().primary);
+                        assert_eq!(quad.border_widths, Edges::all(width));
+                    } else {
+                        assert!(
+                            border_quad.is_none(),
+                            "expected no border quad at {bounds:?}, got {border_quad:?}"
+                        );
+                    }
                 }
             });
         };

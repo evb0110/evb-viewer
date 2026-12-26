@@ -180,7 +180,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.push((at.fraction(), at.line(&strings)))
     })
     .unwrap();
-    assert!(output.text_lost.is_empty());
+    assert!(output.losses.is_empty());
     let output = output.output;
     assert_eq!(
         texts(&output.path),
@@ -297,6 +297,48 @@ fn images_insert_as_pages_in_their_order_and_undo_removes_them() {
         .working()
         .map_or_else(|| source.clone(), |lease| lease.path.clone());
     assert_eq!(texts(&current), ["Page 1", "Page 2", "Page 3"]);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
+fn a_damaged_list_of_attached_files_is_named_when_combined_or_inserted() {
+    let (docs, store) = root("damaged-attachments");
+    let source = docs.join("book.pdf");
+    pdf(&source, "Page", 1, "", &[]);
+    let damaged = docs.join("damaged.pdf");
+    let list = "/Names << /EmbeddedFiles << /Names [(lost) 99 0 R] >> >>";
+    pdf(&damaged, "Damaged", 1, list, &[]);
+    let expected = [combine::FileLoss {
+        file: "damaged.pdf".into(),
+        lost: combine::Lost::Attachments,
+    }];
+    let png = docs.join("plate.png");
+    image(&png, 60, 40);
+    // The place among the files counts the images of one run too.
+    let list = [png.clone(), png, source.clone(), damaged.clone()];
+    let supervisor = jobs::app().unwrap();
+    let stop = jobs::Stop::default();
+    let combined = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_| {}).unwrap();
+    assert_eq!(combined.losses, expected);
+
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    let op = PageOp::Insert {
+        after: 1,
+        sources: vec![damaged],
+    };
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let ticket = edits.begin_pages(op, &revision, vec![page].into()).unwrap();
+    let done = edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, super::pages::Paged::Done { losses, .. } if losses == expected));
+    edits.retire(true).unwrap();
 }
 
 /// `pdf` with one more index entry, for an unused number, that points at another object.
@@ -610,12 +652,12 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     let damaged = docs.join("damaged.djvu");
     fs::write(&damaged, bytes).unwrap();
     let list = [book, damaged];
-    let expected = [combine::LostText {
+    let expected = [combine::FileLoss {
         file: "damaged.djvu".into(),
-        pages: vec![1],
+        lost: combine::Lost::Text(vec![1]),
     }];
     let combined = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_| {}).unwrap();
-    assert_eq!(combined.text_lost, expected);
+    assert_eq!(combined.losses, expected);
     assert_eq!(combine::one_pdf(&list).unwrap().2, expected);
 }
 

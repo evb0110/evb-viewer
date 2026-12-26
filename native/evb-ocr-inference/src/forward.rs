@@ -134,12 +134,24 @@ pub enum Lin {
 }
 
 impl Lin {
-    /// Packs columns [c0, c0+k) of the weight matrices (gates joined one below the other).
-    fn from(ws: &[&Weights], c0: usize, k: usize, with_bias: bool) -> Lin {
-        match ws[0] {
+    /// Packs columns [c0, c0+k) of the weight matrices (gates joined one below the other)
+    /// directly into packed panels without concatenating them into a temporary buffer.
+    fn from(ws: &[Weights], c0: usize, k: usize, with_bias: bool) -> Lin {
+        match &ws[0] {
             Weights::Int { .. } => {
-                let (mut all, mut bias, mut scale, mut m) = (vec![], vec![], vec![], 0);
                 let cols = ws[0].cols();
+                let m: usize = ws
+                    .iter()
+                    .filter_map(|w| match w {
+                        Weights::Int { rows, .. } => Some(*rows),
+                        Weights::Float { .. } => None,
+                    })
+                    .sum();
+                let mut stack = [(&[][..], 0usize); 8];
+                let mut heap = Vec::new();
+                let mut count = 0usize;
+                let mut bias = Vec::with_capacity(m);
+                let mut scale = Vec::with_capacity(m);
                 for w in ws {
                     if let Weights::Int {
                         rows,
@@ -148,37 +160,66 @@ impl Lin {
                         scales,
                     } = w
                     {
-                        all.extend_from_slice(w);
+                        if ws.len() <= stack.len() {
+                            stack[count] = (w.as_slice(), *rows);
+                            count += 1;
+                        } else {
+                            heap.push((w.as_slice(), *rows));
+                        }
                         for r in 0..*rows {
                             bias.push(if with_bias {
                                 w[r * c + c - 1] as i32 * 127
                             } else {
                                 0
                             });
-                            scale.push(scales[r]);
                         }
-                        m += rows;
+                        scale.extend_from_slice(&scales[..*rows]);
                     }
                 }
+                let blocks = if ws.len() <= stack.len() {
+                    &stack[..count]
+                } else {
+                    &heap
+                };
                 Lin::I {
-                    a: PackedI8::new(&all, m, cols, c0, k),
+                    a: PackedI8::from_blocks(blocks, cols, c0, k),
                     bias,
                     scale,
                 }
             }
             Weights::Float { .. } => {
-                let (mut all, mut bias, mut m) = (vec![], vec![], 0);
                 let cols = ws[0].cols();
+                let m: usize = ws
+                    .iter()
+                    .filter_map(|w| match w {
+                        Weights::Float { rows, .. } => Some(*rows),
+                        Weights::Int { .. } => None,
+                    })
+                    .sum();
+                let mp = m.next_multiple_of(8);
+                let mut stack = [(&[][..], 0usize); 8];
+                let mut heap = Vec::new();
+                let mut count = 0usize;
+                let mut bias = Vec::with_capacity(mp);
                 for w in ws {
                     if let Weights::Float { rows, cols: c, w } = w {
-                        all.extend_from_slice(w);
+                        if ws.len() <= stack.len() {
+                            stack[count] = (w.as_slice(), *rows);
+                            count += 1;
+                        } else {
+                            heap.push((w.as_slice(), *rows));
+                        }
                         for r in 0..*rows {
                             bias.push(if with_bias { w[r * c + c - 1] } else { 0.0 });
                         }
-                        m += rows;
                     }
                 }
-                let a = PackedF32::new(&all, m, cols, c0, k);
+                let blocks = if ws.len() <= stack.len() {
+                    &stack[..count]
+                } else {
+                    &heap
+                };
+                let a = PackedF32::from_blocks(blocks, cols, c0, k);
                 bias.resize(a.mp, 0.0);
                 Lin::F { a, bias }
             }
@@ -258,12 +299,13 @@ pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
         Layer::Maxpool { sx, sy, .. } => Prep::Maxpool { sx: *sx, sy: *sy },
         Layer::Reconfig { sx, sy, .. } => Prep::Reconfig { sx: *sx, sy: *sy },
         Layer::FC { kind, ni, no, w } => {
-            check_weights(&[w], *no, ni + 1)?;
+            let ws = std::slice::from_ref(w);
+            check_weights(ws, *no, ni + 1)?;
             Prep::FC {
                 kind: *kind,
                 ni: *ni,
                 no: *no,
-                lin: Lin::from(&[w], 0, *ni, true),
+                lin: Lin::from(ws, 0, *ni, true),
             }
         }
         Layer::Lstm {
@@ -276,19 +318,18 @@ pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
             gates,
             softmax,
         } => {
-            let g: Vec<&Weights> = gates.iter().collect(); // CI, GI, GF1, GO(, GFS)
             let na = ni + nf + ns + if *is_2d { *ns } else { 0 };
-            if g.len() != if *is_2d { 5 } else { 4 } {
+            if gates.len() != if *is_2d { 5 } else { 4 } {
                 return Err("invalid LSTM gate count".into());
             }
-            check_weights(&g, *ns, na + 1)?;
+            check_weights(gates, *ns, na + 1)?;
             if softmax.is_none() && !*is_2d {
                 return Ok(Prep::Lstm {
                     summary: *kind == NT::LstmSummary,
                     ni: *ni,
                     ns: *ns,
-                    wx: Lin::from(&g, 0, *ni, true),
-                    wh: Lin::from(&g, *ni, *ns, false),
+                    wx: Lin::from(gates, 0, *ni, true),
+                    wh: Lin::from(gates, *ni, *ns, false),
                 });
             }
             let sm = match softmax.as_deref() {
@@ -299,8 +340,9 @@ pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
                     no: sno,
                     w,
                 }) if sni == ns && sno == no => {
-                    check_weights(&[w], *no, ns + 1)?;
-                    Some((*sk, Lin::from(&[w], 0, *ns, true)))
+                    let ws = std::slice::from_ref(w);
+                    check_weights(ws, *no, ns + 1)?;
+                    Some((*sk, Lin::from(ws, 0, *ns, true)))
                 }
                 Some(_) => {
                     return Err(
@@ -318,19 +360,19 @@ pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
                 nf: *nf,
                 no: if sm.is_some() { *no } else { 0 },
                 encoded: *kind == NT::LstmSoftmaxEncoded,
-                wx: if float_w(&g) {
-                    Lin::from(&g, 0, na, true)
+                wx: if float_w(gates) {
+                    Lin::from(gates, 0, na, true)
                 } else {
-                    Lin::from(&g, 0, *ni, true)
+                    Lin::from(gates, 0, *ni, true)
                 },
-                wr: Lin::from(&g, *ni, na - ni, false),
+                wr: Lin::from(gates, *ni, na - ni, false),
                 softmax: sm,
             }))
         }
     })
 }
 
-fn float_w(g: &[&Weights]) -> bool {
+fn float_w(g: &[Weights]) -> bool {
     matches!(g[0], Weights::Float { .. })
 }
 
@@ -341,7 +383,7 @@ pub fn prepare(l: &Layer) -> Prep {
 }
 
 /// Verifies that the weight matrices are in the same mode, `rows` x `cols` and (if int) sufficiently scaled.
-fn check_weights(ws: &[&Weights], rows: usize, cols: usize) -> Result<(), String> {
+fn check_weights(ws: &[Weights], rows: usize, cols: usize) -> Result<(), String> {
     let int = ws[0].is_int();
     for w in ws {
         let ok = match w {
