@@ -1596,6 +1596,16 @@ impl Viewer {
             .filter(|page| *page >= 1 && *page <= count)
     }
 
+    #[cfg(test)]
+    pub(crate) fn rail_followed_for_test(&self) -> usize {
+        self.rail.followed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
+        self.rail.scroll
+    }
+
     /// The thumbnails of the open document, as the sidebar's page list.
     pub(super) fn rail_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_rail_sections();
