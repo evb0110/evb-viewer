@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualidade: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarização: {value}',
+                binarization: 'Método de preto e branco: {value}',
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
-                thickness: 'Limiar P&B: {value}',
+                thickness: 'Tinta P&B: {value}',
                 crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Configurações',
             changedFromDefaults: 'Alterado em relação ao padrão: {settings}',
+            changed: 'Alterado: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name}: sim',
+            changedOff: '{name}: não',
             tabs: {
                 document: 'Documento',
                 page: 'Página {page}',
@@ -57,7 +61,7 @@ export default {
             contentPlacement: 'Posicionamento de conteúdo',
             contentPlacementFixedHint: 'Ou escolha uma posição fixa',
             inkNeedsContentBoxes:
-                'A correção automática da curvatura substitui o conteúdo detectado, então o posicionamento pela tinta passa a “Superior central”.',
+                'A correção da curvatura da página substitui o conteúdo detectado, então o posicionamento pela tinta passa a “Superior central”.',
             resetDocument: {
                 confirm: 'Restaurar tudo para os padrões?',
                 body: 'Todas as configurações, inclusive as configurações próprias de cada página, voltarão aos padrões. Esta ação não pode ser desfeita.',
@@ -142,11 +146,17 @@ export default {
         advanced: {
             title: 'Avançado',
             binarization: {
-                label: 'Método de binarização',
+                label: 'Método de preto e branco',
                 auto: 'Automático',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Equilibrado (Otsu)',
+                sauvola: 'Sombras e manchas (Sauvola)',
+                wolf: 'Texto desbotado (Wolf)',
+                description: {
+                    auto: 'Recomendado: usa o método equilibrado padrão para texto nítido e papel limpo.',
+                    otsu: 'Parte dos tons gerais da tinta e do papel da página, com ajustes locais. Ideal para digitalizações com luz uniforme.',
+                    sauvola: 'Ajusta-se ao papel e à tinta ao redor. Ajuda em digitalizações com sombras, manchas ou papel irregular.',
+                    wolf: 'Usa os tons mais escuros da página como referência. Ajuda a recuperar texto fraco em papel irregular.',
+                },
             },
             despeckle: {
                 label: 'Remoção de manchas',
@@ -155,15 +165,15 @@ export default {
                 normal: 'Normal',
                 aggressive: 'Intensiva',
             },
-            normalizeIllumination: 'Normalizar a iluminação irregular',
+            normalizeIllumination: 'Uniformizar a iluminação irregular',
             autoDewarp: 'Corrigir automaticamente a curvatura da página (experimental)',
             autoDewarpDepth: 'Profundidade da curvatura da página',
             autoDewarpDepthAutomatic: 'Automática',
             bwThreshold: {
-                label: 'Limiar P&B',
+                label: 'Tinta P&B',
                 lessInk: 'Menos tinta',
                 moreInk: 'Mais tinta',
-                previewUnaffected: 'Esta página usa o modo “{mode}”. O limiar P&B não tem efeito nesta página.',
+                previewUnaffected: 'Esta página usa o modo “{mode}”. A tinta P&B não tem efeito nesta página.',
                 previewUnresolved: 'O modo de saída desta página ainda não foi determinado.',
             },
         },
@@ -195,7 +205,7 @@ export default {
                 other: '{count} páginas de origem',
             }),
             technicalDetails: 'Detalhes técnicos',
-            detecting: 'Detectando…',
+            detecting: 'Verificando…',
             includeInOutput: 'Incluir na saída',
             excludedFromOutput: 'Excluído da saída',
             includeSelectedInOutput: 'Incluir {count} páginas selecionadas na saída',
@@ -213,7 +223,7 @@ export default {
             keepThisSize: 'Manter este tamanho',
             detectedSingle: 'Detectada como página única.',
             detectedSpread: 'Detectada como página dupla.',
-            detectedOffcut: 'Detectada como página com recorte.',
+            detectedOffcut: 'Detectada como página com uma faixa lateral extra.',
             cohortConflictSpreadHint: 'Mantida como uma só página, embora a maioria das folhas deste tamanho seja de páginas duplas.',
             cohortConflictSingleHint: 'Dividida em duas páginas, embora a maioria das folhas deste tamanho seja de páginas únicas.',
             layoutFallbackHint: 'Não foi encontrado um lugar seguro para cortar esta folha, por isso ela foi mantida inteira.',
@@ -241,7 +251,7 @@ export default {
             sourceLoading: 'Carregando páginas de origem…',
             sourceUnavailable: 'As páginas de origem não estão disponíveis',
             sourceUnavailableHint: 'Retorne ao leitor e reabra a Limpeza de digitalização. Se o problema persistir, reabra o documento.',
-            detectionPending: 'Detectando página {page}',
+            detectionPending: 'Verificando página {page}',
             diagnostics: {
                 modeDecision: 'Decisão do modo',
                 contentTrim: 'Corte do conteúdo',
@@ -253,17 +263,17 @@ export default {
                     blank: 'A página parece em branco',
                     'color-chroma': 'Conteúdo colorido visível',
                     'text-with-pictures': 'Texto com regiões de imagem',
-                    'continuous-tone': 'Conteúdo de tom contínuo',
+                    'continuous-tone': 'Fotos ou sombreados suaves',
                     'bimodal-text': 'Separação nítida entre texto e fundo',
-                    'uncertain-tonal': 'Indícios incertos; os tons são preservados',
+                    'uncertain-tonal': 'Tipo de página incerto; tons preservados',
                 },
                 layout: 'Layout',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Ajustado com indícios do documento inteiro',
-                splitAbstained: 'O detector de divisão não tomou uma decisão',
+                reconciled: 'Ajustado para combinar com o resto do documento',
+                splitAbstained: 'Não foi possível decidir com segurança onde dividir',
                 deskew: 'Correção de inclinação',
                 deskewManualValue: '{angle}° · manual',
-                binarization: 'Binarização',
+                binarization: 'Método de preto e branco',
                 contrastIllumination: 'Contraste / luz',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Bordas / traço',
@@ -273,7 +283,7 @@ export default {
                 despeckleFallback: 'Método alternativo para remoção de manchas',
                 fallbackUsed: 'Usado',
                 fallbackNotUsed: 'Não usado',
-                dewarp: 'Correção automática de curvatura',
+                dewarp: 'Correção da curvatura da página',
                 dewarpApplied: 'Aplicada · {confidence}',
                 dewarpGated: 'Não aplicada pelo controle de qualidade · {confidence}',
                 acceptedTrim: 'Corte aceito',
@@ -301,7 +311,7 @@ export default {
             classification: {
                 single: 'Página única',
                 spread: 'Página dupla',
-                offcut: 'Recorte',
+                offcut: 'Faixa lateral',
             },
             override: {
                 auto: 'Auto',
@@ -402,7 +412,7 @@ export default {
             },
         },
         rasterNotice:
-            'A cor preserva as cores da digitalização; os tons de cinza as convertem em cinza. As páginas são rasterizadas na resolução de origem detectada (150–600 DPI).',
+            'A cor preserva as cores da digitalização; os tons de cinza as convertem em cinza. As páginas são salvas como imagens na resolução de origem detectada (150–600 DPI).',
         lossNotice:
             'O texto de origem e as anotações são preservados nas páginas limpas. Uma página cuja curvatura é corrigida ou que é deformada de outra forma mantém apenas a imagem, então um processamento que deformaria uma página com anotações é interrompido. Desative a correção da curvatura da página ou ative “Imagens originais” para mantê-las. Formulários, anexos e desenhos vetoriais não são transferidos.',
         imageOnly: 'As páginas são reconstruídas como imagens.',
@@ -410,14 +420,32 @@ export default {
         cleanUp: 'Limpar',
         cleanUpPage: 'Limpar página {page}',
         cleanUpPages: 'Limpar {count} páginas',
+        cleanUpAll: plural({
+            one: 'Limpar {count} página',
+            other: 'Limpar {count} páginas',
+        }),
+        cleanUpSelected: plural({
+            one: 'Limpar {count} página selecionada',
+            other: 'Limpar {count} páginas selecionadas',
+        }),
+        start: {
+            copy: 'Cria uma cópia limpa. O original não é alterado.',
+            checking: 'Verificando páginas: {done} de {total}. Você já pode começar.',
+            step: 'Verificando páginas',
+            ready: 'Pronto. Inicie a limpeza ou ajuste uma página antes.',
+            worthALook: plural({
+                one: 'Vale a pena ver {count} página',
+                other: 'Vale a pena ver {count} páginas',
+            }),
+        },
         estimateExact: 'Páginas de origem: {input} → páginas de saída: {output}',
         estimateAbout: 'Páginas de origem: {input} → páginas de saída: cerca de {output}',
         detectAll: {
-            action: 'Detectar o layout de todas as páginas',
-            cancelDetection: 'Parar a detecção de páginas — as páginas já detectadas mantêm o resultado',
+            action: 'Verificar todas as páginas',
+            cancelDetection: 'Parar a verificação de páginas — as páginas já verificadas mantêm o resultado',
             canceling: 'Cancelando…',
-            failed: 'Falha na detecção de páginas.',
-            evidenceMissing: 'Antes da limpeza, é preciso analisar todas as páginas. Execute a detecção novamente.',
+            failed: 'Falha na verificação das páginas.',
+            evidenceMissing: 'Antes da limpeza, é preciso analisar todas as páginas. Verifique as páginas novamente.',
         },
         errors: {
             encrypted: 'Este PDF está criptografado. Digite a senha e tente novamente.',
@@ -437,19 +465,20 @@ export default {
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
             sourceMissing: 'O PDF de origem não está mais disponível. Ele pode ter sido movido ou excluído.',
             canceled: 'A limpeza da digitalização foi cancelada.',
-            detectionResultsUnavailable: 'Os resultados da detecção de páginas não estão mais disponíveis. Execute a detecção novamente.',
+            detectionResultsUnavailable:
+                'Os resultados da verificação das páginas não estão mais disponíveis. Verifique as páginas novamente.',
             internal: 'A limpeza da digitalização falhou inesperadamente.',
             inkPlacementMissing:
-                'Faltam dados de posicionamento por tinta para uma página selecionada. Execute a detecção novamente ou escolha outro alinhamento.',
+                'Faltam dados de posicionamento por tinta para uma página selecionada. Verifique as páginas novamente ou escolha outro alinhamento.',
             alreadyRunning: 'A limpeza da digitalização já está em andamento.',
-            detectionSubscriptionFailed: 'Não foi possível acompanhar a detecção das páginas após a falha da assinatura.',
+            detectionSubscriptionFailed: 'Não foi possível acompanhar a verificação das páginas após a falha da assinatura.',
             runSubscriptionFailed: 'Não foi possível acompanhar a limpeza da digitalização após a falha da assinatura.',
             runRecoveryFailed: 'Não foi possível recuperar a limpeza da digitalização após a restauração da sessão do renderizador.',
             insufficientScratch: 'Não há espaço livre suficiente no disco temporário para analisar este documento.',
             insufficientScratchSpace: 'Libere espaço em disco e tente novamente: são necessários {required} e há {available} livres.',
         },
         documentChangedBeforeRun:
-            'O documento foi alterado enquanto a detecção estava sendo interrompida. Revise-o e inicie a limpeza novamente.',
+            'O documento foi alterado enquanto as páginas estavam sendo verificadas. Revise-o e inicie a limpeza novamente.',
         runDisabled: {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative “Pular páginas em branco”.',
@@ -491,7 +520,7 @@ export default {
             showDetails: 'Mostrar detalhes do progresso. {status}',
             step: {
                 read: 'Ler imagens das páginas',
-                detect: 'Detectar layout da página',
+                detect: 'Verificar layout da página',
                 compare: 'Verificar de novo páginas incertas',
                 prepare: 'Preparar documento',
                 clean: 'Limpar páginas',
@@ -515,7 +544,7 @@ export default {
             detail: {
                 queued: 'Aguardando início',
                 read: 'Lendo imagens das páginas',
-                detect: 'Detectando o layout da página',
+                detect: 'Verificando o layout da página',
                 compare: 'Verificando páginas incertas',
                 calibrate: 'Alinhando o posicionamento das páginas',
                 starting: 'Iniciando a limpeza',
@@ -531,7 +560,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Decodificando página',
-                background: 'Normalizando fundo',
+                background: 'Uniformizando o fundo',
                 analyze: 'Analisando layout da página',
                 deskew: 'Endireitando página',
                 render: 'Renderizando página limpa',
@@ -554,8 +583,8 @@ export default {
                 other: 'Foram divididas {count} páginas duplas.',
             }),
             offcuts: plural({
-                one: 'Foi descartado {count} recorte.',
-                other: 'Foram descartados {count} recortes.',
+                one: 'Foi removida {count} faixa lateral extra.',
+                other: 'Foram removidas {count} faixas laterais extras.',
             }),
             blank: plural({
                 one: 'Foi pulada {count} página em branco.',
@@ -1217,7 +1246,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Pré-processamento',
+            label: 'Limpeza da imagem',
             options: {
                 off: 'Desativado',
                 clean: 'Limpar digitalização',
@@ -1317,8 +1346,8 @@ export default {
             earlyPrintUnavailable:
                 'A página {page} parece um impresso antigo, mas os modelos de impressos antigos não estavam disponíveis, então o s longo (ſ), o æ e as ligaduras podem ser lidos errado.',
             preprocessingGeometryChanged:
-                'Página {page}: a limpeza da digitalização alterou a geometria da página; a imagem original foi usada.',
-            sourceDpiLimited: 'Página {page}: a resolução de origem limitou os DPI efetivos do OCR.',
+                'Página {page}: a limpeza da digitalização alterou o tamanho da página; a imagem original foi usada.',
+            sourceDpiLimited: 'Página {page}: o OCR foi executado com uma resolução mais baixa, o que pode limitar o detalhe do texto.',
             existingTextSkipped: 'Página {page}: o texto existente foi preservado.',
             noTextRecognized: 'Página {page}: nenhum texto foi reconhecido; a página não foi alterada.',
         },
@@ -1330,7 +1359,7 @@ export default {
         progressStage: {
             modelPrep: 'Baixando modelos de idioma...',
             pdfPrep: 'Preparando PDF...',
-            dpiInspection: 'Inspecionando DPI de origem...',
+            dpiInspection: 'Verificando a resolução da digitalização...',
             pageSizeProbing: 'Verificando tamanhos de página...',
             merging: 'Unindo PDF pesquisável...',
             indexing: 'Indexando texto OCR...',
