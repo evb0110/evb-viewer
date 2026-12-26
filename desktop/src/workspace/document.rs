@@ -24,7 +24,7 @@ use crate::{
         preferences::FileId,
         review::{Carried, OnDisk, Review},
     },
-    store::{lease::ReadLease, witness},
+    store::lease::ReadLease,
 };
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
@@ -527,17 +527,13 @@ impl SharedDocument {
     }
 
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to. A file this app has just written is this document only in exactly the version it holds.
+    /// saves to. A file this app has just written is this document only if it opened those very bytes.
     pub fn shows(&self, grant: &Grant) -> bool {
         if !self.published_destination {
             return false;
         }
         if grant.is_just_written() {
-            let own = self.grant.as_ref().map(Grant::fact);
-            let new = grant.fact();
-            // Without a file id another file can have the same size and time. A second view does no harm.
-            return witness::file_id(&new).is_some()
-                && witness::same(own.as_deref().or(self.version()), Some(&new));
+            return self.grant.as_ref().is_some_and(|own| own.serves(grant));
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
@@ -566,7 +562,7 @@ impl SharedDocument {
     /// As a Save leaves the document: no view has opened the file it wrote.
     #[cfg(test)]
     pub(crate) fn saved_for_test(&mut self) {
-        self.version = witness::path_fact(&self.destination).unwrap();
+        self.version = crate::store::witness::path_fact(&self.destination).unwrap();
         self.grant = None;
     }
 

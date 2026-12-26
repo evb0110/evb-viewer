@@ -20,8 +20,9 @@ pub struct Grant {
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
-    /// This app has just written the file, so an open document of the same name can hold an older version.
-    just_written: bool,
+    /// The `content-v2` fact of the bytes, if this app has just written the file. What is open under the
+    /// same name can hold an older version, and the metadata does not always tell.
+    written: Option<Arc<str>>,
 }
 
 impl Grant {
@@ -50,17 +51,18 @@ impl Grant {
             handle,
             source,
             version,
-            just_written: false,
+            written: None,
         })
     }
 
-    pub(crate) fn just_written(mut self) -> Self {
-        self.just_written = true;
+    /// This app has just written the file, with the bytes `content` names.
+    pub(crate) fn just_written(mut self, content: &str) -> Self {
+        self.written = Some(content.into());
         self
     }
 
     pub(crate) fn is_just_written(&self) -> bool {
-        self.just_written
+        self.written.is_some()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -76,19 +78,31 @@ impl Grant {
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
-        if self.source.ino == 0 || other.source.ino == 0 {
+        let (own, new) = (self.source.told_ino(), other.source.told_ino());
+        if own == 0 || new == 0 {
             return self.path == other.path;
         }
-        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+        (self.source.dev, own) == (other.source.dev, new)
+    }
+
+    /// Whether what was opened by `self` may serve `grant`. For a file this app has just written, only the
+    /// proof that the same bytes were opened counts: a volume can give two files one id, size and time.
+    pub(crate) fn serves(&self, grant: &Grant) -> bool {
+        if grant.is_just_written() {
+            return self.path == grant.path
+                && self.written == grant.written
+                && self.fact() == grant.fact();
+        }
+        self.same_document(grant)
     }
 
     /// Match an unpinned destination against the file selected by this grant.
     pub fn names(&self, path: &Path) -> bool {
         witness::path_stat(path).ok().flatten().is_some_and(|stat| {
-            if self.source.ino == 0 || stat.ino == 0 {
+            if self.source.told_ino() == 0 || stat.told_ino() == 0 {
                 self.path == path
             } else {
-                (self.source.dev, self.source.ino) == (stat.dev, stat.ino)
+                (self.source.dev, self.source.told_ino()) == (stat.dev, stat.told_ino())
             }
         })
     }

@@ -487,7 +487,18 @@ fn probe_written(path: PathBuf, written: &str) -> Result<Grant, Error> {
     if read.is_none_or(|(content, _)| content != written) || grant.recheck().is_err() {
         return Err(Error::new("replaced", "Another file has the name by now"));
     }
-    Ok(grant.just_written())
+    Ok(grant.just_written(written))
+}
+
+/// Why `grant` did not open. The PDF this app wrote is whole and has no password, so one that needs its
+/// working copy is another file under that name. The working copy would open whatever is there.
+fn refused(grant: &Grant, error: Error) -> Error {
+    if grant.is_just_written()
+        && (crate::pilot_edit::opens_prepared(&error.code) || grant.recheck().is_err())
+    {
+        return Error::new("replaced", "Another file has the name by now");
+    }
+    error
 }
 
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
@@ -497,7 +508,8 @@ fn open_granted(
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
-    let opened = Opened::from_grant(grant, None, readers, None)?;
+    let opened = Opened::from_grant(grant.clone(), None, readers, None)
+        .map_err(|error| refused(&grant, error))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
 }
@@ -1076,6 +1088,26 @@ mod tests {
         assert_eq!(received, bad);
         assert_eq!(probe(received).err().unwrap().code, "invalid-source");
         drop(owner);
+    }
+
+    /// The working copy of a locked or damaged PDF would open whatever has the name by now.
+    #[test]
+    fn a_file_that_replaced_the_written_one_never_opens_through_a_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let picked = Grant::acquire(path.clone()).unwrap();
+        let written = picked.clone().just_written("content-v2:9:");
+        for code in ["encrypted", "corrupt-xref"] {
+            assert!(crate::pilot_edit::opens_prepared(code));
+            let code_of = |grant| refused(grant, Error::new(code, "")).code;
+            assert_eq!(code_of(&picked), code);
+            assert_eq!(code_of(&written), "replaced");
+        }
+        let other = || Error::new("io", "no process");
+        assert_eq!(refused(&written, other()).code, "io");
+        std::fs::write(&path, b"another file").unwrap();
+        assert_eq!(refused(&written, other()).code, "replaced");
     }
 
     #[test]

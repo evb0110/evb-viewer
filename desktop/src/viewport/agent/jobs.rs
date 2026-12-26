@@ -1250,7 +1250,8 @@ mod tests {
         // The worker's answer settles it, whatever it is.
         let selected = json!({"selectedPages": [1]});
         let (ok_receipt, mut ok_wait, commit) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
-        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
+        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+        let (lost_receipt, mut lost_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
         let ended = |result| gpui::Task::ready(result);
         let saved = dir.join("extracted.pdf");
         cx.update(|_, cx| {
@@ -1263,6 +1264,9 @@ mod tests {
                 viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
                 let full = crate::engine::Error::new("io", "disk full");
                 viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
+                let lost = crate::engine::Error::new("extract", "no answer")
+                    .with_reason(crate::engine::UserReason::PublicationUncertain);
+                viewer.follow_extraction(ended(Err(lost)), Some(lost_receipt), cx);
             });
         });
         cx.run_until_parked();
@@ -1272,6 +1276,8 @@ mod tests {
                 json!({"selectedPages": [1]})
             );
             assert!((err_wait.poll)(cx).unwrap().is_err());
+            let told = (lost_wait.poll)(cx).unwrap().unwrap_err();
+            assert!(told.starts_with("Result unknown"), "{told}");
             assert!(commit.get().is_none(), "an extraction changes nothing");
         });
         let _ = std::fs::remove_dir_all(dir);

@@ -538,6 +538,9 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
+            _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
+                .editor
+                .feedback_error("errors.save.publicationUncertain", error),
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
                 match name {
@@ -1004,9 +1007,9 @@ impl Viewer {
     ) {
         cx.spawn(async move |this, cx| {
             let written = task.await;
-            // The file is there, even if the reader has closed this tab.
-            if let (Ok(_), Some(receipt)) = (&written, agent) {
-                receipt.written();
+            // The reader may have closed this tab. The agent hears what became of the file all the same.
+            if let Some(receipt) = agent {
+                receipt.extracted(&written);
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.finish_extract_pages(written, cx);

@@ -4825,7 +4825,7 @@ fn open_extracted(
     };
     let _reader = view.update(|_, cx| {
         let readers = &cx.global::<Session>().readers;
-        readers.inert_pdf(path, page)
+        readers.inert_written(path, page, &written.content)
     });
     let source = handle
         .update(&mut view, |w, _, _| w.agent_tabs().0.unwrap().to_owned())
@@ -4927,7 +4927,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::rename(&staged, &path).unwrap();
         let _reader = view.update(|_, cx| {
             let readers = &cx.global::<Session>().readers;
-            readers.inert_pdf(path.clone(), page)
+            readers.inert_written(path.clone(), page, &written.content)
         });
         present_extracted(handle, written, &mut view);
 
@@ -4993,7 +4993,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     };
     let _reader = view.update(|_, cx| {
         let readers = &cx.global::<Session>().readers;
-        readers.inert_pdf(path, page)
+        readers.inert_written(path, page, &written.content)
     });
     handle
         .update(&mut view, |w, window, cx| w.activate_tab(&book, window, cx))

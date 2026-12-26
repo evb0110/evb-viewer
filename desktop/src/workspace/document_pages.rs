@@ -25,6 +25,34 @@ const KEPT_MOVES: usize = 32;
 
 /// The longest that pages may take to be written into a file of their own.
 const EXTRACTION_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long a stopped extraction may take to say whether it had written its file.
+const EXTRACTION_ANSWER: Duration = Duration::from_secs(30);
+
+/// What became of an extraction. The limit stops it, but only the worker knows whether its file was written
+/// by then.
+async fn extracted(
+    task: Task<Result<Written, Error>>,
+    stop: &Stop,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Written, Error> {
+    let task = match select(task, executor.timer(EXTRACTION_LIMIT)).await {
+        Either::Left((written, _)) => return written,
+        Either::Right((_, task)) => task,
+    };
+    stop.stop();
+    match select(task, executor.timer(EXTRACTION_ANSWER)).await {
+        Either::Left((Err(error), _)) if error.code == "cancelled" => {
+            Err(Error::new("extract", "The extraction took too long"))
+        }
+        Either::Left((written, _)) => written,
+        // A read or a write that hangs may never answer the stop.
+        Either::Right(_) => Err(Error::new(
+            "extract",
+            "The extraction took too long. It is not known whether the file was written",
+        )
+        .with_reason(crate::engine::UserReason::PublicationUncertain)),
+    }
+}
 
 /// The page maps from a generation to the current one are no longer all kept: where its pages went is
 /// unknown.
@@ -383,7 +411,6 @@ impl SharedDocument {
         let task = cx
             .background_executor()
             .spawn(async move { source.extract(pages, copy, &strings, &running) });
-        let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
         let job = Job {
             document: self.key,
             kind: JobKind::Export,
@@ -391,14 +418,7 @@ impl SharedDocument {
         };
         session::extraction_started(job, name, stop.clone(), cx);
         Ok(cx.spawn(async move |this, cx| {
-            let written = match select(task, limit).await {
-                Either::Left((written, _)) => written,
-                // A read that hangs may never answer the stop. Nothing is published after it.
-                Either::Right(_) => {
-                    stop.stop();
-                    Err(Error::new("extract", "The extraction took too long"))
-                }
-            };
+            let written = extracted(task, &stop, cx.background_executor()).await;
             cx.update(|cx| session::extraction_ended(job, cx));
             let _ = this.update(cx, |_, cx| {
                 session::log(
@@ -1314,5 +1334,55 @@ mod tests {
             step(document, PageMap::reorder(&[1, 0]).unwrap(), 3, true, cx);
             assert_eq!(document.agent_removals().len(), 1);
         });
+    }
+}
+
+#[cfg(test)]
+mod extraction_limit {
+    use super::*;
+    use futures::channel::oneshot;
+
+    /// Lets the worker answer `late` after the limit, or never.
+    fn after_the_limit(
+        late: Option<Result<Written, Error>>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<Written, Error> {
+        let (worker, held) = oneshot::channel();
+        let stop = Stop::default();
+        let task = cx.executor().spawn(async { held.await.unwrap() });
+        let (running, executor) = (stop.clone(), cx.executor());
+        let ended = cx
+            .foreground_executor()
+            .spawn(async move { extracted(task, &running, &executor).await });
+        cx.run_until_parked();
+        assert!(!stop.stopped());
+        cx.executor().advance_clock(EXTRACTION_LIMIT);
+        cx.run_until_parked();
+        assert!(stop.stopped(), "the limit stops the worker");
+        assert!(!ended.is_ready(), "the worker has not answered");
+        match late {
+            Some(late) => assert!(worker.send(late).is_ok()),
+            None => cx.executor().advance_clock(EXTRACTION_ANSWER),
+        }
+        cx.run_until_parked();
+        futures::FutureExt::now_or_never(ended).expect("it ends")
+    }
+
+    /// The limit can pass while the file is put in its place. Then the file is there, and it is said.
+    #[gpui::test]
+    fn an_extraction_over_its_limit_ends_as_its_worker_says(cx: &mut gpui::TestAppContext) {
+        let written = Written {
+            path: "pages.pdf".into(),
+            content: "content-v2:9:".into(),
+        };
+        let ended = after_the_limit(Some(Ok(written)), cx).unwrap();
+        assert_eq!(ended.path, std::path::Path::new("pages.pdf"));
+
+        let stopped = after_the_limit(Some(Err(Error::new("cancelled", ""))), cx).unwrap_err();
+        assert_eq!((&*stopped.code, stopped.user_reason), ("extract", None));
+
+        let silent = after_the_limit(None, cx).unwrap_err();
+        let unknown = crate::engine::UserReason::PublicationUncertain;
+        assert_eq!(silent.user_reason, Some(unknown));
     }
 }
