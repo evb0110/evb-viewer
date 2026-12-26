@@ -9156,11 +9156,7 @@ mod tests {
 
     #[test]
     fn two_thick_stems_are_normalized_in_the_rendered_page() {
-        for (dpi, height, expected, fixed_pitch, thick) in [
-            (300.0, 29, 14, false, [12, 13]),
-            (600.0, 57, 7, false, [12, 13]),
-            (600.0, 56, 7, true, [6, 11]),
-        ] {
+        let render = |dpi, height, fixed_pitch, thick: [usize; 2]| {
             let mut image = GrayImage::new(576, 320, 255);
             let mut x = 80;
             for i in 0..14 {
@@ -9184,19 +9180,32 @@ mod tests {
                 ..Default::default()
             };
             let page = crate::engine::render::clean_page(&image, &options, 0).unwrap();
-            let raster = page.outputs[0].image.to_gray();
-            let widths: Vec<_> = raster
-                .row(raster.height() / 2)
-                .split(|&p| p >= 128)
+            page.outputs[0].image.to_gray()
+        };
+        let widths = |row: &[u8]| {
+            row.split(|&p| p >= 128)
                 .filter(|r| !r.is_empty())
                 .map(<[u8]>::len)
-                .collect();
-            assert_eq!(widths.len(), 14);
-            assert_eq!(
-                thick.map(|i| widths[i]),
-                [expected, expected],
-                "{dpi} dpi, fixed pitch {fixed_pitch}: {widths:?}"
-            );
+                .collect::<Vec<_>>()
+        };
+        for (dpi, height, expected) in [(300.0, 29, 14), (600.0, 57, 7)] {
+            let raster = render(dpi, height, false, [12, 13]);
+            let row = widths(raster.row(raster.height() / 2));
+            assert_eq!(row.len(), 14);
+            assert_eq!(row[12..], [expected, expected], "{dpi} dpi");
         }
+
+        // Boundary erosion stops once the stroke budget is met. Compare every
+        // row with ordinary text, since the middle row alone can remain intact.
+        let ordinary = render(600.0, 56, false, [6, 11]);
+        let fixed = render(600.0, 56, true, [6, 11]);
+        assert_eq!(fixed.height(), ordinary.height());
+        let mut narrowed = false;
+        for y in 0..fixed.height() {
+            let row = widths(fixed.row(y));
+            assert_eq!(row, widths(ordinary.row(y)), "row {y}");
+            narrowed |= row.len() == 14 && row[6] < 8 && row[11] < 8;
+        }
+        assert!(narrowed);
     }
 }
