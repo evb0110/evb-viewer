@@ -2471,9 +2471,26 @@ export default {
         downloadingDescription: 'Загружается {version}: {percent} %',
         readyTitle: 'Обновление готово к установке',
         readyDescription: 'Версия {version} загружена. Перезапустите приложение для установки.',
-        successorDescription: 'Скачайте EVB Viewer. В него перейдут открытые документы, несохранённые изменения, доски и настройки.',
+        successorDescription:
+            'EVB Viewer и EVB Viewer Next становятся одним приложением: EVB Viewer. Туда перейдут открытые документы, несохранённые изменения, доски и настройки, а EVB Viewer Next вам больше не понадобится.',
         successorReadyDescription: 'EVB Viewer откроется со всей вашей работой и заменит EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer открыт. Закройте его и повторите попытку.',
+        successorByHand:
+            'Установите скачанный пакет, закройте EVB Viewer Next, затем откройте EVB Viewer. Только когда EVB Viewer покажет ваши документы, удалите старое приложение этой командой в терминале: sudo apt remove evb-viewer-next',
+        successorConnections:
+            'Другие ИИ-приложения, например Codex, потеряют связь с EVB Viewer Next. После перехода подключите их заново в настройках EVB Viewer, пункт «{setting}».',
+        successorOccupiedTitle: 'EVB Viewer ещё открыт',
+        successorOccupied:
+            'У вас два приложения: EVB Viewer с этим значком и EVB Viewer Next, в котором вы сейчас работаете. EVB Viewer должен закрыться, прежде чем ваша работа сможет туда перейти. Сначала он спросит о несохранённых изменениях, а затем откроется снова со всем содержимым.',
+        successorCloseAction: 'Закрыть EVB Viewer и продолжить',
+        successorClosing: 'Ожидание закрытия EVB Viewer. Если он о чём-то спросит, ответьте там.',
+        successorStillOpen: 'EVB Viewer не закрылся, поэтому ничего не перенесено. Ваша работа по-прежнему в EVB Viewer Next.',
+        movedTitle: 'Ваша работа теперь в EVB Viewer',
+        movedDescription: 'EVB Viewer Next вам больше не нужен.',
+        movedOpenAction: 'Открыть EVB Viewer',
+        movedRemoveAction: 'Удалить EVB Viewer Next',
+        movedRemoveCommand: 'Чтобы удалить EVB Viewer Next, введите эту команду в терминале:',
+        movedCopyAction: 'Скопировать команду',
+        movedRemoveFailed: 'Не удалось удалить EVB Viewer Next. В EVB Viewer ничего не изменилось.',
         upToDateTitle: 'Установлена последняя версия',
         upToDateDescription: 'У вас уже актуальная версия ({version}).',
         noNewerVersionTitle: 'Нет более новой версии',

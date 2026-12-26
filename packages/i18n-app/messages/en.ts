@@ -2376,9 +2376,26 @@ export default {
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
-        successorDescription: 'Download EVB Viewer. It takes over your open documents, unsaved changes, whiteboards and settings.',
+        successorDescription:
+            'EVB Viewer and EVB Viewer Next become one app: EVB Viewer. Your open documents, unsaved changes, whiteboards and settings move there, and you no longer need EVB Viewer Next.',
         successorReadyDescription: 'EVB Viewer opens with all your work and replaces EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer is open. Close it and try again.',
+        successorByHand:
+            'Install the downloaded package, close EVB Viewer Next, then open EVB Viewer. Only when EVB Viewer shows your documents, remove the old app with this command in a terminal: sudo apt remove evb-viewer-next',
+        successorConnections:
+            'Other AI apps, such as Codex, lose their connection to EVB Viewer Next. After the move, connect them again in the settings of EVB Viewer under “{setting}”.',
+        successorOccupiedTitle: 'EVB Viewer is still open',
+        successorOccupied:
+            'You have two apps: EVB Viewer, with this icon, and EVB Viewer Next, which you are using now. EVB Viewer has to close before your work can move there. It asks you about unsaved changes first, and then opens again with everything.',
+        successorCloseAction: 'Close EVB Viewer and continue',
+        successorClosing: 'Waiting for EVB Viewer to close. If it asks you something, answer there.',
+        successorStillOpen: 'EVB Viewer did not close, so nothing was moved. Your work is still in EVB Viewer Next.',
+        movedTitle: 'Your work is now in EVB Viewer',
+        movedDescription: 'You no longer need EVB Viewer Next.',
+        movedOpenAction: 'Open EVB Viewer',
+        movedRemoveAction: 'Remove EVB Viewer Next',
+        movedRemoveCommand: 'To remove EVB Viewer Next, enter this command in a terminal:',
+        movedCopyAction: 'Copy command',
+        movedRemoveFailed: 'EVB Viewer Next could not be removed. Nothing in EVB Viewer has changed.',
         upToDateTitle: 'You are up to date',
         upToDateDescription: 'You already have the latest version ({version}).',
         noNewerVersionTitle: 'No newer version available',
