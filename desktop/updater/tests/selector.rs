@@ -998,10 +998,19 @@ fn a_slow_stable_download_continues_without_losing_bytes_when_the_mirror_is_away
 
 #[test]
 fn a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_faster() {
-    for mirror in [
-        Response::ok(vec![0; BYTES.len()]),
-        Response::ok(vec![0; BYTES.len() - 1]),
-        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    for (mirror, expected_progress) in [
+        (
+            Response::ok(vec![0; BYTES.len()]),
+            vec![16, 100, 33, 50, 66, 83, 100],
+        ),
+        (
+            Response::ok(vec![0; BYTES.len() - 1]),
+            vec![16, 33, 50, 66, 83, 100],
+        ),
+        (
+            Response::ok(BYTES).slowly(Duration::from_millis(550)),
+            vec![16, 33, 50, 66, 83, 100],
+        ),
     ] {
         let release = Release::new(WIN, LATER);
         let asset = release.asset();
@@ -1015,9 +1024,56 @@ fn a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_fas
         assert_eq!(result, Ok(()));
         assert_eq!(release.ranges(&asset).len(), 1);
         assert_eq!(release.ranges(&mirrored).len(), 1);
-        assert!(progress.is_sorted(), "{progress:?}");
-        assert_eq!(progress.last(), Some(&100));
+        assert_eq!(progress, expected_progress);
     }
+}
+
+#[test]
+fn a_mirror_that_slows_down_after_proving_fast_returns_to_the_first_source() {
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    release.server.set(
+        &mirrored,
+        Response::ok(BYTES)
+            .slowly(Duration::from_millis(250))
+            .then_slowly(8, Duration::from_millis(1400)),
+    );
+    let started = Instant::now();
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&asset).len(), 1);
+    assert_eq!(release.ranges(&mirrored).len(), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "expected return to primary instead of finishing on slow mirror, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(progress.last(), Some(&100));
+}
+
+#[test]
+fn progress_resets_when_a_late_failing_mirror_returns_to_the_first_source() {
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.set(
+        &asset,
+        Response::ok(BYTES).slowly(Duration::from_millis(550)),
+    );
+    release.server.set(
+        &mirrored,
+        Response::ok(&BYTES[..HALF]).without_content_length(),
+    );
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&asset).len(), 1);
+    assert_eq!(release.ranges(&mirrored).len(), 1);
+    assert_eq!(progress, [16, 50, 33, 50, 66, 83, 100]);
 }
 
 #[test]

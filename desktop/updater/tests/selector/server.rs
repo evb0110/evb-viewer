@@ -20,6 +20,7 @@ pub struct Response {
     declared_len: Option<usize>,
     stalled: bool,
     pause: Duration,
+    late_pause: Option<(usize, Duration)>,
     pub body: Vec<u8>,
 }
 
@@ -33,6 +34,7 @@ impl Response {
             declared_len: Some(len),
             stalled: false,
             pause: Duration::ZERO,
+            late_pause: None,
             body,
         }
     }
@@ -73,6 +75,13 @@ impl Response {
     #[allow(dead_code)] // As above.
     pub fn slowly(mut self, pause: Duration) -> Self {
         self.pause = pause;
+        self
+    }
+
+    /// Waits `pause` before every four bytes once `after` bytes have been sent.
+    #[allow(dead_code)] // Only the updater's own tests slow a transfer mid-stream.
+    pub fn then_slowly(mut self, after: usize, pause: Duration) -> Self {
+        self.late_pause = Some((after, pause));
         self
     }
 
@@ -242,23 +251,31 @@ fn handle_connection(
     );
     // A client refusing length or status may close immediately.
     let _ = tls.write_all(head.as_bytes()).and_then(|()| {
-        if reply.pause.is_zero() {
+        if reply.pause.is_zero() && reply.late_pause.is_none() {
             tls.write_all(&reply.body)?;
         } else {
+            let mut sent = 0_usize;
             for part in reply.body.chunks(4) {
                 tls.flush()?;
-                let deadline = Instant::now() + reply.pause;
-                while !stopping.load(Ordering::Acquire) {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
+                let pause = match reply.late_pause {
+                    Some((after, late)) if sent >= after => late,
+                    _ => reply.pause,
+                };
+                if !pause.is_zero() {
+                    let deadline = Instant::now() + pause;
+                    while !stopping.load(Ordering::Acquire) {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        thread::sleep(left.min(Duration::from_millis(50)));
+                    }
+                    if stopping.load(Ordering::Acquire) {
                         break;
                     }
-                    thread::sleep(left.min(Duration::from_millis(50)));
-                }
-                if stopping.load(Ordering::Acquire) {
-                    break;
                 }
                 tls.write_all(part)?;
+                sent += part.len();
             }
         }
         tls.flush()

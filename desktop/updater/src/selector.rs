@@ -11,6 +11,7 @@
 //! answers always decides, and the mirror never takes part in the selection.
 //! Linux has no such way around GitHub, because root installs what it accepts.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
@@ -804,11 +805,11 @@ impl Updater {
         dir: &Path,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
-        let mut reported = 0_u8;
+        let reported = Cell::new(0_u8);
         let mut progress = |tick: Option<u8>| {
             let tick = tick.filter(|&percent| {
-                if percent > reported {
-                    reported = percent;
+                if percent > reported.get() {
+                    reported.set(percent);
                     true
                 } else {
                     false
@@ -821,13 +822,20 @@ impl Updater {
             unreachable!("sources always contains GitHub");
         };
         let mirror = rest.first();
-        let mut try_mirror =
-            |primary_eta_us: Option<u128>, progress: &mut _| -> Result<bool, TransportError> {
-                let Some(mirror) = mirror else {
-                    return Ok(false);
-                };
-                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress)
+        let mut try_mirror = |primary_eta_us: Option<u128>,
+                              progress: &mut _|
+         -> Result<bool, TransportError> {
+            let Some(mirror) = mirror else {
+                return Ok(false);
             };
+            let before = reported.get();
+            let result =
+                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress);
+            if !matches!(result, Ok(true)) {
+                reported.set(before);
+            }
+            result
+        };
         let pace = if mirror.is_some() {
             Pace::primary(&mut try_mirror)
         } else {

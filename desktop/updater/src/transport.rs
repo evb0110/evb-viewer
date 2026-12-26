@@ -165,11 +165,13 @@ pub(crate) enum Pace<'a, P> {
         window_bytes: u64,
         try_other: TryOther<'a, P>,
     },
-    /// Speculative try of the second source. Must prove faster than the first
-    /// within `MIRROR_PROBE`, or we abort and continue the first.
+    /// Speculative try of the second source. Must prove faster within
+    /// `MIRROR_PROBE`, and afterwards stay at least as fast as `primary_eta_us`
+    /// over every `SLOW_AFTER` window, or we abort and continue the first.
     Challenger {
-        started: Instant,
-        bytes: u64,
+        window_start: Instant,
+        window_bytes: u64,
+        proved: bool,
         primary_eta_us: Option<u128>,
     },
 }
@@ -185,8 +187,9 @@ impl<'a, P> Pace<'a, P> {
 
     pub(crate) fn challenger(primary_eta_us: Option<u128>) -> Self {
         Self::Challenger {
-            started: Instant::now(),
-            bytes: 0,
+            window_start: Instant::now(),
+            window_bytes: 0,
+            proved: false,
             primary_eta_us,
         }
     }
@@ -365,9 +368,10 @@ impl Transport {
                 progress,
             );
             // A source that never sent the file, or a speculative mirror try
-            // that has not yet proven faster, is not worth waiting for.
+            // that has not yet proven faster (or slowed below the first), is
+            // not worth waiting for.
             if transfer.furthest.is_none()
-                || matches!(pace, Pace::Challenger { .. })
+                || matches!(pace, Pace::Challenger { proved: false, .. })
                 || !matches!(result, Err(TransportError::Unavailable(_)))
             {
                 return result;
@@ -442,8 +446,10 @@ impl Transport {
                     })?;
                     transfer.received = 0;
                     transfer.reported = 0;
-                    if let Pace::Primary { window_bytes, .. } = pace {
-                        *window_bytes = 0;
+                    match pace {
+                        Pace::Primary { window_bytes, .. }
+                        | Pace::Challenger { window_bytes, .. } => *window_bytes = 0,
+                        Pace::Unlimited => {}
                     }
                 }
                 transfer.furthest = transfer.furthest.max(Some(0));
@@ -545,17 +551,27 @@ impl Transport {
                         }
                     }
                     Pace::Challenger {
-                        started,
-                        bytes,
+                        window_start,
+                        window_bytes,
+                        proved,
                         primary_eta_us,
                     } => {
-                        *bytes += read as u64;
-                        let elapsed = started.elapsed();
-                        if elapsed >= MIRROR_PROBE {
-                            let mirror_eta = eta_us(left, *bytes, elapsed);
-                            if is_faster_than_primary(mirror_eta, *primary_eta_us) {
-                                *pace = Pace::Unlimited;
+                        *window_bytes += read as u64;
+                        let elapsed = window_start.elapsed();
+                        let limit = if *proved { SLOW_AFTER } else { MIRROR_PROBE };
+                        if elapsed >= limit {
+                            let mirror_eta = eta_us(left, *window_bytes, elapsed);
+                            let keep = if *proved {
+                                !slower_than_primary(mirror_eta, *primary_eta_us)
                             } else {
+                                is_faster_than_primary(mirror_eta, *primary_eta_us)
+                            };
+                            if keep {
+                                *proved = true;
+                                *window_start = Instant::now();
+                                *window_bytes = 0;
+                            } else {
+                                *proved = false;
                                 return Err(TransportError::Unavailable(format!(
                                     "{url} is no faster than the first source"
                                 )));
@@ -662,6 +678,14 @@ fn is_faster_than_primary(mirror_eta: Option<u128>, primary_eta: Option<u128>) -
     };
     !is_too_slow(Some(mirror_eta))
         || primary_eta.is_none_or(|primary_eta| mirror_eta.saturating_mul(2) <= primary_eta)
+}
+
+fn slower_than_primary(mirror_eta: Option<u128>, primary_eta: Option<u128>) -> bool {
+    match (mirror_eta, primary_eta) {
+        (None, _) => true,
+        (Some(mirror_eta), None) => is_too_slow(Some(mirror_eta)),
+        (Some(mirror_eta), Some(primary_eta)) => mirror_eta > primary_eta,
+    }
 }
 
 fn content_length(
