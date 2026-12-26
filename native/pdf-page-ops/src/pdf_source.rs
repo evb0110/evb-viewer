@@ -173,10 +173,11 @@ fn load_catalog_extras_shallow<S: ByteSource>(target: &mut TargetedLoader<'_, '_
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
-    load: impl FnOnce(&mut TargetedLoader<'_, '_, S>) -> Result<T>,
+    load: impl FnOnce(&mut TargetedLoader<'_, '_, RangeCacheSource<&S>>) -> Result<T>,
 ) -> Result<(SourcePdf<S>, IncrementalDocument, T)> {
     let (parts, extra) = {
-        let (reader, index) = open_append_base_index(&bytes, len)?;
+        let cached = RangeCacheSource::new(&bytes);
+        let (reader, index) = open_append_base_index(&cached, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         target.load_trailer_id();
         let extra = load(&mut target)?;

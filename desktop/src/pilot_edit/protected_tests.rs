@@ -368,10 +368,13 @@ fn a_repair_of_a_signed_original_protects_a_document_that_opened_whole() {
     let source = root.join("book.pdf");
     fs::write(&source, b"%PDF-1.7 source").unwrap();
     let edits = document(&store, &source, false, None);
+    let copy = root.join("copy.pdf");
     {
         let mut slot = edits.document.directory.lock().unwrap();
         let doc = slot.as_mut().unwrap();
-        super::keep_signed_original(doc, Some(&source)).unwrap();
+        let same = super::keep_signed_original(doc, Some(&source), &source);
+        assert_eq!(same.unwrap_err().code, "signed-original");
+        super::keep_signed_original(doc, Some(&copy), &source).unwrap();
         let expected = doc.state().current.map(|current| current.id);
         assert!(matches!(
             doc.save(SaveOptions {
@@ -381,7 +384,7 @@ fn a_repair_of_a_signed_original_protects_a_document_that_opened_whole() {
             }),
             Err(StoreError::SignedOriginal)
         ));
-        let refused = super::keep_signed_original(doc, None);
+        let refused = super::keep_signed_original(doc, None, &source);
         assert_eq!(refused.unwrap_err().code, "save-as");
     }
     assert!(edits.needs_save_as() && !edits.projection().pages_missing);

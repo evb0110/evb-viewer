@@ -83,6 +83,12 @@ pub enum FailedSave {
         fact: Option<String>,
     },
     Repair,
+    /// A repaired copy saved to a reader-chosen destination (for example when `Repair PDF and Save`
+    /// refuses to overwrite a signed original in place).
+    RepairAs {
+        path: PathBuf,
+        fact: Option<String>,
+    },
 }
 
 /// Scan detection or cleanup progress moved forward without changing document bytes, edits, or
@@ -97,7 +103,7 @@ impl FailedSave {
         match self {
             Self::Save => SaveKind::Save,
             Self::SaveAs { .. } => SaveKind::SaveAs,
-            Self::Repair => SaveKind::Repair,
+            Self::Repair | Self::RepairAs { .. } => SaveKind::Repair,
         }
     }
 }
@@ -124,6 +130,7 @@ pub struct SharedDocument {
     version: Option<String>,
     pub saving: bool,
     saving_intent: Option<SaveKind>,
+    saving_to_copy: bool,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
@@ -324,6 +331,7 @@ impl SharedDocument {
             generation: 0,
             saving: false,
             saving_intent: None,
+            saving_to_copy: false,
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
@@ -1392,7 +1400,9 @@ impl SharedDocument {
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         // A Save As that picked the protected file itself is no copy.
         let copy = match &intent {
-            FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::SaveAs { path, fact } | FailedSave::RepairAs { path, fact } => {
+                !self.is_own_file(path, fact.as_deref())
+            }
             FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
@@ -1435,13 +1445,15 @@ impl SharedDocument {
         }
         use crate::store::publication::Expected;
         let (save_as, expected) = match &intent {
-            FailedSave::SaveAs { path, fact } => (
+            FailedSave::SaveAs { path, fact } | FailedSave::RepairAs { path, fact } => (
                 Some(path.as_path()),
                 fact.clone().map_or(Expected::Missing, Expected::Version),
             ),
             FailedSave::Save | FailedSave::Repair => (None, Expected::Any),
         };
+        let repair = matches!(intent, FailedSave::Repair | FailedSave::RepairAs { .. });
         let optimize_lossless = save_as.is_some()
+            && !repair
             && cx
                 .try_global::<crate::shell::settings::Settings>()
                 .is_some_and(|settings| settings.active.optimize_pdf_on_save_as);
@@ -1450,12 +1462,13 @@ impl SharedDocument {
             expected,
             revision,
             pages,
-            matches!(intent, FailedSave::Repair),
+            repair,
             optimize_lossless,
         );
         self.saving = ticket.is_ok();
         if self.saving {
             self.saving_intent = Some(intent.kind());
+            self.saving_to_copy = save_as.is_some();
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
@@ -1503,7 +1516,7 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = intent == Some(SaveKind::SaveAs);
+        let save_as = std::mem::take(&mut self.saving_to_copy);
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
         let left_out = std::mem::take(&mut done.left_out);

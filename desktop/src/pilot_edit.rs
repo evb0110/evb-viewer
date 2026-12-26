@@ -3679,39 +3679,81 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+/// Whether `target` names the same file as the document's opened destination or current `input`.
+fn same_as_signed_original(document: &DocumentDirectory, target: &Path, input: &Path) -> bool {
+    let state = document.state();
+    let same_as_destination = state.destination.as_deref().is_some_and(|destination| {
+        let protected =
+            crate::store::signed::capture_opened(Path::new(destination), state.baseline.as_deref());
+        crate::store::signed::is_same(target, &protected)
+    });
+    same_as_destination
+        || crate::store::signed::is_same(target, &crate::store::signed::capture(input))
+}
+
 /// Rewriting a signed original (or one whose signatures cannot be read) would invalidate it: from
 /// now on the destination stays as it is. A plain Save or Repair PDF and Save ends here; the store
 /// refuses a Save As that names the same file.
 fn keep_signed_original(
     document: &mut DocumentDirectory,
     save_as: Option<&Path>,
+    input: &Path,
 ) -> Result<(), Error> {
     if let Some(destination) = document.state().destination {
         document
             .protect_signed_original(Path::new(&destination))
             .map_err(store_error)?;
     }
-    if save_as.is_none() {
+    let Some(target) = save_as else {
         return Err(Error::new(
             "save-as",
             "Choose a new file name to save a copy.",
         ));
+    };
+    if same_as_signed_original(document, target, input) {
+        return Err(store_error(StoreError::SignedOriginal));
     }
     Ok(())
 }
 
 /// Builds and validates a repaired copy of `input` before pending edits are written onto it,
 /// keeping signed/inconclusive and incomplete originals protected from in-place rewrites.
+///
+/// `persist_signed_protection` is `true` only when incremental append already failed on this base
+/// (`corrupt-xref`). An explicit `Repair PDF and Save` on a healthy signed PDF still refuses to
+/// overwrite the signed original, without persisting `protect_signed_original` so cancelling Save As
+/// leaves ordinary incremental Save working.
 fn repair_base(
     document: &mut DocumentDirectory,
     save_as: Option<&Path>,
     input: &Path,
     expected_pages: usize,
+    persist_signed_protection: bool,
 ) -> Result<protected::Repaired, Error> {
     if protected::signed_or_inconclusive(input) {
-        keep_signed_original(document, save_as)?;
+        if persist_signed_protection {
+            keep_signed_original(document, save_as, input)?;
+        } else {
+            let Some(target) = save_as else {
+                return Err(Error::new(
+                    "save-as",
+                    "Choose a new file name to save a copy.",
+                ));
+            };
+            if same_as_signed_original(document, target, input) {
+                return Err(store_error(StoreError::SignedOriginal));
+            }
+        }
     }
-    let repaired = protected::repaired_copy(input, Some(expected_pages), &|| false)?;
+    let needed = std::fs::metadata(input).map_or(0, |file| file.len());
+    let repaired =
+        protected::repaired_copy(input, Some(expected_pages), &|| false).map_err(|error| {
+            if error.user_reason.is_none() {
+                name_full_disk(error, &std::env::temp_dir(), needed)
+            } else {
+                error
+            }
+        })?;
     if repaired.pages_missing {
         keep_incomplete_original(document, save_as)?;
     }
@@ -3756,7 +3798,7 @@ fn publish(
     let output = if repair {
         // Repair PDF and Save builds and validates a protected copy first, then puts pending edits
         // on top of it so an unappendable base cannot trap edits before the rebuild runs.
-        let repaired = match repair_base(document, save_as, &input, pages.len()) {
+        let repaired = match repair_base(document, save_as, &input, pages.len(), false) {
             Ok(repaired) => repaired,
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         };
@@ -3781,7 +3823,7 @@ fn publish(
             // go on the repaired copy, as the open of a file it cannot read does. A signed or
             // unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                let repaired = match repair_base(document, save_as, &input, pages.len()) {
+                let repaired = match repair_base(document, save_as, &input, pages.len(), true) {
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };

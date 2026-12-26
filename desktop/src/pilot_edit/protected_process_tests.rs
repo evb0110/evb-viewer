@@ -710,7 +710,9 @@ fn signed_original_with_wrong_stream_length_and_repair_and_save_never_overwrite_
     assert!(has_page1_highlight(&signed_bad_copy));
     edits.retire(false).unwrap();
 
-    // B. Healthy signed PDF: Repair PDF and Save must also refuse in-place rewrite and keep drafts.
+    // B. Healthy signed PDF: Repair PDF and Save must refuse in-place rewrite and keep drafts,
+    //    WITHOUT persisting `protect_signed_original` so cancelling Save As leaves ordinary
+    //    signature-preserving incremental Save working.
     let signed_ok = docs.join("signed-healthy.pdf");
     let signed_ok_copy = docs.join("signed-healthy-copy.pdf");
     plain_with_page2_length(&signed_ok, false, true);
@@ -722,7 +724,11 @@ fn signed_original_with_wrong_stream_length_and_repair_and_save_never_overwrite_
     let err = edits.finish_save(ticket.run()).unwrap_err();
     assert_eq!(err.code, "save-as");
     assert_eq!(fs::read(&signed_ok).unwrap(), ok_original);
-    assert!(edits.dirty() && edits.needs_save_as());
+    assert!(edits.dirty());
+    assert!(
+        !edits.needs_save_as(),
+        "cancelling Repair PDF and Save on a healthy signed PDF must not poison ordinary Save"
+    );
 
     let ticket = edits
         .begin_save(Some(&signed_ok), &revision, pages.clone(), true)
@@ -732,13 +738,33 @@ fn signed_original_with_wrong_stream_length_and_repair_and_save_never_overwrite_
         "signed-original"
     );
     assert_eq!(fs::read(&signed_ok).unwrap(), ok_original);
-    assert!(edits.dirty());
+    assert!(edits.dirty() && !edits.needs_save_as());
 
+    // After those cancelled/refused Repair attempts, ordinary Save still appends incrementally
+    // onto the healthy signed PDF without rewriting its signed prefix.
+    let ticket = edits
+        .begin_save(None, &revision, pages.clone(), false)
+        .unwrap();
+    edits.finish_save(ticket.run()).unwrap();
+    let signed_appended = fs::read(&signed_ok).unwrap();
+    assert!(
+        signed_appended.starts_with(&ok_original) && signed_appended.len() > ok_original.len(),
+        "ordinary Save on healthy signed PDF must remain an incremental append"
+    );
+    assert_qpdf_ok(&signed_ok);
+    assert!(has_page1_highlight(&signed_ok));
+    edits.retire(false).unwrap();
+
+    // And Repair PDF and Save to a separate copy repairs cleanly without touching the signed file.
+    let signed_ok2 = docs.join("signed-healthy-copy-src.pdf");
+    plain_with_page2_length(&signed_ok2, false, true);
+    let ok2_original = fs::read(&signed_ok2).unwrap();
+    let (mut edits, revision, pages) = open_with_page1_highlight(&signed_ok2, &store);
     let ticket = edits
         .begin_save(Some(&signed_ok_copy), &revision, pages, true)
         .unwrap();
     edits.finish_save(ticket.run()).unwrap();
-    assert_eq!(fs::read(&signed_ok).unwrap(), ok_original);
+    assert_eq!(fs::read(&signed_ok2).unwrap(), ok2_original);
     assert_qpdf_ok(&signed_ok_copy);
     assert!(has_page1_highlight(&signed_ok_copy));
     edits.retire(false).unwrap();
@@ -808,4 +834,202 @@ fn repair_and_save_failure_preserves_drafts_and_original() {
     assert_qpdf_ok(&source);
     assert!(has_page1_highlight(&source));
     recovered.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn repair_cancellation_and_disk_full_preserve_drafts_and_error_classification() {
+    use crate::store::drill::testing as drill;
+
+    let (docs, store) = root("repair-cancel-enospc");
+    let source = docs.join("bad-length.pdf");
+    plain_with_page2_length(&source, true, false);
+    let original = fs::read(&source).unwrap();
+
+    // 1. Cancellation during repaired_copy must report `cancelled` (never `validation`).
+    let cancelled = super::protected::repaired_copy(&source, Some(2), &|| true)
+        .err()
+        .expect("cancelled repair must fail");
+    assert_eq!(cancelled.code, "cancelled", "{cancelled:?}");
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    // 2. Full-disk failure while staging Repair PDF and Save must report `disk-full`, leave the
+    //    original untouched, and preserve pending edits so a later retry succeeds.
+    let (mut edits, revision, pages) = open_with_page1_highlight(&source, &store);
+    drill::clear();
+    drill::on("s3-copied", || {
+        Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+    });
+    let ticket = edits
+        .begin_save(None, &revision, pages.clone(), true)
+        .unwrap();
+    let run = ticket.run();
+    drill::clear();
+    let err = edits.finish_save(run).unwrap_err();
+    assert_eq!(err.code, "disk-full", "{err:?}");
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert!(
+        edits.dirty(),
+        "drafts must survive a full-disk repair failure"
+    );
+    assert_eq!(edits.live().count(), 1);
+
+    // Once space is available, retrying Repair PDF and Save publishes the preserved highlight.
+    let ticket = edits.begin_save(None, &revision, pages, true).unwrap();
+    edits.finish_save(ticket.run()).unwrap();
+    assert!(!edits.dirty());
+    assert_qpdf_ok(&source);
+    assert!(has_page1_highlight(&source));
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn encrypted_pdf_with_wrong_stream_length_refuses_dropped_page_and_preserves_eol_recovered_page() {
+    let (docs, store) = root("encrypted-wrong-length");
+    let clear = docs.join("clear.pdf");
+    plain(&clear, false);
+
+    // 1. `qpdf --encrypt` omits EOL before `endstream`. Corrupting page 2's /Length makes lopdf
+    //    skip that stream object; unlock must refuse with `corrupt-xref` instead of silently
+    //    opening a blank Page 2 and overwriting the encrypted original on Save.
+    let enc_no_eol = docs.join("enc-no-eol.pdf");
+    encrypt(&clear, &enc_no_eol, SENTINEL);
+    let mut bytes = fs::read(&enc_no_eol).unwrap();
+    let len_needle = b"/Length ";
+    // Page 2's content stream is the second `/Length ` stream in the encrypted PDF.
+    let second_len_pos = bytes
+        .windows(len_needle.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w == len_needle).then_some(i))
+        .nth(1)
+        .expect("second stream /Length");
+    let num_start = second_len_pos + len_needle.len();
+    let mut num_end = num_start;
+    while num_end < bytes.len() && bytes[num_end].is_ascii_digit() {
+        num_end += 1;
+    }
+    let width = num_end - num_start;
+    let orig: usize = std::str::from_utf8(&bytes[num_start..num_end])
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mutated = orig.saturating_sub(5).max(1);
+    bytes[num_start..num_end].copy_from_slice(format!("{mutated:0width$}").as_bytes());
+    fs::write(&enc_no_eol, &bytes).unwrap();
+    let original = bytes.clone();
+
+    let err = match PilotEdit::unlock(&enc_no_eol, &store, Some(&secret(SENTINEL))) {
+        Err(error) => error,
+        Ok(_) => panic!("unlock must refuse encrypted PDF whose content stream was dropped"),
+    };
+    assert_eq!(err.code, "corrupt-xref", "{err:?}");
+    assert_eq!(fs::read(&enc_no_eol).unwrap(), original);
+
+    // 2. When an EOL precedes `endstream` (`\nendstream\n`), lopdf recovers the encrypted stream
+    //    accurately; unlock preserves Page 2 text and Save yields a qpdf-clean PDF.
+    let enc_with_eol = docs.join("enc-with-eol.pdf");
+    let status = Command::new("qpdf")
+        .args([
+            "--object-streams=disable",
+            "--encrypt",
+            SENTINEL,
+            "Owner-9d",
+            "256",
+            "--print=none",
+            "--modify=none",
+            "--",
+        ])
+        .arg(&clear)
+        .arg(&enc_with_eol)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut eol_bytes = fs::read(&enc_with_eol).unwrap();
+    let eol_len_pos = eol_bytes
+        .windows(len_needle.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w == len_needle).then_some(i))
+        .nth(1)
+        .expect("second stream /Length in classic xref encrypted PDF");
+    let eol_num_start = eol_len_pos + len_needle.len();
+    let mut eol_num_end = eol_num_start;
+    while eol_num_end < eol_bytes.len() && eol_bytes[eol_num_end].is_ascii_digit() {
+        eol_num_end += 1;
+    }
+    let eol_width = eol_num_end - eol_num_start;
+    let eol_orig: usize = std::str::from_utf8(&eol_bytes[eol_num_start..eol_num_end])
+        .unwrap()
+        .parse()
+        .unwrap();
+    let eol_mutated = eol_orig.saturating_sub(5).max(1);
+    eol_bytes[eol_num_start..eol_num_end]
+        .copy_from_slice(format!("{eol_mutated:0eol_width$}").as_bytes());
+    let marker = b"endstream\n";
+    let mpos = eol_bytes[eol_num_end..]
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .map(|rel| eol_num_end + rel)
+        .expect("endstream\\n after page 2 stream");
+    eol_bytes.insert(mpos, b'\n');
+    let xref_pos = eol_bytes
+        .windows(6)
+        .rposition(|w| w == b"\nxref\n")
+        .map(|pos| pos + 1)
+        .expect("classic xref table");
+    let xref_text = std::str::from_utf8(&eol_bytes[xref_pos..])
+        .unwrap()
+        .to_owned();
+    let mut rebuilt = String::with_capacity(xref_text.len());
+    let mut next_is_startxref = false;
+    for line in xref_text.lines() {
+        let trimmed = line.trim_end();
+        if next_is_startxref {
+            rebuilt.push_str(&format!("{xref_pos}\n"));
+            next_is_startxref = false;
+        } else if trimmed.len() == 18
+            && trimmed.ends_with(" n")
+            && trimmed[..10].bytes().all(|b| b.is_ascii_digit())
+        {
+            let off: usize = trimmed[..10].parse().unwrap();
+            let shifted = if off > mpos { off + 1 } else { off };
+            rebuilt.push_str(&format!("{shifted:010}{}\n", &line[10..]));
+        } else {
+            if trimmed == "startxref" {
+                next_is_startxref = true;
+            }
+            rebuilt.push_str(line);
+            rebuilt.push('\n');
+        }
+    }
+    eol_bytes.truncate(xref_pos);
+    eol_bytes.extend_from_slice(rebuilt.as_bytes());
+    fs::write(&enc_with_eol, &eol_bytes).unwrap();
+
+    let mut edits =
+        opened(PilotEdit::unlock(&enc_with_eol, &store, Some(&secret(SENTINEL))).unwrap());
+    let copy = working(&edits);
+    let copy_text = text(&copy);
+    assert!(
+        copy_text.contains("Page number 1") && copy_text.contains("Page number 2"),
+        "unlocked copy lost page text: {copy_text:?}"
+    );
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    let pages = boxes(&copy);
+    edits
+        .highlight(
+            0,
+            pages[0],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    assert_qpdf_ok(&enc_with_eol);
+    assert!(has_page1_highlight(&enc_with_eol));
+    let saved_text = text(&enc_with_eol);
+    assert!(saved_text.contains("Page number 1") && saved_text.contains("Page number 2"));
+    edits.retire(false).unwrap();
 }

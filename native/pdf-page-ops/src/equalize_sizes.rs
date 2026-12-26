@@ -200,7 +200,8 @@ fn open_equalize_sizes_append_base<S: ByteSource>(
     instructions: &[EqualizePageInstruction],
 ) -> Result<EqualizeAppendBase<S>> {
     let (parts, (all_page_ids, plans)) = {
-        let (reader, index) = open_append_base_index(&bytes, len)?;
+        let cached = RangeCacheSource::new(&bytes);
+        let (reader, index) = open_append_base_index(&cached, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         target.load_trailer_id();
         target.load_page_tree_all(true)?;
