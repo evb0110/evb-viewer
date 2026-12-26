@@ -7,7 +7,7 @@
 //! clamping share one implementation across Next.
 use super::{
     provider_icon::{instance_badge, render_provider_icon},
-    selected_instance, text,
+    selected_instance, sign_in_needed, text,
 };
 use crate::{
     assistant::{
@@ -499,8 +499,8 @@ pub(super) fn pick_model(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let current_instance = runtime::selected_for(owner, cx);
-    if current_instance.as_deref() != Some(instance_id) {
+    let chosen = cx.global::<Assistant>().selected.as_deref() == Some(instance_id);
+    if !chosen || runtime::selected_for(owner, cx).as_deref() != Some(instance_id) {
         runtime::select_instance(owner, instance_id.to_owned(), cx);
     }
     let prior = runtime::choice_for(owner, instance_id, cx);
@@ -878,8 +878,10 @@ fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> Str
         return instance.label();
     }
     let catalog = cx.global::<Assistant>().catalogs.get(&instance.id);
+    let signed_out = sign_in_needed(instance, cx);
     let (state_key, detail) = match catalog {
         Some(Catalog::Checking) => ("assistant.stateChecking", None),
+        _ if signed_out.is_some() => ("assistant.statusNotAuthenticated", signed_out.as_deref()),
         Some(Catalog::Failed(why)) => ("assistant.stateError", Some(why.as_str())),
         Some(Catalog::Ready(_)) => ("assistant.stateReady", None),
         None => ("assistant.stateChecking", None),

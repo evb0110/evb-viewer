@@ -124,7 +124,10 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 #[cfg(unix)]
 mod posix {
     use super::*;
-    use crate::application::{Activation, MAX_FILES, argument};
+    use crate::application::{
+        Activation, MAX_FILES, argument,
+        instance::{TIMEOUT, connect},
+    };
     use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
@@ -299,7 +302,11 @@ mod posix {
     /// Chromium's rule: a lock counts while its socket answers or its process
     /// is the app. Unlike Chromium, never stop or wait out a silent owner.
     fn owner(host: &str, local: bool, lock: Option<&Path>, socket: Option<&Path>) -> Owner {
-        if socket.is_some_and(|socket| UnixStream::connect(socket).is_ok()) {
+        // One whose queue stays full is there too, although it hangs.
+        if let Some(socket) = socket
+            && connect(socket, TIMEOUT)
+                .map_or_else(|error| error.kind() == io::ErrorKind::TimedOut, |_| true)
+        {
             return Owner::Running;
         }
         let Some((name, pid)) = lock.and_then(Path::to_str).and_then(|s| s.rsplit_once('-')) else {
@@ -666,6 +673,24 @@ mod posix {
             fs::write(&lock, b"not a link").unwrap();
             assert!(start(&f).is_err());
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn an_owner_that_hangs_with_a_full_queue_is_refused_in_time() {
+            let f = Fixture::new();
+            let endpoint = activation_path(&fsio::random_hex(16));
+            let hung = instance::tests::full_queue(&endpoint);
+            let socket = f.profile.join(SOCKET);
+            symlink(&endpoint, &socket).unwrap();
+            let profile = f.profile.clone();
+            let own = f.endpoint.clone();
+            let error =
+                instance::tests::soon(move || claim(&profile, &own, &|_| true).err().unwrap());
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(fs::read_link(&socket).unwrap(), endpoint);
+            drop(hung);
+            fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
         }
 
         #[test]

@@ -1,8 +1,17 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import {
+    getEarlyPrintModelCodes,
+    getOcrModelDownloadUrl,
+    OCR_LANGUAGE_MODEL_BYTES,
+    OCR_LANGUAGE_MODEL_SHA256,
+    type TOcrModelCode,
+} from '@contracts/ocrLanguages';
 import { pixelChanges } from '@scripts/visual-review/compare';
 import { buildPdfWithUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
 import {
@@ -371,58 +380,180 @@ describe('browser document lifecycle UI', () => {
     });
 });
 
-// Browser OCR end to end: the pinned English model downloads from GitHub, the
-// WebAssembly Tesseract reads the page and the searchable layer is written
-// into the document, so the app's own search finds what it recognized.
+// Browser OCR end to end: the pinned English model is served from the staged
+// local tessdata copy (verified against its pinned size and SHA-256, never
+// fetched from the network), the WebAssembly Tesseract reads the page and the
+// searchable layer is written into the document, so the app's own search finds
+// what it recognized.
 it('recognizes a scanned page with browser OCR so search finds its words', async () => {
+    const startedAt = Date.now();
+    const servedModels: Array<{ code: TOcrModelCode; elapsedMs: number }> = [];
+    const blockedNetworkRequests: string[] = [];
+    let consoleProblems: string[] = [];
+    let page: Page | undefined;
+
+    const describePageState = async () => {
+        const base = {
+            elapsedMs: Date.now() - startedAt,
+            servedModels,
+            blockedNetworkRequests,
+            consoleProblems,
+        };
+        if (!page || page.isClosed()) {
+            return base;
+        }
+        const dom = await page
+            .evaluate(() => {
+                const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
+                const statuses = Array.from(document.querySelectorAll('[role="status"], [data-slot="title"]'))
+                    .map((node) => node.textContent?.trim() ?? '')
+                    .filter((text) => text.length > 0);
+                const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
+                    .map((node) => node.textContent?.trim().slice(0, 200) ?? '')
+                    .filter((text) => text.length > 0);
+                return {
+                    ocrChipText: ocrChip?.textContent?.trim() ?? null,
+                    ocrHasWarning: Boolean(ocrChip?.querySelector('.document-activity-outcome-warning')),
+                    statuses,
+                    dialogs,
+                    searchResults: document.querySelector('.document-search-results')?.textContent?.trim() ?? null,
+                };
+            })
+            .catch((inspectError) => ({
+                inspectError: inspectError instanceof Error ? inspectError.message : String(inspectError),
+            }));
+        return { ...base, dom };
+    };
+
+    const runStep = async <T>(step: string, action: () => Promise<T>): Promise<T> => {
+        try {
+            return await action();
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            const state = await describePageState();
+            throw new Error(`Browser OCR search test failed at step "${step}": ${detail}\nState: ${JSON.stringify(state)}`, {
+                cause: error,
+            });
+        }
+    };
+
     try {
-        const page = await lifecycle.browser.newPage({
+        const localModelsByUrl = await runStep('load and verify pinned local OCR model fixtures', async () => {
+            const tessdataDir = process.env.EVB_TESSDATA_PATH ?? resolve(process.cwd(), 'resources/tesseract/tessdata');
+            const codes: TOcrModelCode[] = ['eng', ...getEarlyPrintModelCodes('eng')];
+            const byUrl = new Map<string, { code: TOcrModelCode; bytes: Buffer }>();
+            for (const code of codes) {
+                const modelPath = resolve(tessdataDir, `${code}.traineddata`);
+                if (!existsSync(modelPath)) {
+                    throw new Error(
+                        `Missing pinned local OCR model at ${modelPath}. ` +
+                            'Stage tessdata first (pnpm run fetch:runtime-binaries --tessdata-only) or set EVB_TESSDATA_PATH.',
+                    );
+                }
+                const bytes = await readFile(modelPath);
+                expect(bytes.byteLength, `byte length of ${modelPath}`).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
+                expect(createHash('sha256').update(bytes).digest('hex'), `SHA-256 of ${modelPath}`).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
+                byUrl.set(getOcrModelDownloadUrl(code), { code, bytes });
+            }
+            return byUrl;
+        });
+
+        page = await lifecycle.browser.newPage({
             viewport: {
                 width: 1_280,
                 height: 900,
             },
         });
-        const consoleProblems = collectConsoleProblems(page);
-        await openPdfFromChooser(page, resolve(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf'));
-        await page.locator('.page_container--rendered canvas').first().waitFor({
-            state: 'visible',
-            timeout: 30_000,
+        const activePage = page;
+        consoleProblems = collectConsoleProblems(activePage);
+
+        await runStep('intercept pinned OCR model routes and block live network fetches', async () => {
+            await activePage.context().route(/raw\.githubusercontent\.com|\.traineddata(?:[?#]|$)/u, (route) => {
+                const url = route.request().url();
+                const entry = localModelsByUrl.get(url);
+                if (entry) {
+                    servedModels.push({ code: entry.code, elapsedMs: Date.now() - startedAt });
+                    return route.fulfill({
+                        status: 200,
+                        headers: {
+                            'access-control-allow-origin': '*',
+                        },
+                        contentType: 'application/octet-stream',
+                        body: entry.bytes,
+                    });
+                }
+                blockedNetworkRequests.push(url);
+                return route.abort('blockedbyclient');
+            });
         });
-        const searchInput = page.locator('.document-search-bar input:visible').first();
-        await searchFor(page, 'survive');
-        await expect
-            .poll(() => page.locator('.document-search-results:visible').first().textContent(), { timeout: 30_000 })
-            .toMatch(/No results/u);
 
-        await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
-        await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
-        const dialog = page.getByRole('dialog');
-        await dialog.getByRole('combobox', { name: 'Pages', exact: true }).click();
-        await page.getByRole('option', { name: /^Current page/u }).click();
-        await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
-        await dialog.waitFor({ state: 'hidden' });
-        await page.waitForFunction(
-            () =>
-                document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
-                document.body.innerText.includes('OCR complete'),
-            undefined,
-            { timeout: 120_000 },
-        );
+        await runStep('open scanned PDF fixture', async () => {
+            await openPdfFromChooser(activePage, resolve(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf'));
+        });
 
-        // The same query again would step to its next result; start a new search.
-        await searchInput.fill('');
-        await searchFor(page, 'survive');
-        await expect
-            .poll(
-                async () =>
-                    Number(
-                        /(\d+) results?/u.exec((await page.locator('.document-search-results:visible').first().textContent()) ?? '')?.[1] ??
-                            0,
-                    ),
-                { timeout: 30_000 },
-            )
-            .toBeGreaterThanOrEqual(20);
-        expect(consoleProblems).toEqual([]);
+        await runStep('wait for first scanned page canvas to render', async () => {
+            await activePage.locator('.page_container--rendered canvas').first().waitFor({
+                state: 'visible',
+                timeout: 30_000,
+            });
+        });
+
+        const searchInput = activePage.locator('.document-search-bar input:visible').first();
+        await runStep('confirm scanned page has no searchable text before OCR', async () => {
+            await searchFor(activePage, 'survive');
+            await expect
+                .poll(() => activePage.locator('.document-search-results:visible').first().textContent(), { timeout: 30_000 })
+                .toMatch(/No results/u);
+        });
+
+        await runStep('open Recognize text (OCR) dialog and start current-page OCR', async () => {
+            await activePage.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            await activePage.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
+            const dialog = activePage.getByRole('dialog');
+            await dialog.getByRole('combobox', { name: 'Pages', exact: true }).click();
+            await activePage.getByRole('option', { name: /^Current page/u }).click();
+            await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
+            await dialog.waitFor({ state: 'hidden' });
+        });
+
+        await runStep('wait for browser OCR to complete', async () => {
+            // Stay inside the 120 s browser-integration testTimeout so a real hang
+            // fails inside runStep and reports this step + live state instead of
+            // tripping Vitest's silent outer test timeout first.
+            const remainingWaitMs = Math.max(1_000, 110_000 - (Date.now() - startedAt));
+            await activePage.waitForFunction(
+                () => {
+                    const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
+                    if (ocrChip?.querySelector('.document-activity-outcome-warning')) {
+                        return true;
+                    }
+                    return ocrChip === null && document.body.innerText.includes('OCR complete');
+                },
+                undefined,
+                { timeout: remainingWaitMs },
+            );
+            const terminalText = await activePage.locator('body').innerText();
+            expect(terminalText).toContain('OCR complete');
+            expect(await activePage.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
+            expect(servedModels.some((entry) => entry.code === 'eng')).toBe(true);
+            expect(blockedNetworkRequests).toEqual([]);
+        });
+
+        await runStep('search recognized text and verify match count', async () => {
+            // The same query again would step to its next result; start a new search.
+            await searchInput.fill('');
+            await searchFor(activePage, 'survive');
+            await expect
+                .poll(
+                    async () => {
+                        const resultsText = (await activePage.locator('.document-search-results:visible').first().textContent()) ?? '';
+                        return Number(/(\d+) results?/u.exec(resultsText)?.[1] ?? 0);
+                    },
+                    { timeout: 30_000 },
+                )
+                .toBeGreaterThanOrEqual(20);
+            expect(consoleProblems).toEqual([]);
+        });
     } finally {
         await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
     }

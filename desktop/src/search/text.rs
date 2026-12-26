@@ -330,8 +330,19 @@ fn same_word(previous: &Positioned, current: &Positioned) -> bool {
     } else {
         (previous, current)
     };
-    let em = |item: &Positioned| item.transform.map_or(0.0, |[_, _, c, d, ..]| c.hypot(d));
-    gap(first, second).is_some_and(|(gap, _)| gap <= 0.1 * em(first).min(em(second)))
+    // A sideways caption can start right at the end of a horizontal line.
+    let (Some([a, b, ..]), Some([x, y, c, d, ..])) = (first.transform, second.transform) else {
+        return false;
+    };
+    if a * x + b * y < 0.995 * a.hypot(b) * x.hypot(y) {
+        return false;
+    }
+    let em = if second.dir == Direction::Ttb {
+        x.hypot(y)
+    } else {
+        c.hypot(d)
+    };
+    gap(first, second).is_some_and(|(gap, first_em)| gap <= 0.1 * first_em.min(em))
 }
 
 /// How far `current` starts from where `previous` ends on its line, and the em
@@ -644,8 +655,8 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
-        let line = after.trim_start_matches(gap);
         let next = if c == '-' {
+            let line = after.trim_start_matches(gap);
             line.strip_prefix("\r\n")
                 .or_else(|| line.strip_prefix(['\r', '\n']))
                 .map(|next| next.trim_start_matches(gap))

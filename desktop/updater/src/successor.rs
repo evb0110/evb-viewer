@@ -6,8 +6,9 @@
 //! Neither side touches a profile here.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::{PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// An installed EVB Viewer that is the native app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub enum NextApp {
 
 /// Starts the app that was installed. It only asks the system to: the answer
 /// says nothing about whether the app runs. Dropped, nothing starts.
-pub type Open = Box<dyn FnOnce() -> Result<(), String> + Send>;
+pub type Open = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
 
 /// Where EVB Viewer belongs on this system.
 pub trait Place: PublisherVerifier + Send + Sync {
@@ -40,14 +41,38 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn native(&self) -> Option<Native>;
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
+    /// What stays in the way of [`Self::install`], known without a download.
+    fn obstacle(&self) -> Option<Blocked>;
+    /// The place that only this user has, where no rights are needed. `None` if
+    /// this is it or the system has none.
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        None
+    }
+    /// The folder of the EVB Viewer for everyone, if only its administrator can
+    /// change it by hand. `None` where the system has another way.
+    fn folder(&self) -> Option<&Path> {
+        None
+    }
+    /// The way to change this place through an administrator, who does it by
+    /// hand. No code of the app runs with their rights. `None` where that is
+    /// not offered.
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        None
+    }
     /// Settles a move that was cut, with the previous EVB Viewer back if the new
     /// one never got as far as a page. `false` while that one may still get there.
     fn recover(&self) -> Result<bool, String> {
         Ok(true)
     }
+    /// An app that was at this place and could not go back.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. `proceed` is asked once, just before the first
     /// step that cannot be taken back, and `false` ends the installation there.
+    /// An installation without such a step does not ask.
+    /// `cancelled` can be asked at any time and ends a long wait before that.
     /// Where the system lets us, the last such step is part of [`Open`] and the
     /// previous app is kept until the new one has drawn a page.
     fn install(
@@ -56,7 +81,8 @@ pub trait Place: PublisherVerifier + Send + Sync {
         cohort: Option<&str>,
         policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<Open, String>;
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked>;
     /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;
 }
@@ -68,13 +94,13 @@ pub fn before_any() -> ReleaseTag {
 
 /// The place for EVB Viewer, seen from the running EVB Viewer Next.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
+pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     #[cfg(windows)]
     let place = crate::windows::successor::Successor::for_this_user()?;
     #[cfg(target_os = "macos")]
     let place = crate::macos::successor::Successor::beside(&own_bundle()?)
         .map_err(|error| error.to_string())?;
-    Ok(std::sync::Arc::new(place))
+    Ok(Arc::new(place))
 }
 
 /// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
@@ -102,12 +128,13 @@ pub fn remove_next(record: &Path) -> Result<NextApp, String> {
 }
 
 /// Staging directories Next leaves in the user's caches.
-pub const NEXT_CACHES: [&str; 2] = if cfg!(windows) {
-    ["evb-viewer-next-updater", "evb-viewer-next-successor"]
+pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
+    &["evb-viewer-next-updater", "evb-viewer-next-successor"]
 } else {
-    [
+    &[
         "com.evb.viewer.next.update",
         "com.evb.viewer.next.successor",
+        "com.evb.viewer.next.image",
     ]
 };
 

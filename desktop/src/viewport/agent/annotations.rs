@@ -8,7 +8,7 @@ use super::{
 use crate::{
     history::annotations::{Entity, Kind},
     jobs::Stop,
-    pilot_edit::{NoteDraft, PilotEdit, geometry, kinds},
+    pilot_edit::{Commit, Committed, NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
 };
 use gpui::{Context, Window};
@@ -126,28 +126,6 @@ fn start(input: &Map<String, Value>) -> Option<[f64; 2]> {
         .or_else(|| number(input, "pageY"))
         .or(first.map(|p| p[1]))?;
     Some([x, y])
-}
-
-/// A CSS hex colour as the history stores it, `#rrggbb`.
-fn hex(color: &str) -> Option<String> {
-    let value = color.trim().to_lowercase();
-    let digits = value.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match digits.len() {
-        3 => Some(
-            digits
-                .chars()
-                .flat_map(|c| [c, c])
-                .fold("#".to_owned(), |mut s, c| {
-                    s.push(c);
-                    s
-                }),
-        ),
-        6 => Some(value),
-        _ => None,
-    }
 }
 
 /// The PDF subtype a reader of the file would see.
@@ -515,15 +493,24 @@ impl Viewer {
                     .ok_or("The annotation's page is not in the document.")?;
                 let shape = self.agent_edits()?.prepare_note(draft, page);
                 let (answer, wait) = later(Duration::from_secs(60));
+                let commit = Commit::default();
+                let committed = commit.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
-                            viewer.agent_edit("annotation-note-updated", cx, |edits| {
-                                edits.accept_note(prepared)
-                            })?;
+                            let change =
+                                viewer.agent_edit("annotation-note-updated", cx, |edits| {
+                                    let before = edits.content();
+                                    edits.accept_note(prepared)?;
+                                    Ok(Committed {
+                                        before,
+                                        after: edits.content(),
+                                    })
+                                })?;
+                            let _ = committed.set(change);
                             Ok(json!({"updated": true, "comment": viewer.agent_summary(&id)}))
                         })
                         .unwrap_or_else(|_| {
@@ -532,11 +519,12 @@ impl Viewer {
                     answer.send(result);
                 })
                 .detach();
-                Ok(Run::Wait(wait))
+                Ok(Run::Change(wait, commit))
             }
             "annotation.update_text_markup_color" => {
                 let entity = self.agent_find(input)?;
-                let color = string(input, "color").and_then(hex);
+                let color =
+                    string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
                 let (Kind::TextMarkup, Some(color)) = (entity.kind, color) else {
                     return Err("Text markup annotation color could not be updated.".into());
                 };
@@ -712,9 +700,11 @@ impl Viewer {
         )?;
         let clamp = |[x, y]: [f64; 2]| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
         let page_index = page_no as u32 - 1;
-        let opacity = number(input, "opacity");
-        let width = number(input, "strokeWidth");
-        let color = string(input, "color").and_then(hex);
+        // One value the writer refuses would stop every later Save of the document.
+        let positive = |key| number(input, key).filter(|n| *n > 0.);
+        let opacity = positive("opacity").map(|n| n.min(1.));
+        let width = positive("strokeWidth");
+        let color = string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
         if tool == "draw" {
             let mut lines = strokes(input);
             if lines.is_empty() {
@@ -772,6 +762,9 @@ impl Viewer {
             start: clamp(start),
             end: clamp(end),
         };
+        if !sketch.large_enough() {
+            return Err("Shape geometry is too small or invalid.".into());
+        }
         let mut fields = self.sketch_fields(&sketch, cx);
         if let Some(color) = color {
             fields["strokeColor"] = color.into();
@@ -786,7 +779,8 @@ impl Viewer {
             match input.get("fillColor") {
                 Some(Value::Null) => fields["fill"] = Value::Null,
                 Some(Value::String(fill)) => {
-                    fields["fill"] = hex(fill).map_or(Value::Null, Into::into)
+                    fields["fill"] = crate::shell::settings::normalize_hex_rgb_opt(fill)
+                        .map_or(Value::Null, Into::into)
                 }
                 _ => {}
             }
