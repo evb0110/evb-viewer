@@ -22,9 +22,7 @@ use crate::annotation_parse::discover_stamp_image_graph;
 use crate::pdf_source::{
     check_page_count_ceiling, corrupt, ByteSource, ObjectHeaders, TargetedLoader,
 };
-use crate::types::{
-    domain_error, page_tree_damaged, PageTreeResolver, PdfObjectSource, Result, PDF_REFERENCE_LIMIT,
-};
+use crate::types::{domain_error, page_tree_damaged, PageTreeResolver, PdfObjectSource, Result};
 use evb_native_support::{NativeError, NativeErrorCode};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
@@ -175,53 +173,23 @@ fn classify_loader_error(error: Box<dyn Error>) -> StampError {
     }
 }
 
-/// Strictly resolves an indirect reference chain up to `PDF_REFERENCE_LIMIT`.
-/// Returns `Ok(None)` when the chain targets `null` or a missing/free object.
 fn resolve_alias_strict<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     start: ObjectId,
     alias_map: &mut HashMap<ObjectId, Option<ObjectId>>,
 ) -> std::result::Result<Option<ObjectId>, StampError> {
-    if let Some(&cached) = alias_map.get(&start) {
-        return Ok(cached);
-    }
-    let mut current = start;
-    let mut hops: Vec<ObjectId> = Vec::new();
-    for _ in 0..PDF_REFERENCE_LIMIT {
-        if let Some(&cached) = alias_map.get(&current) {
-            for hop in hops {
-                alias_map.insert(hop, cached);
+    use crate::pdf_source::viewer::StrictAliasError;
+    crate::pdf_source::viewer::resolve_alias_strict(target, start, alias_map, None).map_err(
+        |error| match error {
+            StrictAliasError::Cycle => {
+                StampError::Invalid("PDF indirect reference chain contains a cycle".into())
             }
-            return Ok(cached);
-        }
-        if hops.contains(&current) {
-            return Err(StampError::Invalid(
-                "PDF indirect reference chain contains a cycle".into(),
-            ));
-        }
-        hops.push(current);
-        target
-            .ensure_object(current)
-            .map_err(classify_loader_error)?;
-        match target.document.objects.get(&current) {
-            Some(Object::Reference(next_id)) => current = *next_id,
-            Some(Object::Null) | None => {
-                for hop in hops {
-                    alias_map.insert(hop, None);
-                }
-                return Ok(None);
+            StrictAliasError::Limit => {
+                StampError::Invalid("PDF reference chain exceeded the dereference limit".into())
             }
-            Some(_) => {
-                for hop in hops {
-                    alias_map.insert(hop, Some(current));
-                }
-                return Ok(Some(current));
-            }
-        }
-    }
-    Err(StampError::Invalid(
-        "PDF reference chain exceeded the dereference limit".into(),
-    ))
+            StrictAliasError::Load(error) => classify_loader_error(error),
+        },
+    )
 }
 
 fn resolve_value_strict<S: ByteSource + ?Sized>(
