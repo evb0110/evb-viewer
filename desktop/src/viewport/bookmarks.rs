@@ -3280,6 +3280,11 @@ impl Viewer {
         {
             return;
         }
+        // Keyboard navigation ends the pointer's double-click gesture. Resolve
+        // the range against the current page's branches before choosing a row.
+        if let Some(outline) = self.outline() {
+            outline.held = None;
+        }
         let Some((shown, _, is_djvu)) = self.sync_outline() else {
             return;
         };
