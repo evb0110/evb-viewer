@@ -1,7 +1,7 @@
 //! The app's half against real pipes and processes. `/bin/sh` stands in for
 //! pkexec and for the user's half of the helper.
 use super::*;
-use crate::updates::linux::{Handoff, Linux, from_package, packaged, send};
+use crate::updates::linux::{Handoff, Linux, from_package, packaged, packaged_helper, send};
 use evb_updater::Identity;
 use evb_updater::linux::{Request, Work};
 use std::time::{Duration, Instant};
@@ -647,4 +647,44 @@ fn only_the_installed_package_updates_itself() {
     }
     fs::write(&list, "/opt/EVB Viewer/other\n").unwrap();
     assert!(!packaged(identity, &exe, root));
+}
+
+#[test]
+fn a_symlinked_opt_still_counts_as_our_installed_package() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let identity = Identity::Stable;
+    let real_opt = root.join("real-opt");
+    let exe = real_opt.join("EVB Viewer/evb-viewer");
+    let helper = exe.with_file_name("evb-update-helper");
+    let list = root.join("var/lib/dpkg/info/evb-viewer.list");
+    for file in [
+        exe.clone(),
+        helper.clone(),
+        root.join("usr/share/polkit-1/actions/com.evb.viewer.update.policy"),
+        root.join("usr/bin/pkexec"),
+        list.clone(),
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&real_opt, root.join("opt")).unwrap();
+    fs::create_dir_all(root.join("run/systemd/system")).unwrap();
+
+    // `current_exe()` resolves through `/opt` to `real-opt`, yet the binary is
+    // the exact same file by device/inode.
+    assert!(from_package(identity, &exe, root));
+    assert!(packaged(identity, &exe, root));
+    assert_eq!(
+        packaged_helper(identity),
+        Path::new("/opt/EVB Viewer/evb-update-helper")
+    );
+
+    // A separate copy with identical contents still has a different inode.
+    let copy = root.join("copy/evb-viewer");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&exe, &copy).unwrap();
+    fs::copy(&helper, copy.with_file_name("evb-update-helper")).unwrap();
+    assert!(!from_package(identity, &copy, root));
+    assert!(!packaged(identity, &copy, root));
 }

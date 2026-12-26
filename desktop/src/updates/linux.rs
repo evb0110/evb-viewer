@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -54,7 +55,9 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
         .join(staging_name());
     let is_packaged = from_package(Identity::THIS_BUILD, &exe, Path::new("/"));
     let handoff = packaged(Identity::THIS_BUILD, &exe, Path::new("/")).then(|| {
-        let helper = exe.with_file_name(HELPER_EXECUTABLE).into_os_string();
+        // Use the `/opt/...` path so polkit's `exec.path` matches even when
+        // `/opt` is a symlink to another volume.
+        let helper = packaged_helper(Identity::THIS_BUILD).into_os_string();
         Handoff {
             install: vec![
                 PKEXEC.into(),
@@ -77,12 +80,31 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     }))
 }
 
+pub(super) fn packaged_helper(identity: Identity) -> PathBuf {
+    PathBuf::from(format!(
+        "/opt/{}/{HELPER_EXECUTABLE}",
+        identity.product_name()
+    ))
+}
+
+/// Whether `a` and `b` refer to the same regular file, even when `/opt` or a
+/// parent directory is a symlink to another volume.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(first), Ok(second)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    first.is_file()
+        && second.is_file()
+        && first.dev() == second.dev()
+        && first.ino() == second.ino()
+}
+
 /// Whether `exe` is the binary our Debian package installed.
 pub(super) fn from_package(identity: Identity, exe: &Path, root: &Path) -> bool {
     let package = identity.package_name();
     let path = format!("/opt/{}/{package}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
-    exe == at(&path)
+    same_file(exe, &at(&path))
         && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
             .is_ok_and(|files| files.lines().any(|file| file == path))
 }
@@ -91,9 +113,10 @@ pub(super) fn from_package(identity: Identity, exe: &Path, root: &Path) -> bool 
 /// for the password and to know when apt is done. An unpacked or copied app is
 /// not: root would replace another installation than the one that runs.
 pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
+    let helper = format!("/opt/{}/{HELPER_EXECUTABLE}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
     from_package(identity, exe, root)
-        && exe.with_file_name(HELPER_EXECUTABLE).is_file()
+        && same_file(&exe.with_file_name(HELPER_EXECUTABLE), &at(&helper))
         && at(&format!(
             "/usr/share/polkit-1/actions/{}.update.policy",
             identity.bundle_id()
