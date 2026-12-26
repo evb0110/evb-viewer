@@ -1681,12 +1681,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                             })
-                            .when(!disabled, |el| el.control_states(colors.raised, false))
-                            .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
-                                if *entered && !disabled {
+                            .when(!disabled, |el| {
+                                el.under_pointer(cx.listener(move |this, _: &(), window, cx| {
                                     this.point_at(target, window, cx);
-                                }
-                            }))
+                                }))
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -2781,7 +2780,7 @@ mod tests {
                     point(px(10.), px(10.)),
                     gpui::size(px(30.), px(30.)),
                 ));
-                menu.open("Split view", entries, anchor, 240., window, cx)
+                menu.open("Color", entries, anchor, 240., window, cx)
             });
         });
         let cards = |cx: &mut VisualTestContext| {
