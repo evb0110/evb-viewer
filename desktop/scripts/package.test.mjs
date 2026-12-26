@@ -218,7 +218,8 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
         inOrder(evbEndSetup, [
             '!insertmacro evbProve "$INSTDIR"',
             '${if} $evbProven == "true"\n',
-            '!insertmacro evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp',
+            '!insertmacro evbForgetRepair\n',
+            '${else}\n    !insertmacro evbGiveUp',
             'SetErrorLevel $evbExit\n  Quit',
         ]);
         inOrder(evbArm, ['WriteRegStr', 'ReadRegStr', '${if} $R1 != $R2', 'StrCpy $evbFlushed "false"']);
@@ -746,7 +747,7 @@ test('a failed flush never makes a good new version look unfinished', () => {
             'ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
             '${if} $R1 != ""',
             'evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"',
-            '${if} $evbFlushed == "true"\n      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
+            '${if} $evbFlushed == "true"\n      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure',
         ]);
     }
 });
@@ -755,14 +756,13 @@ test('the record calls an app whole only after the proof, and until the next cha
     for (const macros of setupMacros()) {
         const forget = 'evbForgetWhole SHELL_CONTEXT ""';
         // The proof names the record that it settles, and is there before any answer.
-        inOrder(macros.evbSayWhole, [
+        inOrder(macros.evbSayProof, [
             'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since',
             '${if} $R4 != ""',
             'EVB_REPAIR_KEY}" Whole "$INSTDIR"',
             'WholeAt "$R4"',
-            'Call evbSayAnswer',
-            'evbFlushRegistry',
         ]);
+        inOrder(macros.evbSayWhole, ['evbSayProof', 'Call evbSayAnswer', 'evbFlushRegistry']);
         for (const part of ['Proof', 'Answer']) {
             assert.ok(macros.evbForgetWhole.includes(`!insertmacro evbForget${part} "\${ROOT}" "\${PREFIX}"`));
         }
@@ -771,6 +771,14 @@ test('the record calls an app whole only after the proof, and until the next cha
             inOrder(macros.customReplace, [`evbKeepSaid ${names}`, forget]);
             assert.ok(macros.evbEndSetup.includes(`evbSayAgain ${names}`));
         }
+        // The proof from before does not name the record that is cleared here.
+        inOrder(macros.evbEndSetup, [
+            'evbSayProof',
+            '!insertmacro evbForgetRepair',
+            'evbForgetProof SHELL_CONTEXT ""',
+            'evbSayAgain Whole',
+            'evbDropEmptyKey',
+        ]);
         inOrder(macros.evbAccept, [
             'NewApp\n      !insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "true"\n    !insertmacro evbSayWhole',
@@ -790,6 +798,18 @@ test('the record calls an app whole only after the proof, and until the next cha
             'Since "$R0"',
             'evbFlushRegistry',
         ]);
+        // A way back that nobody could judge returns, but proves nothing.
+        inOrder(macros.evbProve, ['" OldApp\n', '${if} $R3 == "same"', 'Unsure\n', '${if} $R3 == ""', 'StrCpy $evbProven "true"']);
+        inOrder(macros.customReplace, [
+            '${elseif} $evbAnswered == "unclear"',
+            'Call evbReceipt',
+            'evbRecord "${EVB_REPAIR_KEY}" Unsure "1"',
+            'OldApp "$R1"',
+            '${if} $evbKnown == "false"\n  ${andIf} $evbAnswered != "unclear"\n    DeleteRegValue',
+            'Since "$R0"',
+        ]);
+        inOrder(macros.evbAccept, ['OldApp "$R1"', 'Unsure\n', 'NewApp\n      !insertmacro evbFlushRegistry']);
+        inOrder(macros.evbForgetApp, ['OldApp\n', 'Unsure\n']);
         // Until Folder is gone, an answer to the record counts.
         inOrder(macros.evbForgetApp, ['Folder\n', 'NewApp\n', 'Since\n']);
         assert.doesNotMatch(macros.evbForgetRepair + macros.evbForgetApp, /Whole/u);

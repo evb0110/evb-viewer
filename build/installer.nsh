@@ -121,7 +121,9 @@
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays. If the complete old version cannot return, and the
 ; next setup fails too, Aside and OldApp still name it: the version in place then moves
-; to a folder of another name.
+; to a folder of another name. With Unsure, OldApp names a version that the setup before
+; could not judge: it returns like any other, but it does not count as proven, so no
+; folder is cleared for it.
 ;
 ; A version in another folder stays untouched until the new one has passed its last
 ; check. If it fails, the entries lead to that version again. Other is its folder,
@@ -284,7 +286,10 @@
     Call evbJudge
     Pop $R3
     ${if} $R3 == "same"
-      StrCpy $evbProven "true"
+      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure
+      ${if} $R3 == ""
+        StrCpy $evbProven "true"
+      ${endIf}
       ; Something in it is unknown: a folder still set aside must not go for that.
       StrCpy $R4 $R4 1 -1
       ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -323,6 +328,7 @@
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Tries
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Folder
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" OldApp
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Unsure
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Damaged
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayName
@@ -339,12 +345,16 @@
 ; Whole was proven. AnswerAt is the Since of the record of the other scope for the
 ; folder Answer, in the spelling of that record. The two are apart: an answer must not
 ; take the own proof away while the own record is still there.
-!macro evbSayWhole
+!macro evbSayProof
   ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
   ${if} $R4 != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R4"
   ${endIf}
+!macroend
+
+!macro evbSayWhole
+  !insertmacro evbSayProof
   Call evbSayAnswer
   !insertmacro evbFlushRegistry
 !macroend
@@ -2338,6 +2348,7 @@
   ${if} $R1 != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
     ${if} $evbFlushed == "true"
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure
       DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
       !insertmacro evbFlushRegistry
     ${endIf}
@@ -2453,11 +2464,19 @@
   ${endIf}
   ${if} $evbProven == "true"
     ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-      !insertmacro evbSayAgain Whole WholeAt $evbWhole $evbWholeAt
+      ; Until this record is gone, only a proof with its own Since settles it.
+      !insertmacro evbSayProof
       !insertmacro evbSayAgain Answer AnswerAt $evbAnswer $evbAnswerAt
       !insertmacro evbFlushRegistry
     ${endIf}
     !insertmacro evbForgetRepair
+    !insertmacro evbForgetProof SHELL_CONTEXT ""
+    ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ; One from 0.2.0 can be about the record of the other scope.
+      !insertmacro evbSayAgain Whole WholeAt $evbWhole $evbWholeAt
+    ${endIf}
+    !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
+    !insertmacro evbFlushRegistry
   ${else}
     !insertmacro evbGiveUp
   ${endIf}
@@ -2493,9 +2512,15 @@
     Push "$INSTDIR"
     Call evbReceipt
     Pop $R1
-  ; The version there can be a proven one that is newer than what is set aside. If this
-  ; setup fails it returns itself, and every folder stays recorded.
-  ${elseif} $evbAnswered != "unclear"
+  ${elseif} $evbAnswered == "unclear"
+    ; The version there can be a proven one that is newer than what is set aside, so it is
+    ; the way back. Nobody has proven it for certain, so every folder stays recorded.
+    Push "$INSTDIR"
+    Call evbReceipt
+    Pop $R1
+    ; Before OldApp: that must never name this version without the mark.
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Unsure "1"
+  ${else}
     ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
     ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
     ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
@@ -2532,6 +2557,11 @@
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
+  ; A way back that stays the same stays as unsure as it was.
+  ${if} $evbKnown == "false"
+  ${andIf} $evbAnswered != "unclear"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure
+  ${endIf}
   ${if} $evbKnown == "false"
     ; What the list of Windows says of it. Its other entries and its shortcuts name only
     ; the folder and the program, which stay the same.

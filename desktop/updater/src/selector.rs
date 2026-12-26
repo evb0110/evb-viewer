@@ -1659,14 +1659,19 @@ fn clear_stage(dir: &Path) -> Result<(), Refusal> {
 /// stays until then. If nobody can say which one that is, every installer stays.
 fn clear_stage_except(dir: &Path, awaited: io::Result<Vec<PathBuf>>) -> Result<(), Refusal> {
     // Windows can start it by its short name.
-    let awaited = awaited.map(|setups| {
-        let setups = setups
-            .iter()
-            .filter_map(|setup| fs::canonicalize(setup).ok());
-        setups.collect::<Vec<_>>()
+    let real = |path: &Path| match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        path => path.map(Some),
+    };
+    let awaited = awaited.and_then(|setups| {
+        let setups = setups.iter().filter_map(|setup| real(setup).transpose());
+        setups.collect::<io::Result<Vec<_>>>()
     });
     let stays = |path: &Path| match &awaited {
-        Ok(setups) => fs::canonicalize(path).is_ok_and(|path| setups.contains(&path)),
+        Ok(setups) => match real(path) {
+            Ok(path) => path.is_some_and(|path| setups.contains(&path)),
+            Err(_) => !setups.is_empty(),
+        },
         Err(_) => path.extension().is_some_and(|extension| extension == "exe"),
     };
     let entries = match fs::read_dir(dir) {
@@ -1921,9 +1926,13 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         fill();
         clear_stage_except(dir, Ok(vec![awaited.clone(), dir.join("gone.exe")])).unwrap();
         assert!(awaited.exists() && !newer.exists() && gone());
-        fill();
-        clear_stage_except(dir, Err(io::Error::other("unreadable"))).unwrap();
-        assert!(awaited.exists() && newer.exists() && gone());
+        // Nobody can say which file it is: the entries or the path cannot be read.
+        let unreadable = Ok(vec![PathBuf::from("a\0b")]);
+        for unknown in [Err(io::Error::other("unreadable")), unreadable] {
+            fill();
+            clear_stage_except(dir, unknown).unwrap();
+            assert!(awaited.exists() && newer.exists() && gone());
+        }
         // Once nothing starts it any more it goes like any other.
         clear_stage_except(dir, Ok(Vec::new())).unwrap();
         assert!(!awaited.exists() && !newer.exists());
