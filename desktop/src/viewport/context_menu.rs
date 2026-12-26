@@ -921,6 +921,7 @@ impl Viewer {
                 item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
+            .disabled(!state.can_add_child)
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {

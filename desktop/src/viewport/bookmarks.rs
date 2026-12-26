@@ -103,11 +103,45 @@ impl NewBookmarkPlacement {
 pub(super) enum RenameKind {
     Existing(BookmarkIdentity),
     New {
+        id: u64,
         placement: NewBookmarkPlacement,
         entry: Value,
         fallback_title: String,
         anchor: Option<BookmarkIdentity>,
     },
+}
+
+/// Which bookmark a rendered row targets while a `RenameKind::New` may be spliced into
+/// `cache.rows` ahead of `cache.tree`.
+#[derive(Clone, Debug)]
+enum RowTarget {
+    /// Rendered with no pending new bookmark spliced into `cache.rows`.
+    Direct(Path),
+    /// Rendered for a committed bookmark while `pending_id` was spliced into `cache.rows`.
+    Committed {
+        spliced_path: Path,
+        pending_id: u64,
+        identity: Option<BookmarkIdentity>,
+    },
+    /// Rendered for the uncommitted pending new bookmark row itself.
+    PendingNew { id: u64 },
+}
+
+/// Maps a spliced row path back to its committed path in `cache.tree` when a single pending new
+/// bookmark is spliced at `pending`, or `None` for the pending row itself.
+fn unshift_pending_path(spliced: &[usize], pending: &[usize]) -> Option<Path> {
+    if spliced.starts_with(pending) {
+        return None;
+    }
+    let mut path = spliced.to_vec();
+    if let Some((&idx, parent)) = pending.split_last()
+        && path.len() > parent.len()
+        && path[..parent.len()] == *parent
+        && path[parent.len()] > idx
+    {
+        path[parent.len()] -= 1;
+    }
+    Some(path)
 }
 
 #[derive(Clone)]
@@ -391,6 +425,7 @@ pub(super) struct BookmarkMenuState {
     pub can_move_down: bool,
     pub can_indent: bool,
     pub can_outdent: bool,
+    pub can_add_child: bool,
 }
 
 /// The panel's own state, kept with the tab's sidebar.
@@ -420,6 +455,15 @@ pub(super) struct Outline {
     suppress_next_click: bool,
     removal_toast: Option<RemovalToast>,
     toast_seq: u64,
+    /// Monotonic id for each pending `RenameKind::New` so row interactions can tell whether it
+    /// actually committed into `cache.tree`.
+    next_pending_id: u64,
+    /// `(pending_id, inserted_path)` of the most recent `RenameKind::New` that committed.
+    last_committed_new: Option<(u64, Path)>,
+    /// Target resolved on `MouseDown` when a `RenameKind::New` was open, so a re-render between
+    /// `MouseDown` and `MouseUp` (e.g. a failed commit shifting the next sibling into the same row
+    /// index) cannot redirect the subsequent `on_click` to another bookmark.
+    press_override: Option<Option<(Path, Option<BookmarkIdentity>)>>,
     cache: Option<OutlineCache>,
 }
 
@@ -460,6 +504,9 @@ impl Default for Outline {
             suppress_next_click: false,
             removal_toast: None,
             toast_seq: 0,
+            next_pending_id: 0,
+            last_committed_new: None,
+            press_override: None,
             cache: None,
         }
     }
@@ -1083,8 +1130,16 @@ pub(super) mod edit {
         })
     }
 
+    /// Whether `add_child(items, parent, _)` can add a child without exceeding `MAX_BOOKMARK_DEPTH`.
+    pub fn can_add_child(parent: &[usize]) -> bool {
+        !parent.is_empty() && parent.len() < MAX_BOOKMARK_DEPTH
+    }
+
     /// Appends `entry` as the last child of `parent`.
     pub fn add_child(items: &mut [Value], parent: &[usize], entry: Value) -> Option<EditOutcome> {
+        if !can_add_child(parent) {
+            return None;
+        }
         let node = entry_mut(items, parent)?;
         let obj = node.as_object_mut()?;
         let children = obj
@@ -1545,10 +1600,13 @@ impl Viewer {
                 outline.marked = None;
                 outline.drag = None;
                 outline.removal_toast = None;
+                outline.last_committed_new = None;
+                outline.press_override = None;
                 outline.expanded.clear();
                 outline.display = DisplayMode::default();
             } else if tree_changed && !was_local {
                 outline.drag = None;
+                outline.last_committed_new = None;
                 // External outline edit (Undo/Redo, linked view, or agent MCP): the selection
                 // and a pending rename stay with their bookmarks (SB-B6, §7 C7).
                 if let Some(cache) = outline.cache.as_ref() {
@@ -1614,9 +1672,13 @@ impl Viewer {
                     outline.rename = None;
                     outline.selection = Selection::default();
                 }
-                // Keep only opened paths that still name a parent node in the new tree.
+                // Keep only opened paths that still name a parent node in the new tree, plus
+                // ancestors of any active inline rename (including a pending child under a leaf).
                 let valid_parents = all_parent_paths(&items);
                 outline.expanded.retain(|path| valid_parents.contains(path));
+                if let Some(rename) = &outline.rename {
+                    outline.expanded.extend(ancestors(&rename.path));
+                }
                 if outline
                     .active
                     .as_ref()
@@ -1788,6 +1850,7 @@ impl Viewer {
                     if name != "remove" {
                         outline.removal_toast = None;
                     }
+                    outline.last_committed_new = None;
                     outline.local_source_key = Some((doc_id, new_gen));
                 }
                 self.scroll_selected_bookmark_into_view();
@@ -1878,12 +1941,21 @@ impl Viewer {
     fn current_bookmark_place(&self) -> (u32, f64) {
         let page_one_based = self.page.max(1);
         let page_index = page_one_based.saturating_sub(1) as u32;
-        let anchor = self.live_anchor();
-        let ratio = if anchor.page == page_one_based && anchor.page_y_fraction.is_finite() {
-            anchor.page_y_fraction.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let ratio = self
+            .geometry
+            .as_ref()
+            .and_then(|geometry| {
+                let geom_page = self.geometry_page(page_one_based);
+                if self.page_of(geom_page.saturating_sub(1)) != page_one_based {
+                    return None;
+                }
+                let rect = geometry.page_rects.get(geom_page.checked_sub(1)?)?;
+                let top = self.scroll.top + geometry.physical_scroll_origin;
+                (rect.height > 0.0 && top > rect.top && top < rect.bottom())
+                    .then(|| ((top - rect.top) / rect.height).clamp(0.0, 1.0))
+            })
+            .filter(|ratio| ratio.is_finite())
+            .unwrap_or(0.0);
         (page_index, ratio)
     }
 
@@ -1913,6 +1985,14 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors(window, cx);
+        if self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.outline.rename.is_some())
+        {
+            return;
+        }
         let Some((_, _, is_djvu)) = self.sync_outline() else {
             return;
         };
@@ -1955,12 +2035,17 @@ impl Viewer {
         if let Some(outline) = self.outline() {
             outline.drag = None;
             outline.marked = None;
+            outline.last_committed_new = None;
+            outline.press_override = None;
+            outline.next_pending_id = outline.next_pending_id.wrapping_add(1).max(1);
+            let pending_id = outline.next_pending_id;
             outline.selection = Selection::single(Some(new_path.clone()));
             outline.expanded.extend(ancestors(&new_path));
             outline.rename = Some(RenameState {
                 path: new_path,
                 field,
                 kind: RenameKind::New {
+                    id: pending_id,
                     placement,
                     entry,
                     fallback_title,
@@ -1999,6 +2084,14 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors(window, cx);
+        if self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.outline.rename.is_some())
+        {
+            return;
+        }
         let Some((_, active_paths, is_djvu)) = self.sync_outline() else {
             return;
         };
@@ -2068,6 +2161,7 @@ impl Viewer {
             can_move_down: edit::can_shift(tree, path, true),
             can_indent: edit::can_indent(tree, path),
             can_outdent: edit::can_outdent(path),
+            can_add_child: edit::can_add_child(path),
         })
     }
 
@@ -2299,6 +2393,148 @@ impl Viewer {
         self.edit_outline("move", cx, |items| {
             edit::move_many(items, sources, &destination)
         });
+    }
+
+    fn has_pending_new_bookmark(&self) -> bool {
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.outline.rename.as_ref())
+            .is_some_and(|r| matches!(r.kind, RenameKind::New { .. }))
+    }
+
+    fn pending_rename_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.outline.rename.as_ref())
+            .map(|r| r.field.focus_handle(cx))
+    }
+
+    /// Commits any active inline editor and resolves a rendered row target against the committed
+    /// `cache.tree`. Returns `None` if a pending new bookmark was skipped (IME composition) or
+    /// failed to commit, so a row interaction can never act on the wrong sibling.
+    fn resolve_row_target(
+        &mut self,
+        target: &RowTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Path> {
+        self.commit_inline_editors(window, cx);
+        self.sync_outline()?;
+        if self.has_pending_new_bookmark() {
+            return None;
+        }
+        let outline = &self.tab.sidebar.as_ref()?.outline;
+        let tree = &outline.cache.as_ref()?.tree;
+        match target {
+            RowTarget::Direct(path) => entry_at(tree, path).is_some().then(|| path.clone()),
+            RowTarget::PendingNew { id } => {
+                let (committed_id, path) = outline.last_committed_new.as_ref()?;
+                (committed_id == id && entry_at(tree, path).is_some()).then(|| path.clone())
+            }
+            RowTarget::Committed {
+                spliced_path,
+                pending_id,
+                identity,
+            } => {
+                let committed = outline
+                    .last_committed_new
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == pending_id);
+                if !committed {
+                    return None;
+                }
+                identity
+                    .as_ref()
+                    .and_then(|id| {
+                        relocate_identity(tree, id).or_else(|| {
+                            (entry_at(tree, spliced_path) == Some(&id.entry))
+                                .then(|| spliced_path.clone())
+                        })
+                    })
+                    .filter(|path| entry_at(tree, path).is_some())
+            }
+        }
+    }
+
+    /// Runs on `MouseDown` for a row, chevron, or `⋯` button so a pending new bookmark transition
+    /// is resolved before GPUI's blur/redraw cycle can shift another sibling under the held
+    /// pointer before `MouseUp`.
+    fn begin_pending_press(
+        &mut self,
+        target: &RowTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Path> {
+        if matches!(target, RowTarget::Direct(_)) {
+            if let Some(outline) = self.outline() {
+                outline.press_override = None;
+            }
+            return self.resolve_row_target(target, window, cx);
+        }
+        let resolved = self.resolve_row_target(target, window, cx);
+        if self.has_pending_new_bookmark()
+            && let Some(focus) = self.pending_rename_focus(cx)
+        {
+            window.focus(&focus, cx);
+        }
+        let captured = resolved.as_ref().map(|path| {
+            let identity = self
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.outline.cache.as_ref())
+                .and_then(|c| capture_identity(&c.tree, path));
+            (path.clone(), identity)
+        });
+        if let Some(outline) = self.outline() {
+            outline.press_override = Some(captured);
+        }
+        resolved
+    }
+
+    /// Resolves a row/button `on_click`, honouring any pending-new outcome recorded on `MouseDown`.
+    fn resolve_click_target(
+        &mut self,
+        target: &RowTarget,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Path> {
+        let press_override = self
+            .outline()
+            .and_then(|outline| outline.press_override.take());
+        if matches!(event, ClickEvent::Mouse(_))
+            && let Some(captured) = press_override
+        {
+            let (path, identity) = captured?;
+            self.sync_outline()?;
+            if self.has_pending_new_bookmark() {
+                return None;
+            }
+            let tree = &self.tab.sidebar.as_ref()?.outline.cache.as_ref()?.tree;
+            return identity
+                .as_ref()
+                .and_then(|id| {
+                    relocate_identity(tree, id)
+                        .or_else(|| (entry_at(tree, &path) == Some(&id.entry)).then(|| path.clone()))
+                })
+                .or_else(|| entry_at(tree, &path).is_some().then_some(path));
+        }
+        self.resolve_row_target(target, window, cx)
+    }
+
+    fn resolve_row_for_click(
+        &mut self,
+        target: &RowTarget,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Row> {
+        let path = self.resolve_click_target(target, event, window, cx)?;
+        let (shown, _, _) = self.sync_outline()?;
+        shown.iter().find(|row| row.path == path).cloned()
     }
 
     fn bookmark_row_press(
@@ -2754,11 +2990,13 @@ impl Viewer {
                 }
             }
             RenameKind::New {
+                id,
                 placement,
                 mut entry,
                 fallback_title,
                 ..
             } => {
+                let mut committed_path = None;
                 if commit {
                     let final_title = if title.is_empty() {
                         fallback_title
@@ -2766,13 +3004,26 @@ impl Viewer {
                         title
                     };
                     entry["title"] = Value::String(final_title);
-                    self.edit_outline(placement.edit_name(), cx, |items| {
-                        placement.apply(items, entry)
-                    });
-                } else if let Some(outline) = self.outline()
-                    && outline.selection.cursor.as_ref() == Some(&rename.path)
-                {
-                    outline.selection = Selection::default();
+                    let mut inserted = None;
+                    if self.edit_outline(placement.edit_name(), cx, |items| {
+                        let outcome = placement.apply(items, entry)?;
+                        inserted = outcome.selected.clone();
+                        Some(outcome)
+                    }) {
+                        committed_path = inserted;
+                    }
+                }
+                if let Some(outline) = self.outline() {
+                    if let Some(path) = committed_path {
+                        outline.last_committed_new = Some((id, path));
+                    } else {
+                        if outline.selection.cursor.as_ref() == Some(&rename.path) {
+                            outline.selection = Selection::default();
+                        }
+                        if let Some(valid) = outline.cache.as_ref().map(|c| c.parents.clone()) {
+                            outline.expanded.retain(|path| valid.contains(path));
+                        }
+                    }
                 }
             }
         }
@@ -2873,6 +3124,14 @@ impl Viewer {
         {
             self.cancel_bookmark_drag(cx);
             cx.stop_propagation();
+            return;
+        }
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.focuses.outline.is_focused(window))
+        {
             return;
         }
         let Some((shown, _, is_djvu)) = self.sync_outline() else {
@@ -3232,6 +3491,9 @@ impl Viewer {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                    if let Some(outline) = viewer.outline() {
+                        outline.press_override = None;
+                    }
                     viewer.cancel_bookmark_drag(cx);
                 }),
             )
@@ -3295,6 +3557,19 @@ impl Viewer {
             let root_end_active = matches!(drop_target, Some(DropDestination::RootEnd));
             // Only the current entry is marked, not the chain above it.
             let current = sidebar.outline.current_row(&active_paths);
+            let pending_new = rename.as_ref().and_then(|r| match r.kind {
+                RenameKind::New { id, .. } => Some((id, r.path.clone())),
+                RenameKind::Existing(_) => None,
+            });
+            let tab_stop_path = cursor
+                .clone()
+                .filter(|path| shown.iter().any(|row| &row.path == path))
+                .or_else(|| {
+                    current
+                        .clone()
+                        .filter(|path| shown.iter().any(|row| &row.path == path))
+                })
+                .or_else(|| shown.first().map(|row| row.path.clone()));
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -3305,7 +3580,13 @@ impl Viewer {
                 let strings = strings.clone();
                 let drag_source = drag_source.clone();
                 let drop_target = drop_target.clone();
-                move |range, window, _cx| {
+                move |range, window, cx| {
+                    let viewer_ref = pending_new.as_ref().map(|_| entity.read(cx));
+                    let committed_entries = viewer_ref
+                        .as_ref()
+                        .and_then(|v| v.tab.sidebar.as_ref())
+                        .and_then(|s| s.outline.cache.as_ref())
+                        .map(|c| Entries::of(&c.tree));
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
@@ -3350,15 +3631,38 @@ impl Viewer {
                                     _ => row.title.clone(),
                                 },
                             };
-                            let clicked = row.clone();
-                            let drag_path = row.path.clone();
-                            let right_path = row.path.clone();
-                            let menu_path = row.path.clone();
-                            let toggle_path = row.path.clone();
+                            let row_target = match &pending_new {
+                                Some((pending_id, pending_path)) => {
+                                    if let Some(committed_path) =
+                                        unshift_pending_path(&row.path, pending_path)
+                                    {
+                                        let identity = committed_entries
+                                            .as_ref()
+                                            .and_then(|entries| entries.capture(&committed_path));
+                                        RowTarget::Committed {
+                                            spliced_path: row.path.clone(),
+                                            pending_id: *pending_id,
+                                            identity,
+                                        }
+                                    } else {
+                                        RowTarget::PendingNew { id: *pending_id }
+                                    }
+                                }
+                                None => RowTarget::Direct(row.path.clone()),
+                            };
+                            let click_target = row_target.clone();
+                            let drag_target = row_target.clone();
+                            let right_target = row_target.clone();
+                            let menu_down_target = row_target.clone();
+                            let menu_target = row_target.clone();
+                            let toggle_down_target = row_target.clone();
+                            let toggle_target = row_target;
                             let entity_click = entity.clone();
                             let entity_drag = entity.clone();
                             let entity_right = entity.clone();
+                            let entity_menu_down = entity.clone();
                             let entity_menu = entity.clone();
+                            let entity_toggle_down = entity.clone();
                             let entity_toggle = entity.clone();
                             let focus_down = focus.clone();
                             let focus_right = focus.clone();
@@ -3377,6 +3681,7 @@ impl Viewer {
                                 });
                                 div()
                                     .id(("bookmark-toggle", index))
+                                    .debug_selector(move || format!("bookmark-toggle-{index}"))
                                     .role(Role::Button)
                                     .aria_label(chevron_label.to_owned())
                                     .size(px(25.6 * scale))
@@ -3387,14 +3692,22 @@ impl Viewer {
                                     .justify_center()
                                     .cursor_default()
                                     .hover(move |s| s.bg(theme.row_action_hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
+                                        let target = toggle_down_target.clone();
+                                        entity_toggle_down.update(cx, |viewer, cx| {
+                                            let _ = viewer.begin_pending_press(&target, window, cx);
+                                        });
                                     })
-                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                    .on_click(move |event: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
+                                        let target = toggle_target.clone();
                                         entity_toggle.update(cx, |viewer, cx| {
-                                            viewer.commit_inline_editors(window, cx);
-                                            viewer.toggle_collapsed(&toggle_path, cx);
+                                            if let Some(path) = viewer
+                                                .resolve_click_target(&target, event, window, cx)
+                                            {
+                                                viewer.toggle_collapsed(&path, cx);
+                                            }
                                         });
                                     })
                                     .child(
@@ -3409,6 +3722,7 @@ impl Viewer {
                             };
                             let mut entry = div()
                                 .id(("bookmark", index))
+                                .debug_selector(move || format!("bookmark-row-{index}"))
                                 .group(row_group.clone())
                                 .role(Role::TreeItem)
                                 .aria_label(SharedString::from(label))
@@ -3495,11 +3809,19 @@ impl Viewer {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     move |event: &MouseDownEvent, window, cx| {
-                                        window.focus(&focus_down, cx);
-                                        let path = drag_path.clone();
+                                        let target = drag_target.clone();
                                         let pos = event.position;
                                         entity_drag.update(cx, |viewer, cx| {
-                                            viewer.commit_inline_editors(window, cx);
+                                            let Some(path) =
+                                                viewer.begin_pending_press(&target, window, cx)
+                                            else {
+                                                if viewer.has_pending_new_bookmark() {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                }
+                                                return;
+                                            };
+                                            window.focus(&focus_down, cx);
                                             viewer.bookmark_row_press(
                                                 path,
                                                 pos,
@@ -3512,7 +3834,7 @@ impl Viewer {
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     move |event: &MouseDownEvent, window, cx| {
-                                        let path = right_path.clone();
+                                        let target = right_target.clone();
                                         let position = event.position;
                                         entity_right.update(cx, |viewer, cx| {
                                             if !viewer.editable() {
@@ -3520,7 +3842,11 @@ impl Viewer {
                                             }
                                             window.prevent_default();
                                             cx.stop_propagation();
-                                            viewer.commit_inline_editors(window, cx);
+                                            let Some(path) =
+                                                viewer.resolve_row_target(&target, window, cx)
+                                            else {
+                                                return;
+                                            };
                                             window.focus(&focus_right, cx);
                                             viewer.cancel_bookmark_drag(cx);
                                             viewer
@@ -3528,10 +3854,22 @@ impl Viewer {
                                         });
                                     },
                                 )
-                                .on_click(move |event: &ClickEvent, _, cx| {
-                                    let clicked = clicked.clone();
+                                .on_click(move |event: &ClickEvent, window, cx| {
+                                    let target = click_target.clone();
                                     let modifiers = event.modifiers();
                                     entity_click.update(cx, |viewer, cx| {
+                                        if let Some(outline) = viewer.outline()
+                                            && outline.suppress_next_click
+                                        {
+                                            outline.suppress_next_click = false;
+                                            outline.press_override = None;
+                                            return;
+                                        }
+                                        let Some(clicked) =
+                                            viewer.resolve_row_for_click(&target, event, window, cx)
+                                        else {
+                                            return;
+                                        };
                                         viewer.bookmark_row_click(&clicked, modifiers, cx);
                                     });
                                 });
@@ -3593,10 +3931,10 @@ impl Viewer {
                                     || is_current
                                     || is_renaming
                                     || (at_cursor && focus.is_focused(window));
-                                let is_tab_stop =
-                                    at_cursor || (cursor.is_none() && (is_current || index == 0));
+                                let is_tab_stop = tab_stop_path.as_ref() == Some(&row.path);
                                 let actions_btn = div()
                                     .id(("bookmark-actions", index))
+                                    .debug_selector(move || format!("bookmark-actions-{index}"))
                                     .role(Role::Button)
                                     .aria_label(actions_label.clone())
                                     .focusable()
@@ -3624,20 +3962,27 @@ impl Viewer {
                                             .bg(theme.row_action_hover)
                                             .border_color(theme.border)
                                     })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
+                                        let target = menu_down_target.clone();
+                                        entity_menu_down.update(cx, |viewer, cx| {
+                                            let _ = viewer.begin_pending_press(&target, window, cx);
+                                        });
                                     })
                                     .on_click(move |event: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
-                                        let path = menu_path.clone();
-                                        let keyboard = matches!(event, ClickEvent::Keyboard(_));
+                                        let target = menu_target.clone();
                                         let click_position = event.position();
                                         entity_menu.update(cx, |viewer, cx| {
                                             if !viewer.editable() {
                                                 return;
                                             }
-                                            viewer.commit_inline_editors(window, cx);
-                                            let position = if keyboard {
+                                            let Some(path) = viewer
+                                                .resolve_click_target(&target, event, window, cx)
+                                            else {
+                                                return;
+                                            };
+                                            let position = if click_position == Point::default() {
                                                 viewer.bookmark_keyboard_anchor(window)
                                             } else {
                                                 click_position
@@ -6023,5 +6368,659 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn bookmark_actions_keyboard_opens_menu_at_button_without_navigating_or_leaking_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let items = vec![
+            json!({"title": "B0", "pageIndex": 0, "items": []}),
+            json!({"title": "B1", "pageIndex": 0, "items": []}),
+            json!({"title": "B2", "pageIndex": 1, "items": []}),
+            json!({"title": "B3", "pageIndex": 1, "items": []}),
+            json!({"title": "B4", "pageIndex": 2, "items": []}),
+            json!({
+                "title": "B5",
+                "pageIndex": 3,
+                "items": []
+            }),
+            json!({
+                "title": "External",
+                "pageIndex": null,
+                "items": [],
+                "originalAction": {"dict": [
+                    ["S", {"name": "URI"}],
+                    ["URI", {"literal": "https://example.org".as_bytes().to_vec()}]
+                ]}
+            }),
+        ];
+        let (dir, view, cx) = outline_tab("bookmarks-actions-kbd", items, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        let focus_outline = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let focus = view
+                    .read(cx)
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .expect("sidebar")
+                    .focuses
+                    .outline
+                    .clone();
+                window.focus(&focus, cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+
+        // 1. With cursor == None on page 4, Tab lands directly on the current row's `⋯` (row 5),
+        // not a duplicate tab stop on row 0, and opens the menu anchored to row 5's button.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(4);
+                viewer.outline().expect("outline").selection = Selection::default();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        focus_outline(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let row0_btn = cx
+            .debug_bounds("bookmark-actions-0")
+            .expect("row 0 actions button");
+        let row5_btn = cx
+            .debug_bounds("bookmark-actions-5")
+            .expect("row 5 actions button");
+        assert!(
+            row5_btn.origin.y > row0_btn.bottom() + px(120.),
+            "row 5 button must sit well below row 0"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu_bounds = cx
+            .debug_bounds("menu-rich-panel")
+            .expect("keyboard Enter on actions button must open menu");
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.menu_open(cx));
+            let choices = viewer.controls.choices(cx);
+            assert!(
+                choices.contains(&"bookmark-move-up") && choices.contains(&"bookmark-move-down"),
+                "Tab with cursor=None must land on current row 5 (middle item), not row 0: {choices:?}"
+            );
+            let header_anchor = viewer.bookmark_keyboard_anchor(window);
+            assert!(
+                menu_bounds.origin.y > header_anchor.y + px(80.),
+                "keyboard-opened menu ({:?}) must anchor near row 5 button ({:?}), not near header ({:?})",
+                menu_bounds,
+                row5_btn,
+                header_anchor
+            );
+            assert!(
+                (f32::from(menu_bounds.origin.x) - f32::from(row5_btn.origin.x)).abs() < 260.0,
+                "menu x ({:?}) should stay near actions button ({:?})",
+                menu_bounds,
+                row5_btn
+            );
+        });
+
+        // 2. While focused on row 5's `⋯` from page 1, Delete/F2 do not leak to `outline_key`,
+        // and Enter / Space open the menu without jumping to row 5's page (page 4).
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(1);
+                viewer.outline().expect("outline").selection = Selection::single(Some(vec![5]));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        focus_outline(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("delete");
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let count = viewer
+                .edit_snapshot()
+                .expect("edits")
+                .1
+                .metadata()
+                .bookmarks
+                .as_ref()
+                .expect("bookmarks")
+                .len();
+            assert_eq!(count, 7, "Delete on focused actions button must not delete");
+            assert!(
+                !viewer.is_typing_bookmark_title(),
+                "F2 on focused actions button must not start rename"
+            );
+        });
+
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(
+                    viewer.controls.menu_open(cx),
+                    "{key} on focused actions button must open menu"
+                );
+                assert_eq!(
+                    viewer.page, 1,
+                    "{key} on focused actions button must not run go_to_bookmark"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            focus_outline(cx);
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        // 3. On an external-URI bookmark, Enter on its `⋯` button opens the menu without
+        // launching the external URL.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.outline().expect("outline").selection = Selection::single(Some(vec![6]));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        focus_outline(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url(),
+            None,
+            "Enter on URI bookmark's actions button must not open external URL"
+        );
+        assert!(cx.read(|cx| view.read(cx).controls.menu_open(cx)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn pending_new_bookmark_skipped_or_failed_commit_never_targets_wrong_bookmark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        let items = vec![
+            json!({"title": "Alpha", "pageIndex": 1, "items": [
+                {"title": "Alpha.1", "pageIndex": 1, "items": []}
+            ]}),
+            json!({"title": "Beta", "pageIndex": 2, "items": [
+                {"title": "Beta.1", "pageIndex": 2, "items": []}
+            ]}),
+            json!({"title": "Gamma", "pageIndex": 3, "items": []}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmarks-pending-target", items, cx);
+
+        // Collapse both Alpha and Beta in TopLevelOnly so rows are [Alpha, Beta, Gamma].
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                let _ = viewer.sync_outline();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let open_pending_above_alpha = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.set_busy_for_test(false);
+                    viewer.start_new_bookmark(NewBookmarkPlacement::Before(vec![0]), window, cx);
+                    let _ = viewer.sync_outline();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        let click_with_redraw = |pos: Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(pos, MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_up(pos, MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        // --- A. IME composition skips commit: clicking Alpha (shifted to index 1) must never
+        // act on Beta (cache.tree[1]). ---
+        open_pending_above_alpha(cx);
+        cx.update(|window, cx| {
+            let field = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .outline
+                .rename
+                .as_ref()
+                .expect("pending new")
+                .field
+                .clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                assert!(f.is_composing());
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let alpha_row = cx.debug_bounds("bookmark-row-1").expect("alpha row");
+        let alpha_toggle = cx.debug_bounds("bookmark-toggle-1").expect("alpha toggle");
+        let alpha_actions = cx
+            .debug_bounds("bookmark-actions-1")
+            .expect("alpha actions");
+
+        // Right-click Alpha while composing -> menu must stay closed.
+        cx.simulate_mouse_down(
+            alpha_row.center(),
+            MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.controls.menu_open(cx),
+                "right-click during IME composition must not open menu on Beta"
+            );
+            assert!(viewer.has_pending_new_bookmark());
+        });
+
+        // Click Alpha's `⋯` while composing -> menu must stay closed.
+        click_with_redraw(alpha_actions.center(), cx);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.controls.menu_open(cx),
+                "actions click during IME composition must not open menu on Beta"
+            );
+            assert!(viewer.has_pending_new_bookmark());
+        });
+
+        // Click Alpha's chevron while composing -> Beta must stay collapsed.
+        click_with_redraw(alpha_toggle.center(), cx);
+        cx.update(|_, cx| {
+            let outline = &view.read(cx).tab.sidebar.as_ref().unwrap().outline;
+            assert!(
+                outline.collapsed.contains(&vec![2]),
+                "chevron click during IME composition must not expand Beta"
+            );
+            assert!(view.read(cx).has_pending_new_bookmark());
+        });
+
+        // Left-click Alpha row while composing -> must not jump to Beta's page (page 3).
+        click_with_redraw(alpha_row.center(), cx);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.page, 1,
+                "row click during IME composition must not navigate to Beta's page"
+            );
+            assert!(viewer.has_pending_new_bookmark());
+        });
+
+        // Dismiss composing pending bookmark cleanly before testing failed commits.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.finish_rename(false, window, cx));
+        });
+        cx.run_until_parked();
+
+        // --- B. Failed commit (`editor.busy()`): even with a frame redraw between MouseDown and
+        // MouseUp (which shifts Beta into index 1 under the pointer), none of right-click, `⋯`,
+        // chevron, row click, or right-clicking the pending row itself may target Beta or Alpha. ---
+        // B1. Right-click on Alpha (index 1).
+        open_pending_above_alpha(cx);
+        let alpha_row = cx.debug_bounds("bookmark-row-1").expect("alpha row");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        });
+        cx.simulate_mouse_down(
+            alpha_row.center(),
+            MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.controls.menu_open(cx),
+                "failed commit on right-click must not open menu on Beta"
+            );
+            assert_eq!(
+                viewer.selected_bookmark(),
+                None,
+                "failed pending-new commit must clear cursor instead of selecting Alpha"
+            );
+        });
+
+        // B2. Click Alpha's `⋯` (index 1) with redraw between MouseDown and MouseUp.
+        open_pending_above_alpha(cx);
+        let alpha_actions = cx
+            .debug_bounds("bookmark-actions-1")
+            .expect("alpha actions");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        });
+        click_with_redraw(alpha_actions.center(), cx);
+        cx.update(|_, cx| {
+            assert!(
+                !view.read(cx).controls.menu_open(cx),
+                "failed commit on actions click must not open menu on Beta after redraw"
+            );
+        });
+
+        // B3. Click Alpha's chevron (index 1) with redraw between MouseDown and MouseUp.
+        open_pending_above_alpha(cx);
+        let alpha_toggle = cx.debug_bounds("bookmark-toggle-1").expect("alpha toggle");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        });
+        click_with_redraw(alpha_toggle.center(), cx);
+        cx.update(|_, cx| {
+            let outline = &view.read(cx).tab.sidebar.as_ref().unwrap().outline;
+            assert!(
+                outline.collapsed.contains(&vec![0]) && outline.collapsed.contains(&vec![1]),
+                "failed commit on chevron click must not expand Alpha or Beta"
+            );
+        });
+
+        // B4. Left-click Alpha's row (index 1) with redraw between MouseDown and MouseUp.
+        open_pending_above_alpha(cx);
+        let alpha_row = cx.debug_bounds("bookmark-row-1").expect("alpha row");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        });
+        click_with_redraw(alpha_row.center(), cx);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.page, 1,
+                "failed commit on row click must not navigate to Beta's page"
+            );
+            assert!(
+                viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .unwrap()
+                    .outline
+                    .drag
+                    .is_none()
+            );
+        });
+
+        // B5. Right-click pending new row itself (index 0) when commit fails -> must not open
+        // menu on Alpha (cache.tree[0]).
+        open_pending_above_alpha(cx);
+        let pending_row = cx.debug_bounds("bookmark-row-0").expect("pending row");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        });
+        cx.simulate_mouse_down(
+            pending_row.center(),
+            MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                !view.read(cx).controls.menu_open(cx),
+                "failed commit on pending row must not open menu on Alpha"
+            );
+        });
+
+        // --- C. Normal commit succeeds: clicking Alpha's `⋯` commits the new bookmark AND opens
+        // the menu targeting Alpha (not Beta). ---
+        open_pending_above_alpha(cx);
+        cx.update(|window, cx| {
+            let field = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .outline
+                .rename
+                .as_ref()
+                .expect("pending new")
+                .field
+                .clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "New Top", window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let alpha_actions = cx
+            .debug_bounds("bookmark-actions-1")
+            .expect("alpha actions");
+        click_with_redraw(alpha_actions.center(), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.controls.menu_open(cx),
+                    "successful commit must open menu on Alpha"
+                );
+                let bold = viewer
+                    .controls
+                    .choice("bookmark-toggle-bold", cx)
+                    .expect("toggle bold choice");
+                viewer.chosen(bold, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let bookmarks = view
+                .read(cx)
+                .edit_snapshot()
+                .expect("edits")
+                .1
+                .metadata()
+                .bookmarks
+                .clone()
+                .expect("bookmarks");
+            assert_eq!(bookmarks.len(), 4);
+            assert_eq!(bookmarks[0]["title"], "New Top");
+            assert_eq!(bookmarks[1]["title"], "Alpha");
+            assert_eq!(
+                bookmarks[1]["bold"], true,
+                "menu opened from Alpha's actions button must style Alpha"
+            );
+            assert_ne!(
+                bookmarks[2]["bold"], true,
+                "Beta must not be styled when Alpha's actions button was clicked"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn external_edit_in_top_level_only_keeps_pending_child_parent_expanded(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let items = vec![json!({"title": "Chapter 1", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmarks-toplevel-ext", items, cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                viewer.start_new_bookmark(NewBookmarkPlacement::Child(vec![0]), window, cx);
+                let (shown, _, _) = viewer.sync_outline().expect("outline");
+                assert!(shown.iter().any(|r| r.path == vec![0, 0]));
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // Simulate an external edit (linked view / agent) inserting "Preface" before "Chapter 1",
+        // which remains a leaf in committed metadata.
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                let edits = shared.edits.as_mut().expect("edits");
+                let mut next = edits.metadata().clone();
+                next.bookmarks = Some(vec![
+                    json!({"title": "Preface", "pageIndex": 0, "items": []}),
+                    json!({"title": "Chapter 1", "pageIndex": 0, "items": []}),
+                ]);
+                edits.set_metadata(next).expect("set metadata");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let (shown, _, _) = viewer.sync_outline().expect("outline");
+                let outline = &viewer.tab.sidebar.as_ref().unwrap().outline;
+                assert_eq!(
+                    outline.rename.as_ref().map(|r| &r.path),
+                    Some(&vec![1, 0]),
+                    "pending child must relocate under shifted Chapter 1"
+                );
+                assert!(
+                    !outline.collapsed.contains(&vec![1]),
+                    "leaf parent of pending child must stay expanded in TopLevelOnly"
+                );
+                assert!(
+                    shown.iter().any(|r| r.path == vec![1, 0]),
+                    "pending child row must remain visible and mounted"
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        // Escape must dismiss the visible inline editor cleanly.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.is_typing_bookmark_title(),
+                "Escape must dismiss the relocated pending child editor"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_captures_vertical_place_on_right_page_in_facing_mode(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = outline_tab("bookmarks-facing-ratio", Vec::new(), cx);
+        let expected_ratio = 0.45_f64;
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.view_mode = crate::layout::ViewMode::FacingFirstSingle;
+                viewer.zoom = crate::viewport::Zoom::Manual(1.5);
+                viewer.jump(3);
+                let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
+                let geom_page = viewer.geometry_page(3);
+                let rect = geometry.page_rects[geom_page - 1];
+                viewer.scroll.top = rect.top + rect.height * expected_ratio;
+                viewer.geometry = Some(geometry);
+                // Sanity check: live_anchor() breaks equal-height spread ties in favor of left
+                // page 2, confirming this test covers the right-hand page regression.
+                assert_eq!(viewer.page, 3);
+                assert_eq!(viewer.live_anchor().page, 2);
+                viewer.add_bookmark_from_toolbar(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let bookmarks = view
+                .read(cx)
+                .edit_snapshot()
+                .expect("edits")
+                .1
+                .metadata()
+                .bookmarks
+                .clone()
+                .expect("bookmarks");
+            assert_eq!(bookmarks.len(), 1);
+            assert_eq!(bookmarks[0]["pageIndex"], 2);
+            let ratio = bookmarks[0]["pageYRatio"]
+                .as_f64()
+                .expect("right-hand page in Facing mode must record pageYRatio");
+            assert!(
+                (ratio - expected_ratio).abs() < 0.02,
+                "expected pageYRatio near {expected_ratio}, got {ratio}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn add_child_is_disabled_and_refused_at_max_bookmark_depth(cx: &mut gpui::TestAppContext) {
+        let mut chain = new_entry("Leaf64", 0);
+        for level in (1..MAX_BOOKMARK_DEPTH).rev() {
+            chain = json!({"title": format!("L{level}"), "pageIndex": 0, "items": [chain]});
+        }
+        let mut tree = vec![chain.clone()];
+        let depth63 = vec![0; MAX_BOOKMARK_DEPTH - 1];
+        let depth64 = vec![0; MAX_BOOKMARK_DEPTH];
+        assert!(edit::can_add_child(&depth63));
+        assert!(!edit::can_add_child(&depth64));
+        assert!(edit::add_child(&mut tree, &depth64, new_entry("TooDeep", 0)).is_none());
+
+        let (dir, view, cx) = outline_tab("bookmarks-max-depth", vec![chain], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let state63 = viewer.bookmark_menu_state(&depth63).expect("depth 63");
+                assert!(state63.can_add_child);
+                let state64 = viewer.bookmark_menu_state(&depth64).expect("depth 64");
+                assert!(!state64.can_add_child);
+
+                viewer.bookmark_context_menu(depth63.clone(), point(px(60.), px(120.)), window, cx);
+                assert!(
+                    viewer.controls.choices(cx).contains(&"bookmark-add-child"),
+                    "Add child must remain enabled at depth 63"
+                );
+                viewer.bookmark_context_menu(depth64.clone(), point(px(60.), px(120.)), window, cx);
+                assert!(
+                    !viewer.controls.choices(cx).contains(&"bookmark-add-child"),
+                    "Add child must be disabled at MAX_BOOKMARK_DEPTH (64)"
+                );
+
+                let id64 = viewer.bookmark_identity(&depth64).expect("depth 64 id");
+                viewer.apply_bookmark_choice(
+                    id64,
+                    crate::viewport::context_menu::BookmarkChoice::AddChild,
+                    window,
+                    cx,
+                );
+                assert!(
+                    !viewer.is_typing_bookmark_title(),
+                    "Add child at depth 64 must not open an inline editor"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
