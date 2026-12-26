@@ -974,3 +974,27 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
         assert!(last > 0. && last < 1.);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn probe_file_counts_real_pdf_pages_and_rejects_corrupt_pdf() {
+    let (docs, _store) = root("probe-pdf");
+    let valid = docs.join("book.pdf");
+    pdf(&valid, "Chapter", 7, "", &[]);
+    let broken = docs.join("damaged.pdf");
+    fs::write(&broken, b"%PDF-1.7\ncorrupt body without xref").unwrap();
+
+    let stop = jobs::Stop::default();
+    let valid_out = combine::probe_file(&valid, &stop).unwrap();
+    assert_eq!(valid_out.status, combine::ProbeStatus::Pages(7));
+    assert!(valid_out.size.unwrap() > 0);
+    let damaged = combine::probe_file(&broken, &stop).unwrap().status;
+    assert!(
+        matches!(
+            &damaged,
+            combine::ProbeStatus::Invalid(err)
+                if matches!(err.code.as_str(), "corrupt-xref" | "invalid" | "invalid-source")
+        ),
+        "expected a damaged PDF, got {damaged:?}"
+    );
+}

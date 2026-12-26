@@ -167,6 +167,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_engine_export_for_test(&mut self, stop: Stop) {
+        self.export.running = Some((Running::Engine(stop, output::Format::Png), 1, 1));
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
