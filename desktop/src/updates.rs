@@ -694,7 +694,12 @@ impl Updates {
                 let keeps_setup = evb_updater::windows::setup_unfinished();
                 #[cfg(not(windows))]
                 let keeps_setup = false;
-                remove_electron_updater(&caches, &profile, settled, keeps_setup);
+                #[cfg(target_os = "macos")]
+                let shipit_running =
+                    || evb_updater::macos::shipit_install_running(Identity::Stable.bundle_id());
+                #[cfg(not(target_os = "macos"))]
+                let shipit_running = || Ok(false);
+                remove_electron_updater(&caches, &profile, settled, keeps_setup, shipit_running);
             });
         }
         launch
@@ -1733,14 +1738,27 @@ pub fn user_caches() -> Option<PathBuf> {
 /// megabytes. The Windows setup also keeps a copy of itself there each time it
 /// runs. A file that is still in use goes at a later start, and an Electron
 /// version creates all of it again. `keeps_setup` leaves the setup that a cut
-/// update still runs from there, also for a later start.
-fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool, keeps_setup: bool) {
-    if !keeps_setup {
-        let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
-    }
+/// update still runs from there, also for a later start. On macOS both caches
+/// stay until Squirrel.Mac's ShipIt is proved idle.
+fn remove_electron_updater(
+    caches: &Path,
+    profile: &Path,
+    settled: bool,
+    keeps_setup: bool,
+    shipit_running: impl FnOnce() -> std::io::Result<bool>,
+) {
+    let updater = caches.join("evb-viewer-updater");
+    let shipit = caches.join("com.evb.viewer.ShipIt");
+    let wants_updater = !keeps_setup && updater.symlink_metadata().is_ok();
     // The macOS installer can still be finishing the update that just started us.
-    if settled {
-        let _ = std::fs::remove_dir_all(caches.join("com.evb.viewer.ShipIt"));
+    let wants_shipit = settled && shipit.symlink_metadata().is_ok();
+    if (wants_updater || wants_shipit) && matches!(shipit_running(), Ok(false)) {
+        if wants_updater {
+            let _ = std::fs::remove_dir_all(&updater);
+        }
+        if wants_shipit {
+            let _ = std::fs::remove_dir_all(&shipit);
+        }
     }
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
