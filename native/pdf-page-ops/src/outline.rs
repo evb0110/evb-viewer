@@ -210,6 +210,7 @@ const MANAGED_OUTLINE_ITEM_KEYS: &[&[u8]] = &[
 ];
 const MANAGED_OUTLINES_ROOT_KEYS: &[&[u8]] = &[b"Type", b"First", b"Last", b"Count"];
 
+type OutlineFileSpec = (Option<Vec<u8>>, Option<Vec<u8>>);
 type OutlineStyle = (bool, bool, Option<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -229,7 +230,7 @@ enum OutlineTargetKey {
     Action {
         subtype: Vec<u8>,
         uri: Option<Vec<u8>>,
-        file: Option<(Option<Vec<u8>>, Option<Vec<u8>>)>,
+        file: Option<OutlineFileSpec>,
         dest: Option<Box<OutlineTargetKey>>,
         named: Option<Vec<u8>>,
         js: Option<Vec<u8>>,
@@ -364,10 +365,7 @@ fn resolved_string_bytes(document: &impl PdfObjectSource, object: &Object) -> Op
     }
 }
 
-fn canonical_filespec(
-    document: &impl PdfObjectSource,
-    object: &Object,
-) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+fn canonical_filespec(document: &impl PdfObjectSource, object: &Object) -> Option<OutlineFileSpec> {
     match document.resolved(object).ok()? {
         Object::String(bytes, _) => Some((None, Some(bytes.clone()))),
         Object::Dictionary(dict) => {

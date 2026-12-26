@@ -425,9 +425,8 @@ sys.stdout.flush()
         inactivity_timeout: Duration::from_secs(30),
     });
 
-    let observe_run = |env: TestEnv,
-                       work: Box<dyn FnOnce() + Send>|
-     -> Vec<(String, Option<String>, Option<String>)> {
+    type ObservedJob = (String, Option<String>, Option<String>);
+    let observe_run = |env: TestEnv, work: Box<dyn FnOnce() + Send>| -> Vec<ObservedJob> {
         let sup = env.supervisor.clone();
         struct DoneSignal(u16);
         impl Drop for DoneSignal {
