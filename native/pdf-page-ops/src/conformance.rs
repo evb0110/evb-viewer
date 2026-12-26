@@ -983,6 +983,7 @@ struct XmpElementFrame<'a> {
 struct XmpXmlParser<'a> {
     input: &'a str,
     pos: usize,
+    plain_metadata_only: bool,
     stack: Vec<XmpElementFrame<'a>>,
     saw_root: bool,
     claimed_part: Option<String>,
@@ -995,6 +996,7 @@ impl<'a> XmpXmlParser<'a> {
         Self {
             input,
             pos: 0,
+            plain_metadata_only: false,
             stack: Vec::new(),
             saw_root: false,
             claimed_part: None,
@@ -1272,6 +1274,25 @@ impl<'a> XmpXmlParser<'a> {
         };
         let tag_end = self.pos;
 
+        // A new or unknown schema could identify a profile with its own PDF
+        // version and storage rules. Check decoded URIs, independent of prefix.
+        if self.plain_metadata_only
+            && (ns_bindings.iter().any(|(_, uri)| {
+                !matches!(
+                    uri.as_str(),
+                    XML_NS_URI
+                        | RDF_NS_URI
+                        | "adobe:ns:meta/"
+                        | "http://purl.org/dc/elements/1.1/"
+                        | "http://ns.adobe.com/pdf/1.3/"
+                        | "http://ns.adobe.com/xap/1.0/"
+                        | "http://ns.adobe.com/xap/1.0/mm/"
+                        | "http://ns.adobe.com/xap/1.0/rights/"
+                )
+            }) || profile_key(el_local.as_bytes()))
+        {
+            return None;
+        }
         let ns_uri = self.resolve_ns(&ns_bindings, el_prefix)?;
         let inside_stripped = self.stack.iter().any(|frame| frame.strip_start.is_some());
         let strip_this_element = !inside_stripped && ns_uri.as_deref() == Some(PDFA_ID_NS_URI);
@@ -1292,6 +1313,9 @@ impl<'a> XmpXmlParser<'a> {
 
         for (attr_qname, attr_value, ws_start, attr_end) in raw_attrs {
             let (attr_prefix, attr_local) = split_qname(attr_qname)?;
+            if self.plain_metadata_only && profile_key(attr_local.as_bytes()) {
+                return None;
+            }
             // Per Namespaces in XML 1.0, default namespace NEVER applies to unprefixed attributes.
             let attr_ns = match attr_prefix {
                 Some(p) => self.resolve_ns(&ns_bindings, Some(p))?,
@@ -1641,6 +1665,60 @@ fn read_catalog_metadata_bytes<'d>(
             }
         }
     }
+}
+
+fn profile_key(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"OutputIntents" | b"DPartRoot" | b"Extensions" | b"conformsTo" | b"conformance" | b"part"
+    ) || key.starts_with(b"GTS_")
+        || key.starts_with(b"ISO_")
+        || (key.starts_with(b"PDF") && key != b"PDFVersion")
+}
+
+/// Graph equivalence cannot establish that a higher header version or object
+/// streams are allowed by a print, archive or other declared PDF profile.
+pub(crate) fn require_plain_pdf<'d>(
+    document: &'d Document,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<()> {
+    let catalog = required_dictionary(document, document.trailer.get(b"Root")?, "catalog")?;
+    let info = document
+        .trailer
+        .get(b"Info")
+        .ok()
+        .map(|value| required_dictionary(document, value, "Info"))
+        .transpose()?;
+    for dictionary in [&document.trailer, catalog].into_iter().chain(info) {
+        if dictionary.iter().any(|(key, _)| profile_key(key)) {
+            return Err("Strict rewrite refused: PDF declares a document profile".into());
+        }
+    }
+    // Output intents may also belong to individual pages.
+    for object in document.objects.values() {
+        if let Object::Dictionary(dict) = object {
+            if dict.has(b"OutputIntents")
+                || dict.iter().any(|(key, _)| key.starts_with(b"GTS_"))
+                || matches!(dict.get(b"S"), Ok(Object::Name(name)) if name.starts_with(b"GTS_"))
+            {
+                return Err("Strict rewrite refused: PDF carries a print or archive intent".into());
+            }
+        }
+    }
+    if catalog.has(b"Metadata") {
+        let CatalogMetadataRead::Bytes(bytes) =
+            read_catalog_metadata_bytes(document, catalog, read_stream)?
+        else {
+            return Err("Strict rewrite refused: unreadable PDF metadata".into());
+        };
+        let text = decode_xmp_text(&bytes).ok_or("Unreadable XMP encoding")?;
+        let mut parser = XmpXmlParser::new(&text);
+        parser.plain_metadata_only = true;
+        parser
+            .parse()
+            .ok_or("Strict rewrite refused: unsupported or unreadable XMP profile")?;
+    }
+    Ok(())
 }
 
 fn read_catalog_pdfa_level<'d>(

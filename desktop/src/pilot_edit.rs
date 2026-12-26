@@ -3775,12 +3775,17 @@ pub(crate) fn structure_report_is_clean(report: &Value) -> bool {
 
 /// Whether a document is excluded from automatic Save As optimization by the
 /// store's decrypted, protected-original, incomplete-copy, or in-flight
-/// repair/rebuild state.
+/// repair/rebuild or unsettled publication state.
 pub(crate) fn save_as_excluded_by_protection(document: &DocumentDirectory, rebuilt: bool) -> bool {
     let snapshot = document.snapshot();
     snapshot.opened_decrypted()
         || snapshot.is_unedited_prepared_open()
         || snapshot.pages_missing()
+        || snapshot.pending_publish.is_some()
+        || snapshot
+            .unsettled
+            .as_ref()
+            .is_some_and(|left| !left.is_empty())
         || document.state().protected_original.is_some()
         || rebuilt
 }
@@ -3802,7 +3807,7 @@ pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
 }
 
 /// Best-effort strict lossless rewrite for Save As: skips protected/decrypted,
-/// incomplete, rebuilt, signed, encrypted, form (AcroForm/XFA), archive (PDF/A),
+/// incomplete, rebuilt, signed, encrypted, form (AcroForm/XFA), declared PDF profiles,
 /// incremental-history, and damaged files; budgets all three live copies across
 /// temp/store/destination volumes; requires clean rewrite and full semantic +
 /// raw-stream equivalence proof; atomically arbitrates Skip vs adoption; and
@@ -3870,6 +3875,8 @@ fn try_optimize_save_as(
         return None;
     }
     let candidate = rewritten.output?;
+    #[cfg(test)]
+    store::drill::point("save-as-candidate-written").ok()?;
     let candidate_bytes = std::fs::metadata(&candidate).ok()?.len();
     if candidate_bytes == 0 || candidate_bytes >= original_bytes {
         return None;
@@ -4066,10 +4073,9 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
-    // The store commits a rewrite before it can publish. A definite I/O error with the
-    // very same revision still current means the private candidate never committed.
-    // Release it, then save the original output with the same destination approval.
-    // Never retry an uncertain commit, publication error or post-commit failure.
+    // Retry only an allocation failure with unchanged working bytes and no outstanding
+    // publication. Materializing an unchanged baseline can give it an id without
+    // changing byte_revision. Never retry a staged, uncertain or committed write.
     let saved = loop {
         let source = optimized
             .as_ref()
@@ -4085,7 +4091,11 @@ fn publish(
             Some(Mutation {
                 drafts: DraftsAfter::Replace(drafts),
                 ..Mutation::new(Change::Rewrite {
-                    source: Source::Path(path),
+                    source: if optimized.is_some() {
+                        Source::SaveAsCandidate(path)
+                    } else {
+                        Source::Path(path)
+                    },
                     imported: false,
                     open_only: false,
                     destination: None,
@@ -4106,14 +4116,19 @@ fn publish(
                 Expected::Version(version) => Expected::Version(version.clone()),
             },
         });
+        let allocation_failed = match &saved {
+            Err(StoreError::Io(_)) => true,
+            Err(StoreError::Publication(failure)) => {
+                failure.external_write_committed == Some(false)
+                    && failure.pending_publish.is_none()
+                    && matches!(failure.cause, StoreError::Io(_))
+            }
+            _ => false,
+        };
         if optimized.is_none()
-            || !matches!(saved, Err(StoreError::Io(_)))
-            || document
-                .snapshot()
-                .current
-                .as_ref()
-                .map(|revision| revision.id)
-                != expected
+            || !allocation_failed
+            || document.uncertain()
+            || document.snapshot().pending_publish.is_some()
             || document.state().byte_revision != state.byte_revision
         {
             break saved;
@@ -4123,7 +4138,7 @@ fn publish(
     drop((opened, scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
-    let committed = document.state().current.map(|current| current.id) != expected;
+    let committed = document.state().byte_revision != state.byte_revision;
     let unsaved = |bindings: Vec<Binding>| {
         if committed {
             Outcome::Working(bindings)
@@ -5639,10 +5654,18 @@ mod save_as_optimize_tests {
         );
         assert!(!control.is_active() && control.is_adopted());
 
-        // A failed revision write can fall back before commit. Once committed, even an
-        // ordinary I/O error must never start a second Save or publish the other bytes.
-        for (point, before_commit) in [("revision-directory-sync", true), ("s2a-committed", false)]
-        {
+        // Free space is not a quota guarantee. Refuse each allocation in turn.
+        // Once committed, even an I/O error must never publish the other bytes.
+        for (point, before_commit) in [
+            ("save-as-candidate-written", true),
+            ("revision-directory-sync", true),
+            ("s3-copied", true),
+            ("s3-reserved", true),
+            ("s2-revision-written", true),
+            ("s2a-committed", false),
+            ("s3-staged", false),
+            ("s4-replaced", false),
+        ] {
             let mut edit = PilotEdit::new(plain_path.clone(), Some(store.clone()));
             edit.import(vec![], &rev).unwrap();
             let copy = dir.path().join(format!("{point}.pdf"));
@@ -5662,23 +5685,64 @@ mod save_as_optimize_tests {
             let flag = hit.clone();
             let run = control.clone();
             crate::store::drill::testing::on(point, move || {
-                if !run.is_adopted() || flag.swap(true, Ordering::SeqCst) {
+                if (point != "save-as-candidate-written" && !run.is_adopted())
+                    || flag.swap(true, Ordering::SeqCst)
+                {
                     return Ok(());
                 }
                 Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
             });
+            crate::store::fsio::NO_CLONE.set(point == "s3-copied");
             let done = ticket.run();
+            crate::store::fsio::NO_CLONE.set(false);
             crate::store::drill::testing::clear();
-            assert!(hit.load(Ordering::SeqCst) && control.is_adopted());
+            assert!(hit.load(Ordering::SeqCst), "{point}");
+            assert_eq!(control.is_adopted(), point != "save-as-candidate-written");
             let result = edit.finish_save(done);
             if before_commit {
-                result.unwrap();
-                assert_eq!(std::fs::read(&copy).unwrap(), plain_bytes);
+                result.unwrap_or_else(|error| panic!("{point}: {error:?}"));
+                assert_eq!(std::fs::read(&copy).unwrap(), plain_bytes, "{point}");
             } else {
                 assert!(result.is_err());
-                assert!(!copy.exists());
+                if point == "s4-replaced" {
+                    assert_eq!(std::fs::read(&copy).unwrap(), copy_on_bytes);
+                } else {
+                    assert!(!copy.exists());
+                }
             }
         }
+
+        let print = dir.path().join("print.pdf");
+        let mut print_bytes = build_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>",
+                b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /TrimBox [0 0 612 792] >>",
+                b"<< /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001) /Trapped /False >>",
+                b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (CGATS TR 001) >>",
+                dead_padding.as_bytes(),
+            ],
+            1,
+            "/Info 4 0 R ",
+        );
+        print_bytes[7] = b'3';
+        std::fs::write(&print, &print_bytes).unwrap();
+        let print_revision = crate::engine::file_revision(&print).unwrap();
+        let mut edit = PilotEdit::new(print, Some(store.clone()));
+        edit.import(vec![], &print_revision).unwrap();
+        let copy = dir.path().join("print-copy.pdf");
+        let ticket = edit
+            .begin_save_with_options(
+                Some(&copy),
+                Expected::Missing,
+                &print_revision,
+                one_page.clone(),
+                false,
+                true,
+            )
+            .unwrap();
+        edit.finish_save(ticket.run()).unwrap();
+        assert_eq!(std::fs::read(copy).unwrap(), print_bytes);
 
         let mut plain_off = PilotEdit::new(plain_path.clone(), Some(store));
         plain_off.import(vec![], &rev).unwrap();

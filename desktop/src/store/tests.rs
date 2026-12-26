@@ -254,6 +254,103 @@ fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
 }
 
 #[test]
+fn save_as_candidate_releases_quota_and_preserves_edits_on_staging_refusal() {
+    let fixture = Fixture::new("candidate-full");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let edit = append(&mut doc, EDIT_A);
+    let before = doc.snapshot().clone();
+    let files = store_files(&fixture);
+    let target = fixture.files.join("Copy.pdf");
+    for point in ["full-sync", "commit"] {
+        let private = fixture.file("candidate.pdf", ORIGINAL);
+        hooks::on("s3-copied", move || {
+            hooks::on(point, {
+                let mut refused = false;
+                move || {
+                    if std::mem::replace(&mut refused, true) {
+                        return Ok(());
+                    }
+                    Err(io::ErrorKind::StorageFull.into())
+                }
+            });
+            Ok(())
+        });
+        let result = doc.save(SaveOptions {
+            expected: Some(edit.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            commit: Some(Mutation {
+                drafts: DraftsAfter::Replace(json!({"unsaved": true})),
+                ..Mutation::new(Change::Rewrite {
+                    source: Source::SaveAsCandidate(&private),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
+            }),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        let Err(StoreError::Publication(failure)) = result else {
+            panic!("expected a staging refusal at {point}: {result:?}");
+        };
+        assert_eq!(failure.external_write_committed, Some(false));
+        assert!(failure.pending_publish.is_none());
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+        assert_eq!(store_files(&fixture), files);
+        assert_eq!(doc.snapshot(), &before);
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    }
+    assert_saved(&save_as(&mut doc, &target).unwrap());
+    assert_eq!(fs::read(target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
+fn save_as_candidate_never_retries_or_releases_an_uncertain_commit() {
+    for landed in [true, false] {
+        let fixture = Fixture::new("candidate-uncertain");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        let edit = append(&mut doc, EDIT_A);
+        let target = fixture.files.join("Copy.pdf");
+        let private = fixture.file("candidate.pdf", ORIGINAL);
+        let reveal = hooks::lose_change(fixture.doc_dir().join(manifest::MANIFEST_NAME), landed);
+        let result = doc.save(SaveOptions {
+            expected: Some(edit.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            commit: Some(Mutation::new(Change::Rewrite {
+                source: Source::SaveAsCandidate(&private),
+                imported: false,
+                open_only: false,
+                destination: None,
+            })),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(matches!(result, Err(StoreError::Publication(failure))
+            if matches!(failure.cause, StoreError::Uncertain(_))));
+        assert!(!target.exists());
+        assert!(matches!(
+            save_as(&mut doc, &target),
+            Err(StoreError::Uncertain(_))
+        ));
+        drop(doc);
+        reveal();
+        let reopened = fixture.reopen();
+        assert_eq!(
+            current_bytes(&reopened),
+            if landed {
+                ORIGINAL.to_vec()
+            } else {
+                concat(&[ORIGINAL, EDIT_A])
+            }
+        );
+    }
+}
+
+#[test]
 fn save_as_requires_the_document_format_before_committing_edits() {
     let fixture = Fixture::new("save-as-format");
     let source = fixture.file("source.pdf", ORIGINAL);

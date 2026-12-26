@@ -1201,6 +1201,9 @@ fn execute_strict_lossless_rewrite<S: ByteSource>(
 
     let cached = RangeCacheSource::new(source);
     let mut strict = open_strict_single_section(&cached, *len)?;
+    crate::conformance::require_plain_pdf(&strict.pdf.document, |id, stream, limit| {
+        strict.pdf.with_bytes(id, stream, limit)
+    })?;
     let page_count = u32::try_from(strict.pages.len())?;
 
     strict.pdf.document.prune_objects();
@@ -2733,6 +2736,75 @@ mod save_as_strict_tests {
             .as_bytes(),
         );
         out
+    }
+
+    #[test]
+    fn declared_print_standard_would_shrink_but_must_keep_pdf_13() {
+        let dead = format!("<< /Note ({}) >>", "unused".repeat(500));
+        let mut pdf = build_classic_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>",
+                b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /TrimBox [0 0 612 792] >>",
+                b"<< /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001) /Trapped /False >>",
+                b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (CGATS TR 001) >>",
+                dead.as_bytes(),
+            ],
+            1,
+            "/Info 4 0 R ",
+        );
+        pdf[7] = b'3';
+        let mut ordinary = Vec::new();
+        execute(&Operation::LosslessRewrite, &[&pdf], &mut ordinary).unwrap();
+        assert!(ordinary.len() < pdf.len());
+        assert!(ordinary.starts_with(b"%PDF-") && ordinary[..8] >= b"%PDF-1.5"[..]);
+        let mut strict = Vec::new();
+        assert!(execute(&Operation::StrictLosslessRewrite, &[&pdf], &mut strict).is_err());
+        assert!(strict.is_empty());
+    }
+
+    #[test]
+    fn declared_or_unreadable_identification_refuses_strict_rewrite() {
+        let allowed = |catalog: &str, info: &str, xmp: &str| {
+            let pdf = build_classic_pdf(
+                &[
+                    format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").as_bytes(),
+                    b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+                    info.as_bytes(),
+                    format!(
+                        "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+                        xmp.len()
+                    )
+                    .as_bytes(),
+                ],
+                1,
+                "/Info 4 0 R ",
+            );
+            execute(&Operation::StrictLosslessRewrite, &[&pdf], &mut Vec::new()).is_ok()
+        };
+        assert!(!allowed("/OutputIntents []", "<<>>", ""));
+        assert!(!allowed("", "<< /GTS_PDFXVersion (PDF/X-1a:2001) >>", ""));
+        assert!(!allowed("", "42", ""));
+        assert!(!allowed("/Metadata 4 0 R", "<<>>", ""));
+        let metadata = "/Metadata 5 0 R";
+        assert!(!allowed(metadata, "<<>>", "<broken"));
+        for ns in [
+            "http://www.aiim.org/pdfa/ns/id/",
+            "http://www.npes.org/pdfx/ns/id/",
+            "http://www.aiim.org/pdfe/ns/id/",
+            "http://www.npes.org/pdfvt/ns/id/",
+            "http://www.aiim.org/pdfu&#97;/ns/id/",
+            "http://ns.adobe.com/pdfx/1.3/",
+        ] {
+            let xml = format!(r#"<x xmlns:claim="{ns}" claim:part="1"/>"#);
+            assert!(!allowed(metadata, "<<>>", &xml), "{ns}");
+        }
+        assert!(allowed(
+            metadata,
+            "<< /Title (Book) >>",
+            r#"<x xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Book</dc:title></x>"#
+        ));
     }
 
     #[test]
