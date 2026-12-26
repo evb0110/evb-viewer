@@ -1710,6 +1710,13 @@ impl Viewer {
         self.controls.closing = closing.map(|scope| (scope, Default::default()));
     }
 
+    /// The reader types: the open note's field has the text, and the document hears of it.
+    #[cfg(test)]
+    pub(crate) fn type_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
+        self.editor.restore_note(note, cx);
+        self.sync_note(cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn has_editor_feedback_for_test(&self) -> bool {
         !self.editor.notice_json().is_null()
