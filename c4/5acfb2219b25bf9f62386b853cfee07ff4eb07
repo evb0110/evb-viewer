@@ -1,0 +1,89 @@
+desktop/src/shell/settings.rs
+  s_fb7e263c258a8e::t_86583607e38770 3-6,568-569,682,1322-1323,1335-1338,1343-1347,1465-1468,2213,2253
+packages/i18n-app/messages/it.ts
+  s_fb7e263c258a8e::t_86583607e38770 2367-2368,2667-2670,2832-2836
+desktop/src/assistant/panel/guide.rs
+  s_fb7e263c258a8e::t_86583607e38770 146,297,488-489,493-496,531,577,579,594-599,639-641
+desktop/src/store/publication.rs
+  s_fb7e263c258a8e::t_86583607e38770 451,624-631
+packages/i18n-app/messages/es.ts
+  s_fb7e263c258a8e::t_86583607e38770 2360-2361,2660-2663,2823-2827
+desktop/src/shell/mod.rs
+  s_fb7e263c258a8e::t_86583607e38770 12
+packages/i18n-app/messages/nl.ts
+  s_fb7e263c258a8e::t_86583607e38770 2370-2371,2673-2676,2839-2843
+desktop/src/store/tests.rs
+  s_fb7e263c258a8e::t_86583607e38770 589-595,637-641,665-766,798-800,831-833,1269,1306-1334,2054
+desktop/src/pilot_edit/tests.rs
+  s_fb7e263c258a8e::t_86583607e38770 57-143,833,841,902-909,3643
+desktop/src/assistant/runtime.rs
+  s_fb7e263c258a8e::t_86583607e38770 32,139-141,145-147,229-235,308,397,401-402,413,429,606,610-611,616,618,620,624-627,630,632,639,652-656,660-662,724,833,838-840,844-849,890-891
+desktop/src/store/directory.rs
+  s_fb7e263c258a8e::t_86583607e38770 250-251,294,307,314,328-338,803,808-819,833-834,941-943,2515-2518,2615,2688
+desktop/src/stable_import.rs
+  s_fb7e263c258a8e::t_86583607e38770 531,734-742,772-773
+packages/i18n-app/messages/en.ts
+  s_fb7e263c258a8e::t_86583607e38770 2338-2339,2627-2630,2786-2790
+desktop/src/assistant/runtime/tests.rs
+  s_fb7e263c258a8e::t_86583607e38770 122,133,165-171,174,178-179,201,279-336,684-703
+desktop/src/shell/catalog.rs
+  s_fb7e263c258a8e::t_86583607e38770 55,65,81-83,196-201,288-301,647-665,704-705,784
+desktop/src/store/tests/foreign.rs
+  s_fb7e263c258a8e::t_86583607e38770 1490-1590
+desktop/src/viewport/controls/settings_assistant.rs
+  s_fb7e263c258a8e::t_86583607e38770 2885,2887
+desktop/src/output/pdf_copy.rs
+  s_fb7e263c258a8e::t_86583607e38770 383-388
+desktop/src/assistant/consent.rs
+  s_fb7e263c258a8e::t_86583607e38770 41,50
+desktop/src/workspace/checkpoint.rs
+  s_fb7e263c258a8e::t_86583607e38770 296
+desktop/src/shell/unprotected_notice.rs
+  s_fb7e263c258a8e::t_86583607e38770 1-125
+desktop/src/pilot_edit.rs
+  s_fb7e263c258a8e::t_86583607e38770 3849-3914,4187-4210
+desktop/src/workspace/session.rs
+  s_fb7e263c258a8e::t_86583607e38770 33,36,45,91,160,162-165,167,169,653-671,1990-2009,2024-2025,2028-2029,2034-2040
+desktop/src/workspace/document.rs
+  s_fb7e263c258a8e::t_86583607e38770 166-167,983-1003,1096,1128-1130,1291-1293
+desktop/src/viewport/controls/view.rs
+  s_fb7e263c258a8e::t_86583607e38770 2459
+packages/i18n-app/messages/pt.ts
+  s_fb7e263c258a8e::t_86583607e38770 2377-2378,2678-2681,2842-2846
+packages/i18n-app/messages/ptBr.ts
+  s_fb7e263c258a8e::t_86583607e38770 2373-2374,2674-2677,2837-2841
+packages/i18n-app/messages/ru.ts
+  s_fb7e263c258a8e::t_86583607e38770 2432-2433,2726-2729,2891-2895
+desktop/src/store/fsio.rs
+  s_fb7e263c258a8e::t_86583607e38770 303-307,330,335,349-351,355-371,453-458
+desktop/src/viewport/controls/settings_page.rs
+  s_fb7e263c258a8e::t_86583607e38770 1795
+docs/gpui-migration.md
+  s_fb7e263c258a8e::t_86583607e38770 1951,2010
+packages/i18n-app/messages/de.ts
+  s_fb7e263c258a8e::t_86583607e38770 2388-2389,2699-2702,2875-2879
+packages/i18n-app/messages/fr.ts
+  s_fb7e263c258a8e::t_86583607e38770 2381-2382,2685-2688,2851-2855
+desktop/src/engine.rs
+  s_fb7e263c258a8e::t_86583607e38770 93-96
+desktop/src/workspace/session/tests/recovery.rs
+  s_fb7e263c258a8e::t_86583607e38770 1034,1101-1301
+desktop/src/workspace/session/tests.rs
+  s_fb7e263c258a8e::t_86583607e38770 10493-10543,13494,13496,13522-13570
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c45acfb2219b25bf9f62386b853cfee07ff4eb07",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
