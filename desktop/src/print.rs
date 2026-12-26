@@ -425,6 +425,7 @@ mod platform {
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
     }
 
+    // Bound the time the print UI waits for the portal and all queue queries together.
     const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
 
     pub(super) async fn queues(
