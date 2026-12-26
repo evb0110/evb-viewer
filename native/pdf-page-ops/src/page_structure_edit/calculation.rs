@@ -35,8 +35,15 @@ enum Token<'a> {
 /// `script` with the names of renamed fields replaced. `renames` gives the new name of each
 /// top-level field. `None` when the script may read a field in a way that cannot be followed: run
 /// under the new names, it would take another document's values.
-pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) -> Option<String> {
+pub(super) fn follow_renames(
+    script: &str,
+    renames: &HashMap<String, String>,
+    dropped_scripts: bool,
+) -> Option<String> {
     let tokens = tokens(script)?;
+    if dropped_scripts && !self_contained(&tokens) {
+        return None;
+    }
     let declared: Vec<&str> = tokens
         .windows(2)
         .filter_map(|pair| match pair {
@@ -52,18 +59,16 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
         if name.contains('\\') {
             return None;
         }
+        let field = |name: &str| {
+            renamed_field(name, renames).or_else(|| (!dropped_scripts).then(|| name.to_owned()))
+        };
         let renamed = if list && name.contains(',') {
             name.split(',')
-                .map(|name| {
-                    let name = name.trim();
-                    renamed_field(name, renames).unwrap_or_else(|| name.to_owned())
-                })
-                .collect::<Vec<_>>()
+                .map(|name| field(name.trim()))
+                .collect::<Option<Vec<_>>>()?
                 .join(",")
-        } else if let Some(renamed) = renamed_field(name, renames) {
-            renamed
         } else {
-            return Some(());
+            field(name)?
         };
         edits.push((literal.clone(), renamed));
         Some(())
@@ -121,6 +126,34 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
         followed.replace_range(literal, &name);
     }
     Some(followed)
+}
+
+/// Without its document initializer, even a plain variable can refer to another
+/// invoice's field. Admit only arithmetic on literals, the event value, literal
+/// field reads and standard form helpers. The caller checks each field name.
+fn self_contained(mut tokens: &[Token<'_>]) -> bool {
+    use Token::{Mark, Text, Word};
+    while !tokens.is_empty() {
+        tokens = match tokens {
+            [Word("event"), Mark('.'), Word("value"), rest @ ..] => rest,
+            [Word("this"), Mark('.'), Word("getField" | "AFSimple_Calculate"), ..] => &tokens[2..],
+            [Word("getField"), Mark('('), Text(_), Mark(')'), Mark('.'), Word("value" | "valueAsString"), rest @ ..] => {
+                rest
+            }
+            [Word(
+                "Number" | "parseFloat" | "parseInt" | "AFMakeNumber" | "AFSimple_Calculate"
+                | "Array",
+            ), Mark('('), rest @ ..] => rest,
+            [Word("new"), Word("Array"), ..] => &tokens[1..],
+            [Word(n), rest @ ..] if n.bytes().all(|b| b.is_ascii_digit()) => rest,
+            [Mark(','), Mark('['), rest @ ..] => rest,
+            [Text(_) | Mark('(' | ')' | ']' | ',' | ';' | '=' | '+' | '-' | '*' | '/' | '%'), rest @ ..] => {
+                rest
+            }
+            _ => return false,
+        };
+    }
+    true
 }
 
 /// The new name of the field `name`, which may be a child (`form.total`) or one widget (`total#1`).
@@ -206,7 +239,7 @@ mod tests {
     fn follow(script: &str) -> Option<String> {
         let renames = [("A", "A+1"), ("form", "form+2"), ("B", "B")]
             .map(|(old, new)| (old.to_owned(), new.to_owned()));
-        follow_renames(script, &HashMap::from(renames))
+        follow_renames(script, &HashMap::from(renames), false)
     }
 
     #[test]

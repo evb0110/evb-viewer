@@ -1099,8 +1099,7 @@ fn add_imported_fields(
     let mut seen_root_nodes: HashSet<(ObjectId, ObjectId)> = HashSet::new();
     let mut retained_widgets: Vec<ObjectId> = Vec::new();
     let mut seen_widgets: HashSet<ObjectId> = HashSet::new();
-    let mut contributing_form_sources: std::collections::BTreeSet<usize> =
-        std::collections::BTreeSet::new();
+    let mut imported_fields: BTreeMap<usize, Vec<(ObjectId, ObjectId)>> = BTreeMap::new();
 
     for page in page_sequence.iter().filter(|page| page.document_index > 0) {
         let source_index = page.document_index;
@@ -1121,7 +1120,7 @@ fn add_imported_fields(
             else {
                 continue;
             };
-            contributing_form_sources.insert(source_index);
+            let fields = imported_fields.entry(source_index).or_default();
             if seen_roots.insert(cloned_root_id) {
                 roots.push((source_index, cloned_root_id));
             }
@@ -1135,6 +1134,7 @@ fn add_imported_fields(
                 {
                     if seen_root_nodes.insert((cloned_root_id, cloned_node_id)) {
                         nodes.push(cloned_node_id);
+                        fields.push((src_node_id, cloned_node_id));
                     }
                 }
             }
@@ -1170,9 +1170,8 @@ fn add_imported_fields(
     let mut font_renames_by_source: HashMap<usize, HashMap<Vec<u8>, Vec<u8>>> = HashMap::new();
     let mut imported_doc_da_by_source: HashMap<usize, Object> = HashMap::new();
     let mut first_imported_doc_da: Option<Object> = None;
-    let mut imported_orders: Vec<(usize, Vec<ObjectId>)> = Vec::new();
 
-    for source_index in contributing_form_sources {
+    for &source_index in imported_fields.keys() {
         let src_form = {
             let source = clone_context.source(source_index)?;
             resolved(source, source.catalog()?.get(b"AcroForm").ok())
@@ -1181,12 +1180,6 @@ fn add_imported_fields(
         let Some(src_form) = src_form else {
             continue;
         };
-        let source = clone_context.source(source_index)?;
-        if let Some(Object::Array(order)) = resolved(source, src_form.get(b"CO").ok()) {
-            let order = order.iter().filter_map(|field| field.as_reference().ok());
-            imported_orders.push((source_index, order.collect()));
-        }
-
         let mut font_renames: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
         let src_dr = {
             let source = clone_context.source(source_index)?;
@@ -1372,30 +1365,42 @@ fn add_imported_fields(
         form.set("NeedAppearances", Object::Boolean(true));
     }
 
-    let retained_nodes: HashSet<ObjectId> = root_nodes.into_values().flatten().collect();
     let mut imported_order = Vec::new();
-    for (source_index, order) in imported_orders {
-        let mut renames = renames_by_source.remove(&source_index).unwrap_or_default();
-        if renames.iter().all(|(old, new)| old == new) {
-            renames.clear();
-        }
-        for field in order {
-            let Some(&copy) = clone_context.object_map.get(&(source_index, field)) else {
-                continue;
-            };
-            if retained_nodes.contains(&copy)
-                && (renames.is_empty()
-                    || follow_calculation(
-                        clone_context,
-                        source_index,
-                        field,
-                        copy,
-                        &renames,
-                        decode_stream,
-                    )?)
+    for (source_index, fields) in imported_fields {
+        let source = clone_context.sources[source_index];
+        let catalog = source.catalog()?;
+        let renames = renames_by_source.remove(&source_index).unwrap_or_default();
+        let dropped_scripts = has_document_scripts(source, catalog);
+        let check = dropped_scripts || renames.iter().any(|(old, new)| old != new);
+        // A reader can invoke /AA /C even outside /CO. Check each retained field
+        // once, then project the original calculation order onto the safe copies.
+        let mut retained = HashMap::new();
+        for (field, copy) in fields {
+            if !check
+                || follow_calculation(
+                    clone_context,
+                    source_index,
+                    field,
+                    copy,
+                    &renames,
+                    dropped_scripts,
+                    decode_stream,
+                )?
             {
-                imported_order.push(Object::Reference(copy));
+                retained.insert(field, copy);
             }
+        }
+        if let Some(order) = catalog
+            .get(b"AcroForm")
+            .ok()
+            .and_then(|form| deref_local(source, form)?.as_dict().ok())
+            .and_then(|form| form.get(b"CO").ok())
+            .and_then(|order| deref_local(source, order)?.as_array().ok())
+        {
+            imported_order.extend(order.iter().filter_map(|entry| {
+                let copy = retained.get(&entry.as_reference().ok()?)?;
+                Some(Object::Reference(*copy))
+            }));
         }
     }
     if !imported_order.is_empty() {
@@ -1411,6 +1416,17 @@ fn add_imported_fields(
     Ok(())
 }
 
+/// Only the primary catalog supplies the combined document's script environment.
+fn has_document_scripts(source: &Document, catalog: &Dictionary) -> bool {
+    let dictionary = |key: &[u8]| {
+        let value = catalog.get(key).ok()?;
+        deref_local(source, value)?.as_dict().ok()
+    };
+    dictionary(b"Names").is_some_and(|names| names.has(b"JavaScript"))
+        || dictionary(b"OpenAction").is_some_and(|action| action.has(b"JS") || action.has(b"Next"))
+        || dictionary(b"AA").is_some_and(|actions| !actions.is_empty())
+}
+
 /// Makes the calculation of an imported field read the renamed fields of its
 /// own document. False when its script cannot be followed: the field then keeps
 /// its saved value, as it would otherwise take that of another document.
@@ -1420,6 +1436,7 @@ fn follow_calculation(
     field: ObjectId,
     copy: ObjectId,
     renames: &HashMap<String, String>,
+    dropped_scripts: bool,
     decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
 ) -> Result<bool> {
     let source = clone_context.sources[source_index];
@@ -1444,7 +1461,8 @@ fn follow_calculation(
         }
         _ => None,
     };
-    let followed = script.and_then(|script| calculation::follow_renames(&script, renames));
+    let followed =
+        script.and_then(|script| calculation::follow_renames(&script, renames, dropped_scripts));
     // A viewer can invoke /C independently of /CO. Detach a calculation that would
     // use the wrong fields, without changing other actions or fields sharing /AA.
     let target = &mut clone_context.target;

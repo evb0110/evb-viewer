@@ -145,6 +145,92 @@ fn a_calculation_that_cannot_follow_its_renamed_fields_keeps_its_value() {
     assert_eq!(calculation_order(&output), owned(&[("Total", dynamic), ("A", "")]));
 }
 
+fn scripted_invoice(values: [&str; 3], suffix: &str, init: &str, calculation: &str) -> Vec<u8> {
+    let mut pdf = invoice(values, false, calculation);
+    let font = pdf.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
+    let resources = dictionary! {"Font" => dictionary! {"Helv" => font}};
+    let page = pdf.get_pages()[&1];
+    let page = pdf.get_dictionary_mut(page).unwrap();
+    page.set("Resources", resources.clone());
+    page.set("MediaBox", vec![0.into(), 0.into(), 200.into(), 300.into()]);
+    let widgets = page.get(b"Annots").unwrap().as_array().unwrap().clone();
+    for (name, widget) in ["A", "B", "Total"].into_iter().zip(&widgets) {
+        let field = pdf.get_dictionary_mut(widget.as_reference().unwrap()).unwrap();
+        field.set("T", Object::string_literal(format!("{name}{suffix}")));
+    }
+    let total = pdf.get_dictionary_mut(widgets[2].as_reference().unwrap()).unwrap();
+    let actions = total.get_mut(b"AA").unwrap().as_dict_mut().unwrap();
+    actions.set("V", dictionary! {"S" => "JavaScript", "JS" => Object::string_literal("event.rc = true;")});
+    let action = pdf.add_object(dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(init)});
+    let names = pdf.add_object(dictionary! {
+        "JavaScript" => dictionary! {"Names" => vec![Object::string_literal("init"), action.into()]},
+    });
+    let catalog = pdf.catalog_mut().unwrap();
+    catalog.set("Names", names);
+    let form = catalog.get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap();
+    form.set("DR", resources);
+    form.set("CO", vec![widgets[2].clone()]);
+    saved(pdf)
+}
+
+fn check_imported_total(case: &str, first: &[u8], second: &[u8], expected: &[(&str, &str)]) {
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[first, second]).unwrap().data;
+    let inserted = insert_browser_pdf_pages(first, second, 0).unwrap().data;
+    keep(&format!("{case}-source.pdf"), second);
+    keep(&format!("{case}-merge.pdf"), &merged);
+    keep(&format!("{case}-insert.pdf"), &inserted);
+    for (bytes, imported_page) in [(&merged, 2), (&inserted, 1)] {
+        let output = Document::load_mem(bytes).unwrap();
+        assert_eq!(calculation_order(&output), owned(expected));
+        let page = output.get_dictionary(output.get_pages()[&imported_page]).unwrap();
+        let widgets = page.get(b"Annots").unwrap().as_array().unwrap();
+        let total = output.get_dictionary(widgets[2].as_reference().unwrap()).unwrap();
+        assert_eq!(total.get(b"V").unwrap().as_str().unwrap(), b"30");
+        let actions = total.get(b"AA").unwrap().as_dict().unwrap();
+        assert_eq!(actions.has(b"C"), expected.len() == 2);
+        let validation = actions.get(b"V").unwrap().as_dict().unwrap();
+        assert_eq!(validation.get(b"JS").unwrap().as_str().unwrap(), b"event.rc = true;");
+    }
+}
+
+#[test]
+fn a_calculation_using_a_cached_field_from_a_dropped_document_script_is_detached() {
+    let init = r#"var qtyField = this.getField("A");"#;
+    let calc = r#"event.value=Number(qtyField.value)+Number(this.getField("B").value);"#;
+    let first = scripted_invoice(["1", "2", "3"], "", init, calc);
+    let second = scripted_invoice(["10", "20", "30"], "", init, calc);
+    check_imported_total("cached", &first, &second, &[("Total", calc)]);
+
+    // Some readers also run a field's calculation when it is missing from /CO.
+    let mut unordered = Document::load_mem(&second).unwrap();
+    unordered.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap().remove(b"CO");
+    check_imported_total("unordered", &first, &saved(unordered), &[("Total", calc)]);
+}
+
+#[test]
+fn a_dropped_document_helper_is_not_called_even_without_field_name_clashes() {
+    let init = r#"function amount(){return Number(getField("A").value)+Number(getField("B").value);}"#;
+    let calc = "event.value=amount();";
+    let first = scripted_invoice(["1", "2", "3"], "", init, calc);
+    let other = init.replace("\"A\"", "\"AX\"").replace("\"B\"", "\"BX\"");
+    let second = scripted_invoice(["10", "20", "30"], "X", &other, calc);
+    check_imported_total("helper", &first, &second, &[("Total", calc)]);
+}
+
+#[test]
+fn a_self_contained_calculation_survives_a_dropped_document_script() {
+    let init = "var other = 10;";
+    let calc = r#"event.value=Number(this.getField("A").value)+Number(getField("B").value);"#;
+    let first = scripted_invoice(["1", "2", "3"], "", init, calc);
+    let second = scripted_invoice(["10", "20", "30"], "", init, calc);
+    let followed = r#"event.value=Number(this.getField("A+1").value)+Number(getField("B+1").value);"#;
+    check_imported_total("literal", &first, &second, &[("Total", calc), ("Total+1", followed)]);
+
+    let second = scripted_invoice(["10", "20", "30"], "", init, SUM);
+    let followed = r#"AFSimple_Calculate("SUM", new Array ("A+1", "B+1"));"#;
+    check_imported_total("sum", &first, &second, &[("Total", calc), ("Total+1", followed)]);
+}
+
 #[test]
 fn a_calculation_in_a_packed_shared_script_follows_and_a_damaged_order_is_left_out() {
     let first = saved(invoice(["1", "2", "3"], false, SUM));
