@@ -9,13 +9,13 @@
 use super::{PageRead, ViewerSourceSession};
 use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
 use crate::pdf_source::{ByteSource, Reader, XrefIndex};
-use evb_pdf_reader::pdf_source::open_report_index;
 use crate::scan_cleanup_pdf::{
     inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
 };
 use crate::types::Result;
 use crate::PdfRect;
 use evb_native_support::{NativeError, NativeErrorCode};
+use evb_pdf_reader::pdf_source::open_report_index;
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 

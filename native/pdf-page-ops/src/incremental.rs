@@ -4641,4 +4641,165 @@ mod targeted_incremental_tests {
             append_native_mutations_to_bytes(&ap_bytes, &note_page1, "D:20261127230000Z").unwrap();
         assert_pdf_eq(&ap_targeted.data, &ap_full);
     }
+
+    #[test]
+    fn healthy_stream_with_long_comment_before_endobj_works_for_show_print_save_and_page_change() {
+        let long_comment = format!("% {}\n", "c".repeat(400));
+        let p1_stream = b"0 0 100 100 re f";
+        let p2_stream = b"10 10 80 80 re S";
+        let objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents 5 0 R /Annots [7 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Resources << >> /Contents 6 0 R >>".into(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream\n{long_comment}",
+                p1_stream.len(),
+                std::str::from_utf8(p1_stream).unwrap(),
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream{long_comment}",
+                p2_stream.len(),
+                std::str::from_utf8(p2_stream).unwrap(),
+            ),
+            "<< /Type /Annot /Subtype /Highlight /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /C [1 1 0] >>".into(),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            let sep = if body.ends_with('\n') { "" } else { "\n" };
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}{sep}endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let len = bytes.len() as u64;
+
+        // 1. Show: viewer page slice and plaintext open succeed with intact stream payloads.
+        for page in [1u32, 2u32] {
+            let sliced =
+                crate::viewer::slice::read_viewer_page_slice(bytes.as_slice(), len, page, 1 << 20)
+                    .unwrap_or_else(|e| panic!("show page {page}: {e}"));
+            let doc = Document::load_mem(&sliced).unwrap();
+            assert_eq!(doc.get_pages().len(), 1);
+        }
+        SourcePdf::open_plaintext(bytes.as_slice(), len).unwrap();
+
+        // 2. Print: single/auto stays on the incremental appearance-append path (no eager compose).
+        let mut print_appended = false;
+        let mut composed_sink = Vec::new();
+        let (print_pages, print_changed, _) = crate::print_layout::print_layout_to_source(
+            bytes.as_slice(),
+            len,
+            &[],
+            b"single auto",
+            |revision| {
+                print_appended = true;
+                let mut combined = bytes.clone();
+                combined.extend_from_slice(revision);
+                SourcePdf::open_strict_verify(combined.as_slice(), combined.len() as u64)?;
+                Ok(Vec::new())
+            },
+            &mut composed_sink,
+        )
+        .unwrap();
+        assert_eq!(print_pages, 2);
+        assert!(print_changed);
+        assert!(
+            print_appended,
+            "healthy long-comment PDF must append on Print"
+        );
+        assert!(
+            composed_sink.is_empty(),
+            "healthy long-comment PDF must not fall back to composed Print"
+        );
+
+        // 3. Save: append admission is Appendable and incremental Save succeeds without repair.
+        assert_eq!(
+            crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+            crate::terminal_xref::AppendAdmission::Appendable
+        );
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "quadPoints":[[20,240,120,240,20,220,120,220]],
+                "color":"#ffe066","opacity":0.5
+            }]}}"##,
+        )
+        .unwrap();
+        let mut save_appended = false;
+        let mut saved_bytes = Vec::new();
+        append_native_mutations_to_source(
+            bytes.as_slice(),
+            len,
+            &highlight,
+            "D:20261226000000Z",
+            |revision| {
+                save_appended = true;
+                saved_bytes = bytes.clone();
+                saved_bytes.extend_from_slice(revision);
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+        assert!(
+            save_appended,
+            "healthy long-comment PDF must append on Save"
+        );
+        SourcePdf::open_strict_verify(saved_bytes.as_slice(), saved_bytes.len() as u64).unwrap();
+
+        // 4. Page change: Rotate and incremental EqualizePageSizes both succeed cleanly.
+        let mut rotated = Vec::new();
+        let rot_report = crate::structure::execute(
+            &crate::structure::Operation::Rotate {
+                rotations: vec![crate::structure::Rotation {
+                    degrees: 90,
+                    range: "1".into(),
+                }],
+            },
+            &[bytes.as_slice()],
+            &mut rotated,
+        )
+        .unwrap();
+        assert_eq!(rot_report.page_count, 2);
+        assert!(rot_report.warnings.is_empty());
+        SourcePdf::open_strict_verify(rotated.as_slice(), rotated.len() as u64).unwrap();
+
+        let eq_payload = br#"{"pages":[{"pageIndex":1,"targetWidth":200,"targetHeight":300}]}"#;
+        let mut eq_appended = false;
+        let mut eq_bytes = Vec::new();
+        let (eq_pages, eq_report_bytes) = crate::equalize_sizes::equalize_page_sizes_to_source(
+            bytes.as_slice(),
+            len,
+            eq_payload,
+            |_, _| Ok(()),
+            |revision| {
+                eq_appended = true;
+                eq_bytes = bytes.clone();
+                eq_bytes.extend_from_slice(revision);
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+        assert_eq!(eq_pages, 2);
+        assert!(
+            eq_appended,
+            "healthy long-comment PDF must append on equalize"
+        );
+        let eq_report: serde_json::Value = serde_json::from_slice(&eq_report_bytes).unwrap();
+        assert_eq!(eq_report["modifiedPages"], serde_json::json!(1));
+        SourcePdf::open_strict_verify(eq_bytes.as_slice(), eq_bytes.len() as u64).unwrap();
+    }
 }

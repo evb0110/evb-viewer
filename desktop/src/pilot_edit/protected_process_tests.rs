@@ -1033,3 +1033,123 @@ fn encrypted_pdf_with_wrong_stream_length_refuses_dropped_page_and_preserves_eol
     assert!(saved_text.contains("Page number 1") && saved_text.contains("Page number 2"));
     edits.retire(false).unwrap();
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn automatic_repair_on_save_refuses_to_resurrect_freed_annotation() {
+    let (docs, store) = root("freed-annot-no-resurrect");
+    let source = docs.join("freed-annot.pdf");
+
+    // Revision 1: page with /Annots [8 0 R], annotation 8, stream 4 with wrong /Length,
+    // and unrelated object 9. Revision 2: frees annotation 8 and corrupts object 9's offset.
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let objects: [(u32, &str); 6] = [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [8 0 R] >>",
+        ),
+        (4, "<< /Length 9999 >>\nstream\n0 0 50 50 re f\nendstream"),
+        (
+            8,
+            "<< /Type /Annot /Subtype /Highlight /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /Contents (Freed secret) >>",
+        ),
+        (9, "<< /Extra true >>"),
+    ];
+    let mut offsets = Vec::new();
+    for (num, body) in objects {
+        offsets.push((num, pdf.len()));
+        pdf.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let first_xref = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \n");
+    for &(num, off) in &offsets {
+        pdf.extend_from_slice(format!("{num} 1\n{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n{first_xref}\n%%EOF\n").as_bytes(),
+    );
+    let bad_offset = offsets[0].1 + 5;
+    let second_xref = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n8 1\n0000000000 00001 f \n9 1\n{bad_offset:010} 00000 n \ntrailer\n<< /Size 10 /Root 1 0 R /Prev {first_xref} >>\nstartxref\n{second_xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    fs::write(&source, &pdf).unwrap();
+
+    // Opening reads zero live annotations (freed annotation 8 is not shown).
+    let existing = PilotEdit::read_annotations(&source).unwrap();
+    assert!(existing.is_empty(), "freed annotation must not be read");
+    let (mut edits, revision, pages) = open_with_page1_highlight(&source, &store);
+
+    // Neither plain Save (automatic repair) nor explicit Repair PDF and Save may publish a
+    // rebuild that resurrects freed annotation 8; original stays intact and drafts survive.
+    for repair in [false, true] {
+        let ticket = edits
+            .begin_save(None, &revision, pages.clone(), repair)
+            .unwrap();
+        let err = edits.finish_save(ticket.run()).unwrap_err();
+        assert_eq!(err.code, "corrupt-xref", "repair={repair}: {err:?}");
+        assert_eq!(fs::read(&source).unwrap(), pdf);
+        assert!(edits.dirty());
+        assert_eq!(edits.live().count(), 1);
+    }
+    edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn healthy_pdf_with_long_comment_before_endobj_saves_incrementally() {
+    let (docs, store) = root("long-comment-save");
+    let source = docs.join("long-comment.pdf");
+    let comment = format!("% {}\n", "c".repeat(400));
+    let stream_body = b"0 0 50 50 re f";
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>"
+            .to_string(),
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream\n{comment}",
+            stream_body.len(),
+            std::str::from_utf8(stream_body).unwrap(),
+        ),
+    ];
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        let sep = if body.ends_with('\n') { "" } else { "\n" };
+        pdf.extend_from_slice(format!("{} 0 obj\n{body}{sep}endobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .as_bytes(),
+    );
+    fs::write(&source, &pdf).unwrap();
+
+    let (mut edits, revision, pages) = open_with_page1_highlight(&source, &store);
+    let ticket = edits.begin_save(None, &revision, pages, false).unwrap();
+    edits.finish_save(ticket.run()).unwrap();
+    let saved = fs::read(&source).unwrap();
+    assert!(
+        saved.starts_with(&pdf) && saved.len() > pdf.len(),
+        "healthy long-comment PDF must save via incremental append, not repair"
+    );
+    assert_qpdf_ok(&source);
+    assert!(has_page1_highlight(&source));
+    edits.retire(false).unwrap();
+}

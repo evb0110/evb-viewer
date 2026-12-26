@@ -834,11 +834,14 @@ fn missing_objects(doc: &Document) -> bool {
 }
 
 // One unreadable entry can force a rebuild of the entire index. A later
-// revision can select an earlier definition, so scanning in file order must
-// not replace an object the original index successfully read.
+// revision can select an earlier definition or free an older object, so
+// scanning in file order must not replace an object the original index
+// successfully read or resurrect an object the original index freed.
 fn check_rebuilt_index(index: lopdf::xref::Xref, rebuilt: &Document) -> Result<()> {
-    use XrefEntry::{Compressed, Normal};
+    use XrefEntry::{Compressed, Free, Normal, UnusableFree};
 
+    let rebuilt_live: std::collections::HashSet<u32> =
+        rebuilt.objects.keys().map(|&(id, _)| id).collect();
     for (number, entry) in index.entries {
         let same = match (entry, rebuilt.reference_table.get(number)) {
             (
@@ -859,6 +862,9 @@ fn check_rebuilt_index(index: lopdf::xref::Xref, rebuilt: &Document) -> Result<(
                     index: slot,
                 }),
             ) => container == *id && index == *slot && rebuilt.objects.contains_key(&(number, 0)),
+            (Free | UnusableFree, None | Some(Free | UnusableFree)) => {
+                !rebuilt_live.contains(&number)
+            }
             _ => false,
         };
         if !same {
@@ -944,12 +950,18 @@ fn load_document(
         Ok(doc) if !damaged => doc,
         Err(error) if !damaged => return Err(error),
         loaded => {
-            // Keep only the locations of objects we could read, never two
-            // parsed copies of a large file.
+            // Keep the locations of objects we could read and known free
+            // entries (excluding hybrid placeholders whose object was still
+            // read from an object stream), never two parsed copies of a large
+            // file.
             let first = loaded.map(|mut doc| {
+                let live_numbers: std::collections::HashSet<u32> =
+                    doc.objects.keys().map(|&(number, _)| number).collect();
                 doc.reference_table.entries.retain(|&number, entry| {
                     generation_of(entry)
                         .is_some_and(|generation| doc.objects.contains_key(&(number, generation)))
+                        || (matches!(entry, XrefEntry::Free | XrefEntry::UnusableFree)
+                            && !live_numbers.contains(&number))
                 });
                 doc.reference_table
             });
