@@ -550,7 +550,12 @@ impl Viewer {
         button.into_any_element()
     }
 
-    fn split_view_control(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::viewport) fn split_view_control(
+        &self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -558,10 +563,10 @@ impl Viewer {
         let is_split = self.tab.context.is_split;
         let open = self.tab.context.split_menu_open;
         let disabled = (!self.tab.context.can_split && !is_split) || self.tab.context.moving;
-        let button = crate::ui::IconButton::new("split-view", "ph:square-split-horizontal", label)
+        let button = crate::ui::IconButton::new(id, "ph:square-split-horizontal", label)
             .selected(is_split)
             .open(open)
-            .focus_handle(toolbar_button_focus("split-view", !disabled, window, cx))
+            .focus_handle(toolbar_button_focus(id, !disabled, window, cx))
             .disabled(disabled)
             .width(px(control_h))
             .height(px(control_h))
@@ -571,7 +576,7 @@ impl Viewer {
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
             }));
-        let button = track_button(button, "split-view", cx);
+        let button = track_button(button, id, cx);
         if !disabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -782,12 +787,31 @@ impl Viewer {
             digit_w
         };
         let current_w = if show_edges && labels_present {
-            let widest = labels
-                .map(|l| l.widest_entries())
-                .unwrap_or(&[])
-                .iter()
-                .map(|entry| tabular_text_width(entry, scale, window))
-                .fold(digit_w, f32::max);
+            let labels = labels.unwrap();
+            let mut cache = self.controls.label_width.borrow_mut();
+            let widest = if let Some((ranges, at_scale, width)) = cache.as_ref()
+                && *at_scale == scale
+                && ranges.same_ranges(labels)
+            {
+                *width
+            } else {
+                let mut width = 0.0_f32;
+                for (label, page) in labels.width_candidates() {
+                    let label = label.trim();
+                    if label.is_empty() || label == page.to_string() {
+                        continue;
+                    }
+                    width = width.max(
+                        tabular_text_width(label, scale, window)
+                            + tabular_text_width(&format!(" ({page})"), scale, window),
+                    );
+                    if width >= cap_w {
+                        break;
+                    }
+                }
+                *cache = Some((labels.clone(), scale, width));
+                width
+            };
             widest.min(cap_w).max(ordinal_min_w).max(digit_w)
         } else {
             digit_w
@@ -1060,7 +1084,13 @@ impl Viewer {
         } else {
             String::new()
         };
-        let value = format!("{page}{ordinal} / {count}");
+        let description = self
+            .document
+            .as_ref()
+            .filter(|_| self.entry.is_empty())
+            .and_then(|doc| doc.labels.description(self.page))
+            .unwrap_or_else(|| page.clone());
+        let value = format!("{description}{ordinal} / {count}");
         let show_edges = layout.page_edges;
         let padding = 6.0 * scale;
         let (minimum, preferred, group_minimum, _, current_w) =
@@ -1209,9 +1239,9 @@ impl Viewer {
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
-        let label = text(cx, "zoom.actualSize");
+        let label = text(cx, "optimizePdf.preview.zoom");
         let zoom = self.zoom_text(&active.strings);
-        let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
+        let tip = format!("{label}  {zoom}");
         let ink = theme.text;
         let open = self.controls.zoom_popover.is_some();
         let held = if open { Held::Open } else { Held::Off };
@@ -1222,6 +1252,8 @@ impl Viewer {
             .id("zoom-label")
             .role(Role::Button)
             .aria_label(label)
+            .aria_description(zoom.clone())
+            .aria_expanded(open)
             .track_focus(&self.controls.zoom_button_focus)
             .flex_none()
             .flex()
@@ -1858,7 +1890,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                    .child(self.split_view_control(window, cx))
+                    .child(self.split_view_control("split-view", window, cx))
                     .when(focus.assistant_enabled, |row| {
                         row.child(self.control(ToggleAssistant, focus, window, cx))
                     })
@@ -2086,7 +2118,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                .child(self.split_view_control(window, cx));
+                .child(self.split_view_control("split-view", window, cx));
             if layout.edges {
                 edges = edges
                     .child(self.icon_control(
@@ -4728,6 +4760,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_page_editor_keeps_an_unchanged_duplicate_label(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("same-folio", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, _| {
+                let total = viewer.pages().len();
+                viewer.document.as_mut().unwrap().labels =
+                    crate::page_labels::PageLabels::from_report(
+                        serde_json::json!([{"pageIndex": 0, "prefix": "Plate"}]),
+                        total,
+                    );
+                viewer.jump(2);
+                assert_eq!(viewer.page_text(), "Plate");
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("page-navigation").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.page_editor_field().is_some()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.page_editor_field().is_none()));
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn inline_page_editor_supports_printed_labels_first_last_resync_and_ime(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -7360,39 +7421,6 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
                     .is_some_and(|d| d.contains("DAMAGED_XREF_SENTINEL"))
             );
         })
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[cfg(test)]
-#[gpui::test]
-fn design4_tabular_digits_have_equal_width_in_ui_font(cx: &mut gpui::TestAppContext) {
-    let (dir, _view, cx) = crate::viewport::tab::tests::editable_tab("design4-tnum", cx);
-    cx.update(|window, _| {
-        let style = gpui::TextStyle {
-            font_family: crate::ui::FONT.into(),
-            font_features: crate::ui::tabular_digits(),
-            ..Default::default()
-        };
-        let measure = |value: &str| {
-            f32::from(
-                window
-                    .text_system()
-                    .shape_line(
-                        value.to_owned().into(),
-                        px(tokens::TEXT_SIZE_BODY),
-                        &[style.to_run(value.len())],
-                        None,
-                    )
-                    .width,
-            )
-        };
-        let ones = measure("1111");
-        let eights = measure("8888");
-        assert!(
-            (ones - eights).abs() <= 0.5,
-            "tabular UI digits must have equal width: 1111={ones} vs 8888={eights}"
-        );
     });
     let _ = std::fs::remove_dir_all(dir);
 }

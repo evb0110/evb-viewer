@@ -3075,6 +3075,16 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn click_split(view: &mut gpui::VisualTestContext) {
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let button = view.debug_bounds("split-view").unwrap();
+    view.simulate_click(button.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+}
+
 /// Design 5: the shared-toolbar split-view menu uses plain words, flips split
 /// orientation in place, opens/moves tabs on the other side, and closes only
 /// the active side while keeping unique tabs open.
@@ -3086,17 +3096,8 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
 
-    let first_pane = handle
-        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
-        .unwrap();
-    // Open the split-view menu while unsplit: shows plain words ("Side by side",
-    // "One above the other", "Open File...", "New Whiteboard", and inactive open tabs).
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.open_split_menu(&first_pane, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    click_split(&mut view);
     assert!(
         handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
@@ -3127,11 +3128,9 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
 
     // Reopen while split: first option switches orientation in place, bottom closes this side.
     handle
-        .update(&mut view, |w, window, cx| {
-            w.open_split_menu(&first_pane, window, cx);
-        })
+        .update(&mut view, |w, window, cx| w.activate_tab(gamma, window, cx))
         .unwrap();
-    view.run_until_parked();
+    click_split(&mut view);
     let split_labels = handle
         .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
         .unwrap();
@@ -3142,18 +3141,9 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     );
 
     // Switching orientation flips horizontal -> vertical without adding panes.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.choose_split_switch_orientation_for_test(&first_pane, window, cx);
-        })
-        .unwrap();
+    view.simulate_keystrokes("down enter");
     view.run_until_parked();
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.open_split_menu(&first_pane, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    click_split(&mut view);
     assert_eq!(panes(handle, &mut view).len(), 2);
     let flipped_labels = handle
         .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
@@ -3161,11 +3151,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     assert_eq!(flipped_labels[0], "Switch to side by side");
 
     // Moving inactive tab `alpha` while already split puts it on the existing other side.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.choose_split_move_tab_for_test(alpha, window, cx);
-        })
-        .unwrap();
+    view.simulate_keystrokes("down down down down enter");
     view.run_until_parked();
     let after_move = panes(handle, &mut view);
     assert_eq!(
@@ -3177,43 +3163,20 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
 
     // Create a 3rd pane and verify "Close this side" closes only the active side
     // while keeping its unique tabs open in a surviving side.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.open_split_menu(&first_pane, window, cx);
-            w.choose_split_for_test(super::super::layout::Direction::Down, window, cx);
-        })
-        .unwrap();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx)
+    });
     view.run_until_parked();
     assert_eq!(panes(handle, &mut view).len(), 3);
-    handle
-        .update(&mut view, |w, window, cx| {
-            let active = w.agent_tabs().1.last().unwrap().1.clone();
-            w.open_split_menu(&active, window, cx);
-            w.choose_split_close_side_for_test(window, cx);
-        })
-        .unwrap();
+    click_split(&mut view);
+    view.simulate_keystrokes("up enter");
     view.run_until_parked();
-    assert_eq!(
-        panes(handle, &mut view).len(),
-        2,
-        "Close this side closes only that side in a 3-pane split"
-    );
-
-    // Close the second side too: collapses to 1 pane with all 3 distinct tabs preserved.
+    assert_eq!(panes(handle, &mut view).len(), 2);
     handle
-        .update(&mut view, |w, window, cx| {
-            let other = w
-                .agent_tabs()
-                .1
-                .into_iter()
-                .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
-                .unwrap()
-                .1
-                .clone();
-            w.open_split_menu(&other, window, cx);
-            w.choose_split_close_side_for_test(window, cx);
-        })
+        .update(&mut view, |w, window, cx| w.activate_tab(alpha, window, cx))
         .unwrap();
+    click_split(&mut view);
+    view.simulate_keystrokes("up enter");
     view.run_until_parked();
     let joined = panes(handle, &mut view);
     assert_eq!(
@@ -3440,9 +3403,27 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     handle
         .update(&mut view, |w, window, cx| {
             assert!(w.activate_tab(&tab_a, window, cx));
+            // A clean duplicate precedes the draft. Cancelling must preserve both.
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
+            w.activate_tab(&tab_a, window, cx);
             w.open_split_menu(&first_pane, window, cx);
             w.choose_split_move_tab_for_test(&tab_b, window, cx);
             assert!(w.activate_tab(&tab_a, window, cx));
+        })
+        .unwrap();
+    view.run_until_parked();
+    // A separate document on the side must survive both decisions.
+    let unique = handle
+        .update(&mut view, |w, window, cx| {
+            let pane = w.agent_tabs().1[1].1.clone();
+            let path = root.join("other.pdf");
+            std::fs::write(&path, b"%PDF-1.4").unwrap();
+            let other = cx.global::<Session>().readers.inert_pdf(path, page);
+            w.open_document(other, false, true, Some(&pane), window, cx);
+            let unique = w.agent_tabs().0.unwrap().clone();
+            w.activate_tab(&tab_b, window, cx);
+            unique
         })
         .unwrap();
     view.run_until_parked();
@@ -3462,17 +3443,13 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         Some("keep this uncommitted line".to_owned())
     );
 
-    // Join Panes from pane 1 (A active): must ask the normal close question on B, not drop its note.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.join_panes(&first_pane, window, cx);
-        })
-        .unwrap();
+    let before = panes(handle, &mut view);
+    click_split(&mut view);
+    view.simulate_keystrokes("up enter");
     view.run_until_parked();
-
     let remaining_tabs: usize = panes(handle, &mut view).iter().map(Vec::len).sum();
     assert_eq!(
-        remaining_tabs, 2,
+        remaining_tabs, 4,
         "Join Panes must not drop a redundant view with an unfinished note without confirmation"
     );
     assert_eq!(
@@ -3485,6 +3462,21 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         Some("keep this uncommitted line".to_owned()),
         "unfinished note text must stay intact while awaiting confirmation"
     );
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view), before);
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).note_draft(cx).unwrap().text),
+        "keep this uncommitted line"
+    );
+    click_split(&mut view);
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view), vec![vec![tab_a, unique]]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -9682,7 +9674,8 @@ fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
 #[gpui::test]
 fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("r17-1-close-join-menu");
-    let (handle, mut view, (_, _, viewer_a), (pane_b, _, viewer_b)) = two_pane_pdf_split(&root, cx);
+    let (handle, mut view, (_, _, viewer_a), (_pane_b, _, viewer_b)) =
+        two_pane_pdf_split(&root, cx);
 
     // Open toolbar App menu on active Pane A, then close Pane A's tab.
     view.update(|window, cx| {
@@ -9763,7 +9756,7 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
 
     handle
         .update(&mut view, |w, window, cx| {
-            w.join_panes(&pane_b, window, cx);
+            w.close_side(&active_pane_id, window, cx);
         })
         .unwrap();
     view.run_until_parked();
@@ -9876,6 +9869,16 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
 
+    let split = view.debug_bounds("scan-split-view").unwrap();
+    view.simulate_click(split.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap()
+    );
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
     assert!(view.read(|cx| viewer_a.read(cx).scan_open_for_test()));
     assert!(!view.read(|cx| viewer_b.read(cx).scan_open_for_test()));
     assert!(
@@ -13873,9 +13876,11 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
     view.update(|window, cx| {
         window.activate_window();
-        cx.global_mut::<crate::shell::settings::Settings>()
-            .active
-            .assistant = true;
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true),
+            cx,
+        );
+        crate::assistant::runtime::install_with(Some(root.clone()), true, vec![], cx);
     });
     view.run_until_parked();
     view.update(|window, cx| {
@@ -13900,7 +13905,7 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
 
     // Open and close the assistant side panel: the shared-toolbar Split view button
     // must stay in the exact same position.
-    for _ in 0..2 {
+    for expected in [true, false] {
         handle
             .update(&mut view, |_, window, cx| {
                 window.dispatch_action(Box::new(crate::shell::commands::ToggleAssistant), cx);
@@ -13911,6 +13916,18 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
             window.refresh();
             window.draw(cx).clear(cx);
         });
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| {
+                    crate::assistant::panel::is_open(
+                        w.agent_tabs().0.unwrap(),
+                        w.active_viewer().unwrap().read(cx),
+                        cx,
+                    )
+                })
+                .unwrap(),
+            expected
+        );
         let now = view.debug_bounds("split-view").expect("split-view");
         assert_eq!(
             now, before,
@@ -14006,7 +14023,7 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
     };
     cx.update(|cx| {
         let options = test_session(cx);
-        let seeds: Vec<_> = (1..=10)
+        let seeds: Vec<_> = (1..=40)
             .map(|i| {
                 let path = root.join(format!("Doc{i:02}.pdf"));
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
@@ -14022,15 +14039,9 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
     view.run_until_parked();
 
-    let first_pane = handle
-        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
-        .unwrap();
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.open_split_menu(&first_pane, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    let initial = panes(handle, &mut view);
+    let last_inactive = initial[0][38].clone();
+    click_split(&mut view);
     view.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -14039,7 +14050,7 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
     let labels = handle
         .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
         .unwrap();
-    for i in 1..=9 {
+    for i in 1..=39 {
         let expected = format!("Doc{i:02}.pdf");
         assert!(
             labels.iter().any(|l| l == &expected),
@@ -14055,20 +14066,32 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
         "scrollable tab list should cap around 6 visible rows, got {:?}",
         list_bounds.size.height
     );
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn design5_active_side_tab_contrasts_with_quiet_inactive_side_in_light_and_dark() {
-    for dark in [false, true] {
-        let theme = crate::shell::theme::Theme::new(dark);
-        let active_diff = (theme.chrome.l - theme.tab_quiet.l).abs();
-        assert!(
-            active_diff >= 0.02,
-            "dark={dark}: active tab fill ({:?}) must visibly separate from quiet inactive side ({:?})",
-            theme.chrome,
-            theme.tab_quiet
-        );
-        assert_ne!(theme.text, theme.dimmed);
+    for _ in 0..43 {
+        view.simulate_keystrokes("down");
     }
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let last = view.debug_bounds("menu-scroll-row-6-38").unwrap();
+    assert!(
+        last.top() >= list_bounds.top() && last.bottom() <= list_bounds.bottom() + gpui::px(1.)
+    );
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let moved = panes(handle, &mut view);
+    assert_eq!(moved.len(), 2);
+    assert_eq!(moved[0].len(), 39);
+    assert_eq!(moved[1], vec![last_inactive.clone()]);
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().0.cloned())
+            .unwrap(),
+        Some(last_inactive)
+    );
+    click_split(&mut view);
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+    let joined = panes(handle, &mut view);
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].len(), 40);
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -93,7 +93,11 @@ impl Rig {
     }
 
     fn join(&mut self, pane: &str) {
-        self.with(|w, window, cx| w.join_panes(pane, window, cx));
+        self.with(|w, window, cx| {
+            for other in w.model.layout.panes().into_iter().filter(|id| id != pane) {
+                w.close_side(&other, window, cx);
+            }
+        });
         self.draw();
         self.with(|w, _, _| assert_eq!(w.model.panes.len(), 1));
     }
@@ -169,6 +173,8 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
         let start = rig.seen(first);
         for directions in [&[Down][..], &[Right], &[Down, Right], &[Right, Down]] {
             for &direction in directions {
+                let source = rig.viewer(first);
+                let anchor = rig.view.read(|cx| source.read(cx).split_anchor_for_test());
                 let before = rig.seen(first);
                 let new = rig.split(first, direction);
                 let (old, new_seen) = (rig.seen(first), rig.seen(&new));
@@ -183,9 +189,8 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
                     Zoom::FitWidth,
                     "{what}: the new side starts with whole page width in view"
                 );
-                if new_seen.below > 0.5 || new_seen.down > old.down {
-                    new_seen.same_place(&old, &format!("{what}: the new view"));
-                }
+                rig.view
+                    .read(|cx| new_view.read(cx).assert_split_landing(anchor));
                 assert!(
                     (old.height - new_seen.height).abs() <= 1.0,
                     "{what}: {old:?} {new_seen:?}"

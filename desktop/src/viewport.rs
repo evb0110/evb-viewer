@@ -5559,7 +5559,7 @@ impl Viewer {
             self.drawn_place = Default::default();
         }
         if self.scan_open() && self.shared().is_some() {
-            let bar = self.scan_toolbar_element(cx);
+            let bar = self.scan_toolbar_element(window, cx);
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
         }
@@ -5656,6 +5656,25 @@ impl Viewer {
 
     /// Zoom, the share of the top page above the view, the space above it, the gap the layout has
     /// there, the view's height, and that page.
+    #[cfg(test)]
+    pub(crate) fn split_anchor_for_test(&self) -> Anchor {
+        self.live_anchor()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_split_landing(&self, mut anchor: Anchor) {
+        let geometry = self.geometry.as_ref().unwrap();
+        let page = anchor.page;
+        anchor.page = self.geometry_page(page);
+        assert_eq!(self.page_of(anchor.page - 1), page);
+        let expected = geometry.scroll_for_anchor(&anchor, None);
+        assert!(
+            (self.scroll.top - expected.top).abs() <= 1.0,
+            "expected clamped top {expected:?} for {anchor:?}, got {:?}",
+            self.scroll
+        );
+    }
+
     #[cfg(test)]
     pub(crate) fn place_for_test(&self) -> ([f64; 6], usize) {
         let geometry = self.geometry.as_ref().unwrap();

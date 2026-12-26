@@ -187,6 +187,7 @@ struct Dialog {
 struct PageEditor {
     field: Entity<Field>,
     synced_page: usize,
+    synced_text: String,
     /// Drawn over the pages, because fullscreen has no toolbar.
     fullscreen: bool,
     _blur: Subscription,
@@ -229,6 +230,7 @@ pub(super) struct Controls {
     pub(super) toolbar_focused: Option<FocusHandle>,
     /// Inline toolbar page-number editor (`PdfPageDropdown.vue`).
     page_editor: Option<PageEditor>,
+    label_width: std::cell::RefCell<Option<(crate::page_labels::PageLabels, f32, f32)>>,
     /// Focus handle of the toolbar page button so Escape returns focus there.
     page_button_focus: FocusHandle,
     /// Anchored zoom popover with presets and inline custom zoom input (`PdfZoomDropdown.vue`).
@@ -303,6 +305,7 @@ impl Controls {
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
+            label_width: Default::default(),
             page_button_focus: cx.focus_handle().tab_stop(true),
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
@@ -1782,7 +1785,7 @@ impl Viewer {
             gpui::TextAlign::Right
         };
         let initial = self.page_text();
-        let field = cx.new(|cx| Field::inline_page(initial, label, align, scale, cx));
+        let field = cx.new(|cx| Field::inline_page(initial.clone(), label, align, scale, cx));
         let focus = field.focus_handle(cx);
         let blur = cx.on_blur(&focus, window, |viewer, window, cx| {
             viewer.blur_page_editor(window, cx);
@@ -1790,6 +1793,7 @@ impl Viewer {
         self.controls.page_editor = Some(PageEditor {
             field,
             synced_page: self.page,
+            synced_text: initial,
             fullscreen: shell::fullscreen(window),
             _blur: blur,
         });
@@ -1815,7 +1819,9 @@ impl Viewer {
         let Some(editor) = self.controls.page_editor.take() else {
             return;
         };
-        if let Some(page) = self.entry_target(editor.field.read(cx)) {
+        if editor.field.read(cx).text() != editor.synced_text
+            && let Some(page) = self.entry_target(editor.field.read(cx))
+        {
             self.jump(page);
         }
         match return_focus {
@@ -1860,6 +1866,7 @@ impl Viewer {
             && editor.synced_page != page
         {
             editor.synced_page = page;
+            editor.synced_text.clone_from(&text);
             editor
                 .field
                 .update(cx, |field, cx| field.sync_text(&text, false, window, cx));

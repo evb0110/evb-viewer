@@ -520,7 +520,7 @@ pub(super) fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    pub(super) fn scan_open(&self) -> bool {
+    pub(crate) fn scan_open(&self) -> bool {
         self.scan.open
     }
 
@@ -1089,7 +1089,12 @@ impl Viewer {
         (page_list_w, settings_w)
     }
 
-    fn scan_toolbar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn scan_toolbar(
+        &mut self,
+        theme: &Theme,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
         let scale = settings.scale();
@@ -1658,7 +1663,11 @@ impl Viewer {
             .border_color(theme.border)
             .child(left_zone)
             .child(center_slot)
-            .child(right_zone)
+            .child(
+                right_zone
+                    .gap(s(tokens::SPACE_SM))
+                    .child(self.split_view_control("scan-split-view", window, cx)),
+            )
             .into_any_element()
     }
 
@@ -1818,9 +1827,13 @@ impl Viewer {
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
-    pub(super) fn scan_toolbar_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_toolbar_element(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        self.scan_toolbar(&theme, cx)
+        self.scan_toolbar(&theme, window, cx)
     }
 
     pub(super) fn scan_element(
@@ -2790,6 +2803,7 @@ mod tests {
                 cx.run_until_parked();
                 for id in [
                     "scan-back",
+                    "scan-split-view",
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",

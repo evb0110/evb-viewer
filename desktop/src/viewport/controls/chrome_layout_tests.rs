@@ -55,7 +55,7 @@ impl Render for Bars {
                 .child(viewer.header(width, window, cx))
                 .child(viewer.status_bar(window, cx))
                 .when(scan_sample(f32::from(width) as i32), |root| {
-                    root.child(viewer.scan_toolbar_element(cx))
+                    root.child(viewer.scan_toolbar_element(window, cx))
                 })
                 .child(
                     div()
@@ -157,6 +157,41 @@ fn settled_chrome_controls_fit() {
         };
         assert!(measure("WWWW") > measure("iiii"));
     });
+    // The last label ZZ is narrower than WW. Measure the rendered glyphs
+    // with the embedded font, including the separately painted ordinal.
+    cx.simulate_window_resize(handle, size(px(1600.), px(800.)));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, _| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.resize(52, PAGE);
+            doc.labels = PageLabels::from_ranges(
+                &[LabelRange {
+                    start_page: 1,
+                    style: Some("A".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                }],
+                52,
+            );
+            viewer.page = 49;
+        });
+        window.draw(cx).clear(cx);
+        let layout = &cx.global::<TextLayouts>().0["page-label-text"].1;
+        assert_eq!(layout.text(), "WW");
+        assert!(
+            layout.line_layouts()[0].unwrapped_layout.width <= layout.bounds().size.width + px(0.5)
+        );
+    });
+    let ww_slot = cx.debug_bounds("page-current-slot").unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, _| viewer.page = 52);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            cx.global::<TextLayouts>().0["page-label-text"].1.text(),
+            "ZZ"
+        );
+    });
+    assert_eq!(ww_slot, cx.debug_bounds("page-current-slot").unwrap());
     let original = cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1);
     let mut dirty = original.clone();
     let mut note = NoteDraft::sticky(0, PAGE, [50., 50.], "#ffd400").unwrap();
@@ -238,6 +273,7 @@ fn settled_chrome_controls_fit() {
                     let viewer = view.read(cx);
                     (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
                 });
+                buttons.retain(|(id, _)| *id != "scan-split-view");
                 for (id, selector) in [
                     ("first-page", "icon-button:first-page"),
                     ("last-page", "icon-button:last-page"),
@@ -398,7 +434,12 @@ fn settled_chrome_controls_fit() {
                     check_selected(
                         cx,
                         "scan-toolbar",
-                        &["scan-back", "scan-status", "scan-cleanup"],
+                        &[
+                            "scan-back",
+                            "scan-status",
+                            "scan-cleanup",
+                            "scan-split-view",
+                        ],
                         &case,
                         &mut failures,
                     );

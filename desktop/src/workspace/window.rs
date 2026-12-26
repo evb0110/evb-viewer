@@ -419,6 +419,14 @@ struct TabPlace {
     labels: Vec<String>,
 }
 
+/// No view is retired until every affected view has agreed to this close.
+struct SideClose {
+    pane: String,
+    before: Model,
+    asking: String,
+    answers: Confirmations,
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -431,6 +439,7 @@ pub struct WorkspaceWindow {
     options: Options,
     /// Tabs one command still has to close; the first is asking about unsaved work.
     closing_tabs: VecDeque<String>,
+    closing_side: Option<SideClose>,
     checkpoint_due: bool,
     checkpoint_scheduled: bool,
     last_written: Option<Vec<u8>>,
@@ -759,6 +768,7 @@ impl WorkspaceWindow {
             subscriptions: HashMap::new(),
             options,
             closing_tabs: VecDeque::new(),
+            closing_side: None,
             checkpoint_due: false,
             checkpoint_scheduled: false,
             last_written: None,
@@ -2676,6 +2686,12 @@ impl WorkspaceWindow {
             TabEvent::CloseRequested => self.close_tab(tab, window, cx),
             TabEvent::Discarded { scope, changes } => match scope {
                 Scope::Tab => {
+                    if let Some(mut close) = self.closing_side.take_if(|close| close.asking == tab)
+                    {
+                        close.answers.record(changes);
+                        self.finish_side_close(close, window, cx);
+                        return;
+                    }
                     let mut answers = Confirmations::default();
                     answers.record(changes);
                     if self.try_close_tab(tab, &answers, window, cx) != Decision::Prompted {
@@ -2697,7 +2713,13 @@ impl WorkspaceWindow {
                 Scope::Window => {
                     session::take_close_answers(window, cx);
                 }
-                Scope::Tab => self.close_answered(tab, window, cx),
+                Scope::Tab => {
+                    if let Some(close) = self.closing_side.take_if(|close| close.asking == tab) {
+                        self.restore_side_focus(&close, window, cx);
+                    } else {
+                        self.close_answered(tab, window, cx);
+                    }
+                }
             },
             TabEvent::Ready { ok } => {
                 if !self.tabs.contains_key(tab) {
@@ -3077,7 +3099,6 @@ impl WorkspaceWindow {
                     strings.text("tabs.splitSideBySide").to_owned(),
                 )
                 .icon("ph:square-split-horizontal")
-                .disabled(!can_split)
                 .into(),
             );
             entries.push(
@@ -3086,7 +3107,6 @@ impl WorkspaceWindow {
                     strings.text("tabs.splitOneAboveAnother").to_owned(),
                 )
                 .icon("ph:square-split-vertical")
-                .disabled(!can_split)
                 .into(),
             );
         } else if let Some((split_id, orientation)) = self.model.layout.parent_split(pane_id) {
@@ -3115,7 +3135,6 @@ impl WorkspaceWindow {
             );
         }
 
-        let can_open_other = is_split || can_split;
         entries.push(ui::MenuEntry::Separator);
         entries.push(ui::MenuEntry::Label(
             strings.text("tabs.openOnOtherSide").to_owned().into(),
@@ -3126,7 +3145,6 @@ impl WorkspaceWindow {
                 strings.text("menu.openFile").to_owned(),
             )
             .icon("ph:folder-open")
-            .disabled(!can_open_other)
             .into(),
         );
         entries.push(
@@ -3135,7 +3153,6 @@ impl WorkspaceWindow {
                 strings.text("menu.newWhiteboard").to_owned(),
             )
             .icon("ph:chalkboard-simple")
-            .disabled(!can_open_other)
             .into(),
         );
         let other_tabs: Vec<ui::MenuItem<SplitChoice>> = pane
@@ -3150,8 +3167,7 @@ impl WorkspaceWindow {
                 }
                 Some(
                     ui::MenuItem::new(SplitChoice::MoveTab(tab.clone()), title)
-                        .icon("ph:file-text")
-                        .disabled(!can_open_other),
+                        .icon("ph:file-text"),
                 )
             })
             .collect();
@@ -3180,7 +3196,11 @@ impl WorkspaceWindow {
             .and_then(|viewer| {
                 let viewer = viewer.read(cx);
                 viewer
-                    .button_bounds("split-view")
+                    .button_bounds(if viewer.scan_open() {
+                        "scan-split-view"
+                    } else {
+                        "split-view"
+                    })
                     .or_else(|| viewer.button_bounds("more-tools"))
             })
             .map(ui::MenuAnchor::BelowEnd)
@@ -3313,43 +3333,6 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(crate) fn choose_split_close_side_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.run_split_choice(SplitChoice::CloseSide, window, cx);
-        self.split_menu
-            .update(cx, |menu, cx| menu.close(window, cx));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn choose_split_switch_orientation_for_test(
-        &mut self,
-        pane_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((split_id, orientation)) = self.model.layout.parent_split(pane_id) else {
-            return;
-        };
-        let next = match orientation {
-            Orientation::Horizontal => Orientation::Vertical,
-            Orientation::Vertical => Orientation::Horizontal,
-        };
-        self.run_split_choice(
-            SplitChoice::SwitchOrientation {
-                split_id,
-                orientation: next,
-            },
-            window,
-            cx,
-        );
-        self.split_menu
-            .update(cx, |menu, cx| menu.close(window, cx));
-    }
-
-    #[cfg(test)]
     pub(crate) fn split_ids_for_test(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.split_bounds.keys().cloned().collect();
         ids.sort();
@@ -3425,13 +3408,70 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.model.panes.len() <= 1 || !self.outgoing.is_empty() || !self.incoming.is_empty() {
+        if self.closing_side.is_some()
+            || !self.closing_tabs.is_empty()
+            || self
+                .tabs
+                .values()
+                .any(|viewer| viewer.read(cx).deciding_close().is_some())
+        {
+            return;
+        }
+        self.finish_side_close(
+            SideClose {
+                pane: pane_id.to_owned(),
+                before: self.model.clone(),
+                asking: String::new(),
+                answers: Confirmations::default(),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn restore_side_focus(
+        &mut self,
+        close: &SideClose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = close
+            .before
+            .pane(&close.pane)
+            .and_then(|pane| pane.active.as_ref())
+        {
+            self.model.activate(tab);
+        }
+        if let Some(tab) = close.before.active_tab() {
+            self.activate(tab, window, cx);
+        }
+    }
+
+    fn finish_side_close(
+        &mut self,
+        mut close: SideClose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = close.pane.as_str();
+        // A response applies only to the original set of tabs. Recheck drafts and
+        // job generations on every pass, including those already answered.
+        if !self.outgoing.is_empty()
+            || !self.incoming.is_empty()
+            || self.model.layout != close.before.layout
+            || self.model.panes.iter().any(|pane| {
+                close
+                    .before
+                    .pane(&pane.id)
+                    .is_none_or(|old| old.tabs != pane.tabs)
+            })
+        {
             return;
         }
         let Some(target) = self.model.other_pane(pane_id) else {
             return;
         };
-        let Some(pane) = self.model.pane(pane_id).cloned() else {
+        let Some(pane) = close.before.pane(pane_id).cloned() else {
             return;
         };
         let target_active = self.model.pane(&target).and_then(|p| p.active.clone());
@@ -3463,10 +3503,29 @@ impl WorkspaceWindow {
                 keep.push(id.clone());
             }
         }
-        for id in redundant {
-            if self.try_close_tab(&id, &Confirmations::default(), window, cx) != Decision::Ready {
-                return;
+        for id in &redundant {
+            let viewer = self.tabs[id].clone();
+            match viewer.update(cx, |viewer, cx| {
+                viewer.may_close(Scope::Tab, true, &close.answers, window, cx)
+            }) {
+                Decision::Ready => {}
+                Decision::Blocked => {
+                    self.restore_side_focus(&close, window, cx);
+                    return;
+                }
+                Decision::Prompted => {
+                    close.asking = id.clone();
+                    self.closing_side = Some(close);
+                    self.model.activate(id);
+                    self.sync_chrome(window, cx);
+                    self.reconcile_tab_lifecycle(cx);
+                    cx.notify();
+                    return;
+                }
             }
+        }
+        for id in redundant {
+            self.retire_tab(&id, window, cx);
         }
         // Move inactive unique tabs first, then the side's active tab last so it stays in front
         // on the surviving side; if every tab was a redundant linked view, keep `target`'s shown tab.
@@ -3494,67 +3553,6 @@ impl WorkspaceWindow {
             .or_else(|| target_active.filter(|id| self.tabs.contains_key(id)));
         if let Some(tab) = next_active {
             self.activate(&tab, window, cx);
-        } else {
-            self.focus_active(window, cx);
-            self.sync_chrome(window, cx);
-            self.sync_context(cx);
-            self.sync_menus(window, cx);
-            self.reconcile_tab_lifecycle(cx);
-            self.schedule_checkpoint(cx);
-            cx.notify();
-        }
-    }
-
-    /// Collapses every pane into `target`, closing redundant linked views of
-    /// shared documents while preserving `target`'s selected view (`joinPanes`).
-    #[cfg(test)]
-    pub(super) fn join_panes(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.panes.len() <= 1 || !self.outgoing.is_empty() || !self.incoming.is_empty() {
-            return;
-        }
-        let Some(selected) = self.model.pane(target).and_then(|pane| pane.active.clone()) else {
-            return;
-        };
-        let mut seen = BTreeSet::new();
-        let all_tabs = self.model.tabs();
-        let ordered = std::iter::once(selected.clone())
-            .chain(all_tabs.into_iter().filter(|id| id != &selected));
-        let mut redundant = Vec::new();
-        for id in ordered {
-            let Some(shared) = self.tabs.get(&id).and_then(|v| v.read(cx).shared()) else {
-                continue;
-            };
-            let key = shared.read(cx).key;
-            if !seen.insert(key) && shared.read(cx).views() > 1 {
-                redundant.push(id);
-            }
-        }
-        for id in redundant {
-            if self.try_close_tab(&id, &Confirmations::default(), window, cx) != Decision::Ready {
-                return;
-            }
-        }
-        let incoming: Vec<String> = self
-            .model
-            .panes
-            .iter()
-            .filter(|pane| pane.id != target)
-            .flat_map(|pane| pane.tabs.iter().cloned())
-            .collect();
-        for id in incoming {
-            self.model.move_to(&id, target, None);
-        }
-        if self.split_menu.read(cx).is_open() {
-            self.split_menu
-                .update(cx, |menu, cx| menu.close(window, cx));
-            self.split_menu_pane = None;
-        }
-        if let Some(viewer) = self.active_viewer().cloned() {
-            viewer.update(cx, |viewer, cx| viewer.leave_toolbar_transients(window, cx));
-        }
-        self.maximized_pane = None;
-        if self.tabs.contains_key(&selected) {
-            self.activate(&selected, window, cx);
         } else {
             self.focus_active(window, cx);
             self.sync_chrome(window, cx);
@@ -3807,10 +3805,7 @@ impl WorkspaceWindow {
         });
         match decision {
             Decision::Ready => {
-                if let Some(closed) = viewer.read(cx).closed_tab_record(cx) {
-                    session::push_closed_tab(closed, cx);
-                }
-                self.remove_tab(tab, window, cx);
+                self.retire_tab(tab, window, cx);
             }
             Decision::Prompted => {
                 self.model.activate(tab);
@@ -3821,6 +3816,13 @@ impl WorkspaceWindow {
             Decision::Blocked => {}
         }
         decision
+    }
+
+    fn retire_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(closed) = self.tabs[tab].read(cx).closed_tab_record(cx) {
+            session::push_closed_tab(closed, cx);
+        }
+        self.remove_tab(tab, window, cx);
     }
 
     fn settle_restore(&mut self, tab: &str, ok: bool, cx: &mut Context<Self>) {
