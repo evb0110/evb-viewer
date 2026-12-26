@@ -803,12 +803,11 @@ fn sample_run_phases() -> Vec<crate::ocr::run::Phase> {
             run::{Event, Finish, Request},
         },
     };
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("input.pdf");
     fs::write(&input, b"%PDF-1.4\n%%EOF\n").unwrap();
     let engine = root.path().join("fake-engine");
-    fs::write(
+    crate::test_exec::write_script(
         &engine,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -822,9 +821,7 @@ else:
     report={"outcome":"no-pages-to-process"}
 print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let body = traineddata(5);
     let server = serve(200, vec![Reply::Slow(body.clone())]);
     let store = models(&root.path().join("models"), &server.url, &body);
@@ -936,8 +933,7 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
 "#,
         digest(&body)
     );
-    fs::write(&engine, source).unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_script(&engine, &source);
     let supervisor = jobs::Supervisor::new(jobs::Config {
         engine,
         root: root.path().join("jobs"),
