@@ -960,6 +960,27 @@ fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), S
     .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
 }
 
+/// The Save is about to replace the drafts without the notes `outgrown`, which grew too long for a draft. Of
+/// those one can hold an earlier text, a copy stays, and the reader is told of it.
+fn keep_outgrown(slot: &Slot, directory: &DocumentDirectory, outgrown: &[String]) {
+    let Some(store) = slot.store.as_ref().filter(|_| !outgrown.is_empty()) else {
+        return;
+    };
+    let kept = directory.next_drafts().and_then(|name| {
+        let Some(name) = name else { return Ok(()) };
+        let path = directory.path(&name);
+        let record = crate::bounded_json::from_slice(&std::fs::read(&path)?)?;
+        if recovery::holds_note(&record, outgrown) {
+            store::installed::left_out::keep_changes(store.root(), directory.id(), &name, &path)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = kept {
+        // The editor still has the whole text, so the Save goes on.
+        log::warn!("Cannot keep the earlier text of a note that is too long: {error}");
+    }
+}
+
 impl SaveDone {
     /// The receipt of the file this save published, if it published one.
     pub fn take_receipt(&mut self) -> Option<Receipt> {
@@ -3692,7 +3713,10 @@ fn publish(
         Some(_) => {
             let next = document.snapshot().next;
             match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok(drafts) => DraftsAfter::Replace(drafts),
+                Ok((drafts, outgrown)) => {
+                    keep_outgrown(slot, document, &outgrown);
+                    DraftsAfter::Replace(drafts)
+                }
                 Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
             }
         }
@@ -4216,6 +4240,10 @@ pub(crate) fn store_error(error: StoreError) -> Error {
         StoreError::IncompleteOriginal => Error::new(
             "incomplete-original",
             "The damaged original may hold more pages. Choose another name.",
+        ),
+        StoreError::NameTaken => Error::new(
+            "name-taken",
+            "A file with this name is already there. Choose another name.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",

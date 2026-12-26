@@ -267,14 +267,68 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
-pub fn same_file(left: &Path, right: &Path) -> bool {
-    match (
-        super::witness::path_stat(left),
-        super::witness::path_stat(right),
-    ) {
-        (Ok(Some(left)), Ok(Some(right))) => left.dev == right.dev && left.ino == right.ino,
-        _ => false,
+/// Whether both names hold one file, so that one of them can go. Some volumes give files no id, and some give one
+/// id to several, so the same bytes are asked for too. A link is not the file it leads to. An error where nothing
+/// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
+pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
+    let read = |path| -> io::Result<_> {
+        match entry(path) {
+            Ok(found) if found.is_file() => path_stat(path),
+            Ok(_) => Ok(None),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
+        return Ok(false);
+    };
+    super::drill::point("one-file-found")?;
+    let id = one.told_ino();
+    if id != two.told_ino() || (id != 0 && one.dev != two.dev) {
+        return Ok(false);
+    }
+    let changed = || io::Error::other("a file changed while it was compared");
+    let seen = || io::Result::Ok((approval(left)?, approval(right)?));
+    let before = seen()?;
+    // Each file is once the one whose changes the reads would notice.
+    let same_from = |path, other| {
+        read_approved(path, |file, length| {
+            Ok(path_stat(other)?.is_some_and(|other| other.size == length)
+                && same_as_file(other, file, length)?)
+        })
+    };
+    let mut same = same_from(left, right)?;
+    if matches!(same, Some((true, _))) {
+        same = same_from(right, left)?;
+    }
+    let (Some((same, _)), (Some(one), Some(two)), true) = (same, &before, seen()? == before) else {
+        return Err(changed());
+    };
+    if same && !(proves_unchanged(one, one) && proves_unchanged(two, two)) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // The reads follow a link that took one of the names meanwhile.
+    if same && !(entry(left)?.is_file() && entry(right)?.is_file()) {
+        return Err(changed());
+    }
+    Ok(same)
+}
+
+/// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved
+/// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
+/// overwrite `is_proved_same_file` is asked too.
+pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
+    let id = |path| {
+        let stat = super::witness::path_stat(path).ok()??;
+        Some((stat.dev, stat.told_ino()))
+    };
+    match (id(left), id(right)) {
+        (Some((_, 0)), Some((_, 0))) => {
+            let resolved = |path| fs::canonicalize(path).ok();
+            resolved(left).is_some_and(|left| resolved(right) == Some(left))
+        }
+        (left, right) => left.is_some() && left == right,
     }
 }
 
@@ -400,6 +454,24 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     match retry_windows(|| fs::remove_file(source)) {
         Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
         _ => Ok(()),
+    }
+}
+
+/// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
+/// `move_to_missing` it fails on a volume without such a step.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    match linked {
+        // The new file is whole. The caller keeps a record of a staging name that stays.
+        Ok(()) => {
+            let _ = super::drill::point("create-linked")
+                .and_then(|()| retry_windows(|| fs::remove_file(source)));
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => super::drill::point("move-exclusive-rename")
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
     }
 }
 

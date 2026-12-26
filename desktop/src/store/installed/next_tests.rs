@@ -1,4 +1,4 @@
-use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
+use super::{Chosen, inspection, next::*, prepare_in, resolve, tests::kill_child_at};
 use crate::{
     output::{Cut, Recovered},
     pilot_edit::{PilotEdit, Unrecovered},
@@ -32,6 +32,11 @@ use std::{
 const CHILD_ENV: &str = "EVB_TEST_NEXT_ROOT";
 const BOARD: &str = "Whiteboard 2026-12-20 10.00.pdf";
 const BOARD_2: &str = "Whiteboard 2026-12-20 10.00 (2).pdf";
+
+/// Abundant free space for ordinary fixtures that are not testing disk exhaustion.
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(1 << 40)
+}
 
 /// Next's profile and EVB Viewer's, each with its own store.
 struct Pair {
@@ -105,7 +110,7 @@ impl Pair {
 
     /// A start whose window opens. Whether it said that something moved.
     fn run(&self) -> io::Result<bool> {
-        let notice = self.run_with(space::available)?;
+        let notice = self.run_with(plenty)?;
         let moved = matches!(notice, Some(Notice::Moved(_)));
         if moved {
             acknowledge(&self.profile);
@@ -645,10 +650,7 @@ fn whiteboards_in_folders_move_with_their_tabs_drafts_and_recents() {
     window(&store, "w-next", &[("deep", &text(&from.join(&deep)))]);
     recents(&pair.next, &[&from.join(&deep)]);
     let before = files(&pair.next);
-    assert_eq!(
-        pair.run_with(space::available).unwrap(),
-        Some(Notice::Moved(vec![]))
-    );
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
     for (id, file) in [
         ("deep", to.join(&deep)),
         ("taken", to.join("Work").join("plan (2).pdf")),
@@ -881,7 +883,7 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     write(&next("tessdata/eng.traineddata.part"), b"x");
     write(&next(".settings.json.tmp"), b"x");
     let before = files(&pair.next);
-    let notice = pair.run_with(space::available).unwrap();
+    let notice = pair.run_with(plenty).unwrap();
     let aside = pair.asides()[0].clone();
     assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
     let records = pair.records();
@@ -924,7 +926,7 @@ fn only_the_previews_leave_the_profile_that_was_set_aside() {
             write(&cache(&format!("{folder}/{name}.{id}.tmp")), b"a part");
         }
     }
-    pair.run_with(space::available).unwrap();
+    pair.run_with(plenty).unwrap();
     let aside = pair.asides()[0].clone();
     // A later start, which moves nothing.
     remove_previews_beside(&pair.next, &pair.profile).unwrap();
@@ -941,7 +943,7 @@ fn a_link_among_the_set_aside_files_is_not_followed() {
     let page = elsewhere.join("ab".repeat(32)).join("p000001.jpg");
     write(&page, b"not ours");
     std::os::unix::fs::symlink(&elsewhere, pair.next.join("preview-cache")).unwrap();
-    pair.run_with(space::available).unwrap();
+    pair.run_with(plenty).unwrap();
     remove_previews_beside(&pair.next, &pair.profile).unwrap();
     assert!(page.is_file());
 }
@@ -1081,10 +1083,7 @@ fn a_running_next_is_left_alone() {
     let lock = File::create(pair.next.join("native-instance.lock")).unwrap();
     lock.try_lock().unwrap();
     let before = files(&pair.next);
-    assert_eq!(
-        pair.run_with(space::available).unwrap(),
-        Some(Notice::Later)
-    );
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Later));
     assert_eq!(files(&pair.next), before);
     assert!(pair.records().is_empty());
     // A child that another test starts just now shares the file until its exec.
@@ -1140,7 +1139,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             let cut = Cut::new(pair.base.join("out"), &store, at);
             cut.unplug();
             let mut exports = Recovered::default();
-            let notice = pair.run_exports(space::available, &mut exports).unwrap();
+            let notice = pair.run_exports(plenty, &mut exports).unwrap();
             let aside = pair.asides()[0].clone();
             assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])), "{at}");
             acknowledge(&pair.profile);
@@ -1157,7 +1156,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             let store = aside.join(place);
             for _ in 0..2 {
                 let mut exports = Recovered::default();
-                let notice = pair.run_exports(space::available, &mut exports).unwrap();
+                let notice = pair.run_exports(plenty, &mut exports).unwrap();
                 assert_eq!(notice, None);
                 assert_eq!(exports.problems.len(), 1, "{at}");
                 // Told already, although the record has another place now.
@@ -1167,7 +1166,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             cut.plug();
             for told in [1, 0] {
                 let mut exports = Recovered::default();
-                pair.run_exports(space::available, &mut exports).unwrap();
+                pair.run_exports(plenty, &mut exports).unwrap();
                 assert_eq!(exports.notices(&strings).len(), told, "{at}");
                 assert!(exports.problems.is_empty(), "{:?}", exports.problems);
                 assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
@@ -1187,7 +1186,7 @@ fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
         Err(io::ErrorKind::PermissionDenied.into())
     });
     let mut exports = Recovered::default();
-    let notice = pair.run_exports(space::available, &mut exports).unwrap();
+    let notice = pair.run_exports(plenty, &mut exports).unwrap();
     hooks::clear();
     assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
     assert_eq!(exports.problems.len(), 1);
@@ -1207,14 +1206,13 @@ fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
     fs::rename(out.join("other"), out.join("old.tif")).unwrap();
     hooks::on("next-files", || Err(io::ErrorKind::StorageFull.into()));
     let mut exports = Recovered::default();
-    pair.run_exports(space::available, &mut exports)
-        .unwrap_err();
+    pair.run_exports(plenty, &mut exports).unwrap_err();
     hooks::clear();
     assert_eq!(exports.kept.len(), 1);
     assert_eq!(fs::read(&exports.kept[0].copy).unwrap(), b"old");
     assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
     let mut exports = Recovered::default();
-    pair.run_exports(space::available, &mut exports).unwrap();
+    pair.run_exports(plenty, &mut exports).unwrap();
     assert!(exports.kept.is_empty() && exports.problems.is_empty());
 }
 
@@ -1228,7 +1226,7 @@ fn a_cut_export_waits_while_next_runs() {
         lock.try_lock().unwrap();
         let (before, exported) = (files(&pair.next), cut.files());
         let mut exports = Recovered::default();
-        let notice = pair.run_exports(space::available, &mut exports).unwrap();
+        let notice = pair.run_exports(plenty, &mut exports).unwrap();
         assert_eq!(notice, Some(Notice::Later));
         assert!(exports.kept.is_empty() && exports.problems.is_empty());
         assert_eq!((files(&pair.next), cut.files()), (before, exported), "{at}");
@@ -1264,7 +1262,7 @@ fn a_store_that_cannot_open_takes_nothing_in() {
         let pair = Pair::filled();
         let before = files(&pair.next);
         hooks::on(point, || Err(io::ErrorKind::PermissionDenied.into()));
-        let notice = pair.run_with(space::available);
+        let notice = pair.run_with(plenty);
         hooks::clear();
         assert_eq!(notice.unwrap(), Some(Notice::Later), "{point}");
         assert_eq!(files(&pair.next), before);
@@ -1284,9 +1282,9 @@ fn work_that_is_on_its_way_waits_for_a_store_that_cannot_be_read() {
     hooks::clear();
     let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
     hooks::on("store-read", || Err(io::ErrorKind::PermissionDenied.into()));
-    let notice = pair.run_with(space::available);
+    let notice = pair.run_with(plenty);
     let started = Chosen::find_in(&pair.profile, None, &pair.state)
-        .and_then(|chosen| prepare_in(&pair.profile, chosen, &build, space::available));
+        .and_then(|chosen| prepare_in(&pair.profile, chosen, &build, plenty));
     hooks::clear();
     assert_eq!(notice.unwrap(), Some(Notice::Later));
     // The session ends and lets go of its store.
@@ -1351,7 +1349,7 @@ fn the_old_folder_outlives_a_store_that_was_lost() {
     let path = pair.profile.join("native-migration").join(name);
     fs::write(path, record.to_string()).unwrap();
     for _ in 0..2 {
-        assert_eq!(pair.run_with(space::available).unwrap(), None);
+        assert_eq!(pair.run_with(plenty).unwrap(), None);
         take_models_from(&pair.next, &pair.profile).unwrap();
         assert_eq!(files(&aside), before);
     }
@@ -1622,7 +1620,7 @@ fn only_the_whole_record_of_this_import_shows_that_it_arrived() {
                 let aside = pair.asides()[0].clone();
                 let elsewhere = pair.base.join("elsewhere");
                 fs::rename(&aside, &elsewhere).unwrap();
-                let notice = pair.run_with(space::available).unwrap();
+                let notice = pair.run_with(plenty).unwrap();
                 assert_eq!(notice, Some(Notice::Unfinished(aside.clone())), "{damage}");
                 fs::rename(&elsewhere, &aside).unwrap();
             }
@@ -1690,7 +1688,7 @@ fn work_that_did_not_arrive_is_told_until_its_folder_is_back() {
     let elsewhere = pair.base.join("elsewhere");
     fs::rename(&aside, &elsewhere).unwrap();
     for _ in 0..2 {
-        let notice = pair.run_with(space::available).unwrap();
+        let notice = pair.run_with(plenty).unwrap();
         assert_eq!(notice, Some(Notice::Unfinished(aside.clone())));
         assert_eq!(files(&staged), kept);
         assert_eq!(pair.records()[0]["placed"], false);
@@ -1715,20 +1713,26 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
     let later = pair.profile.join("Whiteboards/later.pdf");
     assert_eq!(fs::read(later).unwrap(), b"%PDF-1.7 a later drawing");
     assert_eq!(files(&staged), kept);
-    let notice = pair.run_with(space::available).unwrap();
+    let notice = pair.run_with(plenty).unwrap();
     assert_eq!(notice, Some(Notice::Unfinished(aside)));
 }
 
 /// A document whose first save was cut short. No app opens it, so its folder is named.
 #[test]
 fn work_without_a_manifest_moves_and_is_named() {
-    let pair = Pair::filled();
-    let cut = pair.next.join("document-store/documents/cut/r1.pdf");
-    write(&cut, b"%PDF-1.7 cut");
-    assert!(pair.run().unwrap());
-    assert_eq!(pair.records()[0]["left"], json!(["documents/cut"]));
-    let here = pair.root.join("documents/cut/r1.pdf");
-    assert_eq!(fs::read(here).unwrap(), b"%PDF-1.7 cut");
+    // A start of Next that keeps the work from Electron leaves an empty manifest.
+    for marked in [false, true] {
+        let pair = Pair::filled();
+        let cut = pair.next.join("document-store/documents/cut/r1.pdf");
+        write(&cut, b"%PDF-1.7 cut");
+        if marked {
+            write(&cut.with_file_name("manifest.json"), b"");
+        }
+        assert!(pair.run().unwrap());
+        assert_eq!(pair.records()[0]["left"], json!(["documents/cut"]));
+        let here = pair.root.join("documents/cut/r1.pdf");
+        assert_eq!(fs::read(here).unwrap(), b"%PDF-1.7 cut");
+    }
 }
 
 #[test]
@@ -1746,6 +1750,31 @@ fn a_draft_that_comes_again_gets_the_whiteboard_it_was_made_for() {
     assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 drawn by hand");
     assert!(pair.refused().is_empty());
     assert_eq!(pair.manifest("board").destination, Some(text(&again)));
+}
+
+/// The draft in the store stays, but its whiteboard has other pages now. So it is no reason to leave the
+/// work out: it comes again, with the whiteboard it was made on.
+#[test]
+fn a_draft_whose_whiteboard_changed_does_not_count_as_here() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    let documents = pair.root.join("documents");
+    let earlier = files(&documents.join("board"));
+    fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    assert_eq!(files(&documents.join("board")), earlier);
+    let again = pair.board().with_file_name(BOARD_2);
+    assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 drawn by hand");
+    let place = Some(text(&again));
+    let ids = fsio::list(&documents).unwrap();
+    let on_it = ids
+        .iter()
+        .filter(|id| pair.manifest(id).destination == place);
+    assert_eq!(on_it.count(), 1, "{ids:?}");
+    assert_eq!(pair.refused(), ["board"]);
 }
 
 #[test]
@@ -2132,7 +2161,7 @@ fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
     let pair = Pair::filled();
     let cut = pair.next.join("document-store/documents/cut/r1.pdf");
     write(&cut, b"%PDF-1.7 cut");
-    let notice = pair.run_with(space::available).unwrap();
+    let notice = pair.run_with(plenty).unwrap();
     assert_eq!(notice, Some(Notice::Moved(pair.asides())));
     assert!(matches!(retire(&pair), (Ok(None), 0)));
     acknowledge(&pair.profile);
@@ -2279,7 +2308,7 @@ fn folders_that_both_apps_share_through_a_link_are_not_moved() {
         let before = files(&pair.next);
         let link = boards(if here { &pair.profile } else { &pair.next });
         for _ in 0..2 {
-            let notice = pair.run_with(space::available).unwrap();
+            let notice = pair.run_with(plenty).unwrap();
             assert_eq!(notice, Some(Notice::Shared(link.clone())), "{here}");
         }
         assert_eq!(files(&pair.next), before, "{here}");
@@ -2297,7 +2326,7 @@ fn folders_that_both_apps_share_through_a_link_are_not_moved() {
     write(&pair.next.join("tessdata/my-own.traineddata"), b"mine");
     symlink(pair.next.join("tessdata"), pair.profile.join("tessdata")).unwrap();
     assert_eq!(
-        pair.run_with(space::available).unwrap(),
+        pair.run_with(plenty).unwrap(),
         Some(Notice::Shared(pair.profile.join("tessdata")))
     );
     assert!(pair.next.exists());
@@ -2332,13 +2361,13 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         let mut chosen =
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
         let mut exports = Recovered::default();
-        let free = space::available;
+        let free = plenty;
         let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports).unwrap();
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
         acknowledge(&pair.profile);
         pair.assert_moved(&before);
         let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
-        let started = prepare_in(&pair.profile, chosen, &build, space::available).unwrap();
+        let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
         assert_eq!(started.root, pair.root);
         assert!(started.refused.is_empty(), "{:?}", started.refused);
         assert!(pair.root.join("documents/own/manifest.json").exists());
@@ -2363,7 +2392,7 @@ fn a_profile_that_is_a_link_is_named_until_it_is_a_folder() {
     symlink(&real, &pair.next).unwrap();
     for _ in 0..2 {
         assert_eq!(
-            pair.run_with(space::available).unwrap(),
+            pair.run_with(plenty).unwrap(),
             Some(Notice::Linked(pair.next.clone()))
         );
     }
@@ -2372,7 +2401,7 @@ fn a_profile_that_is_a_link_is_named_until_it_is_a_folder() {
     for target in [&pair.base.join("nothing"), &pair.profile] {
         fs::remove_file(&pair.next).unwrap();
         symlink(target, &pair.next).unwrap();
-        assert_eq!(pair.run_with(space::available).unwrap(), None);
+        assert_eq!(pair.run_with(plenty).unwrap(), None);
     }
     fs::remove_file(&pair.next).unwrap();
     fs::rename(&real, &pair.next).unwrap();
@@ -2395,7 +2424,7 @@ fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
         &pair.next,
         &pair.profile,
         &mut names,
-        space::available,
+        plenty,
         &mut left,
         &Earlier::default(),
         &mut Vec::new(),
@@ -2410,7 +2439,7 @@ fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
     assert!(left.is_empty());
     for (old, new) in pairs {
         let (old, new) = (boards.join(old), boards.join(new));
-        assert!(!fsio::same_file(&old, &new));
+        assert!(!fsio::leads_to_one_file(&old, &new));
         assert_eq!(fs::read(old).unwrap(), fs::read(new).unwrap());
     }
 }
@@ -2428,19 +2457,19 @@ fn what_moved_is_told_until_a_window_showed_it() {
         );
         // The next start ends before its window opens as well.
         for _ in 0..2 {
-            let notice = pair.run_with(space::available).unwrap();
+            let notice = pair.run_with(plenty).unwrap();
             assert_eq!(notice, Some(Notice::Moved(pair.asides())), "{stage}");
         }
         acknowledge(&pair.profile);
-        assert_eq!(pair.run_with(space::available).unwrap(), None, "{stage}");
+        assert_eq!(pair.run_with(plenty).unwrap(), None, "{stage}");
     }
     // Two moves, and no window until after the second.
     let pair = Pair::filled();
     for text in ["one", "two"] {
         write(&pair.next.join("diary.txt"), text.as_bytes());
-        pair.run_with(space::available).unwrap();
+        pair.run_with(plenty).unwrap();
     }
-    let Some(Notice::Moved(mut folders)) = pair.run_with(space::available).unwrap() else {
+    let Some(Notice::Moved(mut folders)) = pair.run_with(plenty).unwrap() else {
         panic!("nothing told");
     };
     let mut asides = pair.asides();

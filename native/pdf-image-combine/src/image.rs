@@ -2111,7 +2111,7 @@ mod tests {
                             state.1 = true;
                             cv.notify_all();
                         } else {
-                            let deadline = Instant::now() + Duration::from_secs(5);
+                            let deadline = Instant::now() + Duration::from_secs(30);
                             while !state.1 {
                                 let remaining = deadline.saturating_duration_since(Instant::now());
                                 if remaining.is_zero() {

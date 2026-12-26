@@ -56,10 +56,22 @@ fn parse(name: &str) -> Option<(u64, u64)> {
     Some((number.parse().ok()?, revision.parse().ok()?))
 }
 
+/// The number of a file `drafts-meanwhile-<n>.json`, which holds the work over each revision.
+fn number_of_later_version(name: &str) -> Option<u64> {
+    let number = name
+        .strip_prefix("drafts-meanwhile-")?
+        .strip_suffix(".json")?;
+    number.parse().ok()
+}
+
 /// The manifest of a document that nobody has open, as the next open takes it. Whether such a document holds
-/// unsaved work, comes back or goes is decided by this one, never by the file alone.
+/// unsaved work, comes back or goes is decided by this one, never by the file alone. An empty file is the mark
+/// that `left_out` puts where there is no manifest.
 pub fn read_manifest(dir: &Path) -> io::Result<Manifest> {
     let bytes = fs::read(dir.join(MANIFEST_NAME))?;
+    if bytes.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
     let adopted = adopted(dir, &fsio::list(dir)?, &manifest)?;
     Ok(adopted.unwrap_or(manifest))
@@ -74,6 +86,13 @@ pub(super) fn adopted(
 ) -> io::Result<Option<Manifest>> {
     let revision = manifest.current.as_ref().map_or(1, |current| current.id);
     let ended = manifest.meanwhile_ended();
+    // A later version keeps the work of a Save so. This one cannot read it, and must not clean it away.
+    if names
+        .iter()
+        .any(|name| number_of_later_version(name).is_some_and(|number| number > ended))
+    {
+        return Err(fsio::invalid("unsaved work of a later version"));
+    }
     let Some((number, name)) = latest(names.iter().cloned(), revision, ended) else {
         return Ok(None);
     };

@@ -1560,12 +1560,12 @@ export default {
         taskManager: 'Gestione attività',
         showLog: 'Mostra registro',
         saveLog: 'Salva registro…',
-        logFileName: 'Registro di EVB Viewer Next',
+        logFileName: 'Registro di {app}',
         guide: 'Guida di EVB Viewer',
         reportProblem: 'Segnala un problema…',
         troubleshooting: 'Risoluzione dei problemi',
         services: 'Servizi',
-        hideApp: 'Nascondi EVB Viewer Next',
+        hideApp: 'Nascondi {app}',
         hideOthers: 'Nascondi altre',
         showAll: 'Mostra tutte',
         zoomWindow: 'Ridimensiona',
@@ -1593,11 +1593,11 @@ export default {
         defaultViewer: {
             title: 'Visualizzatore predefinito',
             message: 'Vuoi impostare EVB Viewer come applicazione predefinita per i file PDF e DjVu?',
-            messageNext: 'Vuoi impostare EVB Viewer Next come applicazione predefinita per i file PDF e DjVu?',
+            messageNext: 'Vuoi impostare {app} come applicazione predefinita per i file PDF e DjVu?',
             setDefault: 'Imposta',
             notNow: 'Non ora',
             dontAskAgain: 'Non chiedere più',
-            setFailed: 'Impossibile impostare EVB Viewer Next come app predefinita.',
+            setFailed: 'Impossibile impostare {app} come app predefinita.',
             instructionsTitle: 'Come impostare come predefinito',
             instructionsMac:
                 '1. Fai clic destro su un file PDF nel Finder\n2. Seleziona «Ottieni informazioni»\n3. In «Apri con», seleziona EVB Viewer\n4. Fai clic su «Modifica tutti»\n\nRipeti per i file .djvu se necessario.',
@@ -2292,8 +2292,8 @@ export default {
         language: 'Lingua',
         systemTitleBar: 'Usa la barra del titolo di sistema per le nuove finestre',
         defaultViewer: 'App predefinita',
-        defaultViewerDescription: 'Apri i file PDF e DjVu in EVB Viewer Next per impostazione predefinita.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next è la tua app predefinita per PDF e DjVu.',
+        defaultViewerDescription: 'Apri i file PDF e DjVu in {app} per impostazione predefinita.',
+        defaultViewerAlreadyDefault: '{app} è la tua app predefinita per PDF e DjVu.',
         uiScale: 'Dimensione dell’interfaccia',
         uiScaleDescription: 'Auto si adatta sui display Windows con scala superiore al 100%. Scegli un preset per sovrascrivere.',
         uiScaleAuto: 'Auto',
@@ -2630,6 +2630,7 @@ export default {
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
             signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome.',
             incompleteOriginal: 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome.',
+            nameTaken: 'Esiste già un file con questo nome. Scegli un altro nome.',
             reservedTarget: 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
@@ -2854,6 +2855,8 @@ export default {
             hearNoMore: 'Non avvisare più',
             documentLeftOut:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            documentExposed:
+                'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file si trovano in {path}. Non avviare una versione precedente di EVB Viewer finché questi file non sono stati spostati in un’altra cartella, perché li eliminerebbe.',
             changesLeftOut:
                 'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
             windowLeftOut:

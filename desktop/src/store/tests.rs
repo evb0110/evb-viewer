@@ -10,7 +10,7 @@ use super::directory::{
 use super::drill::{self, testing as hooks};
 use super::kept_notices::KeptCause;
 use super::publication::{self, Expected};
-use super::{Store, StoreError, manifest, replace, signed, testing, witness};
+use super::{Store, StoreError, fsio, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
@@ -888,8 +888,11 @@ fn save_as_preserves_a_new_version_displaced_after_the_last_check() {
 /// Its bytes are kept beside the file as "(original)" and the result names that file.
 #[test]
 fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
-    for exchange in [true, false] {
+    for (exchange, has_ids) in [(true, true), (false, true), (true, false), (false, false)] {
         let fixture = Fixture::new("a20-race");
+        if !has_ids {
+            hooks::no_file_ids();
+        }
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
@@ -915,6 +918,71 @@ fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
         assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
         assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
     }
+}
+
+/// A volume without file ids gives nothing to compare two names by. A Save, a Save As over a file and a Save
+/// after a move that was cut between its link and its removal leave nothing beside the files there either.
+#[test]
+fn a_volume_without_file_ids_gets_no_extra_copy() {
+    for (exchange, has_ids) in [(true, true), (false, true), (true, false), (false, false)] {
+        let fixture = Fixture::new("no-ids");
+        if !has_ids {
+            hooks::no_file_ids();
+        }
+        if !exchange {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        }
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let copy = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        append(&mut doc, EDIT_B);
+        if fs::hard_link(&book, publication::displaced_path(&book)).is_ok() {
+            assert_saved(&save(&mut doc));
+            assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        }
+        assert_saved(&save_as(&mut doc, &copy).unwrap());
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        let whole = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+        assert_eq!(fs::read(&copy).unwrap(), whole);
+        // A version that an earlier Save left aside is not the file at the name.
+        let left = publication::displaced_path(&copy);
+        fs::write(&left, EXTERNAL).unwrap();
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+        let kept = fixture.files.join("Copy (original).pdf");
+        assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+        assert_eq!(
+            fixture.beside(),
+            ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+        );
+    }
+}
+
+/// A journal whose destination became a file of another program, on a volume without file ids: the backup is
+/// the only copy of the replaced version.
+#[test]
+fn a_replacement_journal_keeps_its_backup_while_nothing_proves_the_destination() {
+    let fixture = Fixture::new("journal-no-ids");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let backup = fixture.file("Book.pdf.bak-0123456789abcdef", ORIGINAL);
+    let source = fixture.file("source", EDIT_A);
+    let snapshot = |path: &Path| replace::snapshot_json(&replace::capture(path).unwrap());
+    let journal = json!({
+        "version": 1, "sourcePath": source, "destinationPath": book, "backupPath": backup,
+        "destinationSnapshot": snapshot(&backup), "sourceSnapshot": snapshot(&source),
+    });
+    fs::write(replace::journal_path(&book), journal.to_string()).unwrap();
+    fs::write(&book, EXTERNAL).unwrap();
+    hooks::no_file_ids();
+    let recovered = replace::recover(&book);
+    hooks::clear();
+    assert!(recovered.is_err());
+    assert_eq!(fs::read(&backup).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
 }
 
 /// A21: Save As to the protected signed original, by any spelling, is refused before any effect; a plain
@@ -988,6 +1056,476 @@ fn a_protection_record_survives_a_restart() {
         save_as(&mut doc, &signed_pdf),
         Err(StoreError::SignedOriginal)
     ));
+}
+
+/// What 0.1.637 keeps of a new document that was never saved, and the record it writes at its next start by
+/// the name it suggests.
+fn new_document_of_the_old_app(fixture: &Fixture, suggested: &Path) -> DocumentDirectory {
+    let dir = fixture.doc_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("r1.pdf"), ORIGINAL).unwrap();
+    let manifest = json!({
+        "version": 1, "ext": "pdf", "next": 2, "history": [],
+        "current": {
+            "id": 1, "file": "r1.pdf", "length": ORIGINAL.len(),
+            "textIdentity": "ti1:0b7c2d1e-1111-4222-8333-444455556666",
+        },
+    });
+    fs::write(dir.join(manifest::MANIFEST_NAME), manifest.to_string()).unwrap();
+    record_without_a_file(fixture, suggested);
+    fixture.reopen()
+}
+
+/// The old app's record for a name where it found no file.
+fn record_without_a_file(fixture: &Fixture, path: &Path) {
+    let records = fixture.store.root().join(signed::DIR);
+    fs::create_dir_all(&records).unwrap();
+    let record = json!({
+        "version": 1, "rawPath": path, "lookupPath": path,
+        "realPath": null, "dev": null, "ino": null,
+    });
+    fs::write(records.join("doc.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_new_document_of_the_old_app_takes_the_name_it_suggested() {
+    let fixture = Fixture::new("suggested-name");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+    assert_eq!(fixture.beside(), ["Scan.pdf"]);
+    assert!(signed::read(fixture.store.root(), "doc").is_none());
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// The old app can keep a copy of a signed PDF whose drive is away in the same way. So the document takes the
+/// name, but never the place of a file.
+#[test]
+fn a_document_that_may_come_from_a_signed_original_replaces_no_file() {
+    let taken = |doc: &mut DocumentDirectory, target: &Path, case: &str| {
+        let before = doc.state();
+        let refused = save_as(doc, target);
+        hooks::clear();
+        assert!(matches!(refused, Err(StoreError::NameTaken)), "{case}");
+        assert_eq!(fs::read(target).unwrap(), EXTERNAL, "{case}");
+        let after = doc.state();
+        assert!(after.dirty && after.destination.is_none(), "{case}");
+        assert_eq!(after.current.unwrap().id, before.current.unwrap().id);
+        assert!(doc.snapshot().pending_publish.is_none(), "{case}");
+        assert_eq!(current_bytes(doc), ORIGINAL, "{case}");
+    };
+    // The file is there before the Save, or appears as late as it can.
+    for case in [
+        "there",
+        "s4-checked",
+        "move-hard-link",
+        "move-exclusive-rename",
+    ] {
+        let fixture = Fixture::new("suggested-name-taken");
+        let suggested = fixture.files.join("Scan.pdf");
+        let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+        if case == "there" {
+            fs::write(&suggested, EXTERNAL).unwrap();
+        } else {
+            if case == "move-exclusive-rename" {
+                refuse_moves(&["move-hard-link"]);
+            }
+            let file = suggested.clone();
+            hooks::on(case, move || fs::write(&file, EXTERNAL));
+        }
+        taken(&mut doc, &suggested, case);
+        assert_eq!(fixture.beside(), ["Scan.pdf"], "{case}");
+        // Also under another spelling of the folder, and after a restart.
+        drop(doc);
+        let mut doc = fixture.reopen();
+        taken(&mut doc, &suggested, case);
+        let link = fixture.base.join("link");
+        if make_link(&fixture.files, &link) {
+            taken(&mut doc, &link.join("Scan.pdf"), case);
+        }
+        let other = fixture.files.join("Other.pdf");
+        assert_saved(&save_as(&mut doc, &other).unwrap());
+        assert_eq!(fs::read(&other).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&suggested).unwrap(), EXTERNAL);
+    }
+}
+
+/// Such a volume could replace a file that appears at the last moment.
+#[test]
+fn a_suggested_name_is_refused_where_the_volume_cannot_create_without_replacing() {
+    let fixture = Fixture::new("suggested-name-volume");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+    let refused = save_as(&mut doc, &suggested);
+    hooks::clear();
+    assert!(
+        matches!(refused, Err(StoreError::ReservedTarget(_))),
+        "{refused:?}"
+    );
+    assert!(fixture.beside().is_empty());
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+}
+
+/// The app ends after the file is there and before the Save is written down as done.
+#[test]
+fn a_suggested_name_taken_before_a_crash_is_the_documents_own_file() {
+    let fixture = Fixture::new("suggested-name-crash");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    hooks::on("s5-before-acknowledge", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    let _ = save_as(&mut doc, &suggested);
+    hooks::clear();
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert_eq!(doc.state().destination, Some(resolved(&suggested)));
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// Windows can keep the record for a moment after the Save. The file the user has just created must not be
+/// refused for it at the next start, while a protection written later counts.
+#[test]
+fn a_record_that_outlives_the_save_protects_nothing() {
+    let fixture = Fixture::new("record-stays");
+    let suggested = fixture.files.join("Scan.pdf");
+    let record = || signed::read(fixture.store.root(), "doc");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    hooks::on("record-removal", || Err(io::Error::other(drill::Forced)));
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    drop(doc);
+    assert!(record().is_some());
+    // The second start cannot remove it either.
+    let mut doc = fixture.reopen();
+    hooks::clear();
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert!(record().is_none());
+    doc.protect_signed_original(&suggested).unwrap();
+    drop(doc);
+    let mut doc = fixture.reopen();
+    append(&mut doc, EDIT_B);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert!(matches!(
+        save_as(&mut doc, &suggested),
+        Err(StoreError::SignedOriginal)
+    ));
+}
+
+/// The new file is there by a hard link, and another program holds the staging name.
+#[test]
+fn a_staging_name_that_stays_after_the_save_is_removed_later() {
+    for replaced in [false, true] {
+        let fixture = Fixture::new("staging-stays");
+        let suggested = fixture.files.join("Scan.pdf");
+        let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+        for point in ["create-linked", "staged-removal"] {
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+        }
+        assert_saved(&save_as(&mut doc, &suggested).unwrap());
+        hooks::clear();
+        assert_eq!(fixture.beside().len(), 2);
+        drop(doc);
+        if replaced {
+            let other = fixture.file("Other.pdf", EXTERNAL);
+            fs::rename(other, &suggested).unwrap();
+        }
+        let doc = fixture.reopen();
+        assert!(!doc.state().dirty);
+        if replaced {
+            // The staging name was the last one of the saved bytes.
+            assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+            let kept = fixture.files.join("Scan (original).pdf");
+            assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+            assert_eq!(fs::read(&suggested).unwrap(), EXTERNAL);
+        } else {
+            assert_eq!(fixture.beside(), ["Scan.pdf"]);
+            assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+        }
+    }
+}
+
+/// The user's file is then the one at the staging name, so it stays with its record.
+#[test]
+fn a_staging_name_a_link_leads_to_stays() {
+    let fixture = Fixture::new("staging-linked");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    for point in ["create-linked", "staged-removal"] {
+        hooks::on(point, || Err(io::Error::other(drill::Forced)));
+    }
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    hooks::clear();
+    let left = doc.snapshot().unsettled.clone().unwrap();
+    let staged = PathBuf::from(left[0].temp.as_deref().unwrap());
+    // The old app would delete a staging file with the recorded witness.
+    let fact = witness::path_fact(&staged).unwrap();
+    assert!(!witness::same(fact.as_deref(), left[0].witness.as_deref()));
+    drop(doc);
+    fs::remove_file(&suggested).unwrap();
+    if !make_link(&staged, &suggested) {
+        return;
+    }
+    let doc = fixture.reopen();
+    assert_eq!(fs::read(&staged).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+    assert_eq!(doc.snapshot().unsettled.as_ref(), Some(&left));
+    drop(doc);
+    fs::remove_file(&suggested).unwrap();
+    fs::write(&suggested, EXTERNAL).unwrap();
+    assert!(!fixture.reopen().state().dirty);
+    assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+}
+
+/// Another program can write into either file while the two are compared.
+#[test]
+fn a_file_that_changes_during_the_comparison_proves_nothing() {
+    let fixture = Fixture::new("one-file-proof");
+    let left = fixture.file("left", ORIGINAL);
+    let right = fixture.file("right", ORIGINAL);
+    hooks::no_file_ids();
+    assert!(fsio::is_proved_same_file(&left, &right).unwrap());
+    let longer = concat(&[ORIGINAL, EDIT_A]);
+    let other = vec![b'x'; ORIGINAL.len()];
+    for changed in [&left, &right] {
+        for bytes in [&longer[..], &ORIGINAL[1..], &other[..]] {
+            // Each file is read twice as the one that must not change.
+            for at_read in 1..=4 {
+                fs::write(changed, ORIGINAL).unwrap();
+                let (path, new, mut reads) = (changed.clone(), bytes.to_vec(), 0);
+                hooks::on("content-read", move || {
+                    reads += 1;
+                    if reads == at_read {
+                        fs::write(&path, &new)?;
+                    }
+                    Ok(())
+                });
+                let found = fsio::is_proved_same_file(&left, &right);
+                assert_eq!(fs::read(changed).unwrap(), bytes);
+                // Other bytes that stand still by the end are another file.
+                let is_other = bytes == other && matches!(found, Ok(false));
+                assert!(found.is_err() || is_other, "{at_read}: {found:?}");
+            }
+        }
+        hooks::clear();
+        hooks::no_file_ids();
+        fs::write(changed, ORIGINAL).unwrap();
+    }
+    hooks::clear();
+}
+
+#[test]
+fn a_link_that_takes_a_name_during_the_comparison_proves_nothing() {
+    for has_ids in [true, false] {
+        let fixture = Fixture::new("one-file-link");
+        let staged = fixture.file("staged", ORIGINAL);
+        let target = fixture.files.join("target");
+        if !make_link(&staged, &target) {
+            return;
+        }
+        fs::remove_file(&target).unwrap();
+        if fs::hard_link(&staged, &target).is_err() {
+            return;
+        }
+        if !has_ids {
+            hooks::no_file_ids();
+        }
+        assert!(fsio::is_proved_same_file(&staged, &target).unwrap());
+        let (to, from) = (staged.clone(), target.clone());
+        hooks::on("one-file-found", move || {
+            fs::remove_file(&from)?;
+            assert!(make_link(&to, &from));
+            Ok(())
+        });
+        let found = fsio::is_proved_same_file(&staged, &target);
+        hooks::clear();
+        assert!(found.is_err(), "{found:?}");
+        assert_eq!(fs::read(&staged).unwrap(), ORIGINAL);
+        assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn an_id_that_a_volume_repeats_does_not_make_two_files_one() {
+    let fixture = Fixture::new("repeated-id");
+    let left = fixture.file("left", ORIGINAL);
+    let right = fixture.file("right", &concat(&[ORIGINAL, EDIT_A]));
+    hooks::repeat_file_ids();
+    let longer = fsio::is_proved_same_file(&left, &right);
+    fs::write(&right, vec![b'x'; ORIGINAL.len()]).unwrap();
+    let other = fsio::is_proved_same_file(&left, &right);
+    let itself = fsio::is_proved_same_file(&left, &left);
+    hooks::clear();
+    assert!(!longer.unwrap() && !other.unwrap() && itself.unwrap());
+}
+
+/// Without ids and without the time of the last change nothing proves that two names are one file. The record
+/// of a staging name that stayed still ends: both files stay.
+#[test]
+fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
+    let fixture = Fixture::new("staging-unproved");
+    let suggested = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    for point in ["create-linked", "staged-removal"] {
+        hooks::on(point, || Err(io::Error::other(drill::Forced)));
+    }
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    hooks::clear();
+    assert!(doc.snapshot().unsettled.is_some());
+    drop(doc);
+    hooks::no_file_ids();
+    hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+    let mut doc = fixture.reopen();
+    assert!(doc.snapshot().unsettled.is_none());
+    assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    let kept = fixture.files.join("Scan (original).pdf");
+    assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+}
+
+/// A file at the visible name counts as the kept one only when both are proved the same.
+#[test]
+fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
+    let fixture = Fixture::new("kept-unproved");
+    let target = fixture.files.join("Scan.pdf");
+    let first = fixture.files.join("Scan (original).pdf");
+    let second = fixture.files.join("Scan (original 2).pdf");
+    let source = fixture.file("source", ORIGINAL);
+    fs::write(&first, EXTERNAL).unwrap();
+    hooks::no_file_ids();
+    let kept = publication::keep_original_beside(&source, &target);
+    hooks::clear();
+    assert_eq!(kept.unwrap(), second);
+    assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
+    // The name can be a link to the only copy of the bytes.
+    fs::rename(&second, &source).unwrap();
+    fs::remove_file(&first).unwrap();
+    if make_link(&source, &first) {
+        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        assert_eq!(kept, second);
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL);
+        fs::rename(&second, &source).unwrap();
+        fs::remove_file(&first).unwrap();
+    }
+    // A move a crash cut short after its link goes on.
+    if fs::hard_link(&source, &first).is_ok() {
+        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        assert_eq!(kept, first);
+        assert_eq!(fixture.beside(), ["Scan (original).pdf"]);
+    }
+}
+
+/// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
+/// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
+#[cfg(windows)]
+#[test]
+fn a_record_of_the_old_app_is_known_under_every_windows_spelling() {
+    let swap = |text: &str| -> String {
+        let swapped = text.chars().map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        });
+        swapped.collect()
+    };
+    for leaf in ["Neues Dokument.pdf", "neues dokument.pdf"] {
+        let fixture = Fixture::new("windows-record");
+        let folder = (fixture.files.join("Long Folder ".repeat(10).trim_end()))
+            .join("Second Folder ".repeat(10).trim_end());
+        fs::create_dir_all(&folder).unwrap();
+        let verbatim = fs::canonicalize(&folder).unwrap();
+        let folder = verbatim.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        assert!(folder.len() > 260, "{folder}");
+        let raw = format!(r"{}\Neues Dokument.pdf", swap(folder));
+        let mut doc = new_document_of_the_old_app(&fixture, Path::new(&raw));
+        drop(doc);
+        let record = json!({
+            "version": 1, "rawPath": raw, "lookupPath": format!(r"{folder}\{leaf}"),
+            "realPath": null, "dev": null, "ino": null,
+        });
+        let path = fixture.store.root().join(signed::DIR).join("doc.json");
+        fs::write(path, record.to_string()).unwrap();
+        doc = fixture.reopen();
+        let target = PathBuf::from(format!(r"{folder}\Neues Dokument.pdf"));
+        let spellings = [
+            target.clone(),
+            PathBuf::from(&raw),
+            PathBuf::from(raw.replace('\\', "/")),
+            verbatim.join("NEUES DOKUMENT.PDF"),
+        ];
+        fs::write(&target, EXTERNAL).unwrap();
+        for spelling in &spellings {
+            let refused = save_as(&mut doc, spelling);
+            assert!(
+                matches!(refused, Err(StoreError::NameTaken)),
+                "{}: {refused:?}",
+                spelling.display()
+            );
+        }
+        assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+        fs::remove_file(&target).unwrap();
+        assert_saved(&save_as(&mut doc, &spellings[1]).unwrap());
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+/// A document that was opened from its file has that file in its manifest. So its original stays protected
+/// although the record was written while the drive was away.
+#[test]
+fn a_signed_original_stays_refused_while_its_drive_is_away_and_after() {
+    let fixture = Fixture::new("signed-away");
+    let drive = fixture.files.join("drive");
+    let away = fixture.files.join("away");
+    fs::create_dir(&drive).unwrap();
+    let signed_pdf = drive.join("Signed.pdf");
+    fs::write(&signed_pdf, ORIGINAL).unwrap();
+    let mut doc = fixture.open_from(&signed_pdf);
+    append(&mut doc, EDIT_A);
+    drop(doc);
+    fs::rename(&drive, &away).unwrap();
+    record_without_a_file(&fixture, &signed_pdf);
+    let refused = |doc: &mut DocumentDirectory, target: &Path| {
+        assert_eq!(save(doc), SaveResult::NeedsSaveAs);
+        let refused = save_as(doc, target);
+        assert!(
+            matches!(refused, Err(StoreError::SignedOriginal)),
+            "{}: {refused:?}",
+            target.display()
+        );
+    };
+    refused(&mut fixture.reopen(), &signed_pdf);
+    fs::rename(&away, &drive).unwrap();
+    let mut doc = fixture.reopen();
+    let mut spellings = vec![signed_pdf.clone(), drive.join(".").join("Signed.pdf")];
+    let link = fixture.files.join("link");
+    if make_link(&drive, &link) {
+        spellings.push(link.join("Signed.pdf"));
+    }
+    let hard = fixture.files.join("Hard.pdf");
+    if fs::hard_link(&signed_pdf, &hard).is_ok() {
+        spellings.push(hard);
+    }
+    for target in &spellings {
+        refused(&mut doc, target);
+    }
+    assert_eq!(fs::read(&signed_pdf).unwrap(), ORIGINAL);
 }
 
 /// A folder reached through a symbolic link saves where the link points, by Save and by Save As. A
@@ -1737,24 +2275,10 @@ fn a_save_whose_swap_lost_the_replaced_file_is_done() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
-    let run = |arguments: &[&std::ffi::OsStr]| {
-        let done = std::process::Command::new("/usr/bin/hdiutil")
-            .args(arguments)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{done:?}");
-    };
     let folder = testing::scratch("fat-volume");
     let (image, volume) = (folder.join("fat.dmg"), folder.join("volume"));
     fs::create_dir(&volume).unwrap();
-    let create = "create -quiet -size 40m -fs FAT32 -volname EVBTEST";
-    let mut create: Vec<_> = create.split(' ').map(std::ffi::OsStr::new).collect();
-    create.push(image.as_os_str());
-    run(&create);
-    let attach = "attach -quiet -nobrowse -mountpoint";
-    let mut attach: Vec<_> = attach.split(' ').map(std::ffi::OsStr::new).collect();
-    attach.extend([volume.as_os_str(), image.as_os_str()]);
-    run(&attach);
+    let mounted = testing::MountedDiskImage::create_and_attach(&image, &volume, "FAT32");
 
     let (temp, book) = (volume.join("staged.tmp"), volume.join("Book.pdf"));
     let backup = volume.join("backup.tmp");
@@ -1764,11 +2288,7 @@ fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
     let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
     let found = (fs::read(&book), fs::read(&backup), temp.exists());
 
-    run(&["detach", "-quiet", "-force"]
-        .map(std::ffi::OsStr::new)
-        .into_iter()
-        .chain([volume.as_os_str()])
-        .collect::<Vec<_>>());
+    mounted.detach();
     fs::remove_dir_all(&folder).unwrap();
     replaced.unwrap();
     assert_eq!(found.0.unwrap(), b"new");

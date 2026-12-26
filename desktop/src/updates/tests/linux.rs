@@ -561,6 +561,7 @@ fn only_somebody_elses_lock_counts_as_held() {
     assert!(lock_held(&path));
     mode(0o600);
     assert!(lock_held(&path));
+    holder.unlock().unwrap();
     drop(holder);
     assert!(!lock_held(&path));
 }
