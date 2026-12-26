@@ -45,9 +45,62 @@ pub struct ExportOutcome {
     description: Option<String>,
     detail: Option<String>,
     warn: bool,
+    persistent: bool,
     retry: Option<Action>,
     /// Output file to reveal in the file manager for this outcome (W44).
     reveal: Option<PathBuf>,
+}
+
+impl ExportOutcome {
+    fn with_lost_rights(mut self, count: usize, strings: &Strings) -> Self {
+        if count == 0 {
+            return self;
+        }
+        let notice = output::lost_rights_notice(count, strings);
+        self.description = Some(match self.description {
+            Some(description) => format!("{description}\n{notice}"),
+            None => notice,
+        });
+        self.warn = true;
+        self.persistent = true;
+        self
+    }
+
+    pub(super) fn saved_pdf(
+        key: &'static str,
+        written: output::Written<PathBuf>,
+        strings: &Strings,
+    ) -> Self {
+        let path = written.value;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = strings.text(key).to_owned();
+        let line = if name.is_empty() {
+            title
+        } else {
+            format!("{title} · {name}")
+        };
+        Self {
+            seq: next_export_outcome_seq(),
+            line,
+            description: None,
+            detail: None,
+            warn: false,
+            persistent: false,
+            retry: None,
+            reveal: Some(path),
+        }
+        .with_lost_rights(written.lost_rights, strings)
+    }
+}
+
+fn report_detached_lost_rights(count: usize, cx: &mut gpui::App) {
+    if count > 0 {
+        let notice = output::lost_rights_notice(count, &cx.global::<Settings>().active.strings);
+        crate::workspace::session::add_lasting_notice(notice, cx);
+    }
 }
 
 const DJVU_BANNER_MAX_WIDTH: f32 = 864.0;
@@ -187,33 +240,18 @@ impl Viewer {
     }
 
     /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
-    /// success toast (Success tone + Show in folder) rather than the editor error toast.
-    pub(super) fn extracted_pages_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let title = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("pageOps.extractPages")
-            .to_owned();
-        let line = if name.is_empty() {
-            title
-        } else {
-            format!("{title} · {name}")
-        };
-        self.editor.feedback_key("");
-        self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
-            description: None,
-            detail: None,
-            line,
-            warn: false,
-            retry: None,
-            reveal: Some(path),
-        });
+    /// toast (Success tone, or persistent Warning if access rights were lost) without
+    /// touching unrelated editor notices.
+    pub(super) fn extracted_pages_saved(
+        &mut self,
+        written: output::Written<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.outcome = Some(ExportOutcome::saved_pdf(
+            "pageOps.extractPages",
+            written,
+            &cx.global::<Settings>().active.strings,
+        ));
         self.record(serde_json::json!({"event": "pages-extracted"}));
     }
 
@@ -311,103 +349,130 @@ impl Viewer {
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    if let Ok(Outcome::Saved { lost_rights, .. }) = &result {
+                        report_detached_lost_rights(*lost_rights, cx);
+                    }
                     cx.notify();
                     return;
                 }
-                let strings = &cx.global::<Settings>().active.strings;
-                viewer.export.last_result = Some(match &result {
-                    Ok(Outcome::Saved { .. }) => Ok(()),
-                    Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
-                    Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
-                    Err(message) => Err(message.receipt_text()),
-                });
-                let mut description = None;
-                let mut detail = None;
-                let (event, outcome) = match result {
-                    Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => {
-                        description = Some(fill(
-                            strings.text("notifications.docxSavedDescription"),
-                            &[("name", name)],
-                        ));
-                        (
-                            "saved",
-                            Some((
-                                strings.text("notifications.docxSavedTitle").to_owned(),
-                                false,
-                                None,
-                            )),
-                        )
-                    }
-                    Ok(Outcome::Saved { unavailable }) => {
-                        let pages: Vec<String> =
-                            unavailable.iter().take(5).map(u32::to_string).collect();
-                        let more = unavailable.len() > 5;
-                        let mut listed = pages.join(", ");
-                        if more {
-                            listed.push('…');
-                        }
-                        (
-                            "partial",
-                            Some((
-                                format!(
-                                    "{} · {}",
-                                    strings.text("notifications.docxSavedTitle"),
-                                    fill(
-                                        strings.text("notifications.docxPartialDescription"),
-                                        &[("name", name), ("pages", listed)]
-                                    )
-                                ),
-                                true,
-                                None,
-                            )),
-                        )
-                    }
-                    Ok(Outcome::NoText) => (
-                        "no-text",
-                        Some((strings.text("errors.ocr.noText").to_owned(), true, None)),
-                    ),
-                    Ok(Outcome::Cancelled) => (
-                        "cancelled",
-                        Some((
-                            format!(
-                                "{} · {}",
-                                strings.text("toolbar.exportDocx"),
-                                strings.text("annotations.replyStatus.cancelled")
-                            ),
-                            false,
-                            None,
-                        )),
-                    ),
-                    Err(message) => {
-                        crate::app_log::error(&format!(
-                            "DOCX export failed: {}",
-                            message.diagnostic_text()
-                        ));
-                        detail = message.detail;
-                        (
-                            "failed",
-                            Some((
-                                message.line,
-                                true,
-                                Some(Action::Reader(Command::ExportDocx)),
-                            )),
-                        )
-                    }
-                };
-                viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
-                let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
-                viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
-                    seq: next_export_outcome_seq(),
-                    description,
-                    detail,
-                    line,
-                    warn,
-                    retry,
-                    reveal,
-                });
+                viewer.finish_docx_export(result, reveal_target, name, cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn finish_docx_export(
+        &mut self,
+        result: Result<Outcome, output::OutputNotice>,
+        reveal_target: PathBuf,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        self.export.last_result = Some(match &result {
+            Ok(Outcome::Saved { .. }) => Ok(()),
+            Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
+            Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
+            Err(message) => Err(message.receipt_text()),
+        });
+        let mut description = None;
+        let mut detail = None;
+        let (event, outcome, lost_rights) = match result {
+            Ok(Outcome::Saved {
+                unavailable,
+                lost_rights,
+            }) if unavailable.is_empty() => {
+                description = Some(fill(
+                    strings.text("notifications.docxSavedDescription"),
+                    &[("name", name)],
+                ));
+                (
+                    "saved",
+                    Some((
+                        strings.text("notifications.docxSavedTitle").to_owned(),
+                        false,
+                        None,
+                    )),
+                    lost_rights,
+                )
+            }
+            Ok(Outcome::Saved {
+                unavailable,
+                lost_rights,
+            }) => {
+                let pages: Vec<String> = unavailable.iter().take(5).map(u32::to_string).collect();
+                let more = unavailable.len() > 5;
+                let mut listed = pages.join(", ");
+                if more {
+                    listed.push('…');
+                }
+                (
+                    "partial",
+                    Some((
+                        format!(
+                            "{} · {}",
+                            strings.text("notifications.docxSavedTitle"),
+                            fill(
+                                strings.text("notifications.docxPartialDescription"),
+                                &[("name", name), ("pages", listed)]
+                            )
+                        ),
+                        true,
+                        None,
+                    )),
+                    lost_rights,
+                )
+            }
+            Ok(Outcome::NoText) => (
+                "no-text",
+                Some((strings.text("errors.ocr.noText").to_owned(), true, None)),
+                0,
+            ),
+            Ok(Outcome::Cancelled) => (
+                "cancelled",
+                Some((
+                    format!(
+                        "{} · {}",
+                        strings.text("toolbar.exportDocx"),
+                        strings.text("annotations.replyStatus.cancelled")
+                    ),
+                    false,
+                    None,
+                )),
+                0,
+            ),
+            Err(message) => {
+                crate::app_log::error(&format!(
+                    "DOCX export failed: {}",
+                    message.diagnostic_text()
+                ));
+                detail = message.detail;
+                (
+                    "failed",
+                    Some((
+                        message.line,
+                        true,
+                        Some(Action::Reader(Command::ExportDocx)),
+                    )),
+                    0,
+                )
+            }
+        };
+        self.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
+        let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
+        self.export.outcome = outcome.map(|(line, warn, retry)| {
+            ExportOutcome {
+                seq: next_export_outcome_seq(),
+                description,
+                detail,
+                line,
+                warn,
+                persistent: false,
+                retry,
+                reveal,
+            }
+            .with_lost_rights(lost_rights, strings)
+        });
     }
 
     pub(super) fn cancel_export(&mut self, cx: &mut Context<Self>) {
@@ -440,6 +505,7 @@ impl Viewer {
             detail: None,
             line: line.into(),
             warn: false,
+            persistent: false,
             retry: None,
             reveal: None,
         });
@@ -459,6 +525,7 @@ impl Viewer {
             detail: Some("io error".into()),
             line: line.into(),
             warn: true,
+            persistent: false,
             retry: Some(retry),
             reveal: None,
         });
@@ -522,6 +589,7 @@ impl Viewer {
             detail,
             line,
             warn,
+            persistent,
             retry,
             reveal,
         } = self.export.outcome.as_ref()?;
@@ -544,7 +612,9 @@ impl Viewer {
                 },
                 line.clone(),
             )
-            .lifetime(if reveal.is_some() {
+            .lifetime(if *persistent {
+                ToastLifetime::Persistent
+            } else if reveal.is_some() {
                 ToastLifetime::SavedFile
             } else {
                 ToastLifetime::Default
@@ -554,7 +624,7 @@ impl Viewer {
             }
             item
         };
-        if description.is_some() {
+        if description.is_some() && !*warn {
             item.show_status_icon = false;
         }
         if let Some(retry) = *retry {
@@ -1175,6 +1245,9 @@ impl Viewer {
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    if let output::Outcome::Saved { lost_rights, .. } = &result {
+                        report_detached_lost_rights(*lost_rights, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1184,91 +1257,103 @@ impl Viewer {
                         Err(path) => viewer.open_error("errors.file.open", Some(path), cx),
                     }
                 }
-                let strings = &cx.global::<Settings>().active.strings;
-                viewer.export.last_result = Some(match &result {
-                    output::Outcome::Saved { .. } => Ok(()),
-                    output::Outcome::Warning(message) => Err(message.receipt_text()),
-                    output::Outcome::Cancelled => Err("The export was cancelled.".into()),
-                });
-                let mut detail = None;
-                let (outcome, notice, reveal) = match result {
-                    output::Outcome::Saved {
-                        paths,
-                        text_lost,
-                        dpi_clamped,
-                    } => {
-                        let first = paths.first().cloned();
-                        let title = strings.text(match format {
-                            output::Format::MultipageTiff => "export.successTiff",
-                            output::Format::Pdf => "localPdf.savedUnnamed",
-                            _ => "export.successImages",
-                        });
-                        let mut summary = title.to_owned();
-                        if format == output::Format::Pdf
-                            && let Some(name) = paths[0].file_name()
-                        {
-                            summary.push_str(" · ");
-                            summary.push_str(&name.to_string_lossy());
-                        }
-                        if !text_lost.is_empty() {
-                            summary.push_str(" · ");
-                            summary.push_str(&text_lost_message(&text_lost, strings));
-                        }
-                        if let Some((requested, used, page_count)) = dpi_clamped {
-                            summary.push_str(" · ");
-                            summary.push_str(&fill(
-                                strings.text("export.loweredDpi"),
-                                &[
-                                    ("count", page_count.to_string()),
-                                    ("requested", requested.to_string()),
-                                    ("used", used.to_string()),
-                                ],
-                            ));
-                        }
-                        let split = format == output::Format::MultipageTiff && paths.len() > 1;
-                        if split {
-                            summary.push_str(" · ");
-                            summary.push_str(&fill(
-                                strings.text("export.tiffSplit"),
-                                &[("count", paths.len().to_string())],
-                            ));
-                        }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
-                        if warn {
-                            crate::app_log::warn(&format!("export finished: {summary}"));
-                        }
-                        ("saved", Some((summary, warn, None)), first)
-                    }
-                    output::Outcome::Warning(message) => {
-                        crate::app_log::error(&format!(
-                            "export failed: {}",
-                            message.diagnostic_text()
-                        ));
-                        detail = message.detail;
-                        let retry = match format {
-                            output::Format::Pdf => Action::ConvertDjvu,
-                            output::Format::MultipageTiff => Action::ExportTiff,
-                            _ => Action::ExportImages,
-                        };
-                        ("failed", Some((message.line, true, Some(retry))), None)
-                    }
-                    output::Outcome::Cancelled => ("cancelled", None, None),
-                };
-                viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
-                    seq: next_export_outcome_seq(),
-                    description: (reveal.is_some() && format != output::Format::Pdf)
-                        .then(|| strings.count("export.pageCount", count as usize)),
-                    detail,
-                    line,
-                    warn,
-                    retry,
-                    reveal,
-                });
-                viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
+                viewer.finish_output(format, count, result, cx);
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn finish_output(
+        &mut self,
+        format: output::Format,
+        count: u32,
+        result: output::Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        self.export.last_result = Some(match &result {
+            output::Outcome::Saved { .. } => Ok(()),
+            output::Outcome::Warning(message) => Err(message.receipt_text()),
+            output::Outcome::Cancelled => Err("The export was cancelled.".into()),
+        });
+        let mut detail = None;
+        let (outcome, notice, reveal, lost_rights) = match result {
+            output::Outcome::Saved {
+                paths,
+                text_lost,
+                dpi_clamped,
+                lost_rights,
+            } => {
+                let first = paths.first().cloned();
+                let title = strings.text(match format {
+                    output::Format::MultipageTiff => "export.successTiff",
+                    output::Format::Pdf => "localPdf.savedUnnamed",
+                    _ => "export.successImages",
+                });
+                let mut summary = title.to_owned();
+                if format == output::Format::Pdf
+                    && let Some(name) = paths[0].file_name()
+                {
+                    summary.push_str(" · ");
+                    summary.push_str(&name.to_string_lossy());
+                }
+                if !text_lost.is_empty() {
+                    summary.push_str(" · ");
+                    summary.push_str(&text_lost_message(&text_lost, strings));
+                }
+                if let Some((requested, used, page_count)) = dpi_clamped {
+                    summary.push_str(" · ");
+                    summary.push_str(&fill(
+                        strings.text("export.loweredDpi"),
+                        &[
+                            ("count", page_count.to_string()),
+                            ("requested", requested.to_string()),
+                            ("used", used.to_string()),
+                        ],
+                    ));
+                }
+                let split = format == output::Format::MultipageTiff && paths.len() > 1;
+                if split {
+                    summary.push_str(" · ");
+                    summary.push_str(&fill(
+                        strings.text("export.tiffSplit"),
+                        &[("count", paths.len().to_string())],
+                    ));
+                }
+                let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                if warn {
+                    crate::app_log::warn(&format!("export finished: {summary}"));
+                }
+                ("saved", Some((summary, warn, None)), first, lost_rights)
+            }
+            output::Outcome::Warning(message) => {
+                crate::app_log::error(&format!("export failed: {}", message.diagnostic_text()));
+                detail = message.detail;
+                let retry = match format {
+                    output::Format::Pdf => Action::ConvertDjvu,
+                    output::Format::MultipageTiff => Action::ExportTiff,
+                    _ => Action::ExportImages,
+                };
+                ("failed", Some((message.line, true, Some(retry))), None, 0)
+            }
+            output::Outcome::Cancelled => ("cancelled", None, None, 0),
+        };
+        self.export.outcome = notice.map(|(line, warn, retry)| {
+            ExportOutcome {
+                seq: next_export_outcome_seq(),
+                description: (reveal.is_some() && format != output::Format::Pdf)
+                    .then(|| strings.count("export.pageCount", count as usize)),
+                detail,
+                line,
+                warn,
+                persistent: false,
+                retry,
+                reveal,
+            }
+            .with_lost_rights(lost_rights, strings)
+        });
+        self.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
     }
 }
 
@@ -1396,6 +1481,7 @@ impl Viewer {
                             detail: None,
                             line: cx.global::<Settings>().active.strings.text(key).to_owned(),
                             warn: unconfirmed,
+                            persistent: false,
                             retry: None,
                             reveal: None,
                         });
@@ -1422,6 +1508,7 @@ impl Viewer {
                 .text("print.cancelled")
                 .to_owned(),
             warn: false,
+            persistent: false,
             retry: None,
             reveal: None,
         });
@@ -1446,6 +1533,7 @@ impl Viewer {
             detail: Some(detail),
             line: message,
             warn: true,
+            persistent: false,
             retry: None,
             reveal: None,
         });
@@ -1562,12 +1650,193 @@ mod tests {
                 detail: None,
                 line: "TIFF exported".into(),
                 warn: true,
+                persistent: false,
                 retry: None,
                 reveal: Some(std::env::temp_dir().join("book.tiff")),
             });
             let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
             assert_eq!(toast.tone, ToastTone::Warning);
             assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
+        });
+    }
+
+    #[gpui::test]
+    fn extracted_pages_saved_with_lost_rights_warns_once_without_wiping_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("extracted.pdf");
+            let expected = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("errors.export.lostRights")
+                .to_owned();
+            let save_text = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("errors.save.savedLostRights")
+                .to_owned();
+
+            // An unrelated Save warning on the tab must survive both lost-rights and normal extracts.
+            viewer.editor.feedback_key("errors.save.savedOtherKept");
+            viewer.finish_extract_pages(
+                Ok(output::Written {
+                    value: path.clone(),
+                    lost_rights: 1,
+                }),
+                None,
+                cx,
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.save.savedOtherKept")
+            );
+            let toast = viewer.export_toast("tab-1", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.show_status_icon);
+            assert!(toast.title.contains("extracted.pdf"), "{}", toast.title);
+            assert_eq!(toast.description.as_deref(), Some(expected.as_str()));
+            assert_ne!(toast.description.as_deref(), Some(save_text.as_str()));
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder")
+            );
+
+            viewer.finish_extract_pages(
+                Ok(output::Written {
+                    value: path,
+                    lost_rights: 0,
+                }),
+                None,
+                cx,
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.save.savedOtherKept")
+            );
+            let toast = viewer.export_toast("tab-1", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Success);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::SavedFile);
+            assert!(toast.description.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn export_with_lost_rights_warns_once_without_clobbering_result_or_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let dir = tempfile::tempdir().unwrap();
+            let strings = cx.global::<Settings>().active.strings.clone();
+            let one_notice = strings.text("errors.export.lostRights");
+            let two_notice = output::lost_rights_notice(2, &strings);
+            viewer.editor.feedback_key("errors.save.savedOtherKept");
+
+            // Multi-file image export with 2 files losing rights keeps page count and warns once with "2".
+            viewer.finish_output(
+                output::Format::Png,
+                2,
+                output::Outcome::Saved {
+                    paths: vec![dir.path().join("p-001.png"), dir.path().join("p-002.png")],
+                    text_lost: Vec::new(),
+                    dpi_clamped: None,
+                    lost_rights: 2,
+                },
+                cx,
+            );
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.show_status_icon);
+            let desc = toast.description.as_deref().unwrap();
+            assert!(
+                desc.contains(&strings.count("export.pageCount", 2)),
+                "{desc}"
+            );
+            assert_eq!(desc.matches(two_notice.as_str()).count(), 1, "{desc}");
+            assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder")
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.save.savedOtherKept")
+            );
+
+            // DjVu-to-PDF conversion keeps text-lost warning and shows lost rights once.
+            viewer.finish_output(
+                output::Format::Pdf,
+                1,
+                output::Outcome::Saved {
+                    paths: vec![dir.path().join("converted.pdf")],
+                    text_lost: vec![1],
+                    dpi_clamped: None,
+                    lost_rights: 1,
+                },
+                cx,
+            );
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.title.contains("converted.pdf"), "{}", toast.title);
+            assert_eq!(toast.description.as_deref(), Some(one_notice));
+        });
+    }
+
+    #[gpui::test]
+    fn docx_with_lost_rights_warns_once_for_full_and_partial_output(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let dir = tempfile::tempdir().unwrap();
+            let strings = cx.global::<Settings>().active.strings.clone();
+            let one_notice = strings.text("errors.export.lostRights");
+            viewer.editor.feedback_key("errors.save.savedOtherKept");
+            // Full DOCX keeps "Saved to out.docx" and appends the export lost-rights sentence.
+            let docx = dir.path().join("out.docx");
+            viewer.finish_docx_export(
+                Ok(Outcome::Saved {
+                    unavailable: Vec::new(),
+                    lost_rights: 1,
+                }),
+                docx.clone(),
+                "out.docx".into(),
+                cx,
+            );
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            let desc = toast.description.as_deref().unwrap();
+            assert!(desc.contains("out.docx"), "{desc}");
+            assert!(desc.matches(one_notice).count() == 1, "{desc}");
+
+            // Partial DOCX keeps the missing-pages notice and shows lost rights once.
+            viewer.finish_docx_export(
+                Ok(Outcome::Saved {
+                    unavailable: vec![2],
+                    lost_rights: 1,
+                }),
+                docx,
+                "out.docx".into(),
+                cx,
+            );
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.title.contains("out.docx"), "{}", toast.title);
+            assert!(toast.title.contains('2'), "{}", toast.title);
+            assert_eq!(toast.description.as_deref(), Some(one_notice));
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.save.savedOtherKept")
+            );
         });
     }
 
@@ -1600,6 +1869,7 @@ mod tests {
                 detail: None,
                 line: "TIFF exported".into(),
                 warn: false,
+                persistent: false,
                 retry: None,
                 reveal: Some(std::env::temp_dir().join("page.tiff")),
             });
@@ -1706,6 +1976,7 @@ mod tests {
                     detail: None,
                     line: "Exported".into(),
                     warn: false,
+                    persistent: false,
                     retry: None,
                     reveal: Some(exported.clone()),
                 });

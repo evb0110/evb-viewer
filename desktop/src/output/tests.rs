@@ -2,6 +2,31 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn export_lost_rights_notice_is_distinct_from_save_in_all_nine_languages() {
+    for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+        let strings = Strings::new(index);
+        let single = lost_rights_notice(1, &strings);
+        assert_ne!(single, "errors.export.lostRights", "{code}");
+        assert_ne!(
+            single,
+            strings.text("errors.save.savedLostRights"),
+            "{code}"
+        );
+        assert!(
+            !single.starts_with(strings.text("status.saved")),
+            "{code}: {single}"
+        );
+        for count in [2, 21] {
+            let line = lost_rights_notice(count, &strings);
+            assert!(
+                line.contains(&strings.format_uint(count as u64)),
+                "{code}: {line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_typed_extension_selects_the_encoder_without_redirecting_the_grant() {
     for (name, format) in [
         ("a.JpEg", Format::Jpeg),

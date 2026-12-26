@@ -205,12 +205,40 @@ pub struct Chosen {
     format: Format,
 }
 
+/// One or more files written to their approved destinations.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Written<T> {
+    pub value: T,
+    /// Replaced files whose own access rights their volume refused to keep.
+    pub lost_rights: usize,
+}
+
+impl<T> Written<T> {
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> Written<U> {
+        Written {
+            value: f(self.value),
+            lost_rights: self.lost_rights,
+        }
+    }
+}
+
+/// One localized notice for replaced export files whose own access rights could not be kept.
+pub(crate) fn lost_rights_notice(count: usize, strings: &Strings) -> String {
+    if count <= 1 {
+        strings.text("errors.export.lostRights").to_owned()
+    } else {
+        strings.count("errors.export.lostRightsCount", count)
+    }
+}
+
 pub enum Outcome {
     Saved {
         paths: Vec<PathBuf>,
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
         dpi_clamped: Option<(u32, u32, u32)>,
+        /// Replaced files whose own access rights their volume refused to keep.
+        lost_rights: usize,
     },
     Cancelled,
     Warning(OutputNotice),
@@ -473,10 +501,11 @@ impl Export {
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
         }) {
-            Ok(paths) => Outcome::Saved {
-                paths,
+            Ok(written) => Outcome::Saved {
+                paths: written.value,
                 text_lost,
                 dpi_clamped,
+                lost_rights: written.lost_rights,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
             Err(failure) => Outcome::Warning(failure.report(strings)),
@@ -518,19 +547,18 @@ impl publication::Failure {
         use publication::Failure::*;
         let (reason, detail) = match self {
             Failed(error) => (error, String::new()),
-            // Every file was exported, and a version another program wrote meanwhile is beside it.
-            Kept(error, copies) if copies.iter().all(|copy| copy.exported) => {
-                let lines: Vec<_> = copies.iter().map(|copy| copy.notice(strings)).collect();
-                return OutputNotice::diagnostic(lines.join(" "), error);
+            Kept(error, copies, lost_rights) => {
+                let mut lines: Vec<_> = copies.iter().map(|copy| copy.notice(strings)).collect();
+                if lost_rights > 0 {
+                    lines.push(lost_rights_notice(lost_rights, strings));
+                }
+                let detail = lines.join(" ");
+                // All outputs are in place, with the other writer's version beside them.
+                if copies.iter().all(|copy| copy.exported) {
+                    return OutputNotice::diagnostic(detail, error);
+                }
+                (error, detail)
             }
-            Kept(error, copies) => (
-                error,
-                copies
-                    .iter()
-                    .map(|copy| copy.notice(strings))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
             Recovery(error, pending) => (
                 error,
                 format!(

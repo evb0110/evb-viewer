@@ -1,5 +1,5 @@
 //! Extract only the selected pages from the same revision and edit plan as print.
-use super::{Source, pdf_copy::PdfCopy};
+use super::{Source, Written, pdf_copy::PdfCopy};
 use crate::{
     engine::{self, Error},
     jobs::{Output, Stop},
@@ -25,7 +25,7 @@ impl Source {
         copy: PdfCopy,
         strings: &Strings,
         stop: &Stop,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<Written<PathBuf>, Error> {
         pages.sort_unstable();
         if self.components.is_some()
             || pages.is_empty()

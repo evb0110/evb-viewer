@@ -549,7 +549,8 @@ fn docx_exports_readable_text_but_names_incomplete_page() {
     assert_eq!(
         outcome,
         crate::output::docx::Outcome::Saved {
-            unavailable: vec![1]
+            unavailable: vec![1],
+            lost_rights: 0,
         }
     );
     assert!(xml.unwrap().contains("ABC"));
@@ -671,7 +672,8 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     assert_eq!(
         outcome,
         Outcome::Saved {
-            unavailable: vec![]
+            unavailable: vec![],
+            lost_rights: 0,
         }
     );
     let xml = xml.unwrap();

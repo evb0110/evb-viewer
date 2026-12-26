@@ -1731,19 +1731,19 @@ impl Viewer {
         let task = cx.background_executor().spawn(async move {
             let written = copy.write(&candidate.output.path, &strings);
             (
-                written.map(|path| (path, candidate.original, candidate.optimized)),
+                written.map(|written| (written, candidate.original, candidate.optimized)),
                 source,
             )
         });
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
             let _ = this.update(cx, |viewer, cx| match written {
-                Ok((destination, original, optimized)) => {
+                Ok((written, original, optimized)) => {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.is_saving = false;
                         dialog.save_error = None;
                     }
-                    viewer.optimize_written((original, optimized), made, &source, destination, cx);
+                    viewer.optimize_written((original, optimized), made, &source, written, cx);
                 }
                 Err(error) => {
                     viewer.record(json!({"event": "optimize-save-failed", "code": error.code}));
@@ -1764,10 +1764,11 @@ impl Viewer {
         sizes: (u64, u64),
         made: u64,
         source: &std::path::Path,
-        destination: PathBuf,
+        written: crate::output::Written<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let (original, optimized) = sizes;
+        let destination = &written.value;
         self.record(
             json!({"event": "optimize-saved", "original": original, "optimized": optimized,
             "name": destination.file_name().unwrap_or_default().to_string_lossy()}),
@@ -1786,23 +1787,37 @@ impl Viewer {
         if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
             // The tab continues with the smaller file; the source stays as it was.
-            self.open(destination, cx);
-            return;
-        }
-        // Edited meanwhile, or still at work: the copy is saved, and the tab keeps its document.
-        let strings = &cx.global::<Settings>().active.strings;
-        let sizes = strings
-            .text("optimizePdf.savedSizes")
-            .replace("{original}", &strings.format_bytes(original))
-            .replace("{optimized}", &strings.format_bytes(optimized))
-            .replace(
-                "{percent}",
-                &optimize::reduction_localized(strings, original, optimized),
-            );
-        if let Some((_, dialog)) = self.optimize_dialog() {
+            self.open(destination.clone(), cx);
+        } else if let Some((_, dialog)) = self.optimize_dialog() {
+            // Edited meanwhile, or still at work: show both results in the open dialog.
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut sizes = strings
+                .text("optimizePdf.savedSizes")
+                .replace("{original}", &strings.format_bytes(original))
+                .replace("{optimized}", &strings.format_bytes(optimized))
+                .replace(
+                    "{percent}",
+                    &optimize::reduction_localized(strings, original, optimized),
+                );
+            if written.lost_rights > 0 {
+                sizes.push('\n');
+                sizes.push_str(&crate::output::lost_rights_notice(
+                    written.lost_rights,
+                    strings,
+                ));
+            }
             dialog.state = State::Notice("optimizePdf.successTitle", sizes, None);
             dialog.preview = None;
             dialog.save_error = None;
+            cx.notify();
+            return;
+        }
+        if written.lost_rights > 0 {
+            self.export.outcome = Some(crate::viewport::export::ExportOutcome::saved_pdf(
+                "optimizePdf.successTitle",
+                written,
+                &cx.global::<Settings>().active.strings,
+            ));
         }
         cx.notify();
     }
@@ -4055,7 +4070,16 @@ mod tests {
                 viewer.optimize_open(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 // The document moved on while the copy was written.
-                viewer.optimize_written((200, 100), generation + 1, &source, copy.clone(), cx);
+                viewer.optimize_written(
+                    (200, 100),
+                    generation + 1,
+                    &source,
+                    crate::output::Written {
+                        value: copy.clone(),
+                        lost_rights: 0,
+                    },
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().expect("the report");
                 assert!(matches!(
                     &dialog.state,
@@ -4087,7 +4111,16 @@ mod tests {
                     shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
                     shared.generation
                 });
-                viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);
+                viewer.optimize_written(
+                    (200, 100),
+                    generation,
+                    &source,
+                    crate::output::Written {
+                        value: copy.clone(),
+                        lost_rights: 0,
+                    },
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().expect("the report");
                 assert!(matches!(
                     &dialog.state,
@@ -4098,6 +4131,95 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.read(path), source);
         cx.read(|cx| assert!(view.read(cx).shared().unwrap().read(cx).ocr.active()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn optimize_written_with_lost_rights_warns_reader(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::{Forced, testing};
+        use crate::ui::{ToastLifetime, ToastTone};
+        let bytes = b"%PDF-1.4\noptimized-copy\n";
+        let (dir, source, view, cx) = ready_save_copy_tab("optimize-lost-rights", bytes, cx);
+        let copy = dir.join("smaller.pdf");
+        std::fs::write(&copy, b"existing copy").unwrap();
+        testing::on("access-list-read", || Err(std::io::Error::other(Forced)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(copy.clone(), source, cx)
+            });
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let warnings: Vec<_> = viewer
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .filter(|t| t.tone == ToastTone::Warning)
+                .collect();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].lifetime, ToastLifetime::Persistent);
+            assert!(warnings[0].title.contains("smaller.pdf"));
+            assert_eq!(
+                warnings[0].description.as_deref(),
+                Some(strings.text("errors.export.lostRights"))
+            );
+            assert!(
+                warnings[0]
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder")
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn optimize_after_edits_with_lost_rights_warns_only_in_its_result(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-lost-edited", b"%PDF-1.4\n", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let written = || crate::output::Written {
+                    value: dir.join("smaller.pdf"),
+                    lost_rights: 1,
+                };
+                viewer.optimize_written((200, 100), generation + 1, &source, written(), cx);
+                let strings = &cx.global::<Settings>().active.strings;
+                let expected = strings.text("errors.export.lostRights");
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                let State::Notice("optimizePdf.successTitle", message, None) = &dialog.state else {
+                    panic!("missing size report");
+                };
+                assert!(message.contains(&strings.format_bytes(200)));
+                assert_eq!(message.matches(expected).count(), 1);
+                assert!(
+                    !viewer
+                        .collect_toasts("t", &cx.entity(), cx)
+                        .iter()
+                        .any(|t| t.tone == ui::ToastTone::Warning)
+                );
+
+                // If the dialog closed while writing, only the result toast is left.
+                viewer.controls.dialog = None;
+                viewer.optimize_written((200, 100), generation + 1, &source, written(), cx);
+                let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+                assert_eq!(
+                    toast.description.as_deref(),
+                    Some(
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.export.lostRights")
+                    )
+                );
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -49,28 +49,29 @@ fn book(dir: &tempfile::TempDir) -> PathBuf {
     book
 }
 
+/// A self-relative descriptor with entries of these flags. The second byte pair is its control word.
+fn descriptor(control: u16, entries: &[u8]) -> Vec<u64> {
+    let mut bytes = vec![1, 0];
+    bytes.extend(control.to_le_bytes());
+    bytes.extend([0; 12]);
+    bytes.extend(20u32.to_le_bytes());
+    let size = 8 + 20 * entries.len() as u16;
+    bytes.extend([2, 0]);
+    bytes.extend(size.to_le_bytes());
+    bytes.extend((entries.len() as u16).to_le_bytes());
+    bytes.extend([0; 2]);
+    for flags in entries {
+        bytes.extend([0, *flags, 20, 0]);
+        bytes.extend([0; 16]);
+    }
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    let (parts, _) = bytes.as_chunks::<8>();
+    parts.iter().copied().map(u64::from_ne_bytes).collect()
+}
+
 #[test]
 fn rights_from_the_folder_are_not_the_files_own() {
     const PROTECTED: u16 = 0x9004;
-    /// A self-relative descriptor with entries of these flags. The second byte pair is its control word.
-    fn descriptor(control: u16, entries: &[u8]) -> Vec<u64> {
-        let mut bytes = vec![1, 0];
-        bytes.extend(control.to_le_bytes());
-        bytes.extend([0; 12]);
-        bytes.extend(20u32.to_le_bytes());
-        let size = 8 + 20 * entries.len() as u16;
-        bytes.extend([2, 0]);
-        bytes.extend(size.to_le_bytes());
-        bytes.extend((entries.len() as u16).to_le_bytes());
-        bytes.extend([0; 2]);
-        for flags in entries {
-            bytes.extend([0, *flags, 20, 0]);
-            bytes.extend([0; 16]);
-        }
-        bytes.resize(bytes.len().next_multiple_of(8), 0);
-        let (parts, _) = bytes.as_chunks::<8>();
-        parts.iter().copied().map(u64::from_ne_bytes).collect()
-    }
     for (control, entries, own) in [
         (0x8404, &[0x10, 0x10][..], false),
         (0x8404, &[0x10, 0x00], true),
@@ -80,6 +81,45 @@ fn rights_from_the_folder_are_not_the_files_own() {
         (0x8000, &[], false),
     ] {
         assert_eq!(has_own_rights(&descriptor(control, entries)), own);
+    }
+}
+
+#[test]
+fn an_unclear_or_partial_read_back_after_setting_an_access_list_is_told_for_own_rights() {
+    let given = descriptor(0x8404, &[0x10]);
+    let own = descriptor(0x9004, &[0x10, 0x00]);
+    let inherited = descriptor(0x8404, &[0x10, 0x10]);
+    for (wanted, warn) in [(&own, true), (&inherited, false)] {
+        let copy = |after| copy_list(Ok(wanted.clone()), || Ok(given.clone()), |_| after);
+        assert!(!copy(Ok(wanted.clone())));
+        assert_eq!(copy(Err(io::ErrorKind::PermissionDenied.into())), warn);
+        assert_eq!(copy(Ok(given.clone())), warn);
+        // The server dropped protection, or dropped an entry.
+        assert_eq!(copy(Ok(descriptor(0x8404, &[0x10, 0x00]))), warn);
+        assert_eq!(copy(Ok(descriptor(0x9004, &[0x10]))), warn);
+    }
+}
+
+#[test]
+fn no_rights_volume_and_missing_destination_do_not_alarm() {
+    let given = descriptor(0x8404, &[0x10]);
+    let own = descriptor(0x8404, &[0x10, 0x00]);
+    let failed_read = |error| copy_list(Err(error), || unreachable!(), |_| unreachable!());
+    assert!(!failed_read(io::ErrorKind::NotFound.into()));
+    assert!(failed_read(io::ErrorKind::PermissionDenied.into()));
+    // ERROR_INVALID_PARAMETER alone does not establish that a volume has no ACLs.
+    assert!(failed_read(io::Error::from_raw_os_error(87)));
+    for code in [1, 50, 120, 1350] {
+        let error = || io::Error::from_raw_os_error(code);
+        assert!(!failed_read(error()), "destination: {code}");
+        assert!(
+            !copy_list(Ok(own.clone()), || Err(error()), |_| unreachable!()),
+            "staged: {code}"
+        );
+        assert!(
+            !copy_list(Ok(own.clone()), || Ok(given.clone()), |_| Err(error())),
+            "set or verify: {code}"
+        );
     }
 }
 
@@ -330,7 +370,12 @@ mod windows {
     #[test]
     fn a_refused_access_list_is_told_only_for_rights_of_the_file() {
         use crate::store::drill::{Forced, testing as hooks};
-        for own in [true, false] {
+        for (point, own) in [
+            ("access-list", true),
+            ("access-list", false),
+            ("access-list-verify", true),
+            ("access-list-verify", false),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let mut book = book(&dir);
             if own {
@@ -347,10 +392,10 @@ mod windows {
             let sibling = book.with_extension("other");
             fs::write(&sibling, OLD).unwrap();
             assert_ne!(list::read(&book).unwrap(), list::read(&sibling).unwrap());
-            hooks::on("access-list", || Err(io::Error::other(Forced)));
+            hooks::on(point, || Err(io::Error::other(Forced)));
             let lost = save(&book);
             hooks::clear();
-            assert_eq!(lost, own);
+            assert_eq!(lost, own, "{point}");
         }
     }
 
@@ -359,7 +404,7 @@ mod windows {
     #[test]
     fn an_unreadable_access_list_is_told() {
         use crate::store::drill::testing as hooks;
-        for (code, told) in [(5, true), (1, false), (50, false)] {
+        for (code, told) in [(5, true), (1, false), (50, false), (1350, false)] {
             let dir = tempfile::tempdir().unwrap();
             let book = book(&dir);
             icacls(&book, &["/deny", "*S-1-5-32-546:(R)"]);

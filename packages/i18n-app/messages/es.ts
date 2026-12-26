@@ -2695,6 +2695,11 @@ export default {
             fileBusy: 'Otro programa está usando un archivo de esa carpeta. Cierra ese programa y vuelve a exportar.',
             diskFull: 'El disco está lleno. Libera espacio o exporta a otro disco.',
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',
+            lostRights: 'No se pudieron conservar los derechos de acceso del archivo reemplazado.',
+            lostRightsCount: plural({
+                one: 'No se pudieron conservar los derechos de acceso de {count} archivo reemplazado.',
+                other: 'No se pudieron conservar los derechos de acceso de {count} archivos reemplazados.',
+            }),
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'Algunos archivos que la exportación reemplazó aún no se pudieron restaurar. EVB Viewer los restaurará la próxima vez que se inicie.',

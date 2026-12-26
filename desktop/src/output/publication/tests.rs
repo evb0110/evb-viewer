@@ -25,23 +25,25 @@ impl Batch {
         Destination::select(&self.path(name), &[&self.output], &self.store).unwrap()
     }
     fn publish(&self, check: &dyn Fn() -> io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
-        self.select("out.png").publish(
-            &self.store,
-            &self.output,
-            &[
-                Part {
-                    suffix: "-001".into(),
-                    offset: 0,
-                    length: 5,
-                },
-                Part {
-                    suffix: "-002".into(),
-                    offset: 5,
-                    length: 6,
-                },
-            ],
-            check,
-        )
+        self.select("out.png")
+            .publish(
+                &self.store,
+                &self.output,
+                &[
+                    Part {
+                        suffix: "-001".into(),
+                        offset: 0,
+                        length: 5,
+                    },
+                    Part {
+                        suffix: "-002".into(),
+                        offset: 5,
+                        length: 6,
+                    },
+                ],
+                check,
+            )
+            .map(|published| published.value)
     }
     fn prepare(&self) -> (OwnedScratch, Vec<Entry>) {
         let journal = OwnedScratch::create(&self.store.join("export-recovery")).unwrap();
@@ -243,7 +245,7 @@ fn cancellation_on_either_side_of_commit_reports_the_bytes_left_on_disk() {
         );
         assert!(stop.stopped(), "missed {point}");
         if committed {
-            assert_eq!(result.unwrap(), std::slice::from_ref(&path));
+            assert_eq!(result.unwrap().value, std::slice::from_ref(&path));
             assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
         } else {
             assert!(
@@ -374,7 +376,7 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     assert!(publish(approved).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"external update");
     assert_eq!(
-        publish(b.select("photo.png")).unwrap(),
+        publish(b.select("photo.png")).unwrap().value,
         std::slice::from_ref(&path)
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
@@ -458,7 +460,7 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         if !has_ids {
             testing::no_file_ids();
         }
-        let (journal, files) = b.prepare();
+        let (journal, mut files) = b.prepare();
         fail_second();
         let target = files[0].target.clone();
         testing::on("export-installed", move || {
@@ -467,12 +469,12 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
             fs::rename(replacement, &target)
         });
         let result = promote(
-            &files,
+            &mut files,
             journal.path(),
             CancelUntil::CommitRecord,
             &|| Ok(()),
         );
-        let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
+        let Err(Failure::Kept(error, kept, 0)) = finish(&files, journal.path(), result) else {
             panic!("expected kept original")
         };
         assert_eq!(error.to_string(), "second promotion");
@@ -494,9 +496,9 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
 fn an_export_on_a_volume_without_file_ids_leaves_only_its_files() {
     let b = Batch::new();
     testing::no_file_ids();
-    let (journal, files) = b.prepare();
+    let (journal, mut files) = b.prepare();
     let result = promote(
-        &files,
+        &mut files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -511,13 +513,13 @@ fn an_export_on_a_volume_without_file_ids_leaves_only_its_files() {
 #[test]
 fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     let b = Batch::new();
-    let (journal, files) = b.prepare();
+    let (journal, mut files) = b.prepare();
     fail_second();
     testing::on("export-restore", || {
         Err(io::Error::other("restore refused"))
     });
     let result = promote(
-        &files,
+        &mut files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -697,10 +699,10 @@ fn a_kept_original_is_told_beside_a_failure_elsewhere() {
 fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
         let b = Batch::new();
-        let (journal, files) = b.prepare();
+        let (journal, mut files) = b.prepare();
         if committed {
             promote(
-                &files,
+                &mut files,
                 journal.path(),
                 CancelUntil::CommitRecord,
                 &|| Ok(()),
@@ -977,7 +979,7 @@ fn interrupted_batch() {
         record(journal.path(), &files).unwrap();
         testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         promote(
-            &files,
+            &mut files,
             journal.path(),
             CancelUntil::CommitRecord,
             &|| Ok(()),
@@ -1467,7 +1469,13 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             files[0].write(|file| file.write_all(b"complete")).unwrap();
             record(journal.path(), &files).unwrap();
             change().unwrap();
-            promote(&files, journal.path(), CancelUntil::Replacement, &|| Ok(())).unwrap();
+            promote(
+                &mut files,
+                journal.path(),
+                CancelUntil::Replacement,
+                &|| Ok(()),
+            )
+            .unwrap();
             let read: Vec<Entry> =
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
@@ -1481,7 +1489,7 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             let Err(failure) = result else {
                 panic!("the reader was not told")
             };
-            assert!(matches!(&failure, Failure::Kept(_, kept) if kept[0].copy == copy));
+            assert!(matches!(&failure, Failure::Kept(_, kept, 0) if kept[0].copy == copy));
             let line = failure
                 .report(&crate::shell::catalog::Strings::default())
                 .line;
@@ -1560,7 +1568,7 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
         let copy = b.path("book (original).docx");
         if changes {
             // Where the volume moves the time too, the change shows before the export is in its place.
-            let other = if matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported) {
+            let other = if matches!(&result, Err(Failure::Kept(_, kept, _)) if kept[0].exported) {
                 assert_eq!(fs::read(&path).unwrap(), b"complete");
                 &copy
             } else {
@@ -1643,7 +1651,7 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
         renumber_on_replace(path.parent().unwrap(), false);
         testing::on(stop, || Err(io::Error::other("the end")));
         let until = CancelUntil::Replacement;
-        assert!(promote(&files, journal.path(), until, &|| Ok(())).is_err());
+        assert!(promote(&mut files, journal.path(), until, &|| Ok(())).is_err());
         testing::clear();
         let abandoned = journal.path().with_file_name("evb-job-abandoned");
         fs::create_dir(&abandoned).unwrap();
@@ -1682,7 +1690,7 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
 fn an_export_changed_without_a_trace_survives_the_rollback() {
     for has_change_time in [true, false] {
         let b = Batch::new();
-        let (journal, files) = b.prepare();
+        let (journal, mut files) = b.prepare();
         if !has_change_time {
             testing::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
@@ -1690,8 +1698,8 @@ fn an_export_changed_without_a_trace_survives_the_rollback() {
         let target = files[0].target.clone();
         testing::on("export-installed", move || change_unseen(&target, b"other"));
         let until = CancelUntil::CommitRecord;
-        let result = promote(&files, journal.path(), until, &|| Ok(()));
-        let Err(Failure::Kept(_, kept)) = finish(&files, journal.path(), result) else {
+        let result = promote(&mut files, journal.path(), until, &|| Ok(()));
+        let Err(Failure::Kept(_, kept, 0)) = finish(&files, journal.path(), result) else {
             panic!("the reader was not told")
         };
         assert_eq!(fs::read(b.path("one.png")).unwrap(), b"other");
@@ -1720,7 +1728,7 @@ fn a_replaced_file_changed_before_its_removal_is_kept() {
     let result = b
         .select("book.docx")
         .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
-    assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+    assert!(matches!(&result, Err(Failure::Kept(_, kept, 0)) if kept[0].exported));
     assert_eq!(fs::read(&path).unwrap(), b"complete");
     assert_eq!(
         fs::read(b.path("book (original).docx")).unwrap(),
@@ -1783,7 +1791,7 @@ fn a_replaced_file_written_during_its_check_is_kept() {
             };
             changed_at += 1;
             assert!(
-                matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+                matches!(&result, Err(Failure::Kept(_, kept, 0)) if kept[0].exported),
                 "change {number} at check {at}: {result:?}"
             );
             assert_eq!(fs::read(b.path("book (original).docx")).unwrap(), bytes);
@@ -1807,7 +1815,7 @@ fn an_export_of_many_files_waits_once_for_the_clock() {
     }
     record(journal.path(), &files).unwrap();
     promote(
-        &files,
+        &mut files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -1835,7 +1843,7 @@ fn an_export_of_many_files_waits_once_for_the_clock() {
     });
     let result = finish(&files, journal.path(), Ok(()));
     testing::clear();
-    let Err(Failure::Kept(_, kept)) = result else {
+    let Err(Failure::Kept(_, kept, 0)) = result else {
         panic!("{result:?}");
     };
     assert_eq!(kept.len(), 1);
@@ -1878,11 +1886,7 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     let (_journal, files) = b.prepare();
     let temp = files[0].temp.clone();
     testing::on("content-read", move || fs::write(&temp, b"another length"));
-    assert!(
-        files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
-            .is_err()
-    );
+    assert!(files[0].settle(&Looks::default(), false).is_err());
     testing::clear();
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"another length");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
@@ -1927,7 +1931,7 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
         change_unseen(&path, b"other's!").unwrap();
         let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
         testing::clear();
-        assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+        assert!(matches!(&result, Err(Failure::Kept(_, kept, 0)) if kept[0].exported));
         assert_eq!(fs::read(&path).unwrap(), b"complete");
         assert_eq!(
             fs::read(b.path("book (original).docx")).unwrap(),
@@ -1965,11 +1969,7 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     let b = Batch::new();
     let (_journal, files) = b.prepare();
     change_unseen(&files[0].temp, b"other").unwrap();
-    assert!(
-        files[0]
-            .settle(&Looks::default(), false, &mut Vec::new())
-            .is_err()
-    );
+    assert!(files[0].settle(&Looks::default(), false).is_err());
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
 }
@@ -1990,4 +1990,146 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     let written = batch.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&written[0]).unwrap(), b"first");
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
+}
+
+#[test]
+fn replacing_an_existing_export_reports_lost_access_rights() {
+    let b = Batch::new();
+    let single = [Part {
+        suffix: String::new(),
+        offset: 0,
+        length: 11,
+    }];
+    let existing = b.path("photo.png");
+    fs::write(&existing, b"original").unwrap();
+    testing::on("access-list-read", || Err(io::Error::other(drill::Forced)));
+
+    let published = b
+        .select("photo.png")
+        .publish(&b.store, &b.output, &single, &|| Ok(()))
+        .unwrap();
+    assert_eq!(published.value, [existing]);
+    assert_eq!(published.lost_rights, 1);
+
+    // A brand-new destination has no replaced file's rights to lose.
+    let fresh = b
+        .select("fresh.png")
+        .publish(&b.store, &b.output, &single, &|| Ok(()))
+        .unwrap();
+    assert_eq!(fresh.lost_rights, 0);
+
+    // Streamed output (`Destination::write`) over an existing file reports it too.
+    let docx = b.path("notes.docx");
+    fs::write(&docx, b"old docx").unwrap();
+    let written = b
+        .select("notes.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"new docx"))
+        .unwrap();
+    assert_eq!(written.lost_rights, 1);
+
+    let fresh_docx = b
+        .select("fresh.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"new docx"))
+        .unwrap();
+    assert_eq!(fresh_docx.lost_rights, 0);
+
+    // When the volume kept the access list, no loss is reported.
+    testing::clear();
+    let kept = b
+        .select("photo.png")
+        .publish(&b.store, &b.output, &single, &|| Ok(()))
+        .unwrap();
+    assert_eq!(kept.lost_rights, 0);
+}
+
+#[test]
+fn batch_replacing_several_files_counts_each_lost_rights_file_once() {
+    let b = Batch::new();
+    // Numbered exports choose free names. Exercise the batch owner with two explicit approvals.
+    for expected in 0..=2 {
+        let (journal, mut files) = b.prepare();
+        let mut left = expected;
+        testing::on("access-list-read", move || {
+            if left == 0 {
+                return Ok(());
+            }
+            left -= 1;
+            Err(io::Error::other(drill::Forced))
+        });
+        let result = promote(
+            &mut files,
+            journal.path(),
+            CancelUntil::CommitRecord,
+            &|| Ok(()),
+        );
+        let written = finish(&files, journal.path(), result).unwrap();
+        assert_eq!(written.value, [b.path("one.png"), b.path("two.png")]);
+        assert_eq!(written.lost_rights, expected);
+        testing::clear();
+    }
+}
+
+#[test]
+fn failure_kept_reports_lost_rights_only_for_exported_files() {
+    let strings = crate::shell::catalog::Strings::default();
+
+    // Committed export whose replaced file changed before removal: the export is at the target
+    // and lost its access rights, so Failure::Kept carries the count and appends the warning.
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let folder = path.parent().unwrap().to_owned();
+    testing::on("access-list-read", || Err(io::Error::other(drill::Forced)));
+    testing::on("export-committed", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_some_and(|kind| kind == "tmp") {
+                change_unseen(&hidden, b"other's!")?;
+            }
+        }
+        Ok(())
+    });
+    let result = b
+        .select("book.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+    let Err(failure) = result else {
+        panic!("expected Failure::Kept");
+    };
+    assert!(matches!(&failure, Failure::Kept(_, kept, 1) if kept[0].exported));
+    let line = failure.report(&strings).line;
+    assert!(
+        line.contains(&crate::output::lost_rights_notice(1, &strings)),
+        "expected export lost-rights warning in kept report: {line}"
+    );
+    assert!(line.contains("book (original).docx"), "{line}");
+
+    // Uncommitted batch where the first file was overwritten by another program before rollback:
+    // our export was NOT kept at target, so Failure::Kept must NOT claim lost rights.
+    let b = Batch::new();
+    let (journal, mut files) = b.prepare();
+    testing::on("access-list-read", || Err(io::Error::other(drill::Forced)));
+    fail_second();
+    let target = files[0].target.clone();
+    testing::on("export-installed", move || {
+        let replacement = target.with_extension("other");
+        fs::write(&replacement, b"third party")?;
+        fs::rename(replacement, &target)
+    });
+    let result = promote(
+        &mut files,
+        journal.path(),
+        CancelUntil::CommitRecord,
+        &|| Ok(()),
+    );
+    let Err(failure) = finish(&files, journal.path(), result) else {
+        panic!("expected Failure::Kept");
+    };
+    testing::clear();
+    assert!(matches!(&failure, Failure::Kept(_, kept, 0) if !kept[0].exported));
+    let line = failure.report(&strings).line;
+    assert!(
+        !line.contains(&crate::output::lost_rights_notice(1, &strings)),
+        "rolled-back export must not warn about lost rights: {line}"
+    );
 }

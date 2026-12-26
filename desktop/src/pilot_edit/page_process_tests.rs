@@ -624,7 +624,8 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(
         result,
         Outcome::Saved {
-            unavailable: vec![]
+            unavailable: vec![],
+            lost_rights: 0,
         }
     );
     assert_eq!(fs::read(&check.source).unwrap(), other);
@@ -885,7 +886,9 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(pages, copy, &strings, &stop)
+        source
+            .extract(pages, copy, &strings, &stop)
+            .map(|written| written.value)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());

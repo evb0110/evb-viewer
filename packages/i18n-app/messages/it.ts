@@ -2702,6 +2702,11 @@ export default {
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
+            lostRights: 'Non è stato possibile conservare i diritti di accesso del file sostituito.',
+            lostRightsCount: plural({
+                one: 'Non è stato possibile conservare i diritti di accesso di {count} file sostituito.',
+                other: 'Non è stato possibile conservare i diritti di accesso di {count} file sostituiti.',
+            }),
             originalKept:
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:

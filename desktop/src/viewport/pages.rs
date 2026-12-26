@@ -850,7 +850,9 @@ impl Viewer {
                         return;
                     }
                 };
-                viewer.editor.feedback_key("pageOps.operationInProgress");
+                if viewer.editor.feedback_state().is_none() {
+                    viewer.editor.feedback_key("pageOps.operationInProgress");
+                }
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
                     let _ = this.update(cx, |viewer, cx| {
@@ -868,19 +870,25 @@ impl Viewer {
 
     pub(super) fn finish_extract_pages(
         &mut self,
-        written: Result<std::path::PathBuf, Error>,
+        written: Result<crate::output::Written<std::path::PathBuf>, Error>,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .editor
+            .feedback_state()
+            .is_some_and(|notice| notice.key() == "pageOps.operationInProgress")
+        {
+            self.editor.feedback_key("");
+        }
         match written {
-            Ok(path) => {
-                self.extracted_pages_saved(path, cx);
+            Ok(written) => {
+                self.extracted_pages_saved(written, cx);
                 if let Some(receipt) = agent {
                     receipt.written();
                 }
             }
             Err(error) if error.code == "cancelled" => {
-                self.editor.feedback_key("");
                 self.record(json!({"event": "extract-cancelled"}));
             }
             Err(error) => self.page_op_failed("extract", &error, cx),
@@ -1151,7 +1159,11 @@ mod tests {
         use crate::ui::ToastTone;
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
-            let saved = std::env::temp_dir().join("extracted-p2.pdf");
+            let dir = tempfile::tempdir().unwrap();
+            let saved = crate::output::Written {
+                value: dir.path().join("extracted-p2.pdf"),
+                lost_rights: 0,
+            };
             viewer.finish_extract_pages(Ok(saved), None, cx);
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(

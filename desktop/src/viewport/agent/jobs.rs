@@ -1251,7 +1251,10 @@ mod tests {
         let selected = json!({"selectedPages": [1]});
         let (ok_receipt, mut ok_wait, commit) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
         let (err_receipt, mut err_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
-        let saved = dir.join("extracted.pdf");
+        let saved = crate::output::Written {
+            value: dir.join("extracted.pdf"),
+            lost_rights: 0,
+        };
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());

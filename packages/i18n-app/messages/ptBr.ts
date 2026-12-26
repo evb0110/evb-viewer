@@ -2710,6 +2710,11 @@ export default {
             fileBusy: 'Um arquivo nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Libere espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível gravar os arquivos. Verifique a pasta e o espaço livre e exporte novamente.',
+            lostRights: 'Não foi possível manter os direitos de acesso do arquivo substituído.',
+            lostRightsCount: plural({
+                one: 'Não foi possível manter os direitos de acesso de {count} arquivo substituído.',
+                other: 'Não foi possível manter os direitos de acesso de {count} arquivos substituídos.',
+            }),
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'Alguns arquivos substituídos pela exportação ainda não puderam ser restaurados. O EVB Viewer os restaura na próxima inicialização.',

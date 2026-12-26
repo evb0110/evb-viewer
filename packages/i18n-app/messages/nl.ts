@@ -2710,6 +2710,11 @@ export default {
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
+            lostRights: 'De toegangsrechten van het vervangen bestand konden niet worden behouden.',
+            lostRightsCount: plural({
+                one: 'De toegangsrechten van {count} vervangen bestand konden niet worden behouden.',
+                other: 'De toegangsrechten van {count} vervangen bestanden konden niet worden behouden.',
+            }),
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',

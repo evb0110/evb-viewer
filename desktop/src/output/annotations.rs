@@ -1,6 +1,6 @@
 //! A document's annotations as a text or Word file.
 use super::{
-    OutputNotice, Source,
+    OutputNotice, Source, Written,
     docx::supported as names_docx,
     publication::{Destination, Failure},
     snapshot,
@@ -70,9 +70,14 @@ impl Target {
         })
     }
 
-    /// Writes `text`. Each line is a paragraph in Word, with its own direction. `false`: stopped,
-    /// and nothing was written.
-    pub fn save(self, text: &str, stop: &Stop, strings: &Strings) -> Result<bool, OutputNotice> {
+    /// Writes `text`. Each line is a paragraph in Word, with its own direction.
+    /// Returns `None` if stopped before publication.
+    pub fn save(
+        self,
+        text: &str,
+        stop: &Stop,
+        strings: &Strings,
+    ) -> Result<Option<Written<()>>, OutputNotice> {
         let store = self.source.store.root();
         let check = || snapshot::check(stop);
         let result = self
@@ -89,8 +94,8 @@ impl Target {
                 }
             });
         match result {
-            Ok(()) => Ok(true),
-            Err(Failure::Failed(_)) if stop.stopped() => Ok(false),
+            Ok(written) => Ok(Some(written)),
+            Err(Failure::Failed(_)) if stop.stopped() => Ok(None),
             Err(failure) => Err(failure.report(strings)),
         }
     }

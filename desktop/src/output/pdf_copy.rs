@@ -1,5 +1,6 @@
 //! A new PDF beside the document (Extract, Optimize), published through the shared output destination.
 use super::{
+    Written,
     publication::{Destination, Failure},
     snapshot::check,
 };
@@ -49,7 +50,7 @@ impl PdfCopy {
 
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
-    pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
+    pub fn write(self, output: &Path, strings: &Strings) -> Result<Written<PathBuf>, Error> {
         self.write_unless(&Stop::default(), output, strings)
     }
 
@@ -59,13 +60,13 @@ impl PdfCopy {
         stop: &Stop,
         output: &Path,
         strings: &Strings,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<Written<PathBuf>, Error> {
         let Self {
             destination,
             path,
             store,
         } = self;
-        destination
+        Ok(destination
             .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
@@ -73,8 +74,8 @@ impl PdfCopy {
             .map_err(|failure| match failure {
                 Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
                 failure => Error::new("destination", failure.notice(strings)),
-            })?;
-        Ok(path)
+            })?
+            .map(|()| path))
     }
 }
 
@@ -214,7 +215,7 @@ mod tests {
             let retry = dir.path().join("retry.pdf");
             let retried =
                 PdfCopy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
-            assert_eq!(retried.write(&candidate, &strings).unwrap(), retry);
+            assert_eq!(retried.write(&candidate, &strings).unwrap().value, retry);
             assert_eq!(fs::read(&retry).unwrap(), b"optimized-bytes");
             assert_no_stage_files(dir.path());
         }
@@ -321,7 +322,7 @@ mod tests {
 
         let approved =
             PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(approved.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(approved.write(&candidate, &strings).unwrap().value, target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
@@ -392,7 +393,7 @@ mod tests {
         });
 
         let copy = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(copy.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(copy.write(&candidate, &strings).unwrap().value, target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_no_stage_files(dir.path());
 
@@ -402,5 +403,37 @@ mod tests {
         assert!(copy.write(&candidate, &strings).is_err());
         assert_eq!(fs::read(&raced).unwrap(), b"other-writer");
         assert_no_stage_files(dir.path());
+    }
+
+    #[test]
+    fn replacing_an_existing_pdf_copy_reports_lost_access_rights() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let source = dir.path().join("source.pdf");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&source, b"source-bytes").unwrap();
+        fs::write(&candidate, b"optimized-bytes").unwrap();
+        fs::write(&target, b"existing-bytes").unwrap();
+
+        testing::on("access-list-read", || {
+            Err(io::Error::other(crate::store::drill::Forced))
+        });
+        let written = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings)
+            .unwrap()
+            .write(&candidate, &strings)
+            .unwrap();
+        assert_eq!(written.value, target);
+        assert_eq!(written.lost_rights, 1);
+
+        let fresh = dir.path().join("fresh.pdf");
+        let fresh_written = PdfCopy::select(fresh.clone(), &[source.as_path()], &store, &strings)
+            .unwrap()
+            .write(&candidate, &strings)
+            .unwrap();
+        assert_eq!(fresh_written.value, fresh);
+        assert_eq!(fresh_written.lost_rights, 0);
     }
 }
