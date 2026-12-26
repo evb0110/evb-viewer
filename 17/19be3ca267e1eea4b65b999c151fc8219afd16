@@ -1,0 +1,214 @@
+app/platform/browser-api/runBrowserEngine.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 432
+desktop/src/jobs/mod.rs
+  s_cc09e35d0974b9::t_ff2d8211bce143 162
+  s_cc09e35d0974b9::t_14e881af0d6c5b 1145-1155
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 150,160-161,163-181
+packages/i18n-app/messages/de.ts
+  s_cc09e35d0974b9::t_14e881af0d6c5b 471-472,2894-2896,2934-2937,3073-3074,3111-3112
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1123
+  s_23414f565f7893::t_6ed36eb1f09ea3 1122,1154
+  s_23414f565f7893::t_a45f12551f3b58 1155-1157
+packages/i18n-app/messages/nl.ts
+  s_23414f565f7893::t_6ed36eb1f09ea3 1116,1147
+  s_cc09e35d0974b9::t_14e881af0d6c5b 470-471,2862-2864,2901-2903,3032-3033,3068-3069
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1117
+  s_23414f565f7893::t_a45f12551f3b58 1148-1150
+desktop/src/viewport/agent/annotations.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 643-644
+tests/unit/electron/imageExport.test.ts
+  s_cc09e35d0974b9::t_14e881af0d6c5b 120
+app/platform/browser-api/optimizeBrowserPdfAsCopy.ts
+  s_7ba83ab542d769::t_9f835ed35fd2a6 24,59-60,120,123,129,157-158,234,320
+  s_7ba83ab542d769::t_5635ec8b09d592 25,82-83,121-122,140-141,143-156,159,246-248,253-261,274-275,281-284,329-365,367-378,381-383,407-420,426-429
+desktop/src/viewport/link_tip.rs
+  s_4754d30905c1c9::t_a43c0ef8185fa2 1-248
+packages/i18n-app/messages/es.ts
+  s_23414f565f7893::t_6ed36eb1f09ea3 1111
+  s_23414f565f7893::t_a45f12551f3b58 1143-1145
+  s_cc09e35d0974b9::t_14e881af0d6c5b 467-468,2847-2849,2886-2888,3016-3017,3052-3053
+packages/document-store/documentDirectory.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 582-594
+app/platform/browser-api/browserOcrJob.ts
+  s_7ba83ab542d769::t_9f835ed35fd2a6 3,59-60
+app/platform/browser-api/browserDjvuConversion.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 90-91
+app/platform/browser-api/storeHostLaunch.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 12-13,20
+app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects.ts
+  s_cc09e35d0974b9::t_14e881af0d6c5b 434
+app/platform/browser-api/browserWorkingCopyService.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 134-137,165-167,207
+tests/unit/electron/scanCleanupCompletedOutputWindows.test.ts
+  s_7ba83ab542d769::t_a23d45a3e307d1 4-8,41-99,101-109,112-151
+  s_7ba83ab542d769::t_a872e4cd564f74 100
+  s_7ba83ab542d769::t_be03acf4144ced 110-111
+  s_7ba83ab542d769::t_e849214bf68bef 16-35
+desktop/src/viewport/controls/view.rs
+  s_23414f565f7893::t_b37b4bf468ed07 23
+  s_23414f565f7893::t_a45f12551f3b58 2346-2382,2384-2391
+  s_23414f565f7893::t_6ed36eb1f09ea3 412-459,522-527,547-548,560-564,570-575,635-640,652-653,657-660,676-688,745-756,763-771,1169-1171,1175,1177,1179-1184,1263-1265,1269,1271,1273-1287,1795-1798,1802,1804,1806-1811,2027-2031,2061,2101-2102
+  s_23414f565f7893::t_d325e5c75141c6 2383
+packages/i18n-app/messages/pt.ts
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1117
+  s_23414f565f7893::t_6ed36eb1f09ea3 1116,1147
+  s_cc09e35d0974b9::t_14e881af0d6c5b 467-468,2854-2856,2893-2895,3022-3023,3058-3059
+  s_23414f565f7893::t_a45f12551f3b58 1148-1150
+desktop/src/pilot_edit/tests.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 3532,3620
+desktop/src/selection/layer.rs
+  s_23414f565f7893::t_a45f12551f3b58 132-142,271-272,369-372,423,651,686-697,803-806,866,872-877,881-888,1835-1836
+  s_4754d30905c1c9::t_a43c0ef8185fa2 865,922,940-941
+desktop/src/viewport/capture.rs
+  s_23414f565f7893::t_a125aff009ce58 164
+desktop/src/viewport/controls/settings_page.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 1195-1197,3506
+  s_23414f565f7893::t_6ed36eb1f09ea3 1951,3516
+tests/unit/app/platform/browserOcrCapability.test.ts
+  s_7ba83ab542d769::t_8061015ba00310 495-574
+packages/i18n-app/messages/en.ts
+  s_23414f565f7893::t_0b1ecd90d4f7c7 502
+  s_23414f565f7893::t_a45f12551f3b58 532-534
+  s_23414f565f7893::t_6ed36eb1f09ea3 501,531
+  s_cc09e35d0974b9::t_14e881af0d6c5b 1256-1257,1286,2249-2261,2334-2352,2808-2809,2844-2846,2970-2971,3006-3007
+packages/i18n-app/messages/ru.ts
+  s_23414f565f7893::t_6ed36eb1f09ea3 511,542
+  s_23414f565f7893::t_0b1ecd90d4f7c7 512
+  s_cc09e35d0974b9::t_14e881af0d6c5b 1291-1292,1321,2349-2361,2439-2457,2922-2924,2961-2963,3092-3093,3128-3129
+  s_23414f565f7893::t_a45f12551f3b58 543-545
+app/platform/browser-api/browserOcrCapability.ts
+  s_7ba83ab542d769::t_9f835ed35fd2a6 1,49-50,129-133,146-150,165,257-259,262-271,326-347,364
+desktop/src/viewport/editor.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 249-259,269-275,312-329,334,370,459-464,611-613,645-646,666,703-705,713,936-971,975,979-986,1014,1027-1034,1036,1038-1040,1266-1271
+  s_23414f565f7893::t_6ed36eb1f09ea3 987
+  s_23414f565f7893::t_a125aff009ce58 972-973,977-978,991-1013,1019
+app/platform/browser/browserDocumentRepository.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 128-129,437,443,553-554
+desktop/src/shell/settings.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 924,926-927,1051-1057,1064,1066,1286,1952-1953,2503,2512,2537
+tests/unit/app/platform/browserOcrStorageQuota.test.ts
+  s_7ba83ab542d769::t_8061015ba00310 243-248
+desktop/src/workspace/document.rs
+  s_23414f565f7893::t_a45f12551f3b58 158-159,188-189,338
+tests/unit/app/platform/optimizeBrowserPdfAsCopy.test.ts
+  s_7ba83ab542d769::t_8061015ba00310 26-28,32,38,41-50,115-128,137-139,156-191
+desktop/src/workspace/session/tests.rs
+  s_cc09e35d0974b9::t_14e881af0d6c5b 586,606-608
+desktop/src/viewport/input.rs
+  s_23414f565f7893::t_6ed36eb1f09ea3 604
+  s_23414f565f7893::t_a45f12551f3b58 342
+  s_23414f565f7893::t_0b1ecd90d4f7c7 214-223,227,239-241,256,316-317,325,379,381,383,576-580,594,598,610-614,636-641,651,655-658,666-677,702
+  s_23414f565f7893::t_4b789cab23b199 825-865,867,869-897
+  s_23414f565f7893::t_d325e5c75141c6 866,868
+  s_4754d30905c1c9::t_a43c0ef8185fa2 501,532,681,687
+tests/unit/app/platform/browserWorkingCopyService.test.ts
+  s_7ba83ab542d769::t_91e0ec05d30e5a 296-322
+desktop/src/workspace/session.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 3043-3047
+desktop/src/viewport/figures.rs
+  s_23414f565f7893::t_a125aff009ce58 733
+desktop/src/viewport/input/gesture_tests.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 409,830-1156,1172,1318-1449,2549-2575,2742,2751,2786,2818-2819,2832-2833,2842,2854-2855
+desktop/src/output/pdf_copy.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 443-455
+electron/features/scan-cleanup/scanCleanupMainBindings.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 146-150
+desktop/src/viewport/annotations.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 487-490
+packages/i18n-app/messages/it.ts
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1114
+  s_cc09e35d0974b9::t_14e881af0d6c5b 468-469,2855-2857,2892-2894,3028-3029,3064-3065
+  s_23414f565f7893::t_6ed36eb1f09ea3 1113,1144
+  s_23414f565f7893::t_a45f12551f3b58 1145-1147
+desktop/src/ocr/process_tests.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 274,276
+desktop/src/ui/icon_button.rs
+  s_23414f565f7893::t_6ed36eb1f09ea3 64,127,274-279
+desktop/src/application/graphics.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 24,31-47,51,66,68-73,76-77,107,123-124,130,180,185,191,249,270,344-345,464,492-497
+  s_cc09e35d0974b9::t_643cce6ab0c1ea 387-392
+  s_cc09e35d0974b9::t_ff2d8211bce143 394,399-414,433
+desktop/src/ui/tooltip.rs
+  s_4754d30905c1c9::t_a43c0ef8185fa2 394-395,399,419-420,483
+packages/i18n-app/messages/ptBr.ts
+  s_cc09e35d0974b9::t_14e881af0d6c5b 467-468,2848-2850,2885-2887,3016-3017,3052-3053
+  s_23414f565f7893::t_a45f12551f3b58 1146-1148
+  s_23414f565f7893::t_6ed36eb1f09ea3 1114,1145
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1115
+desktop/src/viewport.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 3143,4349,4365,4367,4369-4370,5247,5322,5343,5345-5346,5377-5381,5389-5390,5434,5545
+  s_4754d30905c1c9::t_a43c0ef8185fa2 32,995,5644
+  s_4754d30905c1c9::t_845e7bc844aa69 761
+  s_23414f565f7893::t_a45f12551f3b58 858,2920-2922,2952-2978
+tests/unit/app/platform/androidEngineDelivery.test.ts
+  s_7ba83ab542d769::t_8061015ba00310 4-7,113-503
+  s_7ba83ab542d769::t_91e0ec05d30e5a 94-95
+  s_7ba83ab542d769::t_10332b07a7babf 96-97
+packages/i18n-app/messages/fr.ts
+  s_23414f565f7893::t_6ed36eb1f09ea3 1120,1151
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1121
+  s_23414f565f7893::t_a45f12551f3b58 1152-1154
+  s_cc09e35d0974b9::t_14e881af0d6c5b 467-468,2874-2876,2912-2914,3047-3048,3085-3086
+desktop/src/viewport/controls.rs
+  s_23414f565f7893::t_6ed36eb1f09ea3 3723-3730
+  s_23414f565f7893::t_0b1ecd90d4f7c7 973
+  s_23414f565f7893::t_a125aff009ce58 2681,2708,2844
+desktop/src/viewport/annotations_panel.rs
+  s_23414f565f7893::t_a125aff009ce58 278,307
+  s_23414f565f7893::t_0b1ecd90d4f7c7 261
+  s_23414f565f7893::t_6ed36eb1f09ea3 282,291-293,371
+desktop/src/viewport/editor/note.rs
+  s_23414f565f7893::t_0b1ecd90d4f7c7 1482,1788
+  s_4754d30905c1c9::t_a43c0ef8185fa2 422-428
+desktop/src/ocr/session.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 29,338-343
+app/platform/android/androidExternalDocuments.ts
+  s_7ba83ab542d769::t_fa909a6757c58a 326
+desktop/src/workspace/document_ocr.rs
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 168-170,327
+app/platform/browser-api/createCombinedPdfFromPaths.ts
+  s_7ba83ab542d769::t_87cd2d736255a9 5,47,69,73,79-80,85-87,89
+desktop/src/workspace/document_scan.rs
+  s_cc09e35d0974b9::t_14e881af0d6c5b 85-93
+  s_cc09e35d0974b9::t_a9470e3f32fa2c 160,294-319,322-334,336,345-404,462,499,504,539-552,563-573,585-612,614-622,625,676
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1719be3ca267e1eea4b65b999c151fc8219afd16",
+  "prompts": {},
+  "sessions": {
+    "s_23414f565f7893": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2ee0b189-d507-4543-8f1e-5298fcdb8931",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_4754d30905c1c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4073008f-bdba-4c75-9463-029326451205",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_7ba83ab542d769": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "03dd25f5-5042-468c-800a-fb9b95ad7d4d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_cc09e35d0974b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b272a404-66f2-42d4-8b66-aa598a51da6e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
