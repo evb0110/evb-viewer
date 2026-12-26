@@ -41,7 +41,8 @@ pub(in crate::viewport) enum PaintedItem {
     PageTile { multiplied: bool },
     Picture(String),
     LabelPicture(String),
-    HighlightOverlay(String),
+    Shape(String),
+    HighlightOverlay { id: String, alpha: u8 },
 }
 pub(super) use settling::Settling;
 
@@ -1224,7 +1225,7 @@ impl Viewer {
                     dark,
                     overlaid,
                     #[cfg(test)]
-                    None,
+                    Some(order),
                     cx,
                 );
             }
@@ -1687,8 +1688,8 @@ fn paint_entity(
     window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
         Kind::TextMarkup => {
             let highlight = multiply::is_highlight(entity);
-            // `multiply_highlights` put plain-page highlights into the page picture;
-            // highlights touching a preceding separately painted picture stay as overlays.
+            // `multiply_highlights` puts plain-page highlights into the page picture;
+            // erasing highlights and highlights touching an earlier overlay stay here.
             if highlight && !overlaid.contains(&entity.identity.id) {
                 return;
             }
@@ -1704,7 +1705,10 @@ fn paint_entity(
                 }
                 #[cfg(test)]
                 if let Some(order) = order {
-                    order.push(PaintedItem::HighlightOverlay(entity.identity.id.clone()));
+                    order.push(PaintedItem::HighlightOverlay {
+                        id: entity.identity.id.clone(),
+                        alpha: (ink.a * 255.0).round() as u8,
+                    });
                 }
                 return;
             }
@@ -1818,6 +1822,10 @@ fn paint_entity(
                         }
                     }
                 }
+            }
+            #[cfg(test)]
+            if let Some(order) = order {
+                order.push(PaintedItem::Shape(entity.identity.id.clone()));
             }
         }
     });
