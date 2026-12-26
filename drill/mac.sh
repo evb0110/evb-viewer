@@ -32,6 +32,7 @@ works() { # start whatever is installed the way a user does and see that it live
 quit_app() { pkill -TERM -f "^$APP/Contents/MacOS/"; sleep 3; stop; }
 same_work() { quit_app; python3 -I drill/drafts.py "$SNAP/store" "$SUPPORT/evb-viewer-state" 2>&1 | tee -a "$OUT/summary.txt"; bash drill/evidence.sh "end" "$S" "$DOCS" >/dev/null; }
 docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/a; (cd "$DOCS" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/b; cmp -s /tmp/a /tmp/b && say "original PDFs unchanged" || { say "FAIL original PDFs changed"; diff /tmp/a /tmp/b | tee -a "$OUT/summary.txt"; }; same_work; }
+left() { if [ "${LEFT:-}" = none ]; then python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state"; else python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)'; fi | tee -a "$OUT/summary.txt"; }
 reached() { say "MAIN $*"; }
 
 for what in "$@"; do case $what in
@@ -50,9 +51,14 @@ update) scenario update; # in place: the profile exactly as the killed 0.1.637 l
 save) scenario save; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; [ -n "$(pid_of)" ] || { open -a "$APP"; sleep 7; }; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
   cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
   ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; quit_app
-  python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)' | tee -a "$OUT/summary.txt"; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; logs;;
+  left; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; logs;;
+new) scenario new; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; open -a "$APP"; sleep 7; touch /tmp/new.mark; sleep 1 # the document that was never saved, under the name the dialog suggests
+  ui tab new-document key cmd+s wait 3 shot "$S/dialog.png"; ui key return wait 4 shot "$S/after.png"; ui tabs | tee -a "$OUT/summary.txt"; quit_app
+  f=$(find "$HOME" -name 'new-document*.pdf' -newer /tmp/new.mark -not -path '*/evb-viewer-state/*' 2>/dev/null | head -1); [ -n "$f" ] || say "FAIL the new document was not saved under its suggested name"
+  [ -z "$f" ] || { say "new document saved: $f"; cp "$f" "$S/"; qpdf --check "$f" >/dev/null 2>&1 && qpdf --json --json-key=qpdf "$f" | tr -d '\n ' | grep -q 'Inanewdocument' && { say "ok the new document holds its text box"; LEFT=none; } || say "FAIL the saved new document lacks its text box"; }
+  left; logs;;
 back-unsaved) scenario back-unsaved; restore; start_old; old update-check && old update-download && old update-install; wait_native 180 && say "second plain update: native started by itself" || say "FAIL no update; installed $(version)"; sleep 8; quit_app; install_old; health; works; docs_same; logs;;
-back) scenario back; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, no way back to check"; continue; }; stop; install_old; health; works && reached "back"; quit_app; python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)' | tee -a "$OUT/summary.txt"; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
+back) scenario back; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, no way back to check"; continue; }; stop; install_old; health; works && reached "back"; quit_app; left; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
 network) scenario network; restore; start_old; ctl '{"cutAfter":8000000}'; old update-check; ctl '{"cutAfter":8000000}'; old update-download-fails && say "0.1.637 reports the broken download"; health; ctl '{}'
   old look | tail -1 | cut -c1-600; node --import tsx drill/old.ts update-download "$S" "$DOCS" | tee -a "$S/old.txt" | tail -1; stop; works; docs_same; logs;;
 kill-download) scenario kill-download; restore; start_old; ctl '{"rate":3000000}'; old update-check; old update-download-start; pkill -9 -f "^$APP/"; sleep 1; ctl '{}'; health; works
