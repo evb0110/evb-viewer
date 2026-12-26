@@ -100,19 +100,14 @@ const VERSION_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct EngineVersion {
     answer: Option<Arc<OnceLock<Option<String>>>>,
+    #[cfg(test)]
+    limit: Option<Duration>,
 }
 
 impl EngineVersion {
     /// The version, or `None` while the engine has not answered. The first call asks `engine`.
     fn known(&mut self, engine: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
-        self.known_within(VERSION_LIMIT, engine)
-    }
-
-    fn known_within(
-        &mut self,
-        limit: Duration,
-        engine: impl FnOnce() -> Option<PathBuf>,
-    ) -> Option<String> {
+        let limit = self.limit();
         let answer = self.answer.get_or_insert_with(|| {
             let answer = Arc::new(OnceLock::new());
             if let Some(engine) = engine() {
@@ -124,6 +119,14 @@ impl EngineVersion {
             answer
         });
         answer.get().cloned().flatten()
+    }
+
+    fn limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        VERSION_LIMIT
     }
 }
 
@@ -630,17 +633,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
         use std::os::unix::fs::PermissionsExt as _;
+
         let dir = tempfile::tempdir().unwrap();
-        let gate_path = dir.path().join("gate");
-        let gate = std::fs::File::create(&gate_path).unwrap();
-        gate.try_lock().unwrap();
+        let entered = dir.path().join("entered");
+        let gate = dir.path().join("gate");
+        let gate_c = CString::new(gate.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path and mode for a fresh FIFO inside tempdir.
+        assert_eq!(unsafe { libc::mkfifo(gate_c.as_ptr(), 0o600) }, 0);
+
         let gated_engine = dir.path().join("gated-engine");
         std::fs::write(
             &gated_engine,
             format!(
-                "#!/usr/bin/env python3\nimport fcntl\nwith open({:?}, 'rb') as f:\n    fcntl.flock(f, fcntl.LOCK_SH)\n",
-                gate_path
+                "#!/bin/sh\n: > '{}'\nIFS= read -r _ < '{}'\necho 'evb-engine 9.9.9'\n",
+                entered.display(),
+                gate.display()
             ),
         )
         .unwrap();
@@ -648,10 +658,10 @@ mod tests {
 
         let started = Instant::now();
         let mut sampler = Sampler::default();
+        sampler.engine_version.limit = Some(Duration::from_secs(60));
+        // Exercise the production first-call entry on a fresh EngineVersion.
         assert_eq!(
-            sampler
-                .engine_version
-                .known_within(Duration::from_secs(60), || Some(gated_engine.clone())),
+            sampler.engine_version.known(|| Some(gated_engine.clone())),
             None
         );
         let app = RowDescriptor {
@@ -659,7 +669,7 @@ mod tests {
             ..row("app", ProcessKind::App, "App", None, None, None).descriptor
         };
         let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
-        // chance-ok: gated engine probe is held up to 60 s so returning under 30 s proves sample does not wait
+        // chance-ok: gated engine probe is held at FIFO up to 60 s so returning under 30 s proves sample does not wait
         assert!(started.elapsed() < Duration::from_secs(30));
         assert!(snapshot.total_memory_bytes > 0);
         assert_eq!(snapshot.engine_version, None);
@@ -667,8 +677,49 @@ mod tests {
             bytes.to_string()
         });
         assert!(report.contains("Engine: unknown"));
-        gate.unlock().unwrap();
-        drop(gate);
+
+        // Require the child to have actually started and reached the held gate.
+        let entered_deadline = Instant::now() + Duration::from_secs(30);
+        while !entered.exists() {
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| a.get().is_none()),
+                "gated engine fixture exited before reaching the gate"
+            );
+            assert!(
+                Instant::now() < entered_deadline,
+                "gated engine fixture never started"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started")),
+            None,
+            "held probe must remain unknown before release"
+        );
+        // Release the FIFO gate and require the real probe result so a broken script cannot fake None.
+        let _unblock = std::fs::OpenOptions::new().write(true).open(&gate).unwrap();
+        drop(_unblock);
+        let finish_deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(version) = sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started"))
+            {
+                assert_eq!(version, "evb-engine 9.9.9");
+                break;
+            }
+            assert!(
+                Instant::now() < finish_deadline,
+                "released engine fixture never reported its version"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         let engine = dir.path().join("engine");
         // Its child keeps the output open after the engine itself is stopped.
@@ -677,7 +728,7 @@ mod tests {
 
         let started = Instant::now();
         assert_eq!(probe_engine_version(&engine), None);
-        // chance-ok: stuck engine sleeps 60 s so returning under VERSION_LIMIT + 30 s proves process-tree kill
+        // chance-ok: stuck engine and its pipe-holding child sleep 60 s so returning under VERSION_LIMIT + 30 s proves bounded_command stops the engine and returns without waiting on orphaned pipe readers
         assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(30));
     }
 
