@@ -2905,6 +2905,8 @@ export default {
                 'Het opslaan van {fileName} duurt langer dan verwacht. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Uw wijzigingen zijn op deze computer bewaard; u kunt de app afsluiten en opnieuw starten, dan komen ze terug.',
             driveSilent:
                 'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
+            choiceTimedOut:
+                'De controle was niet op tijd klaar, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',

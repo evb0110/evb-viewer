@@ -2932,6 +2932,8 @@ export default {
                 'Das Speichern von {fileName} dauert länger als erwartet. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Ihre Änderungen sind auf diesem Computer gesichert; Sie können die App beenden und neu starten, dann kommen sie zurück.',
             driveSilent:
                 'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            choiceTimedOut:
+                'Die Prüfung wurde nicht rechtzeitig abgeschlossen, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:

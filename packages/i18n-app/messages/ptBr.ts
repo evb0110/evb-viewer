@@ -2894,6 +2894,8 @@ export default {
                 'Salvar {fileName} está demorando mais do que o esperado. Até terminar, esta aba não pode salvar, nem com outro nome. Suas alterações estão guardadas neste computador, então você pode sair do aplicativo e iniciá-lo novamente que elas voltarão.',
             driveSilent:
                 'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
+            choiceTimedOut:
+                'A verificação não terminou a tempo, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente ou use “Salvar como” em outro disco.',
             fileBusy:
                 'O arquivo está em uso por outro programa, por isso não foi possível gravá-lo. Feche esse programa e tente novamente, ou escolha “Salvar como” para salvar as alterações em outro local.',
             diskFull: 'O disco está cheio. Libere espaço ou use “Salvar como” em outro disco.',

@@ -2838,6 +2838,7 @@ impl Viewer {
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
                     | "errors.save.driveSilent"
+                    | "errors.save.choiceTimedOut"
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )

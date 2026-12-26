@@ -2893,6 +2893,8 @@ export default {
                 'Guardar {fileName} está tardando más de lo esperado. Hasta que termine, esta pestaña no puede guardar, ni siquiera con otro nombre. Tus cambios están guardados en este ordenador, así que puedes cerrar la aplicación y volver a abrirla y volverán.',
             driveSilent:
                 'La unidad de este archivo no responde, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo cuando responda o usa «Guardar como» en otro disco.',
+            choiceTimedOut:
+                'La comprobación no terminó a tiempo, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo o usa «Guardar como» en otro disco.',
             fileBusy:
                 'El archivo está en uso por otro programa, así que no se pudo escribir. Cierra ese programa y vuelve a intentarlo, o elige «Guardar como» para guardar los cambios en otro lugar.',
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',

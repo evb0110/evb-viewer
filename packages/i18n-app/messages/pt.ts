@@ -2899,6 +2899,8 @@ export default {
                 'Guardar {fileName} está a demorar mais do que o esperado. Até terminar, este separador não pode guardar, nem com outro nome. As suas alterações estão guardadas neste computador, por isso pode sair da aplicação e iniciá-la de novo que elas voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
+            choiceTimedOut:
+                'A verificação não terminou a tempo, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente ou use «Guardar como» noutro disco.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',

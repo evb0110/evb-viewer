@@ -2900,6 +2900,8 @@ export default {
                 'Il salvataggio di {fileName} sta richiedendo più tempo del previsto. Finché non termina, questa scheda non può salvare, nemmeno con un altro nome. Le tue modifiche sono conservate su questo computer, quindi puoi chiudere l’app e riavviarla e torneranno.',
             driveSilent:
                 'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
+            choiceTimedOut:
+                'La verifica non è terminata in tempo, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova o usa «Salva con nome» su un altro disco.',
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
