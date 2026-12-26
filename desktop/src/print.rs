@@ -18,11 +18,14 @@ use std::{
 #[cfg(any(windows, test))]
 mod raster;
 
+mod queue;
+pub(crate) use queue::{Destination, Queue};
+
 const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--save-to PDF]";
 
 struct Request {
     file: PathBuf,
-    printer: Option<String>,
+    printer: Option<Destination>,
     save_to: Option<PathBuf>,
     #[cfg(any(target_os = "linux", windows))]
     // None only for --print, which has no window. Its documented fallback on
@@ -95,7 +98,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.to_str()? {
-            "--printer" => request.printer = Some(value.into_string().ok()?),
+            "--printer" => {
+                request.printer = Some(Destination {
+                    name: value.into_string().ok()?,
+                    ..Destination::default()
+                })
+            }
             "--save-to" => request.save_to = Some(value.into()),
             _ => return None,
         }
@@ -144,7 +152,7 @@ fn handoff(path: &Path, request: &Request) -> Result<serde_json::Value, Error> {
 pub(crate) fn deliver_prepared(
     path: &Path,
     title: PathBuf,
-    printer: Option<String>,
+    printer: Option<Destination>,
     #[cfg(windows)] sheets: u32,
     #[cfg(windows)] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
@@ -192,7 +200,7 @@ pub(crate) fn dialog_parent(window: &gpui::Window) -> DialogParent {
 pub(crate) async fn queues(
     stop: &crate::jobs::Stop,
     _executor: &gpui::BackgroundExecutor,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<Queue>, Error> {
     if stop.stopped() {
         return Err(Error::new("cancelled", "the print job was cancelled"));
     }
@@ -230,7 +238,7 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::Request;
+    use super::{Destination, Queue, Request};
     use crate::engine::Error;
     use futures_lite::{StreamExt, future::block_on};
     use serde_json::{Value, json};
@@ -248,7 +256,7 @@ mod platform {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
         if let Some(queue) = &request.printer {
-            return cups(path, title, Some(queue));
+            return cups(Command::new("lp"), path, title, Some(queue));
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
         // dialog has been shown, every outcome is the user's or the portal's.
@@ -259,7 +267,7 @@ mod platform {
                     "The print service is no longer available",
                 ));
             }
-            let mut delivered = cups(path, title, None)?;
+            let mut delivered = cups(Command::new("lp"), path, title, None)?;
             delivered["portal"] = "unavailable".into();
             return Ok(delivered);
         };
@@ -271,7 +279,7 @@ mod platform {
     pub(super) async fn queues(
         stop: &crate::jobs::Stop,
         executor: &gpui::BackgroundExecutor,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Queue>, Error> {
         let portal = futures_lite::future::race(available_portal(), async {
             while !stop.stopped() {
                 executor.timer(std::time::Duration::from_millis(20)).await;
@@ -287,7 +295,11 @@ mod platform {
         }
         let mut command = Command::new("lpstat");
         command.env("LC_ALL", "C").arg("-a");
-        let (status, stdout) = queue_listing(command, stop)?;
+        let (status, stdout) = queue_listing(
+            command,
+            stop,
+            std::time::Instant::now() + std::time::Duration::from_secs(15),
+        )?;
         let queues: Vec<_> = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
@@ -302,12 +314,40 @@ mod platform {
                 "No available print dialog or accepting print queue",
             ));
         }
-        Ok(queues)
+        // Discovery runs off the UI thread. A slow or PPD-less queue must
+        // not prevent printing with its defaults, even on a large network.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let mut found = Vec::with_capacity(queues.len());
+        for name in queues {
+            if stop.stopped() {
+                return Err(Error::new("cancelled", "the print job was cancelled"));
+            }
+            let mut options = Command::new("lpoptions");
+            options.env("LC_ALL", "C").args(["-p", &name, "-l"]);
+            let listing = if std::time::Instant::now() < deadline {
+                queue_listing(options, stop, deadline)
+                    .ok()
+                    .filter(|(status, _)| status.success())
+                    .map(|(_, bytes)| bytes)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            found.push(Queue::from_listing(
+                name,
+                &String::from_utf8_lossy(&listing),
+            ));
+        }
+        if stop.stopped() {
+            return Err(Error::new("cancelled", "the print job was cancelled"));
+        }
+        Ok(found)
     }
 
     fn queue_listing(
         mut command: Command,
         stop: &crate::jobs::Stop,
+        deadline: std::time::Instant,
     ) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
         use std::{fs, process::Stdio, time::Duration};
         let cancelled = || Error::new("cancelled", "the print job was cancelled");
@@ -331,6 +371,11 @@ mod platform {
             }
             match child.try_wait() {
                 Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::new("no-service", "printer discovery timed out"));
+                }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(error) => {
                     let _ = child.kill();
@@ -348,7 +393,12 @@ mod platform {
     #[test]
     fn a_computer_without_print_commands_has_no_print_service() {
         let missing = Command::new("/nonexistent/lpstat");
-        let error = queue_listing(missing, &crate::jobs::Stop::default()).unwrap_err();
+        let error = queue_listing(
+            missing,
+            &crate::jobs::Stop::default(),
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "no-service");
     }
 
@@ -361,7 +411,14 @@ mod platform {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf x > \"$1\"", "sh"]).arg(&marker);
         assert_eq!(
-            queue_listing(command, &stop).err().unwrap().code,
+            queue_listing(
+                command,
+                &stop,
+                std::time::Instant::now() + std::time::Duration::from_secs(60)
+            )
+            .err()
+            .unwrap()
+            .code,
             "cancelled"
         );
         assert!(!marker.exists());
@@ -383,7 +440,13 @@ mod platform {
             ])
             .arg(&marker);
         let cancel = stop.clone();
-        let running = std::thread::spawn(move || queue_listing(command, &cancel));
+        let running = std::thread::spawn(move || {
+            queue_listing(
+                command,
+                &cancel,
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+            )
+        });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !marker.exists() && !running.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -549,10 +612,14 @@ mod platform {
         response.body().deserialize().map_err(portal_error)
     }
 
-    fn cups(path: &Path, title: &str, queue: Option<&str>) -> Result<Value, Error> {
-        let mut lp = Command::new("lp");
+    fn cups(
+        mut lp: Command,
+        path: &Path,
+        title: &str,
+        queue: Option<&Destination>,
+    ) -> Result<Value, Error> {
         if let Some(queue) = queue {
-            lp.args(["-d", queue]);
+            queue.apply(&mut lp);
         }
         let output = lp
             .args(["-t", title, "--"])
@@ -567,6 +634,51 @@ mod platform {
         // "request id is QUEUE-12 (1 file(s))"
         let job = stdout.split_whitespace().nth(3).unwrap_or_default();
         Ok(json!({ "route": "cups", "job": job }))
+    }
+
+    #[test]
+    fn file_queue_receives_the_complete_pdf_and_only_selected_job_options() {
+        let root = tempfile::tempdir().unwrap();
+        let pdf = crate::whiteboard::build_blank_pdf(2);
+        let source = root.path().join("two pages.pdf");
+        std::fs::write(&source, &pdf).unwrap();
+        let submit = |queue: Destination| {
+            // This virtual lp destination spools to files, never to the host scheduler.
+            let mut command = Command::new("/bin/sh");
+            command.current_dir(root.path()).args([
+                "-ec",
+                r#"
+                while [ "$1" != "--" ]; do
+                    printf '%s=%s\n' "$1" "$2"
+                    shift 2
+                done > ticket
+                cp "$2" spool.pdf
+                echo 'request id is file-7 (1 file(s))'
+            "#,
+                "lp",
+            ]);
+            let receipt = cups(command, &source, "Test job", Some(&queue)).unwrap();
+            assert_eq!(receipt["job"], "file-7");
+            assert_eq!(std::fs::read(root.path().join("spool.pdf")).unwrap(), pdf);
+            std::fs::read_to_string(root.path().join("ticket")).unwrap()
+        };
+        let ticket = submit(Destination {
+            name: "file".into(),
+            copies: Some(3),
+            paper: Some("Letter".into()),
+            sides: Some("two-sided-short-edge".into()),
+        });
+        assert_eq!(
+            ticket,
+            "-d=file\n-n=3\n-o=media=Letter\n-o=sides=two-sided-short-edge\n-t=Test job\n"
+        );
+        assert_eq!(
+            submit(Destination {
+                name: "file".into(),
+                ..Destination::default()
+            }),
+            "-d=file\n-t=Test job\n"
+        );
     }
 }
 
@@ -594,7 +706,10 @@ mod platform {
     /// Open the dialog before spending time on rasters. The prepared PDF
     /// already has the user's page selection and imposition applied.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
-        let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
+        let printer = Printer::open(
+            request.printer.as_ref().map(|p| p.name.as_str()),
+            request.dialog_parent,
+        )?;
         raster::check(&request.stop)?;
         let sheets = engine::read_page_sizes(path)?.page_count;
         if sheets == 0

@@ -1346,7 +1346,7 @@ impl Viewer {
     pub(super) fn stage_prepared_print(
         &mut self,
         prepared: output::Prepared,
-        queues: Vec<String>,
+        queues: Vec<crate::print::Queue>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<output::Prepared> {
@@ -1366,7 +1366,7 @@ impl Viewer {
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
-        printer: Option<String>,
+        printer: Option<crate::print::Destination>,
         _window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1787,8 +1787,15 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let prepared = output::Prepared::for_test(0, Vec::new());
-                let ready =
-                    viewer.stage_prepared_print(prepared, vec!["LaserJet".into()], window, cx);
+                let ready = viewer.stage_prepared_print(
+                    prepared,
+                    vec![crate::print::Queue {
+                        name: "LaserJet".into(),
+                        ..Default::default()
+                    }],
+                    window,
+                    cx,
+                );
                 assert!(
                     ready.is_none(),
                     "CUPS queue selection must open the chooser"

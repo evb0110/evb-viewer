@@ -41,6 +41,7 @@ pub(in crate::viewport) mod numbering;
 mod ocr;
 mod optimize;
 mod output;
+mod print_options;
 mod protected;
 mod settings_page;
 mod status_bar;
@@ -155,8 +156,9 @@ enum Panel {
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
-        queues: Vec<String>,
+        queues: Vec<crate::print::Queue>,
         chosen: usize,
+        options: print_options::PrintOptions,
         footer_selected: Option<usize>,
     },
     /// M18: the password of a protected PDF.
@@ -275,7 +277,7 @@ pub(super) struct Controls {
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
     #[cfg(test)]
-    pub(super) submitted_print_queue: Option<Option<String>>,
+    pub(super) submitted_print_queue: Option<crate::print::Destination>,
 }
 
 impl Controls {
@@ -1166,12 +1168,15 @@ impl Viewer {
     pub(super) fn confirm_print(
         &mut self,
         prepared: crate::output::Prepared,
-        queues: Vec<String>,
+        queues: Vec<crate::print::Queue>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(first) = queues.first() else { return };
+        let options = print_options::PrintOptions::new(first, cx);
         self.show_panel(
             Panel::PrintConfirm {
+                options,
                 prepared: Box::new(prepared),
                 queues,
                 chosen: 0,
@@ -1182,20 +1187,31 @@ impl Viewer {
         );
     }
 
-    pub(super) fn select_print_queue(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn select_print_queue(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(Dialog {
             panel:
                 Panel::PrintConfirm {
                     queues,
                     chosen,
+                    options,
                     footer_selected,
                     ..
                 },
+            focus,
             ..
         }) = &mut self.controls.dialog
             && index < queues.len()
         {
-            *chosen = index;
+            if *chosen != index {
+                *options = print_options::PrintOptions::new(&queues[index], cx);
+                *chosen = index;
+            }
+            window.focus(focus, cx);
             *footer_selected = None;
             cx.notify();
         }
@@ -1211,6 +1227,7 @@ impl Viewer {
                     prepared,
                     queues,
                     chosen,
+                    options,
                     ..
                 },
             previous,
@@ -1218,12 +1235,12 @@ impl Viewer {
         }) = self.controls.dialog.take()
         {
             window.focus(&previous, cx);
-            let queue = queues.get(chosen).cloned();
+            let queue = options.destination(queues[chosen].name.clone(), cx);
             #[cfg(test)]
             {
                 self.controls.submitted_print_queue = Some(queue.clone());
             }
-            self.deliver_print(*prepared, queue, window, cx);
+            self.deliver_print(*prepared, Some(queue), window, cx);
             cx.notify();
         }
     }
@@ -3127,50 +3144,47 @@ impl Viewer {
                 Panel::PrintConfirm {
                     queues,
                     chosen,
+                    options,
                     footer_selected,
                     ..
                 },
+            focus,
             ..
         }) = &mut self.controls.dialog
         else {
             return true;
         };
         let queue_len = queues.len();
+        let handles = options.handles(cx);
+        let field = handles.iter().position(|handle| handle.is_focused(window));
         match key {
-            "escape" if !event.is_held => {
-                self.dismiss(window, cx);
-            }
-            "up" | "down" if queue_len > 0 => {
-                let back = key == "up";
-                *chosen = if back {
-                    (*chosen + queue_len - 1) % queue_len
-                } else {
-                    (*chosen + 1) % queue_len
-                };
-                *footer_selected = None;
+            "escape" if !event.is_held => self.dismiss(window, cx),
+            "tab" => {
+                // Queue, available controls, Cancel, Print.
+                let footer = 1 + handles.len();
+                let len = footer + 2;
+                let at = field.map_or_else(|| footer_selected.map_or(0, |i| footer + i), |i| i + 1);
+                let next = (at + if m.shift { len - 1 } else { 1 }) % len;
+                *footer_selected = next.checked_sub(footer);
+                window.focus(
+                    if next > 0 && next < footer {
+                        &handles[next - 1]
+                    } else {
+                        focus
+                    },
+                    cx,
+                );
                 cx.notify();
             }
-            "tab" | "left" | "right" => {
-                let back = key == "left" || (key == "tab" && m.shift);
-                *footer_selected = if queue_len > 0 && key == "tab" {
-                    match (*footer_selected, back) {
-                        (None, false) => Some(0),
-                        (Some(0), false) => Some(1),
-                        (Some(1), false) => None,
-                        (None, true) => Some(1),
-                        (Some(1), true) => Some(0),
-                        (Some(0), true) => None,
-                        _ => None,
-                    }
-                } else {
-                    match (*footer_selected, back) {
-                        (None, false) => Some(0),
-                        (None, true) => Some(1),
-                        (Some(0), _) => Some(1),
-                        (Some(1), _) => Some(0),
-                        _ => Some(0),
-                    }
-                };
+            _ if field.is_some() => {}
+            "up" | "down" => {
+                let delta = if key == "up" { queue_len - 1 } else { 1 };
+                let index = (*chosen + delta) % queue_len;
+                self.select_print_queue(index, window, cx);
+            }
+            "left" | "right" => {
+                *footer_selected =
+                    Some(footer_selected.map_or(usize::from(key == "left"), |i| 1 - i));
                 cx.notify();
             }
             "enter" if !event.is_held => {
