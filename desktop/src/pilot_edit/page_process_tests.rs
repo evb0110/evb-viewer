@@ -6060,3 +6060,60 @@ fn bookmark_plan_round_trip_and_undo_after_save_keep_original_links() {
         inspect(&doc.source);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn moved_bookmark_with_first_child_saves_fit_through_both_plan_calls() {
+    use crate::assistant::mcp::bookmarks::{Outline, plan, read, write};
+    for (name, id) in [
+        ("fit-set", "bookmarks.set_tree"),
+        ("fit-plan", "bookmarks.apply_plan"),
+    ] {
+        let mut doc = check_pdf(name, |path| {
+            write_pdf(
+                path,
+                [
+                    "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 200] >>",
+                    "<< /Type /Page /Parent 2 0 R /Resources <<>> >>",
+                    "<< /Type /Page /Parent 2 0 R /Resources <<>> >>",
+                    "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+                    "<< /Title (Part) /Parent 5 0 R /Dest [3 0 R /Fit] >>",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            );
+        });
+        doc.edits
+            .import_metadata(super::metadata::read(&doc.source, 2).unwrap());
+        let mut next = doc.edits.metadata().clone();
+        let outline = Outline {
+            items: next.bookmarks.as_deref().unwrap(),
+            total: 2,
+            dirty: false,
+            untitled: "Untitled",
+        };
+        let mut input = read(&outline);
+        let rows = input.get_mut("bookmarks").unwrap().as_array_mut().unwrap();
+        rows[0]["items"] = serde_json::json!([{"title":"Intro","pageIndex":1}]);
+        rows.insert(0, serde_json::json!({"title":"Preface","pageIndex":0}));
+        let (_, preview) = plan(&outline, &input, "bookmarks.preview_tree").unwrap();
+        assert_eq!(preview["diff"]["wouldChange"], true);
+        next.bookmarks = write(&outline, id, &input).unwrap().next;
+        assert!(doc.edits.set_metadata(next).unwrap());
+        doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+        let out = Command::new("qpdf")
+            .args(["--json=2", "--json-key=outlines", "--"])
+            .arg(&doc.source)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let pdf: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let part = &pdf["outlines"][1];
+        assert_eq!(part["title"], "Part");
+        assert_eq!(part["destpageposfrom1"], 1);
+        assert_eq!(part["dest"][1], "/Fit");
+        assert_eq!(part["kids"][0]["destpageposfrom1"], 2);
+    }
+}

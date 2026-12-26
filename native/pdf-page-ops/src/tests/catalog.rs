@@ -3918,3 +3918,51 @@ fn undo_after_save_restores_closed_tagged_heading_and_child() {
         }
     }
 }
+
+#[test]
+fn moved_bookmark_with_first_child_writes_fit_in_both_save_modes() {
+    let date = "D:20261226100000Z";
+    let mut doc = create_opening_page_test_document(2);
+    let page = doc.get_pages()[&1];
+    let mut part = serde_json::json!({"title":"Part","pageIndex":0,"items":[],
+        "originalDestination":{"sourceTarget":{"num":page.0,"gen":page.1},"kind":"Fit","coordinates":[]}});
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(serde_json::json!([part]), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let mut input = Vec::new();
+    doc.save_to(&mut input).unwrap();
+    part["items"] = serde_json::json!([{"title":"Intro","pageIndex":1,"items":[]}]);
+    let edit = outline_edit(
+        serde_json::json!([{"title":"Preface","pageIndex":0,"items":[]},part]),
+        serde_json::json!({"root":root,"indices":[null,0,null]}),
+    );
+    for incremental in [false, true] {
+        let bytes = if incremental {
+            append_native_mutations_to_bytes(&input, &edit, date)
+                .unwrap()
+                .data
+        } else {
+            let mut full = Document::load_mem(&input).unwrap();
+            apply_native_mutations(&mut full, &edit, date).unwrap();
+            let mut bytes = Vec::new();
+            full.save_to(&mut bytes).unwrap();
+            bytes
+        };
+        let saved = Document::load_mem(&bytes).unwrap();
+        let moved = outline_level_item_at(&saved, outline_root(&saved), 1).unwrap();
+        let dest = saved
+            .get_dictionary(moved)
+            .unwrap()
+            .get(b"Dest")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), page);
+        assert_eq!(dest[1].as_name().unwrap(), b"Fit");
+        assert!(outline_level_item_at(&saved, moved, 0).is_ok());
+    }
+}

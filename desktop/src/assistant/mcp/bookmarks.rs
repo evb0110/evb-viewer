@@ -559,73 +559,123 @@ fn target_tree(entry: &Value) -> Value {
     ])
 }
 
-fn preserve_sources(proposed: &mut [Value], current: &[Value]) {
-    fn key(entry: &Value) -> String {
-        json!([entry["title"], target_tree(entry)]).to_string()
+fn preserve_sources(proposed: &mut [Value], current: &[Value]) -> Result<(), String> {
+    const TRUSTED_FIELDS: [&str; 4] = [
+        "originalDestination",
+        "originalNamedDest",
+        "originalAction",
+        "_outlineId",
+    ];
+    // Reserve unique own targets before using descendants to distinguish repeated headings.
+    // A title without a destination cannot identify a moved action.
+    fn key(entry: &Value, subtree: bool) -> String {
+        let title = entry["title"].as_str().unwrap_or_default().trim();
+        let target = if subtree {
+            target_tree(entry)
+        } else {
+            destination(entry)
+        };
+        json!([title, target]).to_string()
     }
     fn index<'a>(items: &'a [Value], out: &mut HashMap<String, Vec<&'a Value>>) {
         for entry in items {
-            out.entry(key(entry)).or_default().push(entry);
+            for subtree in [false, true] {
+                out.entry(key(entry, subtree)).or_default().push(entry);
+            }
             index(kids(entry), out);
         }
     }
-    fn apply(
-        items: &mut [Value],
-        siblings: &[Value],
-        originals: &HashMap<String, Vec<&Value>>,
-        counts: &HashMap<String, usize>,
-        used: &mut HashSet<*const Value>,
-    ) {
+    struct Matches<'a> {
+        unique: HashMap<String, &'a Value>,
+        reserved: HashSet<*const Value>,
+        counts: HashMap<String, usize>,
+        used: HashSet<*const Value>,
+    }
+    fn apply(items: &mut [Value], siblings: &[Value], matches: &mut Matches) {
         let same_size = items.len() == siblings.len();
         for (position, item) in items.iter_mut().enumerate() {
-            let identity = key(item);
-            let candidates = originals.get(&identity).map_or(&[][..], Vec::as_slice);
-            let at_path = siblings.get(position);
-            let anchored =
-                page_index(item).is_some() || named(item).is_some() || !kids(item).is_empty();
-            let matched = match candidates {
-                [only] if counts.get(&identity) == Some(&1) && anchored => Some(*only),
-                _ => at_path.filter(|old| {
-                    destination(old) == destination(item)
-                        && ((old["title"] == item["title"]
-                            && (same_size || counts.get(&identity) == Some(&candidates.len())))
-                            || ((same_size || !kids(item).is_empty())
-                                && anchored
-                                && target_tree(old) == target_tree(item)
-                                && !counts.contains_key(&key(old))))
-                }),
-            }
-            .filter(|entry| used.insert(std::ptr::from_ref(*entry)));
+            let own = key(item, false);
+            let tree = key(item, true);
+            let matched = matches
+                .unique
+                .get(&own)
+                .or_else(|| matches.unique.get(&tree))
+                .copied()
+                .or_else(|| {
+                    siblings.get(position).filter(|old| {
+                        if matches.reserved.contains(&std::ptr::from_ref(*old))
+                            || destination(old) != destination(item)
+                        {
+                            return false;
+                        }
+                        if old["title"] == item["title"] {
+                            return matches.counts.get(&own) == Some(&1);
+                        }
+                        // A rename at the same position needs an unchanged target
+                        // and no competing proposal for the original subtree.
+                        (same_size || !kids(item).is_empty())
+                            && (page_index(item).is_some()
+                                || named(item).is_some()
+                                || !kids(item).is_empty())
+                            && target_tree(old) == target_tree(item)
+                            && !matches.counts.contains_key(&key(old, true))
+                    })
+                })
+                .filter(|entry| matches.used.insert(std::ptr::from_ref(*entry)));
             if let Some(old) = matched {
-                for field in [
-                    "originalDestination",
-                    "originalNamedDest",
-                    "originalAction",
-                    "_outlineId",
-                ] {
+                for field in TRUSTED_FIELDS {
                     if let Some(value) = old.get(field) {
                         item[field] = value.clone();
                     }
                 }
             }
-            apply(
-                kids_mut(item),
-                matched.map_or(&[], kids),
-                originals,
-                counts,
-                used,
-            );
+            apply(kids_mut(item), matched.map_or(&[], kids), matches);
         }
     }
     let mut originals = HashMap::new();
     index(current, &mut originals);
     let mut proposals = HashMap::new();
     index(proposed, &mut proposals);
-    let counts = proposals
+    let counts: HashMap<_, _> = proposals
         .into_iter()
         .map(|(k, entries)| (k, entries.len()))
         .collect();
-    apply(proposed, current, &originals, &counts, &mut HashSet::new());
+    let mut unique = HashMap::new();
+    for (identity, entries) in &originals {
+        let [old] = entries.as_slice() else { continue };
+        if counts.get(identity) == Some(&1)
+            && (page_index(old).is_some()
+                || named(old).is_some()
+                || (!kids(old).is_empty() && *identity == key(old, true)))
+        {
+            unique.insert(identity.clone(), *old);
+        }
+    }
+    let reserved = unique
+        .values()
+        .map(|old| std::ptr::from_ref(*old))
+        .collect();
+    let mut matches = Matches {
+        unique,
+        reserved,
+        counts,
+        used: HashSet::new(),
+    };
+    apply(proposed, current, &mut matches);
+    for (identity, entries) in originals {
+        if matches.counts.contains_key(&identity)
+            && entries.iter().any(|old| {
+                !matches.used.contains(&std::ptr::from_ref(*old))
+                    && TRUSTED_FIELDS.iter().any(|field| !old[*field].is_null())
+            })
+        {
+            return Err(
+                "Ambiguous bookmark replacement. Move or edit the existing bookmark separately."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `createAgentBookmarkPlan` and the preview's revision: the proposal, its diff and its issues.
@@ -650,7 +700,7 @@ pub fn plan(
     if plan["diff"]["wouldChange"] == false {
         return Ok((outline.items.to_vec(), plan));
     }
-    preserve_sources(&mut proposed, outline.items);
+    preserve_sources(&mut proposed, outline.items)?;
     Ok((proposed, plan))
 }
 
@@ -1088,7 +1138,7 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                     .filter_map(Value::as_object)
                     .map(|item| entry(item, outline, id))
                     .collect::<Result<Vec<_>, _>>()?;
-                preserve_sources(&mut replacement, kids(&updated));
+                preserve_sources(&mut replacement, kids(&updated))?;
                 updated["items"] = replacement.into();
             }
             list[index] = updated;
@@ -1295,6 +1345,63 @@ mod tests {
                 "color": null, "items": [],
                 "originalDestination": {"kind": "XYZ", "sourceTarget": 4, "coordinates": [0, 700, null]}}),
         ]
+    }
+
+    #[test]
+    fn a_moved_bookmark_has_priority_over_a_same_position_rename() {
+        let items = vec![
+            json!({"title":"Part","pageIndex":0,"items":[],"_outlineId":7}),
+            json!({"title":"Other","pageIndex":2,"items":[],"_outlineId":8}),
+        ];
+        let input = object(json!({"bookmarks":[
+            {"title":"Preface","pageIndex":0},
+            {"title":" Part ","pageIndex":0,"items":[{"title":"Intro","pageIndex":1}]}
+        ]}));
+        let next = write(&outline(&items), "bookmarks.set_tree", &input)
+            .unwrap()
+            .next
+            .unwrap();
+        assert!(next[0].get("_outlineId").is_none());
+        assert_eq!(next[1]["_outlineId"], 7);
+    }
+
+    #[test]
+    fn moved_bookmark_with_first_child_keeps_fit_without_binding_the_preface() {
+        let items = vec![
+            json!({"title":"Part","pageIndex":0,"items":[],"_outlineId":7,
+            "originalDestination":{"kind":"Fit","sourceTarget":{"num":3,"gen":0},"coordinates":[]}}),
+        ];
+        let o = outline(&items);
+        let mut input = read(&o);
+        let rows = input.get_mut("bookmarks").unwrap().as_array_mut().unwrap();
+        rows[0]["items"] = json!([{"title":"Intro","pageIndex":1}]);
+        rows.insert(0, json!({"title":"Preface","pageIndex":0,"_outlineId":7}));
+        for id in ["bookmarks.set_tree", "bookmarks.apply_plan"] {
+            let next = write(&o, id, &input).unwrap().next.unwrap();
+            assert_eq!(
+                next[1]["originalDestination"],
+                items[0]["originalDestination"]
+            );
+            assert_eq!(next[1]["_outlineId"], 7);
+            assert!(next[0].get("_outlineId").is_none());
+            assert!(next[1]["items"][0].get("_outlineId").is_none());
+        }
+    }
+
+    #[test]
+    fn ambiguous_bookmark_replacement_cannot_discard_a_web_action() {
+        let items = vec![json!({"title":"Web","originalAction":{"kind":"URI"},"items":[]})];
+        let o = outline(&items);
+        let mut input = read(&o);
+        input
+            .get_mut("bookmarks")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"title":"Preface","pageIndex":0}));
+        for id in ["bookmarks.set_tree", "bookmarks.apply_plan"] {
+            assert!(write(&o, id, &input).is_err());
+        }
     }
 
     #[test]
