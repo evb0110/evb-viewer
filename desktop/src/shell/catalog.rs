@@ -131,6 +131,7 @@ impl NoticeText {
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
+                | "errors.save.nameTaken"
                 | "errors.save.reservedTarget"
                 | "errors.save.reopenFailed"
                 | "errors.save.otherFailure" => Self::EditsOpen(key),
@@ -217,18 +218,16 @@ impl Strings {
         Self::for_product(language, crate::version::product_name())
     }
 
-    /// The catalog names the app "EVB Viewer Next"; every other identity shows its own name.
+    /// A text calls the app that shows it `{app}`. "EVB Viewer Next" is always the separate Next app.
     fn for_product(language: usize, product: &str) -> Self {
         let reader = GzDecoder::new(CATALOGS[language]);
         let mut entries: HashMap<String, Value> =
             serde_json::from_reader(reader).expect("embedded desktop translations");
-        if product != crate::version::NEXT_NAME {
-            for entry in entries.values_mut() {
-                if let Value::String(text) = entry
-                    && text.contains(crate::version::NEXT_NAME)
-                {
-                    *text = text.replace(crate::version::NEXT_NAME, product);
-                }
+        for entry in entries.values_mut() {
+            if let Value::String(text) = entry
+                && text.contains("{app}")
+            {
+                *text = text.replace("{app}", product);
             }
         }
         Self {
@@ -571,24 +570,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_text_names_the_app_that_shows_it() {
+    fn every_text_names_the_app_it_means() {
+        const NEXT: &str = crate::version::NEXT_NAME;
+        const STABLE: &str = "EVB Viewer";
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
-            let named = |product| {
+            for product in [STABLE, NEXT] {
                 let strings = Strings::for_product(index, product);
-                assert!(
-                    strings
-                        .text("dialogs.defaultViewer.messageNext")
-                        .contains(product),
-                    "{code}"
-                );
-                strings
-                    .entries
-                    .values()
-                    .filter(|entry| entry.to_string().contains(crate::version::NEXT_NAME))
-                    .count()
-            };
-            assert_eq!(named("EVB Viewer"), 0, "{code}");
-            assert!(named(crate::version::NEXT_NAME) > 0, "{code}");
+                for key in [
+                    "menu.logFileName",
+                    "menu.hideApp",
+                    "dialogs.defaultViewer.messageNext",
+                    "dialogs.defaultViewer.setFailed",
+                    "settings.defaultViewerDescription",
+                    "settings.defaultViewerAlreadyDefault",
+                ] {
+                    let text = strings.text(key);
+                    assert!(text.contains(product), "{code} {key}: {text}");
+                    assert_eq!(text.contains(NEXT), product == NEXT, "{code} {key}: {text}");
+                }
+                // These are about both apps, whichever of them shows them.
+                for key in [
+                    "nextImport.movedTitle",
+                    "nextImport.sharedDescription",
+                    "nextImport.linkedDescription",
+                    "nextImport.unfinishedDescription",
+                    "updates.successorReadyDescription",
+                ] {
+                    let text = strings.text(key);
+                    let others = text.replacen(NEXT, "", 1);
+                    assert!(text.contains(NEXT), "{code} {key}: {text}");
+                    assert_eq!(others.matches(STABLE).count(), 1, "{code} {key}: {text}");
+                }
+                for key in ["nextImport.laterTitle", "nextImport.appKeptTitle"] {
+                    let text = strings.text(key);
+                    assert!(text.contains(NEXT), "{code} {key}: {text}");
+                }
+                for (key, entry) in strings.entries.iter() {
+                    assert!(!entry.to_string().contains("{app}"), "{code} {key}");
+                }
+            }
         }
     }
 
@@ -720,6 +740,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
+                NoticeText::Key("errors.save.nameTaken"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),

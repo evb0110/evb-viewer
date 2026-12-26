@@ -278,8 +278,10 @@ fn open_rw(path: &Path) -> io::Result<File> {
 impl DocumentDirectory {
     fn blank(store: &Store, id: String, manifest: Manifest) -> Self {
         let dir = store.root.join(DOCUMENTS_DIR).join(&id);
+        let protected = signed::read(&store.root, &id)
+            .filter(|protected| !manifest.has_ended_protection(protected));
         Self {
-            protected: signed::read(&store.root, &id),
+            protected,
             id,
             root: store.root.clone(),
             dir,
@@ -504,6 +506,11 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        if signed::read(&doc.root, id)
+            .is_some_and(|record| doc.manifest.has_ended_protection(&record))
+        {
+            signed::clear(&doc.root, id);
+        }
         doc.resolve_linked_destination();
         // A draft of a version that did not check its repair has no record of the original to protect.
         if doc.protected.is_none()
@@ -1385,6 +1392,12 @@ impl DocumentDirectory {
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
         let protected = signed::capture(path);
+        // On a volume without file ids it can equal a record that ended.
+        if self.manifest.has_ended_protection(&protected) {
+            let mut next = self.manifest.clone();
+            next.forget_ended_protection();
+            self.commit(next)?;
+        }
         signed::write(&self.root, &self.id, &protected)?;
         self.protected = Some(protected);
         Ok(())
@@ -1511,10 +1524,12 @@ impl DocumentDirectory {
             save_as_expected,
         } = options;
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
+        let mut creates = false;
         let resolved_target = match save_as {
             Some(target) => {
                 Self::check_save_as_target(&self.manifest.ext, target)?;
                 self.check_reserved_target(target)?;
+                creates = self.names_unproved_original(target);
                 Some(fsio::resolve_destination(target)?)
             }
             None if self.protected.is_some() => return Ok(SaveResult::NeedsSaveAs),
@@ -1622,7 +1637,9 @@ impl DocumentDirectory {
             });
         }
         let destination = PathBuf::from(destination);
-        let expected = if save_as.is_some() {
+        let expected = if creates {
+            publication::Expected::New
+        } else if save_as.is_some() {
             save_as_expected
         } else {
             baseline.map_or(publication::Expected::Any, publication::Expected::Version)
@@ -1640,7 +1657,36 @@ impl DocumentDirectory {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
+        if creates
+            && matches!(
+                result,
+                Ok(SaveResult::Conflict {
+                    acknowledgment_error: None,
+                    ..
+                })
+            )
+        {
+            return Err(match save_as.map(fsio::entry) {
+                Some(Err(error)) if fsio::is_missing(&error) => StoreError::ReservedTarget(
+                    "the volume cannot create a file without replacing one".into(),
+                ),
+                _ => StoreError::NameTaken,
+            });
+        }
         result
+    }
+
+    /// Whether `target` is the name in a protection record that nothing proves to be an original's. The old
+    /// app writes such a record also for a new document, by the name it suggests. A copy of a signed PDF that
+    /// it moved between windows can look the same while the drive of the original is away. So this document
+    /// may take the name, but never replace a file there.
+    fn names_unproved_original(&self, target: &Path) -> bool {
+        self.manifest.destination.is_none()
+            && self.manifest.baseline.is_none()
+            && !self.manifest.pages_missing()
+            && self.protected.as_ref().is_some_and(|protected| {
+                protected.found_no_file() && signed::is_same(target, protected)
+            })
     }
 
     /// A Save As name must represent the document's format and round-trip through the manifest.
@@ -1691,6 +1737,13 @@ impl DocumentDirectory {
             return Err(StoreError::ReservedTarget(
                 "cannot save into the application's own store".into(),
             ));
+        }
+        if self.names_unproved_original(target) {
+            return match fsio::entry(target) {
+                Ok(_) => Err(StoreError::NameTaken),
+                Err(error) if fsio::is_missing(&error) => Ok(()),
+                Err(error) => Err(error.into()),
+            };
         }
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)
@@ -1886,6 +1939,13 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                if save_as && let Some(protected) = &self.protected {
+                    next.end_protection(protected);
+                }
+                if let Some(left) = left_staged {
+                    let unsettled = next.unsettled.get_or_insert_default();
+                    unsettled.push(left.installed());
+                }
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged
@@ -2355,8 +2415,20 @@ impl DocumentDirectory {
             _ => None,
         };
         next.unsettled = (!left.is_empty()).then_some(left);
+        // A Save As created the document's file, and the app ended before it could remove the record.
+        let created = next
+            .destination
+            .as_deref()
+            .is_some_and(|destination| self.names_unproved_original(Path::new(destination)));
+        if created && let Some(protected) = &self.protected {
+            next.end_protection(protected);
+        }
         if next != manifest {
             self.commit(next)?;
+        }
+        if created {
+            signed::clear(&self.root, &self.id);
+            self.protected = None;
         }
         Ok(())
     }

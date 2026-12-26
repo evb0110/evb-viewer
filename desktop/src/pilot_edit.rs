@@ -4217,6 +4217,10 @@ pub(crate) fn store_error(error: StoreError) -> Error {
             "incomplete-original",
             "The damaged original may hold more pages. Choose another name.",
         ),
+        StoreError::NameTaken => Error::new(
+            "name-taken",
+            "A file with this name is already there. Choose another name.",
+        ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
             "The file cannot be saved there. Choose another folder.",

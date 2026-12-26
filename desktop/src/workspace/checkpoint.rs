@@ -34,7 +34,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
-        meanwhile,
+        meanwhile, signed,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -614,12 +614,11 @@ impl Checkpoints {
             {
                 continue;
             }
-            let protected = self
-                .store
-                .root()
-                .join("signed-originals")
-                .join(format!("{id}.json"))
-                .exists();
+            let root = self.store.root();
+            let record = root.join(signed::DIR).join(format!("{id}.json"));
+            let protected = record.exists()
+                && !signed::read(root, &id)
+                    .is_some_and(|record| manifest.has_ended_protection(&record));
             found.push(Recovered {
                 file_name: recovered_name(&manifest, None),
                 requires_save_as: manifest.destination.is_none() || protected || waits,

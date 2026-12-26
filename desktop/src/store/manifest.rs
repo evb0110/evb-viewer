@@ -2,7 +2,7 @@
 //! directory. Decoding accepts exactly what `isManifest` accepts. Fields this version does not know are
 //! kept and written back, as the TypeScript store's object spreads keep them.
 
-use super::witness;
+use super::{signed, witness};
 use crate::bounded_json::is_place;
 use serde_json::{Map, Value};
 
@@ -31,6 +31,10 @@ const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
 const REMOVED_BY_ASSISTANT: &str = "evbRemovedByAssistant";
 /// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
 const DISCARDED: &str = "evbDiscarded";
+/// The `signed::mark` of the protection record that a Save As ended. The record itself can still be there.
+const PROTECTION_ENDED: &str = "evbProtectionEnded";
+/// In a publish record: its file is installed, and the staging name is a second name of it.
+const INSTALLED: &str = "evbInstalled";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -189,6 +193,21 @@ pub struct PendingPublish {
     pub temp: Option<String>,
     pub baseline: Option<String>,
     pub extra: Map<String, Value>,
+}
+
+impl PendingPublish {
+    /// The record of a finished Save whose staging name could not be removed yet. The old app deletes a
+    /// staging file that has the recorded witness, or any where none is recorded, whatever the destination
+    /// holds by then. So the record gets a witness that no file has.
+    pub(super) fn installed(mut self) -> Self {
+        self.witness = Some(INSTALLED.into());
+        self.extra.insert(INSTALLED.into(), Value::Bool(true));
+        self
+    }
+
+    pub(super) fn is_installed(&self) -> bool {
+        self.extra.get(INSTALLED) == Some(&Value::Bool(true))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +369,20 @@ impl Manifest {
             PreparedOpen::Incomplete => self.mark_pages_missing(),
             PreparedOpen::Repaired => self.mark_pages_complete(),
         }
+    }
+
+    /// Notes, in the commit that names the new file, that `record` protects nothing any more.
+    pub(super) fn end_protection(&mut self, record: &signed::Protected) {
+        self.extra
+            .insert(PROTECTION_ENDED.into(), signed::mark(record).into());
+    }
+
+    pub fn has_ended_protection(&self, record: &signed::Protected) -> bool {
+        self.extra.get(PROTECTION_ENDED).and_then(Value::as_str) == Some(&signed::mark(record))
+    }
+
+    pub(super) fn forget_ended_protection(&mut self) {
+        self.extra.remove(PROTECTION_ENDED);
     }
 
     fn mark_pages_complete(&mut self) {
