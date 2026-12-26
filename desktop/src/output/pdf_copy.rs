@@ -220,6 +220,36 @@ mod tests {
         assert!(select().is_ok());
     }
 
+    /// A volume without a step that replaces nothing first gets an empty file, which can stay. The next write to
+    /// that name replaces it.
+    #[test]
+    fn an_empty_file_that_a_write_left_refuses_no_other_write() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&candidate, b"new-bytes").unwrap();
+        let cut = || Err(io::Error::other("the process ends"));
+        for point in [
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+        ] {
+            testing::on(point, cut);
+        }
+        testing::on("move-reserved", cut);
+        let select = || PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
+        select().write(&candidate, &strings).unwrap_err();
+        testing::clear();
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        select().write(&candidate, &strings).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-bytes");
+        let names = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(names, 2 + usize::from(store.exists()));
+    }
+
     /// The new file is there, or the replaced one is not back yet: the write did not simply fail.
     #[test]
     fn a_write_that_left_another_file_behind_is_uncertain_and_names_it() {

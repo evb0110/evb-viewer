@@ -1652,6 +1652,46 @@ fn a_save_as_to_a_new_name_never_replaces_a_file_that_gets_it_at_the_last_moment
     assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
+/// On that volume a crash can leave an empty file at the new name. The work is in the document, and the reader can
+/// save it under that name or where the document came from.
+#[test]
+fn an_empty_file_of_a_crashed_save_as_loses_no_work_and_refuses_no_save() {
+    for again in ["New.pdf", "Book.pdf"] {
+        let (fixture, book) = drill("empty-new", "save-as-new", "move-reserved");
+        let new = fixture.files.join("New.pdf");
+        assert_eq!(fs::read(&new).unwrap(), b"");
+        let mut doc = fixture.reopen();
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        assert!(doc.state().dirty && doc.snapshot().pending_publish.is_none());
+        assert_eq!(current_bytes(&doc), edited);
+        assert_eq!(doc.state().destination.unwrap(), resolved(&book));
+        assert!(doc.take_kept_originals().is_empty());
+        let saved = if again == "New.pdf" {
+            // As the chooser approves a file that is there.
+            let approved = witness::choice(&new).unwrap().unwrap();
+            let state = doc.state();
+            doc.save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                save_as: Some(&new),
+                save_as_expected: Expected::Version(approved),
+                ..SaveOptions::default()
+            })
+            .unwrap()
+        } else {
+            save(&mut doc)
+        };
+        assert_saved(&saved);
+        assert!(!doc.state().dirty);
+        assert_eq!(fs::read(fixture.files.join(again)).unwrap(), edited);
+        assert_eq!(
+            fixture.beside(),
+            [".0123456789abcdef.tmp", "Book.pdf", "New.pdf", "Other.pdf"]
+        );
+    }
+}
+
 /// What stands beside a copy under a made up name is of one that found it. Windows looked for it there.
 #[test]
 fn a_copy_under_a_made_up_name_recovers_nothing() {
@@ -2354,6 +2394,20 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
                 expected: doc.state().current.map(|current| current.id),
                 save_as: Some(&target),
                 save_as_expected: super::publication::Expected::Version(fact),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        }
+        "save-as-new" => {
+            refuse_moves(&[
+                "move-write-through",
+                "move-hard-link",
+                "move-exclusive-rename",
+            ]);
+            doc.save(SaveOptions {
+                expected: doc.state().current.map(|current| current.id),
+                save_as: Some(&fixture.files.join("New.pdf")),
+                save_as_expected: Expected::Missing,
                 ..SaveOptions::default()
             })
             .unwrap();
