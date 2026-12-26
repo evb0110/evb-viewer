@@ -403,6 +403,12 @@ pub(super) struct Sidebar {
     pub selected: usize,
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
+    /// Whether Search runs on this document or across all open documents.
+    pub search_scope: super::search_all::SearchScope,
+    /// Keeps this viewer notified while viewing the shared all-documents search.
+    pub all_search_obs: Option<Subscription>,
+    /// Current all-documents hit still has to be scrolled into view on this page.
+    pub all_reveal: bool,
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
@@ -427,6 +433,9 @@ impl Sidebar {
             text,
             selected,
             found: None,
+            search_scope: super::search_all::SearchScope::Current,
+            all_search_obs: None,
+            all_reveal: false,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
             numbering_open: false,
@@ -447,6 +456,7 @@ struct ColdTab {
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
+    search_source: Option<crate::search::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -463,6 +473,8 @@ impl Default for SashKey {
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
+    pub(super) viewer_id: Option<gpui::EntityId>,
+    pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
@@ -580,6 +592,7 @@ impl Viewer {
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.tab.viewer_id = Some(cx.entity_id());
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
@@ -602,6 +615,7 @@ impl Viewer {
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+                search_source: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -749,6 +763,17 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        let search_source = self.document.as_ref().map(|doc| match &doc.source {
+            super::Source::Pdf(_) => crate::search::Source::Pdf {
+                path: doc.path.clone(),
+                pages: doc.pages.len() as u32,
+            },
+            super::Source::Djvu(djvu) => crate::search::Source::Djvu {
+                grant: doc.grant.clone(),
+                components: djvu.components.clone(),
+                revision: doc.revision.to_string(),
+            },
+        });
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
@@ -761,6 +786,7 @@ impl Viewer {
             title,
             is_djvu,
             zoom_scale,
+            search_source,
         });
         let page = self.page;
         self.close_session_cold(cx);
@@ -786,6 +812,24 @@ impl Viewer {
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
         self.start_open(cold.path, cx);
         true
+    }
+
+    pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
+        if self.has_password_dialog() {
+            return None;
+        }
+        let cold = self.tab.cold.as_ref()?;
+        let source = cold.search_source.as_ref()?.clone();
+        let revision = cold
+            .revision
+            .as_deref()
+            .filter(|rev| !rev.is_empty())?
+            .to_owned();
+        Some(super::search_all::ColdSearchInfo {
+            title: cold.title.clone(),
+            source,
+            revision,
+        })
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -1234,9 +1278,27 @@ impl Viewer {
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
         let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let mut replaced_all_key = None;
         if replaced {
+            let old_key = self.doc_key(cx);
+            let old_shared = self.owner().cloned();
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
+            if let Some(old_key) = old_key {
+                let last_view = old_shared
+                    .as_ref()
+                    .is_none_or(|shared| shared.read(cx).views() == 0);
+                if last_view {
+                    replaced_all_key = Some(old_key);
+                } else {
+                    super::search_all::AllSearch::on_viewer_closed(
+                        old_key,
+                        cx.entity_id(),
+                        false,
+                        cx,
+                    );
+                }
+            }
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -1346,6 +1408,12 @@ impl Viewer {
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
+        let all_search_changed = self.notify_all_search_document_ready(replaced_all_key, cx);
+        if all_search_changed {
+            self.tab.pending_all_jump = None;
+        } else if let Some(pending) = self.tab.pending_all_jump.take() {
+            self.apply_pending_all_jump(pending, cx);
+        }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
             self.follow_note_draft(None, cx);
@@ -1453,6 +1521,7 @@ impl Viewer {
                 self.tab.generation = generation;
                 cold.path = path;
                 cold.revision = None;
+                cold.search_source = None;
                 let append = Self::whiteboard_append_anchor(
                     self.tab.whiteboard_append.take(),
                     generation,
@@ -1471,11 +1540,14 @@ impl Viewer {
                 if let Some(anchor) = append {
                     cold.view.go_to(anchor);
                 }
+                self.invalidate_all_search_entry(cx);
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
+                self.invalidate_all_search_entry(cx);
                 self.start_open(path, cx);
             } else {
+                self.invalidate_all_search_entry(cx);
                 self.reopen(path, generation, moved, cx);
             }
             self.refresh_review(cx);
@@ -1675,7 +1747,6 @@ impl Viewer {
 
     /// The tab closes for good: the view lets its document go, remembering where the reader left it.
     pub fn release(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         self.close(cx);
     }
@@ -1683,7 +1754,6 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         let discard = self.unsaved(cx);
         self.discard_open_note(cx);
@@ -1700,6 +1770,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.tab.whiteboard_append = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {

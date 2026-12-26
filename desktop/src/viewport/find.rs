@@ -1432,7 +1432,7 @@ impl Focuses {
 }
 
 /// `resolveDocumentSearchQuery`: trimmed, and a quoted query keeps its spaces.
-fn resolve(text: &str) -> String {
+pub(super) fn resolve(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
         trimmed[1..trimmed.len() - 1].to_owned()
@@ -1477,9 +1477,23 @@ impl Viewer {
         if let Some(found) = self.found_mut() {
             found.reveal = false;
         }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.all_reveal = false;
+        }
+    }
+
+    pub(super) fn search_is_running(&self, cx: &gpui::App) -> bool {
+        if self.in_all_search() {
+            self.all_search_is_running(cx)
+        } else {
+            self.found().is_some_and(|found| found.searching)
+        }
     }
 
     pub(super) fn cancel_search_run(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.in_all_search() {
+            return self.cancel_all_search_run(cx);
+        }
         let Some(found) = self.found_mut().filter(|found| found.searching) else {
             return false;
         };
@@ -1503,10 +1517,14 @@ impl Viewer {
     /// resumes at its own offset when the reader returns to this pane.
     pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
         let visible = self.search_visible();
+        if !visible {
+            super::search_all::AllSearch::cancel_if_unused(cx);
+        }
+        let single_document = visible && !self.in_all_search();
         let Some(document) = &mut self.document else {
             return;
         };
-        if !visible {
+        if !single_document {
             document.search = None;
             return;
         }
@@ -1592,6 +1610,10 @@ impl Viewer {
 
     /// Enter in the query field: a new search from the first match.
     pub(super) fn run_search(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.in_all_search() {
+            self.run_all_search(query, cx);
+            return;
+        }
         let options = self
             .found()
             .map(|found| found.query.clone())
@@ -1637,6 +1659,10 @@ impl Viewer {
     /// Enter, Next and Previous: step through the results of the query as it stands,
     /// or run it when it changed or failed.
     pub(super) fn submit_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.in_all_search() {
+            self.submit_all_search(forward, cx);
+            return;
+        }
         let Some(sidebar) = &mut self.tab.sidebar else {
             return;
         };
@@ -1877,6 +1903,9 @@ impl Viewer {
 
     /// Whether Next and Previous Match can step now: one answer for F3 and for the Edit menu.
     pub(super) fn can_step_match(&self, cx: &gpui::App) -> bool {
+        if self.in_all_search() {
+            return self.can_step_all_match(cx);
+        }
         self.document.is_some()
             && !self.keeping_start_while_opening(cx)
             && !self.scan_open()
@@ -1889,6 +1918,10 @@ impl Viewer {
 
     /// Next or Previous match, across result windows.
     pub(crate) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.in_all_search() {
+            self.step_all_match(forward, cx);
+            return;
+        }
         if !self.can_step_match(cx) {
             return;
         }
@@ -1949,6 +1982,10 @@ impl Viewer {
     }
 
     pub(super) fn toggle_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        if self.in_all_search() {
+            self.toggle_all_option(option, cx);
+            return;
+        }
         let document = self.document.as_ref().map_or(0, |d| d.id);
         let Some(sidebar) = &mut self.tab.sidebar else {
             return;
@@ -2098,6 +2135,10 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_all_search() {
+            self.all_list_key(event, window, cx);
+            return;
+        }
         if !event.keystroke.modifiers.modified() && event.keystroke.key.as_str() == "escape" {
             self.cancel_search_run(cx);
             self.focus_search(window, cx);
@@ -2201,7 +2242,11 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let focuses = &sidebar.focuses;
-        let has_matches = found.is_some_and(|f| !f.results.is_empty());
+        let has_matches = if self.in_all_search() {
+            self.all_search_has_matches(cx)
+        } else {
+            found.is_some_and(|f| !f.results.is_empty())
+        };
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, key, icon, handle) = if forward {
                 (
@@ -2296,9 +2341,20 @@ impl Viewer {
             ("search-word", "search.wholeWord", "W"),
             ("search-regex", "search.regex", ".*"),
         ];
-        let flags = found.map_or([false; 3], |f| {
-            [f.query.match_case, f.query.whole_word, f.query.use_regex]
-        });
+        let in_all = self.in_all_search();
+        let all_state = in_all
+            .then(|| super::search_all::AllSearch::try_entity(cx))
+            .flatten();
+        let flags = if in_all {
+            all_state.as_ref().map_or([false; 3], |all| {
+                let q = &all.read(cx).query;
+                [q.match_case, q.whole_word, q.use_regex]
+            })
+        } else {
+            found.map_or([false; 3], |f| {
+                [f.query.match_case, f.query.whole_word, f.query.use_regex]
+            })
+        };
         let action_size = px(crate::ui::tokens::CONTROL_HEIGHT_SM * scale);
         let hover_bg = theme.hover;
         let mut controls = div()
@@ -2307,9 +2363,7 @@ impl Viewer {
             .items_center()
             .gap(px(crate::ui::tokens::SPACE_3XS * scale))
             .px(px(crate::ui::tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .pb(px(crate::ui::tokens::SPACE_9XL * scale))
-            .border_b_1()
-            .border_color(theme.border);
+            .pb(px(crate::ui::tokens::SPACE_3XL * scale));
         for (index, (id, key, glyph)) in options.into_iter().enumerate() {
             let on = flags[index];
             let label = strings.text(key).to_owned();
@@ -2350,8 +2404,18 @@ impl Viewer {
                     })),
             );
         }
-        let searching = found.is_some_and(|f| f.searching);
-        let cancelled = found.is_some_and(|f| f.cancelled);
+        let searching = if in_all {
+            all_state
+                .as_ref()
+                .is_some_and(|all| all.read(cx).is_searching())
+        } else {
+            found.is_some_and(|f| f.searching)
+        };
+        let cancelled = if in_all {
+            all_state.as_ref().is_some_and(|all| all.read(cx).cancelled)
+        } else {
+            found.is_some_and(|f| f.cancelled)
+        };
         let action_id = if searching {
             "search-cancel"
         } else {
@@ -2424,6 +2488,12 @@ impl Viewer {
                     }
                 });
             });
+        let scope = self.search_scope_control(cx);
+        let body = if in_all {
+            self.all_search_results(ring, cx)
+        } else {
+            self.search_results(ring, cx)
+        };
         Some(
             div()
                 .flex()
@@ -2431,7 +2501,8 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(controls)
-                .children(self.search_results(ring, cx))
+                .child(scope)
+                .children(body)
                 .into_any_element(),
         )
     }

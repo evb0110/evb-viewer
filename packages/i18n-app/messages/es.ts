@@ -1970,6 +1970,9 @@ export default {
         regex: 'Usar expresión regular',
         runSearch: 'Buscar',
         runSearchHint: 'Buscar (Enter)',
+        scopeLabel: 'Buscar en',
+        scopeCurrent: 'Este documento',
+        scopeAll: 'Todos abiertos',
     },
     searchResults: {
         searching: 'Buscando…',
@@ -1977,6 +1980,13 @@ export default {
         enterSearchTerm: 'Introduce un término de búsqueda',
         enterSearchHint:
             'La búsqueda se realiza página por página, por lo que las frases no pueden abarcar saltos de página. Usa comillas dobles ("...") para conservar los espacios iniciales o finales.',
+        enterSearchAllHint: 'Busca en todos los documentos abiertos a la vez.',
+        documentsProgress: '{processed} de {total} documentos',
+        inDocuments: plural({
+            one: 'en {count} documento',
+            other: 'en {count} documentos',
+        }),
+        documentTruncatedNotice: 'Se muestran hasta {limit} coincidencias por documento.',
         typeMinChars: plural({
             one: 'Escribe al menos {count} carácter',
             other: 'Escribe al menos {count} caracteres',

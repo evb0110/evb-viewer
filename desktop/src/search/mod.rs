@@ -223,6 +223,16 @@ pub struct Pool {
 type Subscription = (Search, channel::UnboundedReceiver<Event>);
 
 impl Pool {
+    /// Drops the cached index worker thread and its temporary scratch directory.
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+
+    #[cfg(test)]
+    pub fn has_worker(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Stand in for the index thread so a view test can observe each
     /// submitted job until it is cancelled, without running an engine.
     #[cfg(test)]

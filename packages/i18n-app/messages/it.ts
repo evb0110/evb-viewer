@@ -1978,6 +1978,9 @@ export default {
         regex: 'Usa espressione regolare',
         runSearch: 'Cerca',
         runSearchHint: 'Cerca (Enter)',
+        scopeLabel: 'Cerca in',
+        scopeCurrent: 'Questo documento',
+        scopeAll: 'Tutti aperti',
     },
     searchResults: {
         searching: 'Ricerca…',
@@ -1985,6 +1988,13 @@ export default {
         enterSearchTerm: 'Inserisci un termine di ricerca',
         enterSearchHint:
             'La ricerca viene eseguita pagina per pagina, quindi le frasi non possono estendersi oltre un’interruzione di pagina. Usa le virgolette doppie ("...") per conservare gli spazi iniziali o finali.',
+        enterSearchAllHint: 'Cerca contemporaneamente in tutti i documenti aperti.',
+        documentsProgress: '{processed} di {total} documenti',
+        inDocuments: plural({
+            one: 'in {count} documento',
+            other: 'in {count} documenti',
+        }),
+        documentTruncatedNotice: 'Visualizzate fino a {limit} corrispondenze per documento.',
         typeMinChars: plural({
             one: 'Digita almeno {count} carattere',
             other: 'Digita almeno {count} caratteri',

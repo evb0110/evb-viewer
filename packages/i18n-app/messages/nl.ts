@@ -1979,6 +1979,9 @@ export default {
         regex: 'Reguliere expressie gebruiken',
         runSearch: 'Zoeken',
         runSearchHint: 'Zoeken (Enter)',
+        scopeLabel: 'Zoeken in',
+        scopeCurrent: 'Dit document',
+        scopeAll: 'Alle open',
     },
     searchResults: {
         searching: 'Zoeken…',
@@ -1986,6 +1989,13 @@ export default {
         enterSearchTerm: 'Voer een zoekterm in',
         enterSearchHint:
             'Er wordt per pagina gezocht, dus woordgroepen kunnen geen pagina-einden overspannen. Gebruik dubbele aanhalingstekens ("...") om spaties aan het begin of einde te behouden.',
+        enterSearchAllHint: 'Zoekt tegelijk in alle geopende documenten.',
+        documentsProgress: '{processed} van {total} documenten',
+        inDocuments: plural({
+            one: 'in {count} document',
+            other: 'in {count} documenten',
+        }),
+        documentTruncatedNotice: 'Maximaal {limit} overeenkomsten per document weergegeven.',
         typeMinChars: plural({
             one: 'Typ minstens {count} teken',
             other: 'Typ minstens {count} tekens',

@@ -1953,6 +1953,9 @@ export default {
         regex: 'Use regular expression',
         runSearch: 'Search',
         runSearchHint: 'Search (Enter)',
+        scopeLabel: 'Search in',
+        scopeCurrent: 'This document',
+        scopeAll: 'All open',
     },
     searchResults: {
         searching: 'Searching...',
@@ -1960,6 +1963,13 @@ export default {
         enterSearchTerm: 'Enter a search term',
         enterSearchHint:
             'Search runs page by page, so phrases do not span page breaks. Use double quotes ("...") to preserve leading or trailing spaces.',
+        enterSearchAllHint: 'Search across every open document at once.',
+        documentsProgress: '{processed} of {total} documents',
+        inDocuments: plural({
+            one: 'in {count} document',
+            other: 'in {count} documents',
+        }),
+        documentTruncatedNotice: 'Showing up to {limit} matches per document.',
         typeMinChars: plural({
             one: 'Type at least {count} character',
             other: 'Type at least {count} characters',

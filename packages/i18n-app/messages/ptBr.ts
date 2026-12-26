@@ -1975,6 +1975,9 @@ export default {
         regex: 'Usar expressão regular',
         runSearch: 'Pesquisar',
         runSearchHint: 'Pesquisar (Enter)',
+        scopeLabel: 'Pesquisar em',
+        scopeCurrent: 'Este documento',
+        scopeAll: 'Todos abertos',
     },
     searchResults: {
         searching: 'Pesquisando…',
@@ -1982,6 +1985,14 @@ export default {
         enterSearchTerm: 'Insira um termo de pesquisa',
         enterSearchHint:
             'A pesquisa é feita página por página, portanto as expressões não podem abranger quebras de página. Use aspas duplas ("...") para preservar os espaços no início ou no fim.',
+        enterSearchAllHint: 'Pesquisa em todos os documentos abertos ao mesmo tempo.',
+        documentsProgress: '{processed} de {total} documentos',
+        inDocuments: plural({
+            zero: 'em {count} documentos',
+            one: 'em {count} documento',
+            other: 'em {count} documentos',
+        }),
+        documentTruncatedNotice: 'Exibindo até {limit} correspondências por documento.',
         typeMinChars: plural({
             zero: 'Digite pelo menos {count} caracteres',
             one: 'Digite pelo menos {count} caractere',

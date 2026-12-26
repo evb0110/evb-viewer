@@ -1986,6 +1986,9 @@ export default {
         regex: 'Utiliser une expression régulière',
         runSearch: 'Rechercher',
         runSearchHint: 'Rechercher (Enter)',
+        scopeLabel: 'Rechercher dans',
+        scopeCurrent: 'Ce document',
+        scopeAll: 'Tous ouverts',
     },
     searchResults: {
         searching: 'Recherche…',
@@ -1993,6 +1996,13 @@ export default {
         enterSearchTerm: 'Saisissez un terme de recherche',
         enterSearchHint:
             'La recherche s’effectue page par page : les expressions ne peuvent donc pas s’étendre sur plusieurs pages. Utilisez des guillemets doubles ("...") pour conserver les espaces au début ou à la fin.',
+        enterSearchAllHint: 'Recherche dans tous les documents ouverts à la fois.',
+        documentsProgress: '{processed} sur {total} documents',
+        inDocuments: plural({
+            one: 'dans {count} document',
+            other: 'dans {count} documents',
+        }),
+        documentTruncatedNotice: 'Jusqu’à {limit} correspondances affichées par document.',
         typeMinChars: plural({
             one: 'Saisissez au moins {count} caractère',
             other: 'Saisissez au moins {count} caractères',

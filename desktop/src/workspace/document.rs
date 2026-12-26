@@ -626,6 +626,7 @@ impl SharedDocument {
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
+            self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.

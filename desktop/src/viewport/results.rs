@@ -24,9 +24,9 @@ use unicode_bidi::{BidiClass, bidi_class};
 const PAGE_ROW: f32 = 36.;
 const HIT_ROW: f32 = 100.;
 /// The list's inset on each side (`app-scroll-region--balanced`).
-const GUTTER: f32 = 15.;
+pub(super) const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
-const OVERSCAN: f32 = 400.;
+pub(super) const OVERSCAN: f32 = 400.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -87,7 +87,7 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
 }
 
 /// `--app-document-search-result-focus-ring`.
-fn focus_ring(cx: &gpui::App) -> Hsla {
+pub(super) fn focus_ring(cx: &gpui::App) -> Hsla {
     let dark = cx.global::<Settings>().active.dark;
     let palette = crate::ui::contrast::palette(dark);
     rgba(palette.document_search_result_focus_ring).into()
@@ -256,7 +256,7 @@ fn cut_probe(
 }
 
 /// `DocumentPanelEmptyState.vue`.
-fn empty_state(
+pub(super) fn empty_state(
     icon: &'static str,
     title: &str,
     description: String,
