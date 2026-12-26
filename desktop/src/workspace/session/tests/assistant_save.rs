@@ -34,6 +34,17 @@ struct Case<'a> {
     cx: &'a mut VisualTestContext,
 }
 
+fn repair() -> Command {
+    Command::Action {
+        tab_id: None,
+        id: "file.repair_save".into(),
+        input: serde_json::json!({}),
+        dry_run: false,
+        scoped: false,
+        edits: false,
+    }
+}
+
 /// A command under way on a server thread, as a tool call runs it.
 struct Call {
     jobs: UnboundedReceiver<Job>,
@@ -117,6 +128,29 @@ impl Case<'_> {
 
     fn save(&mut self) -> Call {
         self.call(Command::Save { tab_id: None }, Turn::default())
+    }
+
+    /// Runs the first UI step of `call` alone: what it began goes on later.
+    fn step(&mut self, call: &mut Call) {
+        for _ in 0..1000 {
+            if let Ok(job) = call.jobs.try_recv() {
+                return TestAppContext::update(self.cx, |cx| job(cx));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the command did not start");
+    }
+
+    fn annotate(&mut self, text: &str) {
+        self.cx.update(|_, cx| {
+            self.shared.update(cx, |document, cx| {
+                let mut edits = document.edits.clone().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = text.into();
+                edits.accept_sticky(note).unwrap();
+                document.set_edits("assistant", edits, cx);
+            });
+        });
     }
 
     /// Runs the UI steps of `call` until it answers, or until the question shows.
@@ -212,15 +246,7 @@ fn a_confirmed_save_of_the_assistants_deletion_saves_and_the_next_one_does_not_a
 fn a_repair_save_of_the_assistants_deletion_asks_too(cx: &mut TestAppContext) {
     let mut case = open("assistant-save-repair", cx);
     case.delete_pages(true);
-    let repair = Command::Action {
-        tab_id: None,
-        id: "file.repair_save".into(),
-        input: serde_json::json!({}),
-        dry_run: false,
-        scoped: false,
-        edits: false,
-    };
-    let mut save = case.call(repair, Turn::default());
+    let mut save = case.call(repair(), Turn::default());
     case.asked(&mut save);
     case.cx.simulate_keystrokes("escape");
     let answer = case.answer(&mut save);
@@ -230,15 +256,7 @@ fn a_repair_save_of_the_assistants_deletion_asks_too(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut TestAppContext) {
     let mut case = open("assistant-save-plain", cx);
-    case.cx.update(|_, cx| {
-        case.shared.update(cx, |document, cx| {
-            let mut edits = document.edits.clone().unwrap();
-            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-            note.text = "Remark".into();
-            edits.accept_sticky(note).unwrap();
-            document.set_edits("assistant", edits, cx);
-        });
-    });
+    case.annotate("Remark");
     case.cx.run_until_parked();
     assert!(case.dirty());
     let mut save = case.save();
@@ -295,6 +313,58 @@ fn a_question_ends_with_its_tab(cx: &mut TestAppContext) {
     assert_eq!(case.dialog(), Some("confirm-close"));
     let answer = case.answer(&mut save);
     case.unsaved(answer);
+}
+
+/// The Assistant's Save is refused, and before it asks again another Save writes the document. That one is not
+/// the Assistant's.
+#[gpui::test]
+fn another_save_does_not_answer_for_the_assistants(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-other", cx);
+    case.annotate("Remark");
+    case.cx.run_until_parked();
+    let mut save = case.save();
+    let hold = |case: &mut Case, held: bool| {
+        case.cx.update(|_, cx| {
+            case.shared
+                .update(cx, |document, _| document.correcting = held)
+        });
+    };
+    hold(&mut case, true);
+    case.step(&mut save);
+    hold(&mut case, false);
+    assert!(case.dirty(), "the Assistant's Save was refused");
+    case.viewer.update_in(case.cx, |viewer, window, cx| {
+        viewer.agent_save(window, cx);
+    });
+    case.cx.run_until_parked();
+    assert!(!case.dirty(), "the other Save was written");
+    case.answer(&mut save).unwrap_err();
+}
+
+/// The user edits on while the Assistant's Save runs: it was written all the same, and says what is left.
+#[gpui::test]
+fn a_save_with_changes_made_meanwhile_is_no_failure(cx: &mut TestAppContext) {
+    edit_on_during(Command::Save { tab_id: None }, "saved", cx);
+}
+
+#[gpui::test]
+fn a_repair_with_changes_made_meanwhile_is_no_failure(cx: &mut TestAppContext) {
+    edit_on_during(repair(), "repaired", cx);
+}
+
+fn edit_on_during(command: Command, written: &str, cx: &mut TestAppContext) {
+    let mut case = open(&format!("assistant-{written}-meanwhile"), cx);
+    case.annotate("Remark");
+    case.cx.run_until_parked();
+    let mut save = case.call(command, Turn::default());
+    case.step(&mut save);
+    assert!(case.cx.read(|cx| case.shared.read(cx).saving));
+    case.annotate("Later");
+    let saved = case.answer(&mut save).unwrap().result;
+    assert_eq!(saved[written], true);
+    assert_eq!(saved["pendingChangesAfterSave"], true);
+    assert!(saved.get("recoveredChangesNotWritten").is_none());
+    assert!(case.dirty());
 }
 
 /// The password protection goes only after a Yes, which holds for this open of the document.
