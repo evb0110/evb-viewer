@@ -303,8 +303,9 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         guarded.bytes_read.load(Ordering::Relaxed)
     );
 
-    // 2. Prove remaining eager structure ops and rasterizing lossy optimize reject oversize BEFORE reading any bytes,
-    //    and file-backed streaming ops reject oversize single streams without touching the sparse hole.
+    // 2. Prove remaining eager structure ops reject oversize BEFORE reading any bytes,
+    //    and file-backed streaming ops (including desktop optimize) reject oversize single
+    //    streams without touching the sparse hole or creating scratch files.
     let zero_read_host = GuardedSparseHost {
         path: pdf_path.clone(),
         total_len: layout.total_len,
@@ -349,7 +350,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         remove_pdfa: None,
         comparison_bytes: None,
     };
-    let opt_err = optimize(&zero_read_host, &opt_options).unwrap_err();
+    let opt_err = optimize(&guarded, &opt_options).unwrap_err();
     let opt_native = opt_err
         .downcast_ref::<NativeError>()
         .expect("optimize must return NativeError::TooLarge");
@@ -1317,7 +1318,7 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
         "expected > 512 MiB, got {total_bytes}"
     );
 
-    // 1. Inspection recommends lossless (never lossy BalancedScanned) for > 512 MiB multi-stream PDFs.
+    // 1. Inspection recommends BalancedScanned on desktop for > 512 MiB scanned multi-stream PDFs.
     let inspect_ev = run_job(
         &[&pdf_path],
         &dir.path().join("scratch-inspect"),
@@ -1329,7 +1330,7 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
     assert_eq!(inspect_ev["type"], "result", "inspect: {inspect_ev}");
     let inspect_data = &inspect_ev["result"]["report"]["data"];
     assert_eq!(inspect_data["pageCount"], 129);
-    assert_eq!(inspect_data["recommendedPreset"], "lossless");
+    assert_eq!(inspect_data["recommendedPreset"], "balancedScanned");
 
     // 2. Structural-only optimize succeeds over 512 MiB and shrinks strictly while preserving pages and pixels.
     let structural_scratch = dir.path().join("scratch-structural");
@@ -1402,7 +1403,7 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
         );
     }
 
-    // 3. The inspection-recommended Lossless preset also succeeds on the same > 512 MiB book.
+    // 3. The Lossless preset also succeeds on the same > 512 MiB book.
     let lossless_scratch = dir.path().join("scratch-lossless");
     let lossless_ev = run_job(
         &[&pdf_path],

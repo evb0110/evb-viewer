@@ -20,6 +20,7 @@ pub(crate) struct Glyph {
 pub(crate) struct Line {
     pub text: String,
     pub glyphs: Vec<Glyph>,
+    pub substituted: bool,
     pub width: f64,
     pub rtl: bool,
 }
@@ -97,6 +98,7 @@ fn shape_line(
         levels: bidi.levels[range.start..range.start + text.len()].to_vec(),
         paragraphs: vec![line_paragraph.clone()],
     };
+    let mut substituted = false;
     let mut glyphs = Vec::new();
     let mut advance = 0.0;
     let (levels, runs) = line_bidi.visual_runs(&line_paragraph, 0..text.len());
@@ -142,7 +144,14 @@ fn shape_line(
                 buffer.set_post_context(&text[run.end..script.end]);
                 let segment: String = text[run]
                     .chars()
-                    .map(|c| if covers(face, c) { c } else { '�' })
+                    .map(|c| {
+                        if covers(face, c) {
+                            c
+                        } else {
+                            substituted = true;
+                            '�'
+                        }
+                    })
                     .collect();
                 buffer.push_str(&segment);
                 buffer.guess_segment_properties();
@@ -180,6 +189,7 @@ fn shape_line(
     Line {
         text: logical_text.to_string(),
         glyphs,
+        substituted,
         width: advance,
         rtl: paragraph.level.is_rtl(),
     }

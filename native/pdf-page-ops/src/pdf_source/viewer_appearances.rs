@@ -121,7 +121,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
             "Oversized viewer appearance options",
         ));
     }
-    let options: EvbSliceOptions =
+    let mut options: EvbSliceOptions =
         crate::parse_json_sidecar_bytes(tail, "viewer appearance options")?;
     if options.edits.is_none() && tail.len() > edits::MAX_ORDINARY_TAIL_BYTES {
         return Err(domain_error(
@@ -162,7 +162,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
             "Invalid viewer appearance selection",
         ));
     }
-    if let Some(ref slice_edits) = options.edits {
+    if let Some(slice_edits) = options.edits.take() {
         let prepared = edits::prepare_slice_edits(slice_edits)?;
         *options.prepared_edits.borrow_mut() = Some(prepared);
     }
@@ -252,7 +252,7 @@ impl EvbSliceOptions {
     }
 
     fn has_edits(&self) -> bool {
-        self.edits.is_some()
+        self.edits.is_some() || self.prepared_edits.borrow().is_some()
     }
 
     fn layer_config(&self) -> layers::LayerConfig {
@@ -296,6 +296,7 @@ impl EvbSliceOptions {
         let mut prepared_guard = self.prepared_edits.borrow_mut();
         let prepared = prepared_guard.as_mut();
         let mut widgets = WidgetPaint::new();
+        let mut parent_budget = MAX_ANNOTATIONS;
         let mut selected = Vec::new();
         let mut seen = HashSet::new();
         let mut matched_source_ids = HashSet::new();
@@ -381,23 +382,40 @@ impl EvbSliceOptions {
                         ap_stream_id,
                     });
                 }
-                Some(edits::SourceEntryKind::Retain) => {
-                    matched_source_ids.insert(id);
+                Some(edits::SourceEntryKind::Retain) | None => {
+                    if edit_kind.is_some() {
+                        matched_source_ids.insert(id);
+                    }
                     if excluded_by_filter {
                         continue;
                     }
-                    if let Some(appearance) =
+                    let Some(appearance) =
                         build_untouched_appearance(target, &dict, &mut widgets, print)?
+                    else {
+                        continue;
+                    };
+                    // Projection drops the field flags when it selects stored art.
+                    // Check them here, before copying that stream into a print slice.
+                    if print
+                        && appearance.has(b"AP")
+                        && matches!(
+                            appearance.get(b"Subtype").and_then(Object::as_name),
+                            Ok(b"Widget")
+                        )
                     {
-                        selected.push(Object::Dictionary(appearance));
+                        use evb_pdf_reader::pdf_source::viewer::{
+                            collect_widget_chain, inherited_value,
+                        };
+                        let Some(chain) = collect_widget_chain(target, &dict, &mut parent_budget)?
+                        else {
+                            continue;
+                        };
+                        if matches!(inherited_value(target,&chain,b"Ff")?,Some(Object::Integer(flags)) if flags & (1<<13)!=0)
+                        {
+                            continue;
+                        }
                     }
-                }
-                None => {
-                    if let Some(appearance) =
-                        build_untouched_appearance(target, &dict, &mut widgets, print)?
-                    {
-                        selected.push(Object::Dictionary(appearance));
-                    }
+                    selected.push(Object::Dictionary(appearance));
                 }
             }
         }

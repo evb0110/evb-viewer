@@ -1663,7 +1663,7 @@ fn auto_print_keeps_every_page_and_appends_only_the_missing_appearance() {
 }
 
 #[test]
-fn auto_print_leaves_form_fields_to_the_printer() {
+fn auto_print_synthesizes_form_fields_and_preserves_valid_appearances() {
     let temp = TempPaths::new("auto-print-form-field");
     let printed = temp.root.join("printed.pdf");
     write_pdf_objects(
@@ -1678,23 +1678,75 @@ fn auto_print_leaves_form_fields_to_the_printer() {
         ],
     );
 
-    print_annotation_pdf(&temp.pdf, &printed);
     let source = fs::read(&temp.pdf).unwrap();
+    print_annotation_pdf(&temp.pdf, &printed);
+    assert_eq!(
+        fs::read(&temp.pdf).unwrap(),
+        source,
+        "Auto print must never modify the input file"
+    );
     let output = fs::read(&printed).unwrap();
     assert!(
         output.starts_with(&source),
         "Auto print appends to the source bytes"
     );
-    let (before, after) = (
-        Document::load_mem(&source).unwrap(),
-        Document::load_mem(&output).unwrap(),
+    let after = Document::load_mem(&output).unwrap();
+    let field_ap = after
+        .get_dictionary((4, 0))
+        .and_then(|widget| widget.get(b"AP"))
+        .and_then(Object::as_dict)
+        .and_then(|ap| ap.get(b"N"))
+        .and_then(Object::as_reference)
+        .expect("Auto print must synthesize /AP /N for missing form widget");
+    let field_content = String::from_utf8_lossy(
+        &after
+            .get_object(field_ap)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content,
+    )
+    .into_owned();
+    assert!(
+        field_content.contains("Tj"),
+        "Synthesized widget appearance must draw text: {field_content}"
     );
-    // The field keeps its value-only dictionary, so the printer draws it as on base.
-    assert_eq!(
-        after.get_dictionary((4, 0)).unwrap(),
-        before.get_dictionary((4, 0)).unwrap()
+    let acro = after
+        .catalog()
+        .unwrap()
+        .get(b"AcroForm")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert!(
+        !acro.get(b"NeedAppearances").unwrap().as_bool().unwrap(),
+        "Auto print clears NeedAppearances in the printed copy once all printed widgets have /AP /N"
     );
     assert!(after.get_dictionary((5, 0)).unwrap().has(b"AP"));
+
+    // Without /NeedAppearances, a widget with a valid stored /AP stays untouched.
+    fs::remove_file(&printed).unwrap();
+    write_pdf_objects(
+        &temp.pdf,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /Helv 6 0 R >> >> >> >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [4 0 R 5 0 R] >>".to_string(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ignored) /AP << /N 7 0 R >> /Rect [72 600 300 630] /F 4 /P 3 0 R >>".to_string(),
+            "<< /Type /Annot /Subtype /FreeText /Rect [72 400 300 460] /Contents (Printed note) /DA (/Helv 14 Tf 0 0 1 rg) /F 4 /P 3 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 228 30] /Length 22 >>\nstream\n0 0 1 rg 0 0 228 30 re f\nendstream".to_string(),
+        ],
+    );
+    let source2 = fs::read(&temp.pdf).unwrap();
+    print_annotation_pdf(&temp.pdf, &printed);
+    let before2 = Document::load_mem(&source2).unwrap();
+    let after2 = Document::load(&printed).unwrap();
+    assert_eq!(
+        after2.get_dictionary((4, 0)).unwrap(),
+        before2.get_dictionary((4, 0)).unwrap(),
+        "Valid stored widget /AP stays untouched when NeedAppearances is absent"
+    );
 }
 
 #[test]

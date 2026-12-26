@@ -14,6 +14,7 @@ use crate::text_box_font::{
 pub(crate) struct PrintFonts {
     programs: Vec<(ObjectId, Vec<u8>)>,
     subsets: SharedFonts,
+    pub(super) widgets: WidgetJob,
 }
 
 impl PrintFonts {
@@ -25,7 +26,9 @@ impl PrintFonts {
     }
 
     pub(crate) fn embed(self, document: &mut Document) -> Result<()> {
-        let Self { programs, subsets } = self;
+        let Self {
+            programs, subsets, ..
+        } = self;
         let programs = programs.iter().map(|(_, program)| program.as_slice());
         subsets.embed(
             document,
@@ -144,7 +147,7 @@ pub(super) fn append_laid_out_text_body(
     job: &mut PrintFonts,
     resources: &mut Dictionary,
     content: &mut String,
-) {
+) -> bool {
     let color = colour(body.color, true);
     let text = body.text;
     if let Some((font, simple_font)) = body.font_resources.iter().find_map(|fonts| {
@@ -179,6 +182,7 @@ pub(super) fn append_laid_out_text_body(
             ));
         }
         content.push_str("ET Q\n");
+        true
     } else {
         // The job's indexes of this label's programs: complete document
         // programs precede the portable script fonts.
@@ -213,6 +217,9 @@ pub(super) fn append_laid_out_text_body(
             |width, size| layout_with_fonts(text, width, size, &programs, None),
             content,
         );
+        let covered = lines
+            .iter()
+            .all(|line| !line.substituted && line.glyphs.iter().all(|glyph| glyph.id != 0));
         for glyph in lines.iter_mut().flat_map(|line| &mut line.glyphs) {
             glyph.font = order[glyph.font];
         }
@@ -224,6 +231,7 @@ pub(super) fn append_laid_out_text_body(
             size,
             body.alignment,
         ));
+        covered
     }
 }
 

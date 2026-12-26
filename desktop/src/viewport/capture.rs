@@ -456,6 +456,11 @@ impl Viewer {
             let (plan, result) = cx
                 .background_executor()
                 .spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    let result = plan
+                        .render(&source, tile, &cancel)
+                        .and_then(Captured::into_png);
+                    #[cfg(not(target_os = "macos"))]
                     let result = plan.render(&source, tile, &cancel);
                     (plan, result)
                 })
@@ -508,9 +513,9 @@ impl Viewer {
     }
 
     #[cfg(target_os = "macos")]
-    fn write_capture(&mut self, capture: Captured, area: Rect, cx: &mut Context<Self>) {
+    fn write_capture(&mut self, png: Vec<u8>, area: Rect, cx: &mut Context<Self>) {
         self.capture = Capture::Copying;
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, capture.png);
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
         cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
         self.capture_result(Ok(()), area, cx);
     }
@@ -632,10 +637,10 @@ fn capture_size_refusal_shows_the_active_language(cx: &mut gpui::TestAppContext)
         let strings = Strings::new(crate::shell::catalog::language("de"));
         cx.global_mut::<Settings>().active.strings = strings.clone();
         let error = Plan::freeze(
-            [0, 0, 5000, 100],
+            [0, 0, 9000, 100],
             [Page {
                 number: 1,
-                bounds: [0, 0, 5000, 100],
+                bounds: [0, 0, 9000, 100],
                 matrix: [1., 0., 0., 1., 0., 0.],
             }]
             .into_iter(),
@@ -648,7 +653,7 @@ fn capture_size_refusal_shows_the_active_language(cx: &mut gpui::TestAppContext)
         );
         let expected = strings
             .text("errors.capture.smallerPixels")
-            .replace("{limit}", &strings.format_uint(4096));
+            .replace("{limit}", &strings.format_uint(8192));
         assert_eq!(
             viewer.capture.hint(&strings).as_deref(),
             Some(expected.as_str())

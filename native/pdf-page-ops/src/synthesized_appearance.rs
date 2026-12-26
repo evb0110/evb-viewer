@@ -7,7 +7,9 @@ use super::*;
 
 #[path = "synthesized_border.rs"]
 mod border;
-pub(crate) use border::{annotation_inner_rect, border_dash, ellipse_path, rectangle_appearance};
+pub(crate) use border::{
+    annotation_inner_rect, border_dash, border_is_underlined, ellipse_path, rectangle_appearance,
+};
 #[path = "synthesized_line_endings.rs"]
 mod line_endings;
 pub(crate) use line_endings::callout_bounds;

@@ -56,7 +56,7 @@ pub(crate) fn border_dash(
     .then_some(dash)
 }
 
-pub(super) fn border_is_underlined(
+pub(crate) fn border_is_underlined(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
 ) -> bool {

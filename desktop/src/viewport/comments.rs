@@ -1072,12 +1072,11 @@ impl Viewer {
                     ));
                 }
                 if capped {
-                    message.push(format!(
-                        "{} ({}/{})",
-                        strings.text("annotations.inventoryIncompleteScanLimit"),
-                        crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                        inv.total_records
-                    ));
+                    message.push(
+                        strings
+                            .text("annotations.inventoryIncompleteScanLimit")
+                            .to_owned(),
+                    );
                 }
                 if message.is_empty() {
                     let key = if inv.omissions.contains(&InventoryOmission::Cancelled) {
