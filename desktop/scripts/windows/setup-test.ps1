@@ -1672,6 +1672,7 @@ switch ($Part) {
         $held.Dispose()
         Assert ((Value $mine Folder) -eq $app) 'setup forgot a record that is not on the disk'
         Assert ((Value $mine Whole) -ceq (Value $mine Folder)) 'the record does not call a proven version whole'
+        Assert ([long](Value $mine WholeAt) -gt [long](Value $mine Since)) 'the proof is not later than the replacement'
         Assert ($null -eq (Value $mine NewApp)) 'the proven version is still called new'
         Write-Host 'ok: a proven version is called whole'
         # The next setup is cut while it unpacks.
@@ -1706,6 +1707,17 @@ switch ($Part) {
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
         Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
+        # The answer comes while the own record is still there, and a cut leaves it.
+        $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
+        $whole = $folder = $null
+        while (-not $whole -and -not $process.HasExited) {
+            $whole = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Whole', $null)
+            if ($whole) { $folder = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Folder', $null) }
+        }
+        $process.Kill($true)
+        $process.WaitForExit()
+        Assert ($folder -eq $shared) 'the own record went before the answer was there'
+        Assert ((Value $mine Whole) -ceq $shared) 'a cut after the answer lost it'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
         Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
@@ -1744,8 +1756,9 @@ switch ($Part) {
             [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
             if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
             Set-ItemProperty -LiteralPath $mine -Name Whole -Value $shared
-            Start-Sleep -Seconds 1
-            Set-ItemProperty -LiteralPath ($newer ? $mine : $machine) -Name ($newer ? 'Whole' : 'Folder') -Value $shared
+            Set-ItemProperty -LiteralPath $mine -Name WholeAt -Value "$([long](Value $machine Since) + ($newer ? 1 : -1))"
+            # Written later, and no proof of anything.
+            Set-ItemProperty -LiteralPath $machine -Name Tries -Value '1'
             $process = Start-Launched $Setup "--updated /S /allusers /D=$shared"
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $stages = 0
@@ -1769,6 +1782,40 @@ switch ($Part) {
             Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
             Write-Host "ok: an answer that is newer than the record: $newer"
         }
+
+        # A repair of the user is cut after it has counted itself, and a setup for all users
+        # has proven the folder since. The next repair only clears its record.
+        Invoke-Setup $old "/S /currentuser /D=$shared"
+        Stop-Setup '--updated /S /currentuser' $shared 'old'
+        $older = Value $mine Aside
+        if (-not (Test-Path -LiteralPath $shared)) {
+            $stage = @((Get-Item -LiteralPath "$mine\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+            Move-Item -LiteralPath $stage[0] $shared
+        }
+        $engine = Join-Path $shared 'evb-engine.exe'
+        [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
+        New-Item -Force $machine | Out-Null
+        # A short name of the same folder.
+        fsutil.exe file setshortname $shared 'SHARED~1' | Out-Null
+        $short = Join-Path $root 'SHARED~1'
+        Assert (Test-Path -LiteralPath (Join-Path $short 'evb-engine.exe')) 'the folder has no short name'
+        Set-ItemProperty -LiteralPath $machine -Name Whole -Value $short
+        Set-ItemProperty -LiteralPath $machine -Name WholeAt -Value "$([long](Value $mine Since) + 1)"
+        Set-ItemProperty -LiteralPath $mine -Name Tries -Value '1'
+        $entry = Value $runOnce "!$id-setup"
+        Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup of the user left no repair'
+        Invoke-Setup $Matches[1] $Matches[2]
+        Assert ((Get-Item -LiteralPath $engine).Length -gt 0 -and [IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the repair replaced a version that is proven'
+        Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the repair brought the older version back'
+        Assert (-not (Test-Path -LiteralPath $mine)) 'the repair left its record'
+        Assert (-not (Test-Path -LiteralPath $older)) 'the repair left the older version'
+        Assert-NoEntry 'A repair that is not needed'
+        Remove-Item -LiteralPath $machine -Recurse
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'The setup after a repair that is not needed'
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+        Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host 'ok: a repair after a proof of the other scope'
 
         # The other way round. An administrator does not follow a record of a user to
         # other folders: what it names stays, and stays recorded.

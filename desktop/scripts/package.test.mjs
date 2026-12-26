@@ -214,7 +214,8 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
         // The record goes only for a version that is proven in place.
         inOrder(evbEndSetup, [
             '!insertmacro evbProve "$INSTDIR"',
-            '${if} $evbProven == "true"\n    !insertmacro evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp',
+            '${if} $evbProven == "true"\n',
+            '!insertmacro evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp',
             'SetErrorLevel $evbExit\n  Quit',
         ]);
         inOrder(evbArm, ['WriteRegStr', 'ReadRegStr', '${if} $R1 != $R2', 'StrCpy $evbFlushed "false"']);
@@ -749,15 +750,31 @@ test('a failed flush never makes a good new version look unfinished', () => {
 
 test('the record calls an app whole only after the proof, and until the next change', () => {
     for (const macros of setupMacros()) {
-        const whole = 'evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"';
-        const gone = 'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole';
-        inOrder(macros.evbAccept, ['EVB_REPAIR_KEY}" NewApp\n      !insertmacro evbFlushRegistry', '${if} $evbFlushed == "true"\n', whole]);
-        inOrder(macros.customSectionStart, ['evbProve "$R0"', '${andIf} $evbProven == "false"\n    ' + gone, 'Call evbPutBack']);
-        inOrder(macros.customReplace, [gone, 'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"', 'evbFlushRegistry']);
-        assert.match(macros.evbForgetRepair, /!insertmacro evbForgetApp SHELL_CONTEXT ""\n/u);
-        assert.match(macros.evbForgetApp, /EVB_REPAIR_KEY\}" Whole/u);
-        // Nobody else may say it.
-        const writers = Object.values(macros).filter((text) => text.includes(whole));
+        const forget = 'evbForgetWhole SHELL_CONTEXT ""';
+        inOrder(macros.evbSayWhole, ['EVB_REPAIR_KEY}" Whole "${FOLDER}"', 'GetSystemTimeAsFileTime', 'WholeAt "$R4"', 'evbFlushRegistry']);
+        inOrder(macros.evbAccept, [
+            'NewApp\n      !insertmacro evbFlushRegistry',
+            '${if} $evbFlushed == "true"\n    !insertmacro evbSayWhole',
+        ]);
+        inOrder(macros.customSectionStart, [
+            'evbProve "$R0"',
+            '${andIf} $evbProven == "false"\n    !insertmacro ' + forget,
+            'Call evbPutBack',
+        ]);
+        inOrder(macros.customReplace, [
+            forget,
+            'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"',
+            'OldApp "$R1"',
+            'NewApp\n',
+            // An answer to the record before counts until the new one is complete.
+            'GetSystemTimeAsFileTime',
+            'Since "$R0"',
+            'evbFlushRegistry',
+        ]);
+        // Until Folder is gone, an answer to the record counts.
+        inOrder(macros.evbForgetApp, ['Folder\n', 'NewApp\n', 'Since\n']);
+        assert.doesNotMatch(macros.evbForgetRepair + macros.evbForgetApp, /Whole/u);
+        const writers = Object.values(macros).filter((text) => text.includes('!insertmacro evbSayWhole'));
         assert.deepEqual(writers, [macros.evbAccept, macros.evbAnswerOtherScope]);
     }
 });
@@ -767,15 +784,24 @@ test('a proven folder settles the record of the other scope for it', () => {
         inOrder(macros.customAfterReplace, [
             '${andIf} $evbProven == "true"\n    !insertmacro evbForgetOtherScope',
             '"--evb-user',
-            '!insertmacro evbForgetRepair\n    !insertmacro evbAnswerOtherScope',
+            // A cut between the two leaves the proof.
+            '!insertmacro evbAnswerOtherScope\n    ${if} $evbFlushed == "true"\n      !insertmacro evbForgetRepair',
         ]);
         const [all, user] = macros.evbForgetOtherScope.split('\n  ${else}\n');
-        inOrder(all, ['Call evbPersonSid', 'ReadRegStr $R0 HKU', '${andIf} $R0 == $INSTDIR', 'evbDropEntries HKU', 'evbForgetApp HKU']);
+        inOrder(all, [
+            'Call evbPersonSid',
+            'ReadRegStr $R0 HKU',
+            'Call evbSameFolder',
+            '${andIf} $R2 == "true"',
+            'evbDropEntries HKU',
+            'evbForgetApp HKU',
+        ]);
         // With the rights of an administrator no folder is taken from the record of a user.
         assert.doesNotMatch(all, /evbClearFolders|evbForgetRepair|SetShellVarContext|EVB_FOLDERS_KEY/u);
         inOrder(user, [
             'ReadRegStr $R0 HKLM',
-            '${if} $R0 == $INSTDIR',
+            'Call evbSameFolder',
+            '${if} $R2 == "true"',
             // The question of an earlier test build is in the hive of the user.
             'DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
             'ClearErrors\n      WriteRegStr HKLM "${EVB_REPAIR_KEY}" Folder "$R0"\n      ${ifNot} ${errors}',
@@ -785,22 +811,41 @@ test('a proven folder settles the record of the other scope for it', () => {
             '!insertmacro evbFlushRegistry',
             'StrCpy $installMode "CurrentUser"\n        SetShellVarContext current',
         ]);
-        inOrder(macros.evbAnswerOtherScope, ['${if} $installMode != "all"', 'ReadRegStr $R0 HKLM', '${if} $R0 == $INSTDIR', 'Whole']);
+        inOrder(macros.evbAnswerOtherScope, [
+            '${if} $installMode != "all"',
+            'ReadRegStr $R0 HKLM',
+            'Call evbSameFolder',
+            'evbSayWhole "$R0"',
+        ]);
     }
 });
 
 test('no older version takes the place of one that the other scope has proven since', () => {
     for (const macros of setupMacros()) {
-        const ask = macros.customHeader.match(/Function evbAskOtherScope[\s\S]*?FunctionEnd/u)[0];
-        inOrder(ask, ['StrCpy $evbAnswered "false"', 'Whole', '${andIf} $R0 == $R2', 'Int64Op $R4 > $R3', 'StrCpy $evbAnswered "true"']);
+        const part = (name) => macros.customHeader.match(new RegExp(`Function ${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
+        inOrder(part('evbAskOtherScope'), [
+            'StrCpy $evbAnswered "false"',
+            '" Since',
+            '" WholeAt',
+            '${if} $R3 != ""\n      ${andIf} $R4 != ""',
+            'Call evbSameFolder',
+            'Int64Op $R4 > $R3',
+            'StrCpy $evbAnswered "true"',
+        ]);
+        // Two names that lead nowhere are not the same folder.
+        inOrder(part('evbSameFolder'), [
+            '${if} $R0 != ""\n      ${andIf} $R0 == $R1',
+            'Call evbRealPath',
+            '${if} $R0 != ""\n        ${andIf} $R0 == $R1',
+        ]);
         inOrder(macros.customSectionStart, [
-            // Later the record is newer by the count of this repair.
             'Call evbAskOtherScope',
+            '${andIf} $evbAnswered == "true"\n    !insertmacro evbForgetRepair\n    !insertmacro quitSuccess',
+            // Nothing is written before that is decided.
             'Tries "$R4"',
             '${andIf} $evbAnswered == "false"',
             'Call evbPutBack',
             '${andIf} $evbAnswered == "false"\n    StrCpy $evbUnproven "true"',
-            '${if} $evbAnswered == "true"\n      !insertmacro evbForgetRepair\n      !insertmacro quitSuccess',
         ]);
     }
 });
@@ -855,7 +900,7 @@ test('setup takes the prefix of the launcher off its own path before it does any
             'StrCpy $R1 $R1 "" 4',
             'Push $EXEPATH\n    Call evbRealPath',
             'Push $R1\n    Call evbRealPath',
-            '${if} $R0 == $R2',
+            '${if} $R0 != ""\n    ${andIf} $R0 == $R2',
             'StrCpy $EXEPATH $R1',
         ]);
         assert.equal(evbPlainPath.match(/StrCpy \$EXEPATH/gu).length, 1);

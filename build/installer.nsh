@@ -180,22 +180,6 @@
   ${endIf}
 !macroend
 
-; When a key was last written, as a 64-bit number, or 0. Not for $R5 and $R6.
-!macro evbKeyTime ROOT KEY VAR
-  StrCpy ${VAR} 0
-  System::Call 'advapi32::RegOpenKeyEx(p ${ROOT}, t "${KEY}", i 0, i 0x20119, *p .R5) i .R6'
-  ${if} $R6 == 0
-    System::Call 'advapi32::RegQueryInfoKey(p R5, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, *l .R6) i .s'
-    Pop ${VAR}
-    ${if} ${VAR} == 0
-      StrCpy ${VAR} $R6
-    ${else}
-      StrCpy ${VAR} 0
-    ${endIf}
-    System::Call 'advapi32::RegCloseKey(p R5)'
-  ${endIf}
-!macroend
-
 !macro evbFlushFile FILE
   Push "${FILE}"
   Call evbFlushFile
@@ -335,6 +319,22 @@
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayIcon
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" EstimatedSize
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Other
+  ; Not before Folder: until that is gone, an answer to this record must count.
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Since
+!macroend
+
+; The version in the folder Whole was proven at the time WholeAt. That settles every
+; record for this folder with an earlier Since: the own one, and that of the other scope.
+!macro evbSayWhole FOLDER
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "${FOLDER}"
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R3)'
+  StrCpy $R4 $R3
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R4"
+  !insertmacro evbFlushRegistry
+!macroend
+
+!macro evbForgetWhole ROOT PREFIX
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" WholeAt
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Whole
 !macroend
 
@@ -363,6 +363,7 @@
 ; Belongs into customUnInstall. What the user removes must not come back.
 !macro evbCancelRepair
   ${ifNot} ${isUpdated}
+    !insertmacro evbForgetWhole SHELL_CONTEXT ""
     !insertmacro evbForgetRepair
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
     !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
@@ -952,6 +953,8 @@
     Var evbHidden
     Var evbUnproven
     Var evbAnswered
+    Var evbWhole
+    Var evbWholeAt
     Var evbGone
     Var evbUnread
     Var evbMask
@@ -1683,12 +1686,40 @@
       Exch $R0
     FunctionEnd
 
+    ; Takes two folders. Returns "true" if they are the same one, also in another spelling.
+    Function evbSameFolder
+      Exch $R1
+      Exch
+      Exch $R0
+      ${if} $R0 != ""
+      ${andIf} $R0 == $R1
+        StrCpy $R0 "true"
+      ${else}
+        Push $R0
+        Call evbRealPath
+        Pop $R0
+        Push $R1
+        Call evbRealPath
+        Pop $R1
+        ${if} $R0 != ""
+        ${andIf} $R0 == $R1
+          StrCpy $R0 "true"
+        ${else}
+          StrCpy $R0 "false"
+        ${endIf}
+      ${endIf}
+      Exch
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
     ; Sets $evbAnswered to "true" if a setup of the other scope has proven the folder of
-    ; this record after the record was written. What the record says of the app there is
+    ; this record after its replacement began. What the record says of the app there is
     ; then out of date: no older version may take the place of that one.
     Function evbAskOtherScope
       StrCpy $evbAnswered "false"
       ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
       ${if} $installMode == "all"
         Call evbPersonSid
         Pop $R1
@@ -1696,21 +1727,22 @@
           Return
         ${endIf}
         ReadRegStr $R2 HKU "$R1\${EVB_REPAIR_KEY}" Whole
-        !insertmacro evbKeyTime 0x80000002 "${EVB_REPAIR_KEY}" $R3
-        !insertmacro evbKeyTime 0x80000003 "$R1\${EVB_REPAIR_KEY}" $R4
+        ReadRegStr $R4 HKU "$R1\${EVB_REPAIR_KEY}" WholeAt
       ${else}
         ReadRegStr $R2 HKLM "${EVB_REPAIR_KEY}" Whole
-        !insertmacro evbKeyTime 0x80000001 "${EVB_REPAIR_KEY}" $R3
-        !insertmacro evbKeyTime 0x80000002 "${EVB_REPAIR_KEY}" $R4
+        ReadRegStr $R4 HKLM "${EVB_REPAIR_KEY}" WholeAt
       ${endIf}
-      ${if} $R0 != ""
-      ${andIf} $R0 == $R2
-      ${andIf} $R3 != 0
-      ${andIf} $R4 != 0
+      ${if} $R3 != ""
+      ${andIf} $R4 != ""
       ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        Push $R0
+        Push $R2
+        Call evbSameFolder
+        Pop $R1
         System::Int64Op $R4 > $R3
         Pop $R3
-        ${if} $R3 = 1
+        ${if} $R1 == "true"
+        ${andIf} $R3 = 1
           StrCpy $evbAnswered "true"
         ${endIf}
       ${endIf}
@@ -1886,7 +1918,6 @@
   !insertmacro identify_package
   StrCpy $evbRepair "false"
   StrCpy $evbLast "false"
-  ; Before this setup writes to the record.
   Call evbAskOtherScope
   StrCpy $R5 ""
   ${GetParameters} $R2
@@ -1899,6 +1930,12 @@
   ${GetOptions} $R2 "--evb-repeat" $R3
   ${ifNot} ${errors}
     StrCpy $R5 "${EVB_REPAIR_ENTRY}"
+  ${endIf}
+  ${if} $R5 != ""
+  ${andIf} $evbAnswered == "true"
+    ; There is nothing to repair. This is decided before anything is written.
+    !insertmacro evbForgetRepair
+    !insertmacro quitSuccess
   ${endIf}
   ${if} $R5 != ""
     StrCpy $evbRepair "true"
@@ -1932,7 +1969,7 @@
   !insertmacro evbProve "$R0"
   ${if} $R0 != ""
   ${andIf} $evbProven == "false"
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
+    !insertmacro evbForgetWhole SHELL_CONTEXT ""
   ${endIf}
   ${if} $R0 != ""
   ${andIf} $evbAnswered == "false"
@@ -2041,10 +2078,6 @@
   ${endIf}
 
   ${if} $evbRepair == "true"
-    ${if} $evbAnswered == "true"
-      !insertmacro evbForgetRepair
-      !insertmacro quitSuccess
-    ${endIf}
     ; Without the app and without its moved folder, the user has removed it.
     ${ifNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
       ${if} $R0 == ""
@@ -2225,10 +2258,9 @@
       !insertmacro evbFlushRegistry
     ${endIf}
   ${endIf}
-  ; The app reads this: if it is the same as Folder, only the record is left to clear.
+  ; The app reads this: only the record is left to clear.
   ${if} $evbFlushed == "true"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
-    !insertmacro evbFlushRegistry
+    !insertmacro evbSayWhole "$INSTDIR"
   ${endIf}
 !macroend
 
@@ -2240,22 +2272,32 @@
     Call evbPersonSid
     Pop $R1
     ReadRegStr $R0 HKU "$R1\${EVB_REPAIR_KEY}" Folder
+    Push $R0
+    Push $INSTDIR
+    Call evbSameFolder
+    Pop $R2
     ${if} $R1 != ""
-    ${andIf} $R0 == $INSTDIR
+    ${andIf} $R2 == "true"
       !insertmacro evbDropEntries HKU "$R1\"
       !insertmacro evbForgetApp HKU "$R1\"
+      !insertmacro evbForgetWhole HKU "$R1\"
       DeleteRegValue HKU "$R1\${EVB_REPAIR_KEY}" Aside
       !insertmacro evbDropEmptyKey HKU "$R1\${EVB_REPAIR_KEY}"
     ${endIf}
   ${else}
     ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
-    ${if} $R0 == $INSTDIR
+    Push $R0
+    Push $INSTDIR
+    Call evbSameFolder
+    Pop $R2
+    ${if} $R2 == "true"
       DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
       ClearErrors
       WriteRegStr HKLM "${EVB_REPAIR_KEY}" Folder "$R0"
       ${ifNot} ${errors}
         SetShellVarContext all
         StrCpy $installMode "all"
+        !insertmacro evbForgetWhole HKLM ""
         !insertmacro evbForgetRepair
         DeleteRegValue HKLM "${EVB_REPAIR_KEY}" User
         !insertmacro evbDropEmptyKey HKLM "${EVB_REPAIR_KEY}"
@@ -2268,13 +2310,19 @@
 !macroend
 
 ; An ordinary user cannot remove the record for all users. Then the own one says that
-; the folder is whole. It counts only while its key is the newer one of the two.
+; the folder is whole, in the spelling of the other record.
+; Belongs before the own record goes, or a cut would leave no proof.
 !macro evbAnswerOtherScope
+  !insertmacro evbForgetWhole SHELL_CONTEXT ""
+  StrCpy $evbFlushed "true"
   ${if} $installMode != "all"
     ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
-    ${if} $R0 == $INSTDIR
-      !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
-      !insertmacro evbFlushRegistry
+    Push $R0
+    Push $INSTDIR
+    Call evbSameFolder
+    Pop $R2
+    ${if} $R2 == "true"
+      !insertmacro evbSayWhole "$R0"
     ${endIf}
   ${endIf}
 !macroend
@@ -2307,6 +2355,13 @@
     StrCpy $evbProven "true"
   ${endIf}
   ${if} $evbProven == "true"
+    ${if} $evbWhole != ""
+    ${andIf} $evbWholeAt != ""
+    ${andIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$evbWhole"
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$evbWholeAt"
+      !insertmacro evbFlushRegistry
+    ${endIf}
     !insertmacro evbForgetRepair
   ${else}
     !insertmacro evbGiveUp
@@ -2372,7 +2427,18 @@
       ${endIf}
     ${endIf}
   ${endIf}
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
+  ; If this setup changes nothing, what was said before is still true.
+  StrCpy $evbWhole ""
+  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
+  ReadRegStr $evbWholeAt SHELL_CONTEXT "${EVB_REPAIR_KEY}" WholeAt
+  Push $R0
+  Push $INSTDIR
+  Call evbSameFolder
+  Pop $R2
+  ${if} $R2 == "true"
+    StrCpy $evbWhole $R0
+  ${endIf}
+  !insertmacro evbForgetWhole SHELL_CONTEXT ""
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
@@ -2391,6 +2457,9 @@
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
   ${endIf}
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+  ; Last: an answer to the record before counts until this one is complete.
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R0)'
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Since "$R0"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"
@@ -2732,8 +2801,12 @@
         DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
       ${endIf}
     ${endIf}
-    !insertmacro evbForgetRepair
     !insertmacro evbAnswerOtherScope
+    ${if} $evbFlushed == "true"
+      !insertmacro evbForgetRepair
+    ${else}
+      !insertmacro evbGiveUp
+    ${endIf}
     ${if} $evbOldElsewhere == "true"
     ${andIf} $evbHidden == "open"
       ; It is whole. The next setup removes it.
@@ -2805,9 +2878,8 @@
     Push $R1
     Call evbRealPath
     Pop $R2
-    ; A share can refuse to tell the real path of both.
-    ${if} $R0 == $R2
-    ${andIf} ${FileExists} "$R1"
+    ${if} $R0 != ""
+    ${andIf} $R0 == $R2
       StrCpy $EXEPATH $R1
     ${endIf}
   ${endIf}
