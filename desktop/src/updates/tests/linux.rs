@@ -1,7 +1,7 @@
 //! The app's half against real pipes and processes. `/bin/sh` stands in for
 //! pkexec and for the user's half of the helper.
 use super::*;
-use crate::updates::linux::{Handoff, Linux, packaged, send};
+use crate::updates::linux::{Handoff, Linux, from_package, packaged, send};
 use evb_updater::Identity;
 use evb_updater::linux::{Request, Work};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
     };
     let installer = Arc::new(Linux {
         dir: probe.dir.clone(),
+        packaged: true,
         handoff: Some(Handoff {
             install: sh("install.sh", script),
             relaunch: sh("relaunch.sh", relaunch),
@@ -393,6 +394,16 @@ impl Desk {
     }
 
     fn start(&self, version: &str, work: fn() -> Work, complete: Complete) -> Launch {
+        self.start_as(version, true, work, complete)
+    }
+
+    fn start_as(
+        &self,
+        version: &str,
+        packaged: bool,
+        work: fn() -> Work,
+        complete: Complete,
+    ) -> Launch {
         Updates::assemble(
             admit(Some("direct"), ReleaseTag::parse_version(version)),
             self.probe.settings(),
@@ -400,6 +411,7 @@ impl Desk {
             || {
                 Ok(Arc::new(Linux {
                     dir: self.probe.dir.clone(),
+                    packaged,
                     handoff: None,
                     work,
                     complete,
@@ -533,6 +545,43 @@ fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
     assert_eq!(cut_off(|| Some(true)), None);
 }
 
+/// A power cut during a manual `.deb` installation leaves no native handoff
+/// record or traces, yet a positively identified packaged copy still warns.
+#[test]
+fn an_interrupted_manual_package_install_is_reported_without_a_handoff_record() {
+    let ended = || Work::Ended;
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || Some(false))),
+        Some(Problem::Incomplete)
+    );
+
+    let desk = Desk::new();
+    let _commit = desk.probe.store().commit_install(VERSION).unwrap();
+    let Launch::Run(app) = desk.start_as(VERSION, true, ended, || Some(false)) else {
+        panic!("the app stays closed");
+    };
+    let report = app.startup_report().unwrap();
+    let previous = report.previous_handoff.as_ref().unwrap();
+    assert_eq!(previous.problem(), Some(Problem::Incomplete));
+    assert!(!desk.probe.store().legacy_marker_path().exists());
+
+    // Complete or unknown dpkg status reports nothing without a handoff trace.
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || Some(true))),
+        None
+    );
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || None)),
+        None
+    );
+
+    // An unpacked copy that did not come from our package does not warn.
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, false, ended, || Some(false))),
+        None
+    );
+}
+
 #[test]
 fn only_somebody_elses_lock_counts_as_held() {
     use std::fs::TryLockError;
@@ -584,6 +633,7 @@ fn only_the_installed_package_updates_itself() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
     }
+    assert!(from_package(identity, &exe, root));
     assert!(!packaged(identity, &exe, root), "without systemd");
     fs::create_dir_all(root.join("run/systemd/system")).unwrap();
     assert!(packaged(identity, &exe, root));

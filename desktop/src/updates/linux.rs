@@ -26,6 +26,9 @@ const CONFIRMATION: Duration = Duration::from_secs(5);
 
 pub(super) struct Linux {
     pub(super) dir: PathBuf,
+    /// Whether this binary came from our installed Debian package, even when
+    /// polkit or systemd is unavailable for automatic handoff.
+    pub(super) packaged: bool,
     /// `None` when this copy did not come from our package, or the system has
     /// no polkit or no systemd. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
@@ -49,6 +52,7 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     let dir = dirs::cache_dir()
         .ok_or("missing user cache directory")?
         .join(staging_name());
+    let is_packaged = from_package(Identity::THIS_BUILD, &exe, Path::new("/"));
     let handoff = packaged(Identity::THIS_BUILD, &exe, Path::new("/")).then(|| {
         let helper = exe.with_file_name(HELPER_EXECUTABLE).into_os_string();
         Handoff {
@@ -65,6 +69,7 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     });
     Ok(Arc::new(Linux {
         dir,
+        packaged: is_packaged,
         handoff,
         work: || linux::work(Identity::THIS_BUILD.package_name()),
         complete: || linux::complete(Identity::THIS_BUILD.package_name()),
@@ -72,16 +77,22 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     }))
 }
 
-/// Whether `exe` is the file our package installed, with all it needs to ask
-/// for the password and to know when apt is done. An unpacked or copied app is
-/// not: root would replace another installation than the one that runs.
-pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
+/// Whether `exe` is the binary our Debian package installed.
+pub(super) fn from_package(identity: Identity, exe: &Path, root: &Path) -> bool {
     let package = identity.package_name();
     let path = format!("/opt/{}/{package}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
     exe == at(&path)
         && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
             .is_ok_and(|files| files.lines().any(|file| file == path))
+}
+
+/// Whether `exe` is the file our package installed, with all it needs to ask
+/// for the password and to know when apt is done. An unpacked or copied app is
+/// not: root would replace another installation than the one that runs.
+pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
+    let at = |path: &str| root.join(path.trim_start_matches('/'));
+    from_package(identity, exe, root)
         && exe.with_file_name(HELPER_EXECUTABLE).is_file()
         && at(&format!(
             "/usr/share/polkit-1/actions/{}.update.policy",
@@ -358,7 +369,20 @@ impl Installer for Linux {
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let waits = self.running();
         let traces = linux::traces(&self.dir).is_some();
+        let refused = |problem, detail: &str| Reply::Refused {
+            problem,
+            detail: detail.into(),
+        };
         if !waits && !traces {
+            if self.packaged && (self.complete)() == Some(false) {
+                return Ok(Some((
+                    PreviousHandoff::Linux(refused(
+                        Problem::Incomplete,
+                        "dpkg has not finished with the package",
+                    )),
+                    Some(running.clone()),
+                )));
+            }
             return Ok(None);
         }
         let unended = waits || (self.work)() != Work::Ended;
@@ -367,10 +391,6 @@ impl Installer for Linux {
         }
         let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
         let (reply, tag) = result.map_or((None, None), |(reply, tag)| (Some(reply), tag));
-        let refused = |problem, detail: &str| Reply::Refused {
-            problem,
-            detail: detail.into(),
-        };
         // That this version runs is not enough: dpkg puts the app in place long
         // before it has finished with the package.
         let reply = if unended {
