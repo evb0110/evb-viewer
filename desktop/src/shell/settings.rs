@@ -933,6 +933,40 @@ struct Refused {
     agent_mcp: bool,
 }
 
+/// Privacy permissions that an unconfirmed write or post-error read may have
+/// left allowed on disk until a later write syncs the directory.
+#[derive(Clone, Copy, Default)]
+struct Unconfirmed {
+    usage_count: bool,
+    error_reports: bool,
+    agent_mcp: bool,
+}
+
+impl Unconfirmed {
+    fn from_bytes(bytes: Option<&[u8]>) -> Self {
+        let on_disk = bytes
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        Self {
+            usage_count: crate::assistant::usage::State::from_settings(&on_disk).enabled,
+            error_reports: Consent::from_settings(&on_disk) != Consent::Denied,
+            agent_mcp: consent::given(&on_disk),
+        }
+    }
+
+    fn union(&mut self, other: Self) {
+        self.usage_count |= other.usage_count;
+        self.error_reports |= other.error_reports;
+        self.agent_mcp |= other.agent_mcp;
+    }
+
+    fn conflicts_with(self, active: &Preferences) -> bool {
+        (!active.usage_count && self.usage_count)
+            || (active.error_reports == Consent::Denied && self.error_reports)
+            || (!active.agent_mcp && self.agent_mcp)
+    }
+}
+
 /// What a failed write left visible. Even another writer's file (or its
 /// absence) can restore permission at the next start. Only our own can be retried.
 struct Observed {
@@ -950,6 +984,7 @@ pub struct Settings {
     data: Value,
     saved: Option<Vec<u8>>,
     observed: Option<Observed>,
+    unconfirmed: Unconfirmed,
     writable: bool,
     /// `active.usage_count` for a count about to go out on another thread.
     usage_consent: Arc<AtomicBool>,
@@ -1220,21 +1255,8 @@ impl Settings {
         }
         // A failed folder flush leaves two possible settings at the next
         // start. A refusal must be safe under both, also during Retry.
-        let allows = |bytes: Option<&[u8]>| {
-            let on_disk = bytes
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_else(|| json!({}));
-            let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
-            (!self.active.usage_count && counts)
-                || (self.active.error_reports == Consent::Denied
-                    && Consent::from_settings(&on_disk) != Consent::Denied)
-                || (!self.active.agent_mcp && consent::given(&on_disk))
-        };
-        allows(self.saved.as_deref())
-            || self
-                .observed
-                .as_ref()
-                .is_some_and(|file| allows(file.bytes.as_deref()))
+        Unconfirmed::from_bytes(self.saved.as_deref()).conflicts_with(&self.active)
+            || self.unconfirmed.conflicts_with(&self.active)
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1296,6 +1318,7 @@ impl Settings {
             startup_notice,
             saved,
             observed: None,
+            unconfirmed: Unconfirmed::default(),
             writable,
             saving: false,
             pending: false,
@@ -1744,6 +1767,7 @@ impl Settings {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
                         store.observed = None;
+                        store.unconfirmed = Unconfirmed::default();
                         store.error = None;
                         store.error_detail = None;
                         // The user may have refused while this was written.
@@ -1763,13 +1787,26 @@ impl Settings {
                         }
                     }
                     Err((error, bytes, installed)) => {
-                        if let Ok(now) = installed {
-                            store.observed = Some(Observed {
-                                ours: now.as_ref().is_some_and(|now| {
-                                    *now == bytes || Some(now) == store.unflushed()
-                                }),
-                                bytes: now,
-                            });
+                        match installed {
+                            Ok(now) => {
+                                store
+                                    .unconfirmed
+                                    .union(Unconfirmed::from_bytes(now.as_deref()));
+                                store.observed = Some(Observed {
+                                    ours: now.as_ref().is_some_and(|now| {
+                                        *now == bytes || Some(now) == store.unflushed()
+                                    }),
+                                    bytes: now,
+                                });
+                            }
+                            Err(_) => {
+                                // Could not read back after the failure: the write may have
+                                // renamed `bytes` before failing, and ownership is unknown.
+                                store
+                                    .unconfirmed
+                                    .union(Unconfirmed::from_bytes(Some(&bytes)));
+                                store.observed = None;
+                            }
                         }
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
@@ -2037,6 +2074,145 @@ mod tests {
                 );
                 assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
             }
+        }
+    }
+
+    #[gpui::test]
+    fn unreadable_settings_after_failed_folder_flush_still_holds_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(
+                &file,
+                r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+            )
+            .unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            let target = file.clone();
+            let aside = dir.path().join("grant-snapshot.json");
+            let snapshot = aside.clone();
+            testing::on("atomic-directory-sync", move || {
+                // Simulate post-rename read(&path) failing (sharing violation, EIO, or
+                // corrupt replacement journal) after the granted bytes were renamed in.
+                let _ = fs::rename(&target, &snapshot);
+                let _ = fs::write(crate::store::replace::journal_path(&target), b"{invalid");
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            testing::clear();
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice}: unreadable post-error read must not drop grant risk"
+            );
+            // Restore the file and remove the corrupt journal; Retry settles cleanly.
+            fs::remove_file(crate::store::replace::journal_path(&file)).unwrap();
+            fs::rename(&aside, &file).unwrap();
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            let active = Settings::load(Some(dir.path())).active;
+            let allowed = match choice {
+                "reports" => active.error_reports == Consent::Granted,
+                "usage" => active.usage_count,
+                _ => active.agent_mcp,
+            };
+            assert!(!allowed, "{choice}: refusal durable after Retry");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        }
+        // Control: a non-privacy change whose post-error read fails must not hold Close/Restart.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(
+            &file,
+            r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+        )
+        .unwrap();
+        let target = file.clone();
+        testing::on("atomic-directory-sync", move || {
+            let _ = fs::remove_file(&target);
+            let _ = fs::write(crate::store::replace::journal_path(&target), b"{invalid");
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(
+            !cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+            "a theme-only failure while all privacy preferences are denied must not hold"
+        );
+    }
+
+    #[gpui::test]
+    fn repeated_failed_folder_flush_after_grant_still_holds_refusal(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(
+                &file,
+                r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false}"#,
+            )
+            .unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            testing::on("atomic-directory-sync", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            // Retry writes the refusal bytes, then also fails directory sync.
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice}: refusal is still unsynced after a second failed folder flush"
+            );
+            testing::clear();
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            let active = Settings::load(Some(dir.path())).active;
+            let allowed = match choice {
+                "reports" => active.error_reports == Consent::Granted,
+                "usage" => active.usage_count,
+                _ => active.agent_mcp,
+            };
+            assert!(!allowed, "{choice}: durable once folder sync succeeds");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
         }
     }
 
