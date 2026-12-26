@@ -6183,3 +6183,63 @@ fn moved_bookmark_with_first_child_saves_fit_through_both_plan_calls() {
         assert_eq!(part["kids"][0]["destpageposfrom1"], 2);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn repeated_contents_links_survive_an_appendix_save_and_reopen() {
+    use crate::assistant::mcp::bookmarks::{Outline, plan, read, write};
+    let mut doc = check_pdf("contents-links", |path| {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>".to_string(),
+        ];
+        objects.extend(vec![
+                "<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 300 200] >>"
+                    .to_string();
+                5
+            ]);
+        objects.extend([
+            "<< /Type /Outlines /First 9 0 R /Last 11 0 R /Count 4 >>",
+            "<< /Title (Part I) /Parent 8 0 R /Next 11 0 R /Dest [4 0 R /XYZ null null null] /First 10 0 R /Last 10 0 R /Count 1 >>",
+            "<< /Title (Contents) /Parent 9 0 R /Dest [3 0 R /XYZ null null null] >>",
+            "<< /Title (Part II) /Parent 8 0 R /Prev 9 0 R /Dest [6 0 R /XYZ null null null] /First 12 0 R /Last 12 0 R /Count 1 >>",
+            "<< /Title (Contents) /Parent 11 0 R /Dest [3 0 R /XYZ null null null] >>",
+        ].into_iter().map(str::to_owned));
+        write_pdf(path, objects);
+    });
+    doc.edits
+        .import_metadata(super::metadata::read(&doc.source, 5).unwrap());
+    let mut next = doc.edits.metadata().clone();
+    let outline = Outline {
+        items: next.bookmarks.as_deref().unwrap(),
+        total: 5,
+        dirty: false,
+        untitled: "Untitled",
+    };
+    let mut input = read(&outline);
+    input
+        .get_mut("bookmarks")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"title":"Appendix","pageIndex":4}));
+    let (_, preview) = plan(&outline, &input, "bookmarks.preview_tree").unwrap();
+    assert_eq!(preview["diff"]["addedCount"], 1);
+    next.bookmarks = write(&outline, "bookmarks.apply_plan", &input)
+        .unwrap()
+        .next;
+    assert!(doc.edits.set_metadata(next).unwrap());
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    let reopened = super::metadata::read(&doc.source, 5).unwrap();
+    let roots = reopened.bookmarks.unwrap();
+    assert_eq!(roots.len(), 3);
+    for (i, title) in ["Part I", "Part II"].into_iter().enumerate() {
+        assert_eq!(roots[i]["title"], title);
+        let link = &roots[i]["items"][0];
+        assert_eq!(link["title"], "Contents");
+        assert_eq!(link["pageIndex"], 0);
+        assert_eq!(link["originalDestination"]["kind"], "XYZ");
+    }
+    assert_eq!(roots[2]["title"], "Appendix");
+    assert_eq!(roots[2]["pageIndex"], 4);
+}

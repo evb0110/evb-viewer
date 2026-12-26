@@ -593,6 +593,9 @@ fn preserve_sources(proposed: &mut [Value], current: &[Value]) -> Result<(), Str
     }
     fn apply(items: &mut [Value], siblings: &[Value], matches: &mut Matches) {
         let same_size = items.len() == siblings.len();
+        // These siblings belong to an already matched parent. The same link can
+        // occur under several parents without being ambiguous within this one.
+        let unchanged_group = same_size && flatten(items, &[]) == flatten(siblings, &[]);
         for (position, item) in items.iter_mut().enumerate() {
             let own = key(item, false);
             let tree = key(item, true);
@@ -609,7 +612,7 @@ fn preserve_sources(proposed: &mut [Value], current: &[Value]) -> Result<(), Str
                             return false;
                         }
                         if old["title"] == item["title"] {
-                            return matches.counts.get(&own) == Some(&1);
+                            return unchanged_group || matches.counts.get(&own) == Some(&1);
                         }
                         // A rename at the same position needs an unchanged target
                         // and no competing proposal for the original subtree.
@@ -1345,6 +1348,44 @@ mod tests {
                 "color": null, "items": [],
                 "originalDestination": {"kind": "XYZ", "sourceTarget": 4, "coordinates": [0, 700, null]}}),
         ]
+    }
+
+    #[test]
+    fn repeated_contents_links_keep_their_own_parent_when_an_appendix_is_added() {
+        let items = [("Part I", 1), ("Part II", 3)].map(|(title, page)| json!({
+            "title":title, "pageIndex":page, "items":[
+                {"title":"Contents","pageIndex":0,"items":[],"_outlineId":page,
+                 "originalDestination":{"kind":"XYZ","sourceTarget":0,"coordinates":[null,null,null]}}
+            ]
+        }));
+        let o = outline(&items);
+        let mut input = read(&o);
+        let rows = input.get_mut("bookmarks").unwrap().as_array_mut().unwrap();
+        rows.push(json!({"title":"Appendix","pageIndex":4}));
+        rows[0]["items"][0]["_outlineId"] = json!(3);
+        let (_, preview) = plan(&o, &input, "bookmarks.preview_tree").unwrap();
+        assert_eq!(preview["diff"]["addedCount"], 1);
+        for id in ["bookmarks.set_tree", "bookmarks.apply_plan"] {
+            let next = write(&o, id, &input).unwrap().next.unwrap();
+            for i in 0..2 {
+                let link = &next[i]["items"][0];
+                let old = &items[i]["items"][0];
+                assert_eq!(link["_outlineId"], old["_outlineId"]);
+                assert_eq!(link["originalDestination"], old["originalDestination"]);
+            }
+            assert!(next[2].get("_outlineId").is_none());
+        }
+        // Putting both indistinguishable links under one parent is not a safe positional match.
+        let rows = input.get_mut("bookmarks").unwrap().as_array_mut().unwrap();
+        let moved = rows[0]["items"].as_array_mut().unwrap().remove(0);
+        rows[1]["items"].as_array_mut().unwrap().push(moved);
+        for id in [
+            "bookmarks.preview_tree",
+            "bookmarks.set_tree",
+            "bookmarks.apply_plan",
+        ] {
+            assert!(plan(&o, &input, id).unwrap_err().contains("Ambiguous"));
+        }
     }
 
     #[test]
