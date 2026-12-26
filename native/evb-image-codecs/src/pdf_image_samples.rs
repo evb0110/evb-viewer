@@ -6,7 +6,7 @@
 //! caller then draws the page with its general renderer) and an error for
 //! data that is not decodable.
 
-use std::io::Cursor;
+use std::{borrow::Cow, io::Cursor};
 
 use hayro_jpeg2000::{DecodeError, DecodeSettings, Image, ValidationError};
 use zune_jpeg::{
@@ -86,7 +86,9 @@ pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
 
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
 
-fn open_jpeg(bytes: &[u8], options: DecoderOptions) -> Result<JpegDecoder<Cursor<&[u8]>>> {
+type DctDecoder<'a> = JpegDecoder<Cursor<Cow<'a, [u8]>>>;
+
+fn open_jpeg(bytes: Cow<'_, [u8]>, options: DecoderOptions) -> Result<DctDecoder<'_>> {
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
     decoder
         .decode_headers()
@@ -140,7 +142,7 @@ fn prepare_dct(
     components: u8,
     color_transform: Option<i64>,
     max_pixels: u64,
-) -> Result<Option<JpegDecoder<Cursor<&[u8]>>>> {
+) -> Result<Option<DctDecoder<'_>>> {
     let default_out = match components {
         1 => ColorSpace::Luma,
         3 => ColorSpace::RGB,
@@ -152,8 +154,7 @@ fn prepare_dct(
         .set_max_width(width as usize)
         .set_max_height(height as usize);
     let options = base_options.jpeg_set_out_colorspace(default_out);
-    let closed;
-    let mut decoder = open_jpeg(bytes, options)?;
+    let mut decoder = open_jpeg(Cow::Borrowed(bytes), options)?;
     if !bytes.ends_with(&JPEG_END)
         && decoder
             .info()
@@ -161,8 +162,7 @@ fn prepare_dct(
     {
         // Some scanners leave the end marker out. Closing the data keeps the
         // decoder strict: it still refuses data that stops inside the picture.
-        closed = [bytes, &JPEG_END].concat();
-        decoder = open_jpeg(&closed, options)?;
+        decoder = open_jpeg(Cow::Owned([bytes, &JPEG_END].concat()), options)?;
     }
     let Some(info) = decoder.info() else {
         return Ok(None);
