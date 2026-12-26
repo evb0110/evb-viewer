@@ -346,7 +346,7 @@ fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let mut kept = Vec::new();
     assert!(
         files[0]
-            .settle(&Looks::default(), false, &mut kept)
+            .settle(&Looks::default(), Reached::Cut, &mut kept)
             .is_err()
     );
     assert!(kept.is_empty());
