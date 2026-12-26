@@ -428,10 +428,10 @@ impl Viewer {
             return;
         };
         crate::workspace::job_notice::notify(
-            format!("job-export-{owner}"),
+            format!("job-export-{owner}-{}", finished.seq),
             finished.line.clone(),
             body,
-            crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
+            self.job_target(cx),
             cx,
         );
     }
@@ -1296,7 +1296,9 @@ impl Viewer {
                     let doc_name = viewer.shared().and_then(|doc| {
                         crate::workspace::job_notice::file_name(&doc.read(cx).destination())
                     });
-                    let name = doc_name.as_deref().filter(|name| !finished.line.contains(name));
+                    let name = doc_name
+                        .as_deref()
+                        .filter(|name| !finished.line.contains(name));
                     let body = crate::workspace::job_notice::document_body(
                         name,
                         finished.description.as_deref(),

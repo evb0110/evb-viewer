@@ -4,7 +4,7 @@ use super::{
     chooser::{Pages, Settings},
     models::{Models, State},
     registry,
-    run::{Handle, Outline, Phase},
+    run::{Handle, LowConfidencePage, Outline, Phase},
 };
 use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
@@ -98,8 +98,8 @@ pub struct Session {
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
-    /// Document byte generation when `Status::Finished(Outcome::Applied { .. })` was committed.
-    pub applied_generation: Option<u64>,
+    /// Doubtful pages removed by a reversible page operation, keyed by file checkpoint.
+    deleted: Vec<(u64, Vec<LowConfidencePage>)>,
     /// File revision of `Status::Finished(Outcome::Applied { .. })`; stepping back below it
     /// (Undo of OCR) clears the finished OCR outcome and toast.
     pub applied_revision: Option<u64>,
@@ -155,7 +155,7 @@ impl Session {
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
-        self.applied_generation = None;
+        self.deleted.clear();
         self.applied_revision = None;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
@@ -168,19 +168,53 @@ impl Session {
             return;
         }
         self.unseen = true;
-        self.applied_generation = None;
+        self.deleted.clear();
         self.applied_revision = None;
         self.status = Status::Finished(outcome);
         self.stopping = false;
         self.generation += 1;
     }
 
-    /// Records the document generation and file revision at which the current `Applied` outcome
-    /// was committed so later page moves remap low-confidence pages and Undo clears stale state.
-    pub fn mark_applied(&mut self, generation: u64, revision: Option<u64>) {
-        if matches!(self.status, Status::Finished(Outcome::Applied { .. })) {
-            self.applied_generation = Some(generation);
-            self.applied_revision = revision;
+    /// Move the live review with the pages. The run's immutable receipt stays in original order.
+    pub fn moved(&mut self, map: Option<&crate::history::pages::PageMap>, checkpoint: Option<u64>) {
+        use crate::history::pages::Slot;
+        let Status::Finished(Outcome::Applied { outline }) = &mut self.status else {
+            return;
+        };
+        let Some(map) = map else {
+            outline.low_confidence.clear();
+            self.deleted.clear();
+            return;
+        };
+        let restored = checkpoint.and_then(|key| {
+            let index = self.deleted.iter().position(|(id, _)| *id == key)?;
+            Some(self.deleted.remove(index).1)
+        });
+        if outline.low_confidence.is_empty() && restored.is_none() {
+            return;
+        }
+        let inverse = map.invert();
+        let mut removed = Vec::new();
+        outline.low_confidence.retain_mut(|item| {
+            if let Some(Slot::From(page)) = inverse.slots().get((item.page - 1) as usize) {
+                item.page = page + 1;
+                true
+            } else {
+                removed.push(*item);
+                false
+            }
+        });
+        if let Some(restored) = restored {
+            outline.low_confidence.extend(restored);
+        }
+        outline.low_confidence.sort_by_key(|item| item.page);
+        if let Some(key) = checkpoint
+            && !removed.is_empty()
+        {
+            self.deleted.push((key, removed));
+            if self.deleted.len() > super::review::DELETED_DRAFTS_KEPT {
+                self.deleted.remove(0);
+            }
         }
     }
 
@@ -188,7 +222,7 @@ impl Session {
     pub fn clear_finished(&mut self) {
         self.status = Status::Idle;
         self.unseen = false;
-        self.applied_generation = None;
+        self.deleted.clear();
         self.applied_revision = None;
     }
 
@@ -393,11 +427,16 @@ pub fn outcome(
                 .iter()
                 .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
                 .collect();
-            let count = if kept.is_empty() {
-                0
-            } else {
-                kept.len() + outline.omitted as usize
-            };
+            let count = outline.skipped.map_or_else(
+                || {
+                    if kept.is_empty() {
+                        0
+                    } else {
+                        kept.len() + outline.omitted as usize
+                    }
+                },
+                |count| count as usize,
+            );
             let mut lines = Vec::new();
             match (count, kept.first()) {
                 (1, Some(only)) if only.page.is_some() => lines.extend(diagnostic(only)),

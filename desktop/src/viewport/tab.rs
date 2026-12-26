@@ -686,6 +686,14 @@ impl Viewer {
         viewer
     }
 
+    /// A window transfer rebuilds the viewer but preserves its tab ID.
+    pub(super) fn job_target(&self, cx: &gpui::App) -> crate::workspace::job_notice::Target {
+        crate::workspace::job_notice::Target::Tab {
+            id: self.tab.id.clone(),
+            document: self.shared().map(|doc| doc.read(cx).key),
+        }
+    }
+
     /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.password_focus(cx)

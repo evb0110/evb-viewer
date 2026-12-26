@@ -7,10 +7,8 @@
 //! - returning to the owning window dismisses any delivered notifications for that window;
 //! - diagnostic and automated sessions never send OS notifications.
 use super::{session, window::WorkspaceHandle};
-use crate::viewport::Viewer;
 use gpui::{
     AnyWindowHandle, App, Global, SharedString, SystemNotification, SystemNotificationResponse,
-    WeakEntity,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -22,7 +20,7 @@ pub enum Target {
     /// Any tab displaying the document `key` (or `fallback` if `key` has not opened in a tab yet).
     Document { key: u64, fallback: Option<u64> },
     /// A specific viewer tab (used by exports, optimization and combine errors).
-    Viewer(WeakEntity<Viewer>),
+    Tab { id: String, document: Option<u64> },
 }
 
 impl Target {
@@ -38,10 +36,6 @@ impl Target {
             key,
             fallback: Some(fallback),
         }
-    }
-
-    pub fn viewer(viewer: WeakEntity<Viewer>) -> Self {
-        Self::Viewer(viewer)
     }
 }
 
@@ -213,21 +207,15 @@ fn resolve_target(target: &Target, cx: &App) -> Option<(WorkspaceHandle, String)
     match target {
         Target::Document { key, fallback } => find_document_tab(&windows, *key, cx)
             .or_else(|| (*fallback).and_then(|key| find_document_tab(&windows, key, cx))),
-        Target::Viewer(weak) => {
-            let viewer = weak.upgrade()?;
+        Target::Tab { id, document } => {
             for handle in &windows {
-                let Ok(workspace) = handle.read(cx) else {
-                    continue;
-                };
-                let (_, tabs) = workspace.agent_tabs();
-                if let Some((tab, ..)) = tabs
-                    .into_iter()
-                    .find(|(_, _, _, candidate)| **candidate == viewer)
+                if let Ok(workspace) = handle.read(cx)
+                    && workspace.agent_tabs().1.iter().any(|(tab, ..)| *tab == id)
                 {
-                    return Some((*handle, tab.clone()));
+                    return Some((*handle, id.clone()));
                 }
             }
-            None
+            document.and_then(|key| find_document_tab(&windows, key, cx))
         }
     }
 }
@@ -368,18 +356,30 @@ mod tests {
     #[gpui::test]
     fn exports_of_one_document_keep_distinct_alerts(cx: &mut gpui::TestAppContext) {
         let (dir, handle, doc, tab, _) = setup_workspace("export-alerts", cx);
-        handle.update(cx, |workspace, window, cx| {
-            workspace.activate_tab(&tab, window, cx);
-            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
-        }).unwrap();
+        handle
+            .update(cx, |workspace, window, cx| {
+                workspace.activate_tab(&tab, window, cx);
+                workspace.choose_split_for_test(
+                    crate::workspace::layout::Direction::Right,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
         cx.run_until_parked();
         gpui::VisualTestContext::from_window(handle.window(), cx).deactivate_window();
         cx.run_until_parked();
         cx.update(|cx| {
             let key = doc.read(cx).key;
-            let views: Vec<_> = handle.read(cx).unwrap().agent_tabs().1.into_iter()
+            let views: Vec<_> = handle
+                .read(cx)
+                .unwrap()
+                .agent_tabs()
+                .1
+                .into_iter()
                 .filter(|(_, _, _, viewer)| viewer.read(cx).shared() == Some(&doc))
-                .map(|(_, _, _, viewer)| viewer.clone()).collect();
+                .map(|(_, _, _, viewer)| viewer.clone())
+                .collect();
             assert_eq!(views.len(), 2);
             for (view, line) in views.into_iter().zip(["Images saved", "DOCX saved"]) {
                 view.update(cx, |viewer, cx| {
@@ -399,27 +399,46 @@ mod tests {
         let (dir, source, doc, tab, _) = setup_workspace("moved-export", cx);
         gpui::VisualTestContext::from_window(source.window(), cx).deactivate_window();
         cx.run_until_parked();
-        source.update(cx, |workspace, window, cx| {
-            let key = doc.read(cx).key;
-            let viewer = workspace.agent_tabs().1.into_iter()
-                .find(|(id, ..)| **id == tab).unwrap().3;
-            viewer.update(cx, |viewer, cx| {
-                viewer.set_export_outcome_for_test("Images saved", cx);
-                viewer.notify_export(key, String::new(), cx);
-            });
-            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
-        }).unwrap();
+        source
+            .update(cx, |workspace, window, cx| {
+                let key = doc.read(cx).key;
+                let viewer = workspace
+                    .agent_tabs()
+                    .1
+                    .into_iter()
+                    .find(|(id, ..)| **id == tab)
+                    .unwrap()
+                    .3;
+                viewer.update(cx, |viewer, cx| {
+                    viewer.set_export_outcome_for_test("Images saved", cx);
+                    viewer.notify_export(key, String::new(), cx);
+                });
+                workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            })
+            .unwrap();
         cx.run_until_parked();
         let tag = cx.shown_system_notifications()[0].tag.clone();
-        let destination = cx.read(|cx| session::workspaces(cx).into_iter()
-            .find(|handle| handle.window_id() != source.window_id()).unwrap());
-        source.update(cx, |_, window, _| window.activate_window()).unwrap();
+        let destination = cx.read(|cx| {
+            session::workspaces(cx)
+                .into_iter()
+                .find(|handle| handle.window_id() != source.window_id())
+                .unwrap()
+        });
+        source
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
         cx.run_until_parked();
         cx.read(|cx| assert_eq!(session::front(cx).unwrap().window_id(), source.window_id()));
-        cx.simulate_system_notification_response(SystemNotificationResponse { tag, action_id: None });
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag,
+            action_id: None,
+        });
         cx.run_until_parked();
         cx.read(|cx| {
-            assert_eq!(cx.active_window().unwrap().window_id(), destination.window_id());
+            assert_eq!(
+                cx.active_window().unwrap().window_id(),
+                destination.window_id()
+            );
             assert_eq!(destination.read(cx).unwrap().agent_tabs().0, Some(&tab));
         });
         let _ = std::fs::remove_dir_all(dir);

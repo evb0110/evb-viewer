@@ -264,38 +264,15 @@ impl SharedDocument {
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
-        self.ocr.mark_applied(self.generation, revision);
+        self.ocr.applied_revision = revision;
     }
 
     /// Low-confidence pages from the last applied OCR run, mapped onto the document's current
     /// page numbers so page deletes or reorders never jump to the wrong page.
     pub fn ocr_low_confidence_pages(&self) -> Vec<run::LowConfidencePage> {
-        let Status::Finished(Outcome::Applied { outline }) = &self.ocr.status else {
-            return Vec::new();
-        };
-        if outline.low_confidence.is_empty() {
-            return Vec::new();
-        }
-        let Some(applied_generation) = self.ocr.applied_generation else {
-            return outline.low_confidence.clone();
-        };
-        match self.moves_since(applied_generation) {
-            Ok(None) => outline.low_confidence.clone(),
-            Ok(Some(map)) => (1u32..)
-                .zip(map.slots())
-                .filter_map(|(page, slot)| match slot {
-                    crate::history::pages::Slot::From(old) => outline
-                        .low_confidence
-                        .iter()
-                        .find(|item| item.page == old + 1)
-                        .map(|item| run::LowConfidencePage {
-                            page,
-                            confidence: item.confidence,
-                        }),
-                    _ => None,
-                })
-                .collect(),
-            Err(_) => Vec::new(),
+        match &self.ocr.status {
+            Status::Finished(outcome) => outcome.low_confidence_pages().to_vec(),
+            _ => Vec::new(),
         }
     }
 

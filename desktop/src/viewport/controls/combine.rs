@@ -821,7 +821,7 @@ impl Viewer {
                             format!("job-combine-{}", cx.entity_id().as_u64()),
                             failed,
                             detail_body,
-                            crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
+                            self.job_target(cx),
                             cx,
                         );
                         self.record(json!({

@@ -728,7 +728,7 @@ impl Draft {
     }
 }
 
-const DELETED_DRAFTS_KEPT: usize = 32;
+pub(super) const DELETED_DRAFTS_KEPT: usize = 32;
 
 #[derive(Clone, Debug)]
 struct StoredDraft {

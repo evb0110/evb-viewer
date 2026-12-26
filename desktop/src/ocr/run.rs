@@ -81,6 +81,8 @@ pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    /// Engine total, independent of the capped list of per-page diagnostics.
+    pub skipped: Option<u32>,
     /// Pages that received text in this run.
     pub read: u32,
     /// Pages tried in this run that yielded no text.
@@ -138,10 +140,11 @@ impl Outline {
                 .collect(),
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
             read,
+            skipped,
             textless: 0,
             low_confidence,
         };
-        let skipped = skipped.unwrap_or_else(|| outline.kept_pages() as u32);
+        let skipped = outline.kept_pages() as u32;
         outline.textless = no_text.unwrap_or_else(|| {
             if outline.errors.is_empty() {
                 requested.saturating_sub(skipped).saturating_sub(read)
@@ -154,7 +157,8 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
-        self.kept().count()
+        self.skipped
+            .map_or_else(|| self.kept().count(), |n| n as usize)
     }
 
     /// The pages that were read and seen to have text of their own.

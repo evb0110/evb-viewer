@@ -1354,13 +1354,7 @@ impl Viewer {
         {
             dialog.state = OptimizeDialog::changed_notice(cx);
             let (tag, title, body) = optimize_notice("optimizePdf.notice.documentChangedTitle", cx);
-            crate::workspace::job_notice::notify(
-                tag,
-                title,
-                body,
-                crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
-                cx,
-            );
+            crate::workspace::job_notice::notify(tag, title, body, self.job_target(cx), cx);
             cx.notify();
             return;
         }
@@ -1486,13 +1480,7 @@ impl Viewer {
             self.controls.hidden_optimize = None;
         }
         if let Some((tag, title, body)) = finished_notice {
-            crate::workspace::job_notice::notify(
-                tag,
-                title,
-                body,
-                crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
-                cx,
-            );
+            crate::workspace::job_notice::notify(tag, title, body, self.job_target(cx), cx);
         }
         self.record(event);
         cx.notify();
