@@ -404,17 +404,51 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
             fs::write(&closed, b"other bytes").unwrap();
             fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
             if File::open(&closed).is_err() {
-                assert!(refuses(&b.output, "closed.png"));
+                assert!(Destination::select(&closed, &[&b.output], &b.store).is_err());
                 // The original cannot be read any more, and the export is made from the working copy.
                 let inputs = [closed.as_path(), &b.output];
                 assert!(!refuses_any(&inputs, "free.png"));
-                assert!(refuses_any(&inputs, "photo.png") && refuses_any(&inputs, "closed.png"));
+                assert!(refuses_any(&inputs, "photo.png"));
             }
         }
         let _ = fs::remove_file(b.path("closed.png"));
     }
     testing::clear();
     assert!(Destination::select(&b.store.join("r1.pdf"), &[], &b.store).is_err());
+}
+
+/// The source comes to the chosen name right after the look at it.
+#[test]
+fn a_file_that_appears_while_the_name_is_chosen_is_not_approved() {
+    let b = Batch::new();
+    let source = fs::read(&b.output).unwrap();
+    let path = b.path("photo.png");
+    for was_there in [false, true] {
+        if was_there {
+            fs::write(&path, b"other bytes").unwrap();
+        }
+        let (from, to) = (b.output.clone(), path.clone());
+        testing::on("export-chosen", move || {
+            let _ = fs::remove_file(&to);
+            fs::hard_link(&from, &to)
+        });
+        let chosen = Destination::select(&path, &[&b.output], &b.store);
+        testing::clear();
+        assert_eq!(chosen.is_err(), was_there);
+        if let Ok(chosen) = chosen {
+            assert!(!chosen.existed());
+            let single = [Part {
+                suffix: String::new(),
+                offset: 0,
+                length: 11,
+            }];
+            let published = chosen.publish(&b.store, &b.output, &single, &|| Ok(()));
+            assert!(published.is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), source);
+        assert_eq!(fs::read(&b.output).unwrap(), source);
+        fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]

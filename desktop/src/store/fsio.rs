@@ -267,13 +267,14 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// Whether both names hold one file, so that one of them can go: by its id, or by the bytes where the volume
-/// gives no ids. A link is not the file it leads to. One that changes meanwhile proves nothing. An error while
-/// either cannot be read.
+/// Whether both names hold one file, so that one of them can go. Some volumes give files no id, and some give one
+/// id to several, so the same bytes are asked for too. A link is not the file it leads to. An error where nothing
+/// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
     let read = |path| -> io::Result<_> {
         match entry(path) {
-            Ok(found) if found.is_file() => super::witness::path_stat(path),
+            Ok(found) if found.is_file() => path_stat(path),
             Ok(_) => Ok(None),
             Err(error) if is_missing(&error) => Ok(None),
             Err(error) => Err(error),
@@ -282,21 +283,31 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
         return Ok(false);
     };
-    if one.told_ino() != 0 || two.told_ino() != 0 {
-        // Some volumes give one id to several files.
-        return Ok(one.size == two.size && (one.dev, one.told_ino()) == (two.dev, two.told_ino()));
-    }
-    let before = super::witness::approval(right)?;
-    let same = super::witness::read_approved(left, |file, length| {
-        Ok(length == two.size && super::witness::same_as_file(right, file, length)?)
-    });
-    // The comparison ends at the length `left` has, so what is added to `right` shows only here.
-    if super::witness::approval(right)? != before {
+    let id = one.told_ino();
+    if id != two.told_ino() || (id != 0 && one.dev != two.dev) {
         return Ok(false);
     }
-    Ok(same?.is_some_and(|(same, seen)| {
-        same && super::witness::same_length(Some(&seen), before.as_deref())
-    }))
+    let seen = || io::Result::Ok((approval(left)?, approval(right)?));
+    let before = seen()?;
+    // Each file is once the one whose changes the reads would notice.
+    let same_from = |path, other| {
+        read_approved(path, |file, length| {
+            Ok(path_stat(other)?.is_some_and(|other| other.size == length)
+                && same_as_file(other, file, length)?)
+        })
+    };
+    let mut same = same_from(left, right)?;
+    if matches!(same, Some((true, _))) {
+        same = same_from(right, left)?;
+    }
+    let (Some((same, _)), (Some(left), Some(right)), true) = (same, &before, seen()? == before)
+    else {
+        return Err(io::Error::other("a file changed while it was compared"));
+    };
+    if same && !(proves_unchanged(left, left) && proves_unchanged(right, right)) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(same)
 }
 
 /// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved

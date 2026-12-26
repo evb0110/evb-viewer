@@ -94,15 +94,8 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether an export to `path` would overwrite `input`, also under another name. In doubt about a file that is
-/// there it would.
+/// Whether an export would overwrite `input` by replacing the file at `path`. In doubt it would.
 fn is_source(input: &Path, path: &Path) -> bool {
-    if lease::lookup_key(input) == lease::lookup_key(path) {
-        return true;
-    }
-    if fsio::entry(path).is_err_and(|error| fsio::is_missing(&error)) {
-        return false;
-    }
     let read = fs::canonicalize(input).unwrap_or_else(|_| input.to_owned());
     fsio::leads_to_one_file(input, path) || fsio::is_proved_same_file(&read, path).unwrap_or(true)
 }
@@ -117,10 +110,16 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
-        if inputs.iter().any(|input| is_source(input, &path)) {
+        // A file that appears after this look is not approved, so nobody checks it.
+        let before = witness::choice(&path)?;
+        drill::point("export-chosen")?;
+        let would_replace = |input: &&Path| {
+            lease::lookup_key(input) == lease::lookup_key(&path)
+                || (before.is_some() && is_source(input, &path))
+        };
+        if inputs.iter().any(would_replace) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = witness::choice(&path)?;
         Ok(Self { path, before })
     }
 
