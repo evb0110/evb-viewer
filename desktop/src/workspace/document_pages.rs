@@ -1224,6 +1224,66 @@ mod draft_receipts {
         }
     }
 
+    /// Recognition sees AB while the writer for A is queued. If A lands just
+    /// before the searchable copy, recovery must still find what OCR captured.
+    #[gpui::test]
+    fn ocr_keeps_newer_input_when_an_older_writer_lands_first(cx: &mut TestAppContext) {
+        use crate::store::directory::DocumentDirectory;
+        for expected in [Some("AB"), None] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "A".into();
+            let mut basis = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let basis = doc.edits.as_ref().unwrap().ocr_basis().unwrap();
+                    doc.set_note("right", Some(note.clone()), cx);
+                    basis
+                })
+            });
+            let queued = queue_draft(&shared, cx);
+            note.text = "AB".into();
+            let (edits, revision, notes, id) = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = true;
+                    doc.set_note("right", expected.map(|_| note), cx);
+                    let edits = doc.edits.clone().unwrap();
+                    edits.refresh_ocr_drafts(&mut basis);
+                    (
+                        edits,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                })
+            });
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let read_back = || {
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let (_, notes) = PilotEdit::recover(
+                    root.path().join("Combined.pdf"),
+                    &store,
+                    directory,
+                    "right",
+                    |_| Some(PAGE),
+                )
+                .unwrap();
+                notes.get("right").map(|note| note.text.clone())
+            };
+            // Hold both UI receipts. The coalesced write cannot have run yet.
+            let _held = queued.run();
+            assert_eq!(read_back().as_deref(), Some("A"));
+            let candidate = root.path().join("Recognized.pdf");
+            let mut bytes = crate::whiteboard::build_blank_pdf(2);
+            bytes.extend_from_slice(b"\n% replacement revision\n");
+            std::fs::write(&candidate, bytes).unwrap();
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                .unwrap();
+            assert_eq!(read_back().as_deref(), expected);
+        }
+    }
+
     /// An already acknowledged note may not roll back while a correction is being installed.
     #[gpui::test]
     fn ocr_adoption_preserves_a_newer_note_proven_on_disk(cx: &mut TestAppContext) {
