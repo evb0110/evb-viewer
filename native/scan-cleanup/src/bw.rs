@@ -802,6 +802,19 @@ fn is_valid_barcode_run(run: &[BarcodeBar], narrow_width: f64) -> bool {
         .windows(2)
         .map(|pair| barcode_bar_gap(pair[0], pair[1]).max(0.0))
         .collect();
+    // In fixed-pitch text a swollen stem takes space from the next gap.
+    // Check both left-aligned and centered glyphs before protecting the row.
+    for alignment in [0.0, 0.5] {
+        let advances = run.windows(2).zip(&gaps).map(|(pair, gap)| {
+            let (a, b) = (pair[0].median_row_width, pair[1].median_row_width);
+            gap + a + alignment * (b - a)
+        });
+        let min = advances.clone().fold(f64::INFINITY, f64::min);
+        let max = advances.fold(0.0, f64::max);
+        if max - min < 0.5 * narrow_width {
+            return false;
+        }
+    }
     // Equal spaces between stems or rules are not evidence of a code.
     // Require at least two narrow and two wide spaces to tolerate a stray gap.
     gaps.sort_by(f64::total_cmp);
@@ -8845,7 +8858,7 @@ mod tests {
             1, 1, 2, 2, 1, 4, // 69
             4, 1, 1, 1, 1, 3, // 97 (4-module bar)
             2, 2, 1, 2, 1, 3, // 09
-            4, 1, 1, 2, 1, 2, // 86 (4-module bar)
+            1, 1, 1, 3, 4, 1, // Check 93 (4-module bar)
             2, 3, 3, 1, 1, 1, 2, // Stop
         ];
         let code93_modules: &[usize] = &[
@@ -8862,7 +8875,7 @@ mod tests {
             1, 1, 1, // left guard (bars 0, 1)
             2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1, 1, 4, 1, 4, 1, 1, 2, 2, 1, 2, 1, 1, 1, 1,
             1, // center guard (bars 14, 15)
-            2, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1, 3, 2, 2, 2, 1, 2, 1, 2, 2, 1, 1, 1, 4, 1, 1,
+            2, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1, 3, 2, 2, 2, 1, 2, 1, 2, 2, 2, 1, 2, 2, 1, 1,
             1, // right guard (bars 28, 29)
         ];
 
@@ -9142,18 +9155,22 @@ mod tests {
     }
 
     #[test]
-    fn two_thick_stems_with_uniform_spaces_are_normalized_in_the_rendered_page() {
-        for (dpi, height, expected) in [(300.0, 29, 14), (600.0, 57, 7)] {
+    fn two_thick_stems_are_normalized_in_the_rendered_page() {
+        for (dpi, height, expected, fixed_pitch, thick) in [
+            (300.0, 29, 14, false, [12, 13]),
+            (600.0, 57, 7, false, [12, 13]),
+            (600.0, 56, 7, true, [6, 11]),
+        ] {
             let mut image = GrayImage::new(576, 320, 255);
             let mut x = 80;
             for i in 0..14 {
-                let width = if i < 12 { 4 } else { 8 };
+                let width = if thick.contains(&i) { 8 } else { 4 };
                 for y in 160 - height / 2..160 - height / 2 + height {
                     for col in x..x + width {
                         image.set(col, y, 0);
                     }
                 }
-                x += width + 12;
+                x += if fixed_pitch { 16 } else { width + 12 };
             }
             let options = CleanupOptions {
                 dpi,
@@ -9175,7 +9192,11 @@ mod tests {
                 .map(<[u8]>::len)
                 .collect();
             assert_eq!(widths.len(), 14);
-            assert_eq!(widths[12..], [expected, expected], "{dpi} dpi");
+            assert_eq!(
+                thick.map(|i| widths[i]),
+                [expected, expected],
+                "{dpi} dpi, fixed pitch {fixed_pitch}: {widths:?}"
+            );
         }
     }
 }
