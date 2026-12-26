@@ -260,6 +260,12 @@ pub(crate) fn parse_bounded_stream(
             }
         }
     }
+    // History keys are unique after normalization. Refuse here, before a
+    // page operation can commit the new bytes to the document directory.
+    let mut names = std::collections::HashSet::new();
+    if entities.iter().any(|entity| !names.insert(&entity.identity.id)) {
+        return Err(Error::new("protocol", "Duplicate PDF annotation name"));
+    }
     let mut omissions = Vec::new();
     if !unreadable_pages.is_empty() {
         omissions.push(InventoryOmission::UnreadablePages);

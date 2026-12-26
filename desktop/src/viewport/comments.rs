@@ -3114,6 +3114,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_keys_refuse_wrong_targets_and_stale_names(cx: &mut gpui::TestAppContext) {
+        let indirect = json!({"kind":"note","name":"ordinary","pageIndex":0,"contents":"untouched","objectNumber":5,"generationNumber":0});
+        let inline = json!({"kind":"note","name":"5 0 R","pageIndex":1,"contents":"inline","inlineKey":"inline:1:0","readOnly":true});
+        let read = |rows: Value| {
+            let data = format!("{}\n{}\n", json!({"format":"evb-pdf-annotation-parse","schemaVersion":1}), json!({"entries":rows}));
+            kinds::parse_bounded_stream(std::io::Cursor::new(data), 2, 10, &crate::jobs::Stop::default())
+        };
+        assert!(read(json!([indirect,indirect])).is_err());
+        for rows in [json!([indirect,inline]),json!([inline,indirect])] {
+            let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-keys", cx);
+            cx.update(|window,cx| view.update(cx,|viewer,cx| {
+                let (entities, _) = read(rows).unwrap();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities.clone(),"initial").unwrap();
+                viewer.commit_edits(edits,cx);
+                let crate::viewport::agent::Run::Done(reply) = viewer.agent_action("annotation.list_notes", &serde_json::Map::new(), false, window,cx).unwrap() else { panic!() };
+                let notes = reply["notes"].as_array().unwrap();
+                let direct = notes.iter().find(|n| n["id"]=="5 0 R").unwrap();
+                assert_eq!(direct["readOnly"],true);
+                assert_eq!(direct["source"],"pdf");
+                assert!(direct["saveMode"].is_null());
+                let key = &notes.iter().find(|n| n["id"]=="ordinary").unwrap()["stableKey"];
+                for bad in [json!("5 0 R"), direct["stableKey"].clone()] {
+                    for op in ["annotation.update_note","annotation.delete"] {
+                        let request = json!({"stableKey":bad,"text":"changed"});
+                        assert!(viewer.agent_action(op,request.as_object().unwrap(),false,window,cx).is_err());
+                    }
+                }
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                assert_eq!(edits.get("ordinary").unwrap().fields["contents"], "untouched");
+                edits.apply_pages_for_test(crate::history::pages::PageMap::reorder(&[1,0]).unwrap(),entities);
+                viewer.commit_edits(edits,cx);
+                for bad in [key.clone(),json!("ordinary")] {
+                    let request = json!({"stableKey":bad});
+                    assert!(viewer.agent_action("annotation.delete",request.as_object().unwrap(),false,window,cx).is_err());
+                }
+            }));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
     fn inline_page_list_comment_shows_on_page_and_in_list_as_read_only(
         cx: &mut gpui::TestAppContext,
     ) {

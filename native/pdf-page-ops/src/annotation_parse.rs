@@ -427,7 +427,8 @@ fn prepare_annotation_parse_scan(
         });
         for object in annots {
             let Ok(listed_id) = object.as_reference() else {
-                if !matches!(object, Object::Dictionary(_) | Object::Null) {
+                if !matches!(object, Object::Dictionary(_) | Object::Null)
+                    || matches!(object, Object::Dictionary(dict) if dict.has(b"IRT")) {
                     unreadable_pages.insert(page_index);
                 }
                 continue;
@@ -926,9 +927,9 @@ where
                 continue;
             }
             let inline_key = format!("inline:{page_index}:{slot_index}");
-            let name = read_annotation_name(dict)
-                .filter(|candidate| !existing_names.contains(candidate))
-                .unwrap_or_else(|| inline_key.clone());
+            // A slot identifies the direct dictionary, but is not a reserved
+            // name: another annotation can legally use that string as /NM.
+            let name = resolve_or_mint_name(dict, existing_names, page_index, (0, 0), &inline_key);
             existing_names.insert(name.clone());
             let kind = parsed_annotation_subtype(&subtype);
             let is_note = (kind == "Text"
@@ -4302,6 +4303,28 @@ mod tests {
         doc.get_dictionary_mut(page_two).unwrap().set("Annots", Object::Null);
         assert!(get_page_annots(&doc,page_two).unwrap().is_empty());
         collect_annotation_delete_batch(&doc, &AnnotationListing::new(&doc), parent, &mut DeleteBatch::default()).unwrap();
+    }
+
+    #[test]
+    fn inline_names_cannot_shadow_a_slot_and_inline_replies_block_parent_deletion() {
+        let (mut doc, page) = single_page_writer_document();
+        let mut note = dictionary! {"Subtype" => "Text", "Contents" => text("ordinary"), "Rect" => rect(10.,10.,30.,30.)};
+        let inline = Object::Dictionary(note.clone());
+        note.set("NM", text("inline:0:1"));
+        let parent = doc.add_object(note);
+        for entries in [vec![Object::Reference(parent),inline.clone()],vec![inline,Object::Reference(parent)]] {
+            doc.get_dictionary_mut(page).unwrap().set("Annots", entries);
+            let mut names = HashSet::new();
+            scan_parsed_annotations(&doc,"",None, |entry| {
+                if let PdfAnnotationParseEntry::Note(note) = entry { assert!(names.insert(note.name)); }
+                Ok(())
+            }).unwrap();
+            assert_eq!(names.len(),2);
+        }
+        let reply = dictionary!{"Subtype" => "Text", "IRT" => parent, "Contents" => text("direct reply")};
+        doc.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(parent),Object::Dictionary(reply)]);
+        let error = collect_annotation_delete_batch(&doc, &AnnotationListing::new(&doc), parent, &mut DeleteBatch::default()).unwrap_err();
+        assert!(error.to_string().contains("replies"));
     }
 
     fn single_page_writer_document() -> (Document, ObjectId) {

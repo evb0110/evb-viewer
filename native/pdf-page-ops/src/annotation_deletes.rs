@@ -131,6 +131,8 @@ impl AnnotationListing {
                         }
                     }
                     Object::Dictionary(inline_dict) => {
+                        // A direct reply cannot be removed and restored by object number.
+                        listing.incomplete_threads |= inline_dict.has(b"IRT");
                         if let Some(popup_id) = resolve_popup_ref_canonical(document, inline_dict) {
                             let owners = listing.popup_owners.entry(popup_id).or_default();
                             let owner = PopupOwner::Inline {
