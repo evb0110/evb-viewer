@@ -227,8 +227,11 @@ impl Viewer {
         let selected = &self.editor.selected;
         let gone = self.label_pictures.labels.extract_if(|id, _| {
             let painted = || {
-                let mut painted = doc.into_iter().flat_map(|doc| doc.painted_annotations());
-                painted.any(|entity| entity.identity.id == *id)
+                doc.zip(edits.and_then(|edits| edits.get(id)))
+                    .is_some_and(|(doc, label)| {
+                        doc.painted_on(label.page_index)
+                            .any(|entity| entity.identity.id == *id)
+                    })
             };
             let visible = edits.and_then(|edits| edits.get(id)).is_some_and(|label| {
                 doc.is_some_and(|doc| doc.text.placement(label.page_index as usize + 1).is_some())
