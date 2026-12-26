@@ -4,7 +4,10 @@
 use super::Stop;
 
 /// A boundary even where the rule has a gap. Never ink for the network.
-pub(super) const RULE: u32 = u32::MAX;
+pub(super) const RULE: u32 = u32::MAX >> 1;
+/// A trace too uncertain to remove. The page limit leaves the top bit
+/// free even if every pixel gets its own component label.
+pub(super) const POSSIBLE: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 struct Track {
@@ -12,6 +15,7 @@ struct Track {
     left: usize,
     last: usize,
     rows: usize,
+    breaks: usize,
     // Slopes consistent with the samples so far, allowing for pixel rounding
     // at both the first and the current row.
     lo: f64,
@@ -24,6 +28,7 @@ impl Track {
         let dy = (y - self.first) as f64;
         self.lo = self.lo.max((dx - 1.) / dy);
         self.hi = self.hi.min((dx + 1.) / dy);
+        self.breaks += usize::from(y > self.last + 1);
         self.rows += 1;
         self.last = y;
         (self.lo <= self.hi).then_some(self)
@@ -41,12 +46,26 @@ impl Track {
         let span = self.last - self.first + 1;
         // The sparsest dots cover one row in four, less the dots hidden
         // where print touches the rule.
-        if span < min_span || self.rows * 5 < span {
+        let repeated = self.breaks >= 2;
+        if self.rows * 5 < span || span < min_span && (!repeated || 3 * span < min_span) {
             return;
         }
-        for y in self.first..=self.last {
+        let edge_at = |y: usize| {
             let f = (y - self.first) as f64 / (span - 1) as f64;
-            let edge = self.left as f64 + f * (end as f64 - self.left as f64);
+            self.left as f64 + f * (end as f64 - self.left as f64)
+        };
+        // Three aligned strokes spanning a word height can separate cells,
+        // but can also be a column of ones. Keep their ink unless the long
+        // trace has to be cut away from touching print.
+        let touches = |y: usize| {
+            let x = edge_at(y).round() as usize;
+            let row = &dark[y * width..][..width];
+            (x > 0 && row[x - 1] || x + pen < width && row[x + pen])
+                && row[x..x + pen].iter().all(|p| *p)
+        };
+        let remove = span >= min_span && (!repeated || (self.first..=self.last).any(touches));
+        for y in self.first..=self.last {
+            let edge = edge_at(y);
             // Each endpoint is rounded by at most half a pixel. The printed
             // edge must therefore be one of the two pixels bracketing the
             // estimate. Searching both sides of a rounded estimate instead
@@ -59,7 +78,13 @@ impl Track {
                         && row[i..i + pen].iter().all(|p| *p)
                 })
                 .unwrap_or_else(|| edge.round() as usize);
-            labels[y * width + x..][..pen].fill(RULE);
+            for label in &mut labels[y * width + x..][..pen] {
+                if remove {
+                    *label = RULE;
+                } else if *label != RULE {
+                    *label = POSSIBLE;
+                }
+            }
         }
     }
 }
@@ -71,10 +96,10 @@ pub(super) fn mark_rules(
     labels: &mut [u32],
     stop: Stop<'_>,
 ) -> Result<(), String> {
-    // Require a longer trace than any candidate glyph. Keep separate
-    // tracks by thickness, so a crossing stroke cannot reset a rule.
+    // Keep separate tracks by thickness, so a crossing stroke cannot
+    // reset a rule. Even a weak trace must span one word height.
     let span = (high.ceil() as usize).max(2);
-    if span > dark.len() / width {
+    if span > 3 * (dark.len() / width) {
         return Ok(());
     }
     let letters = high / 3.;
@@ -125,6 +150,7 @@ pub(super) fn mark_rules(
                     left,
                     last: y,
                     rows: 1,
+                    breaks: 0,
                     lo: -slope,
                     hi: slope,
                 }

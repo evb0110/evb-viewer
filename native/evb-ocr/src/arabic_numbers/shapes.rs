@@ -1,6 +1,6 @@
 //! Connected ink shapes of a page and the windows the digit network sees.
 use super::{
-    rules::{mark_rules, RULE},
+    rules::{mark_rules, POSSIBLE, RULE},
     Stop,
 };
 use evb_ml::arabic_digits::{ArabicDigits, CLASSES, INPUT, WINDOW};
@@ -138,13 +138,13 @@ impl Ink {
             if start % width == 0 {
                 stop.check()?;
             }
-            if !dark[start] || labels[start] != 0 {
+            if !dark[start] || labels[start] & !POSSIBLE != 0 {
                 continue;
             }
             count += 1;
             let [x, y] = [(start % width) as i32, (start / width) as i32];
             let mut bbox = [x, y, x + 1, y + 1];
-            labels[start] = count;
+            labels[start] |= count;
             stack.push(start as u32);
             let mut filled = 0;
             while let Some(i) = stack.pop() {
@@ -163,8 +163,8 @@ impl Ink {
                 for ny in y.saturating_sub(1)..(y + 2).min(height) {
                     for nx in x.saturating_sub(1)..(x + 2).min(width) {
                         let n = ny * width + nx;
-                        if dark[n] && labels[n] == 0 {
-                            labels[n] = count;
+                        if dark[n] && labels[n] & !POSSIBLE == 0 {
+                            labels[n] |= count;
                             stack.push(n as u32);
                         }
                     }
@@ -215,13 +215,24 @@ impl Ink {
             if x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize {
                 return 0;
             }
-            self.labels[y as usize * self.width + x as usize]
+            self.labels[y as usize * self.width + x as usize] & !POSSIBLE
         };
         let mut window = [0f32; INPUT];
         let (page, alone) = window.split_at_mut(WINDOW * WINDOW);
         shrink(side, |x, y| !matches!(label(x, y), 0 | RULE), page);
         shrink(side, |x, y| label(x, y) == shape.label, alone);
         window
+    }
+
+    /// Check the proposed digit itself as well as the gap leading to it.
+    /// Even the last dash in a divider can look like a one.
+    pub fn possible_rule(&self, next: &Shape, from: &Shape) -> bool {
+        let left = next.bbox[0].min(from.bbox[0]) as usize;
+        let right = next.bbox[2].max(from.bbox[2]) as usize;
+        let y = (next.bbox[1] + next.bbox[3]) as usize / 2;
+        self.labels[y * self.width + left..y * self.width + right]
+            .iter()
+            .any(|label| label & POSSIBLE != 0)
     }
 
     /// Whether a vertical rule, as between two cells, separates two shapes.
@@ -245,7 +256,7 @@ impl Ink {
         // Keep the local test for short solid dividers.
         let is_other = |label: u32| label != 0 && label != a.label && label != b.label;
         let crossed = (top..bottom)
-            .filter(|y| (from..to).any(|x| is_other(self.labels[y * self.width + x])))
+            .filter(|y| (from..to).any(|x| is_other(self.labels[y * self.width + x] & !POSSIBLE)))
             .count();
         10 * crossed > 8 * (bottom - top)
     }
@@ -264,7 +275,7 @@ impl Ink {
             let (mut sum, mut n) = (0., 0.);
             for y in t + from..t + to {
                 for x in l..r {
-                    if self.labels[y * self.width + x] == shape.label {
+                    if self.labels[y * self.width + x] & !POSSIBLE == shape.label {
                         sum += (x - l) as f64;
                         n += 1.;
                     }

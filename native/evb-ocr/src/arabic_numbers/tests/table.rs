@@ -144,6 +144,86 @@ fn check_cells(
     )
 }
 
+/// Small print in a block under the same OCR settings as larger body text.
+/// The first reader's eight other words set the median height to 36 px.
+fn small_entry(dashed: bool, left_read: bool) -> Vec<(String, [i32; 4])> {
+    let (width, height) = (360, 170);
+    let mut page = vec![255; width * height];
+    for x in [29, 43] {
+        stamp(&mut page, width, 1, x, 48, &TWO);
+    }
+    for y in 0..112 {
+        if (48..62).contains(&y) || dashed && (y + 15) % 21 < 14 {
+            page[y * width + 40] = 0;
+        }
+    }
+    let mut lines = Vec::new();
+    if left_read {
+        lines.push(line(1, 48, &[("٢", 29)]));
+    }
+    let words: Vec<_> = (0..8).map(|n| ("باب", 310 - 40 * n)).collect();
+    let mut body = line(2, 120, &words);
+    for word in &mut body.words {
+        word.bbox.bottom = 156;
+    }
+    lines.push(body);
+    let reads = readings(&lines);
+    correct(
+        &mut lines,
+        reads,
+        ImageRef::Gray {
+            width,
+            height,
+            data: &page,
+        },
+        Stop::default(),
+    )
+    .unwrap();
+    lines
+        .into_iter()
+        .flat_map(|l| l.words)
+        .filter(|w| w.bbox.top < 112)
+        .map(|w| {
+            let b = w.bbox;
+            (w.text, [b.left, b.top, b.right, b.bottom])
+        })
+        .collect()
+}
+
+#[test]
+fn short_dashes_neither_extend_a_word_nor_insert_a_number_across_cells() {
+    assert_eq!(small_entry(true, true), [("٢".into(), [29, 48, 39, 78])]);
+    assert!(small_entry(true, false).is_empty());
+}
+
+#[test]
+fn a_single_one_between_twos_can_still_complete_the_word() {
+    assert_eq!(small_entry(false, true), [("٢١٢".into(), [29, 48, 52, 78])]);
+}
+
+#[test]
+fn aligned_stems_keep_their_ink_without_supplying_new_digits() {
+    let mut page = vec![255; 80 * 96];
+    for top in [0, 24, 48, 72] {
+        for y in top..top + 16 {
+            page[y * 80 + 40..][..2].fill(0);
+        }
+    }
+    let stop = Stop::default();
+    let ink = shapes::Ink::new(
+        ArabicDigits::shared().unwrap(),
+        &page,
+        [80, 96],
+        3.,
+        60.,
+        stop,
+    )
+    .unwrap();
+    let boxes: Vec<_> = ink.shapes.iter().map(|s| s.bbox).collect();
+    assert_eq!(boxes, [0, 24, 48, 72].map(|y| [40, y, 42, y + 16]));
+    assert!(numbers::find(&ink, 20., &[], stop).unwrap().is_empty());
+}
+
 #[test]
 fn plain_text_columns_keep_their_letters() {
     let arabic = [

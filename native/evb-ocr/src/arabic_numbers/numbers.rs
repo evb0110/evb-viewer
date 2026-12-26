@@ -110,6 +110,7 @@ struct Growing {
     height: f64,
     signs: Vec<Sign>,
     ignored: HashSet<u32>,
+    uncertain_edge: bool,
     /// Left, then right.
     stops: [Option<End>; 2],
 }
@@ -145,7 +146,9 @@ pub(super) fn find(
     let candidates: Vec<Shape> = ink
         .shapes
         .iter()
-        .filter(|shape| may_be_digit(shape, letters, sure, &rows))
+        .filter(|shape| {
+            may_be_digit(shape, letters, sure, &rows) && !ink.possible_rule(shape, shape)
+        })
         .copied()
         .collect();
     let mut seeds = Vec::new();
@@ -188,6 +191,7 @@ impl Reader<'_> {
             height: seed.shape.height() * scale,
             signs: vec![seed],
             ignored: HashSet::new(),
+            uncertain_edge: false,
             stops: [None, None],
         };
         for side in [-1., 1.] {
@@ -231,6 +235,10 @@ impl Reader<'_> {
         let near = self.neighbors(run, seed, last, side);
         let (at, gap) = nearest(&near)?;
         let next = self.ink.shapes[at];
+        if self.ink.possible_rule(&next, last) {
+            run.uncertain_edge = true;
+            return None;
+        }
         if self.ink.has_rule_between(last, &next) {
             return None;
         }
@@ -403,7 +411,12 @@ impl Growing {
         for end in ends {
             let left = self.stops[0].filter(|_| start == 0);
             let right = self.stops[1].filter(|_| end == signs.len());
-            out.extend(number(&signs[start..end], h, [left, right]));
+            if let Some(mut n) = number(&signs[start..end], h, [left, right]) {
+                // An ambiguous edge allows aligned corrections only, never
+                // filling a word or inserting a number on an empty row.
+                n.whole &= !self.uncertain_edge;
+                out.push(n);
+            }
             start = end;
         }
         out

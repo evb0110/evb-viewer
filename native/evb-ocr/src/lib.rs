@@ -25,7 +25,7 @@ use std::{
 
 /// Raise this whenever the same page may be read differently, so that saved
 /// results of an older reader are not mixed with new ones.
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// Set from outside when the job is cancelled.
 #[derive(Clone, Copy, Default)]
