@@ -735,6 +735,39 @@ fn only_viewer(
     (handle, viewer)
 }
 
+/// A generated tab without a checkpoint writer cannot come back. Save must ask for a path,
+/// and cancelling the picker must leave both the tab and its unsaved work in this session.
+#[gpui::test]
+fn w45_generated_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-generated-restart");
+    let generated = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (generated, seed) = profile.unnamed("Combined.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        generated
+    });
+    cx.run_until_parked();
+    let (handle, viewer) = only_viewer(cx);
+    let ready = ask_restart(cx);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "Save must open the Save As picker"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None, "cancelled Save As must cancel restart");
+    assert!(cx.read(|cx| generated.read(cx).dirty()));
+    assert!(cx.read(can_restart));
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
 /// A label as the file has it, without the engine that writes one.
 fn label_in_the_file(edits: &mut PilotEdit, revision: &str) {
     let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
