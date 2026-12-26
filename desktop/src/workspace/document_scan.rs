@@ -10,7 +10,8 @@ use crate::{
         output,
         preferences::{self, FileId, NotStored},
         review::{
-            self, Carry, Ended, Gone, LoadState, OcrOffer, OnDisk, PendingOutput, QueuedRun, RunEnd,
+            self, Carry, Ended, Gone, LoadState, OcrOffer, OnDisk, PendingOutput, QueuedRun,
+            RunEnd, StoredChoices,
         },
         settings::{Options, PageLayout},
     },
@@ -31,6 +32,33 @@ enum Event {
 enum Ran {
     Progress(crate::engine::Progress),
     Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
+}
+
+struct PendingDocumentWrite {
+    path: std::path::PathBuf,
+    file: FileId,
+    sha256: Option<String>,
+    content: Option<OpenedContent>,
+    options: Options,
+    preserved: Vec<u32>,
+    stored: StoredChoices,
+    seq: u64,
+    pre_load: bool,
+}
+
+fn notify_choices_not_stored(reason: NotStored, cx: &mut gpui::App) {
+    let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() else {
+        return;
+    };
+    let strings = &settings.active.strings;
+    let title = strings
+        .text("scanCleanup.choicesNotStored.title")
+        .to_owned();
+    let detail = crate::ocr::session::fill(
+        strings.text(reason.detail_key()),
+        &[("max", preferences::DOCUMENT_MAX_PAGES.to_string())],
+    );
+    session::add_error_notice(title, Some(detail), cx);
 }
 
 /// The interface key for why no engine could be started.
@@ -692,13 +720,28 @@ impl SharedDocument {
                     document.read_choices(pages, cx);
                     return;
                 }
+                let due = document.scan.choices_due.take();
+                if due.is_none() && document.scan.load_state != LoadState::Loading {
+                    return;
+                }
                 let read = read.map(|(general, own, hashed)| {
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
-                            on_disk.stored = own.clone().or_else(|| general.clone());
                             if found.is_some() {
                                 original = std::mem::take(&mut on_disk.before_edits).get().cloned();
+                            }
+                            let loaded_on_disk = original
+                                .as_ref()
+                                .map(|(options, _)| options.clone())
+                                .or_else(|| own.clone())
+                                .or_else(|| general.clone());
+                            match (&due, loaded_on_disk) {
+                                (Some(base), Some(loaded)) => {
+                                    on_disk.stored.rebase_loaded(base.clone(), loaded);
+                                }
+                                (None, base) => on_disk.stored.set_base(base),
+                                (Some(_), None) => {}
                             }
                         }
                         document.know_file_hash(&revision, found);
@@ -713,7 +756,7 @@ impl SharedDocument {
                         })
                         .or_else(|| general.map(|general| (general, Gone::new())))
                 });
-                if let Some(base) = document.scan.choices_due.take() {
+                if let Some(base) = due {
                     match read {
                         Ok(loaded) => {
                             document.scan.load_state = LoadState::Loaded;
@@ -730,10 +773,8 @@ impl SharedDocument {
                             document.scan.load_state = LoadState::Failed;
                         }
                     }
-                } else if document.scan.load_state == LoadState::Loading {
-                    document.finish_scan_load(read, cx);
                 } else {
-                    return;
+                    document.finish_scan_load(read, cx);
                 }
                 document.ensure_scan_detection(pages, cx);
                 cx.notify();
@@ -779,12 +820,13 @@ impl SharedDocument {
 
     /// This document's own choices, if they changed, by the pages of its file: unsaved page changes
     /// may still be discarded.
-    fn take_document_write(&mut self) -> Option<preferences::DocumentWrite> {
+    fn take_document_write(&mut self) -> Option<PendingDocumentWrite> {
         if !self.scan.document_dirty || self.scan.load_state != LoadState::Loaded {
             return None;
         }
         let on_disk = self.scan.on_disk.clone()?;
         let mut options = self.scan.options.clone();
+        let mut preserved = Vec::new();
         // Without a working copy the pages are the file's, whatever was undone.
         if self.lease().is_some()
             && let Some(map) = self.moves_since(on_disk.generation).ok()?
@@ -793,27 +835,22 @@ impl SharedDocument {
             Carry::new(&back).apply(&mut options);
             // The file still has the pages that are deleted or turned here, with what is stored for
             // them, whatever every page inherits now.
-            if let Some(stored) = &on_disk.stored {
-                for page in back.not_as_before() {
-                    options.set_page(page, stored.page(page));
-                }
-            }
+            preserved = back.not_as_before();
         }
+        let pre_load = self.scan.choices_due.is_some();
         // The load under way brings the rest, which is then stored with them.
-        self.scan.document_dirty = self.scan.choices_due.is_some();
-        if let Some(on_disk) = &mut self.scan.on_disk
-            && self.scan.choices_due.is_none()
-        {
-            on_disk.stored = Some(options.clone());
-            on_disk.restored = false;
-        }
-        Some(preferences::DocumentWrite {
+        self.scan.document_dirty = pre_load;
+        let seq = on_disk.stored.submit();
+        Some(PendingDocumentWrite {
             content: self.opened_content(&on_disk),
             path: self.destination(),
             file: on_disk.file,
             sha256: on_disk.sha256,
             options,
-            base: on_disk.stored,
+            preserved,
+            stored: on_disk.stored,
+            seq,
+            pre_load,
         })
     }
 
@@ -826,10 +863,15 @@ impl SharedDocument {
         let Some(own) = self.take_document_write() else {
             if self.scan.document_dirty && self.scan.on_disk.is_some() {
                 self.scan.settle_prefs_flushes(false);
+                if self.views == 0 {
+                    notify_choices_not_stored(NotStored::Failed, cx);
+                }
             }
             return;
         };
-        let (path, file, base) = (own.path.clone(), own.file.clone(), own.base.clone());
+        let path = own.path.clone();
+        let file = own.file.clone();
+        let tracking = (own.stored.clone(), own.seq);
         let reading = self
             .scan
             .choices_due
@@ -837,8 +879,21 @@ impl SharedDocument {
             .zip(self.scan.on_disk.as_ref())
             .map(|(general, file)| (file.before_edits.clone(), general.clone()));
         let write = move || {
-            let stored = preferences::write_document(&profile, &own, preferences::now_ms())?;
+            let (base, options, rebased) =
+                own.stored
+                    .prepare(&own.options, &own.preserved, own.pre_load);
+            let request = preferences::DocumentWrite {
+                path: own.path.clone(),
+                file: own.file.clone(),
+                sha256: own.sha256.clone(),
+                content: own.content.clone(),
+                options,
+                base,
+            };
+            let stored = preferences::write_document(&profile, &request, preferences::now_ms())?;
             Ok(Some(stored.map(|saved| {
+                own.stored
+                    .mark_stored(own.seq, request.options, own.pre_load, rebased);
                 if let Some((original, general)) = &reading {
                     original.get_or_init(|| {
                         (
@@ -850,16 +905,15 @@ impl SharedDocument {
                 (saved.file, saved.sha256)
             })))
         };
-        self.write_document_choices(path, file, base, write, cx);
+        self.write_document_choices(path, file, Some(tracking), write, cx);
     }
 
     /// Runs `write`, which stores choices for `file` at `path`, on a worker; `None` when there were none.
-    /// `base` is what they were before.
     fn write_document_choices(
         &mut self,
         path: std::path::PathBuf,
         file: FileId,
-        base: Option<Options>,
+        tracking: Option<(StoredChoices, u64)>,
         write: impl Fn() -> std::io::Result<Option<Result<(FileId, String), NotStored>>>
         + Send
         + 'static,
@@ -867,11 +921,13 @@ impl SharedDocument {
     ) {
         let revision = file.revision;
         let generation = self.scan.on_disk.as_ref().map(|file| file.generation);
+        let owner = tracking.as_ref().map(|(stored, _)| stored.id());
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&path), cx);
-        let serial = session::scan_write_started(path, ended, cx);
+        let serial = session::scan_write_started(path, owner, ended, cx);
         let executor = cx.background_executor().clone();
+        let tracked = tracking.clone();
         let work = cx.background_executor().spawn(async move {
             if let Some(earlier) = earlier {
                 earlier.await;
@@ -889,11 +945,16 @@ impl SharedDocument {
                     written => break written,
                 }
             };
-            let _ = done.send(());
-            written.unwrap_or(Some(Err(NotStored::Failed)))
+            let outcome = written.unwrap_or(Some(Err(NotStored::Failed)));
+            let replaced = tracked.as_ref().is_some_and(|(stored, _)| {
+                stored.is_replaced() && matches!(outcome, Some(Err(NotStored::FileChanged)))
+            });
+            let ok = replaced || outcome.as_ref().is_none_or(Result::is_ok);
+            let _ = done.send(ok);
+            (outcome, replaced)
         });
         cx.spawn(async move |this, cx| {
-            let written = work.await;
+            let (written, replaced) = work.await;
             cx.update(|cx| session::scan_write_ended(serial, cx));
             let _ = this.update(cx, |document, _| {
                 if document.scan.on_disk.as_ref().is_some_and(|file| {
@@ -913,22 +974,35 @@ impl SharedDocument {
                     cx,
                 );
             });
-            let _ = this.update(cx, |document, cx| {
-                let Some(on_disk) = &mut document.scan.on_disk else {
-                    return;
-                };
-                if on_disk.file.revision != revision || Some(on_disk.generation) != generation {
-                    return;
-                }
-                // Only a failure for this file calls for another write.
-                document.scan.document_dirty |= written.is_err();
-                if written.is_err() && !std::mem::replace(&mut on_disk.restored, true) {
-                    on_disk.stored = base;
-                }
-                document.scan.not_stored = written.as_ref().err().copied();
-                document.know_file_hash(&revision, written.ok());
-                cx.notify();
-            });
+            let reason = written.as_ref().err().copied();
+            let latest = tracking
+                .as_ref()
+                .is_none_or(|(stored, seq)| stored.is_latest(*seq));
+            let shown_in_tab = this
+                .update(cx, |document, cx| {
+                    let Some(on_disk) = &mut document.scan.on_disk else {
+                        return true;
+                    };
+                    if on_disk.file.revision != revision || Some(on_disk.generation) != generation {
+                        return true;
+                    }
+                    if latest {
+                        // Only a failure for this file calls for another write.
+                        document.scan.document_dirty |= written.is_err();
+                        document.scan.not_stored = reason;
+                    }
+                    document.know_file_hash(&revision, written.ok());
+                    cx.notify();
+                    !latest || document.views() > 0
+                })
+                .unwrap_or(false);
+            if let Some(reason) = reason
+                && latest
+                && !replaced
+                && !shown_in_tab
+            {
+                cx.update(|cx| notify_choices_not_stored(reason, cx));
+            }
         })
         .detach();
     }
@@ -949,6 +1023,9 @@ impl SharedDocument {
     /// now, and to no file that has taken the name since.
     pub(super) fn scan_file_saved(&mut self, receipt: Receipt, cx: &mut Context<Self>) {
         let replaced = self.scan.on_disk.take();
+        if let Some(old) = &replaced {
+            old.stored.mark_replaced();
+        }
         let source = self.scan.carried_from.take().or(replaced);
         self.scan.on_disk =
             crate::engine::file_revision(&self.destination())
@@ -966,7 +1043,7 @@ impl SharedDocument {
         {
             // The edits made meanwhile go on top of what is taken along.
             if let Some(on_disk) = &mut self.scan.on_disk {
-                on_disk.stored = self.scan.choices_due.clone();
+                on_disk.stored.set_base(self.scan.choices_due.clone());
             }
             self.carry_stored_choices(source, cx);
         }
@@ -1092,7 +1169,7 @@ impl SharedDocument {
             }
             let general = saved.preferences;
             if let Some(on_disk) = &mut self.scan.on_disk {
-                on_disk.stored = Some(general.clone());
+                on_disk.stored.set_base(Some(general.clone()));
             }
             self.scan.choices_due = Some(general.clone());
             Some((general, Gone::new()))
@@ -1130,6 +1207,33 @@ impl SharedDocument {
         .detach();
     }
 
+    /// Settles every waiting preference flush once any in-flight document-choice writes for this
+    /// file have reported their real result, even if the document drops before they finish.
+    fn settle_prefs_flushes_after_writes(&mut self, cx: &mut Context<Self>) {
+        if self.scan.prefs_flushes.is_empty() {
+            return;
+        }
+        if let Some(writes) = session::scan_writes_result(Some(&self.destination()), cx) {
+            let waiters = std::mem::take(&mut self.scan.prefs_flushes);
+            cx.background_executor()
+                .spawn(async move {
+                    let ok = writes.await;
+                    for waiter in waiters {
+                        let _ = waiter.send(ok);
+                    }
+                })
+                .detach();
+            return;
+        }
+        let unsaved_own = self.scan.on_disk.as_ref().is_some_and(|on_disk| {
+            on_disk.stored.has_owed()
+                || (self.scan.document_dirty
+                    && (self.scan.choices_due.is_none()
+                        || self.scan.load_state != LoadState::Loaded))
+        });
+        self.scan.settle_prefs_flushes(!unsaved_own);
+    }
+
     fn write_scan_preferences(&mut self, cx: &mut Context<Self>) {
         let Some(profile) = session::profile(cx) else {
             self.scan.settle_prefs_flushes(true);
@@ -1140,14 +1244,14 @@ impl SharedDocument {
             return;
         }
         if !self.scan.has_pending_prefs() {
-            self.scan.settle_prefs_flushes(true);
+            self.settle_prefs_flushes_after_writes(cx);
             return;
         }
         let target = self.scan.prefs_dirty;
         let patch = std::mem::take(&mut self.scan.pending_prefs_patch);
         if patch.is_empty() {
             self.scan.prefs_saved = self.scan.prefs_saved.max(target);
-            self.scan.settle_prefs_flushes(true);
+            self.settle_prefs_flushes_after_writes(cx);
             return;
         }
         self.scan.prefs_writing = true;
@@ -1172,7 +1276,7 @@ impl SharedDocument {
                         if document.scan.has_pending_prefs() {
                             document.write_scan_preferences(cx);
                         } else {
-                            document.scan.settle_prefs_flushes(true);
+                            document.settle_prefs_flushes_after_writes(cx);
                         }
                     }
                     Err(_) => {
@@ -1230,9 +1334,11 @@ impl SharedDocument {
         self.store_document_choices(cx);
         self.scan.saves += 1;
         if !self.scan.has_pending_prefs() {
+            self.settle_prefs_flushes_after_writes(cx);
             return;
         }
         let Some(profile) = session::profile(cx) else {
+            self.scan.settle_prefs_flushes(true);
             return;
         };
         let target = self.scan.prefs_dirty;
@@ -1241,12 +1347,13 @@ impl SharedDocument {
         if written.is_ok() {
             self.scan.prefs_saved = self.scan.prefs_saved.max(target);
             self.scan.prefs_retries = 0;
+            self.settle_prefs_flushes_after_writes(cx);
         } else {
             let mut combined = patch;
             combined.merge_from(&self.scan.pending_prefs_patch);
             self.scan.pending_prefs_patch = combined;
+            self.scan.settle_prefs_flushes(false);
         }
-        self.scan.settle_prefs_flushes(written.is_ok());
     }
 
     /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
@@ -1875,7 +1982,7 @@ mod tests {
         let (release, held) = oneshot::channel();
         let (document, holding) = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            let holding = session::scan_write_started(pdf.clone(), held, cx);
+            let holding = session::scan_write_started(pdf.clone(), None, held, cx);
             let document = opened(&pdf, cx);
             document.update(cx, |doc, cx| {
                 doc.attach();
@@ -1895,7 +2002,7 @@ mod tests {
         // The general flush succeeded, but the document read and its retry both fail.
         fs::rename(&settings, &aside).unwrap();
         fs::create_dir(&settings).unwrap();
-        release.send(()).unwrap();
+        release.send(true).unwrap();
         cx.update(|cx| session::scan_write_ended(holding, cx));
         cx.run_until_parked();
         cx.update(|cx| {
@@ -1921,7 +2028,7 @@ mod tests {
         fs::rename(&aside, &settings).unwrap();
         // Hold any final read and write until the last owner has gone away.
         let (release, held) = oneshot::channel();
-        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), held, cx));
+        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), None, held, cx));
         let receipt = cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 if asynchronous {
@@ -1937,7 +2044,7 @@ mod tests {
         cx.run_until_parked();
         assert!(weak.upgrade().is_none());
         assert_eq!(stored_exclusions(&profile, &pdf), [2]);
-        release.send(()).unwrap();
+        release.send(true).unwrap();
         cx.update(|cx| session::scan_write_ended(holding, cx));
         cx.run_until_parked();
         assert_eq!(stored_exclusions(&profile, &pdf), [2, 3]);
@@ -2703,12 +2810,11 @@ mod tests {
                 .is_some_and(|options| options.page(page).excluded)
         };
         let quit = |cx: &mut App| {
-            let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+            let ended = std::rc::Rc::new(std::cell::Cell::new(None));
             let preserved = session::preserve(cx);
             let done = ended.clone();
             cx.spawn(async move |_| {
-                preserved.await;
-                done.set(true);
+                done.set(Some(preserved.await));
             })
             .detach();
             ended
@@ -2721,9 +2827,10 @@ mod tests {
             exclude_and_close(document, 1, cx);
             quit(cx)
         });
-        while !ended.get() {
+        while ended.get().is_none() {
             assert!(cx.executor().tick(), "the quit never ended");
         }
+        assert_eq!(ended.get(), Some(true));
         assert!(excluded(1));
 
         // A tab opened again at once shows the last edit.
@@ -2749,7 +2856,7 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| assert!(document.read(cx).scan.options.page_overrides.is_empty()));
 
-        // A write that cannot end holds the quit only for its bound.
+        // A write that cannot end holds the quit only for its bound and counts as not preserved.
         let file = preferences::path(&profile);
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
@@ -2758,10 +2865,10 @@ mod tests {
             quit(cx)
         });
         cx.run_until_parked();
-        assert!(!ended.get());
+        assert_eq!(ended.get(), None);
         cx.executor().advance_clock(session::SCAN_WRITES_WAIT);
         cx.run_until_parked();
-        assert!(ended.get());
+        assert_eq!(ended.get(), Some(false));
     }
 
     #[gpui::test]
@@ -3427,7 +3534,7 @@ mod tests {
             })
         });
         let (release, held) = oneshot::channel();
-        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), held, cx));
+        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), None, held, cx));
         // What a Save leaves: a new file at the name, and the receipt of what it wrote.
         let save = |path: &std::path::Path, note: &str, cx: &mut gpui::TestAppContext| {
             let bytes = [opened.as_slice(), note.as_bytes()].concat();
@@ -3456,7 +3563,7 @@ mod tests {
         });
         let target = dir.path().join(second);
         save(&target, "% one, two", cx);
-        let _ = release.send(());
+        let _ = release.send(true);
         cx.update(|cx| session::scan_write_ended(holding, cx));
         cx.run_until_parked();
         cx.read(|cx| {
@@ -3832,9 +3939,7 @@ mod tests {
 
         let (doc_a, doc_b) = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            let a = cx.new(|cx| SharedDocument::new(pdf_a.clone(), "rev-a".into(), None, cx));
-            let b = cx.new(|cx| SharedDocument::new(pdf_b.clone(), "rev-b".into(), None, cx));
-            (a, b)
+            (opened(&pdf_a, cx), opened(&pdf_b, cx))
         });
         cx.update(|cx| {
             doc_a.update(cx, |doc, cx| doc.open_scan(2, cx));
@@ -4685,5 +4790,432 @@ mod tests {
             store_failure_key(&crate::engine::Error::new("store", "other")),
             "scanCleanup.errors.io"
         );
+    }
+
+    fn install_test_window(
+        profile: std::path::PathBuf,
+        cx: &mut gpui::TestAppContext,
+    ) -> crate::workspace::window::WorkspaceHandle {
+        cx.update(|cx| {
+            let options = session::tests::test_session(cx);
+            session::tests::use_profile(Some(profile), cx);
+            crate::workspace::window::open(
+                options,
+                vec![crate::workspace::window::Seed::blank()],
+                None,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.read(|cx| session::workspaces(cx)[0])
+    }
+
+    fn stored_exclusions_for(
+        profile: &std::path::Path,
+        pdf: &std::path::Path,
+        pages: u32,
+    ) -> Vec<u32> {
+        let hash = crate::preview_cache::hash_file(pdf).unwrap();
+        let now = preferences::now_ms();
+        let options = preferences::load(profile, now)
+            .unwrap()
+            .document_options(&hash)
+            .unwrap_or_default();
+        (1..=pages)
+            .filter(|page| options.page(*page).excluded)
+            .collect()
+    }
+
+    fn hold_scan_writes(path: &std::path::Path, cx: &mut App) -> (oneshot::Sender<bool>, u64) {
+        let (release, held) = oneshot::channel();
+        let serial = session::scan_write_started(path.to_path_buf(), None, held, cx);
+        (release, serial)
+    }
+
+    fn release_scan_writes((release, serial): (oneshot::Sender<bool>, u64), cx: &mut App) {
+        let _ = release.send(true);
+        session::scan_write_ended(serial, cx);
+    }
+
+    fn block_preferences(profile: &std::path::Path) {
+        let settings = preferences::path(profile);
+        let aside = profile.join("aside");
+        if settings.is_file() {
+            fs::rename(&settings, &aside).unwrap();
+            fs::create_dir(&settings).unwrap();
+        }
+    }
+
+    fn unblock_preferences(profile: &std::path::Path) {
+        let settings = preferences::path(profile);
+        let aside = profile.join("aside");
+        if settings.is_dir() {
+            fs::remove_dir(&settings).unwrap();
+            fs::rename(&aside, &settings).unwrap();
+        }
+    }
+
+    fn exhaust_write_retries(cx: &mut gpui::TestAppContext) {
+        cx.run_until_parked();
+        for attempt in 0..PREFS_RETRY_MAX {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(
+                    PREFS_RETRY_BASE_MS << attempt,
+                ));
+            cx.run_until_parked();
+        }
+    }
+
+    fn expected_choices_not_stored_title(cx: &mut gpui::TestAppContext) -> String {
+        cx.read(|cx| {
+            cx.global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("scanCleanup.choicesNotStored.title")
+                .to_owned()
+        })
+    }
+
+    #[gpui::test]
+    fn a_failed_first_write_leaves_its_choice_owed_to_the_next_after_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(4, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Queue page 3 while the disk is blocked, then queue page 4 behind a second gate,
+        // and close the last tab before either write reports back.
+        block_preferences(&profile);
+        let gate_1 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    4,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                drop(doc.flush_scan_preferences(cx));
+            });
+        });
+        let gate_2 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        let mut second_receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    4,
+                    |options| options.edit_page(4, |page| page.excluded = true),
+                    cx,
+                );
+                let receipt = doc.flush_scan_preferences(cx);
+                doc.detach(false, cx);
+                receipt
+            })
+        });
+        let weak = document.downgrade();
+        drop(document);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(second_receipt.try_recv().unwrap(), None);
+
+        // First write exhausts every retry while blocked.
+        cx.update(|cx| release_scan_writes(gate_1, cx));
+        exhaust_write_retries(cx);
+        assert_eq!(second_receipt.try_recv().unwrap(), None);
+
+        // Disk becomes writable before the second write runs.
+        unblock_preferences(&profile);
+        cx.update(|cx| release_scan_writes(gate_2, cx));
+        cx.run_until_parked();
+
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2, 3, 4]);
+        assert_eq!(second_receipt.try_recv().unwrap(), Some(true));
+        assert!(
+            cx.read(|cx| window.read(cx).unwrap().notice_texts())
+                .is_empty()
+        );
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_refused_final_document_write_surfaces_once_and_does_not_count_as_preserved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // 1. A refused final document-only write after the last tab closes reports false,
+        // counts as not preserved, and surfaces one notice.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let expected_title = expected_choices_not_stored_title(cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let gate = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        let mut receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                let receipt = doc.flush_scan_preferences(cx);
+                doc.detach(false, cx);
+                receipt
+            })
+        });
+        let weak = document.downgrade();
+        drop(document);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+
+        let preserved = std::rc::Rc::new(std::cell::Cell::new(None));
+        cx.update(|cx| {
+            let task = session::preserve(cx);
+            let out = preserved.clone();
+            cx.spawn(async move |_| out.set(Some(task.await))).detach();
+        });
+        // Replace the file bytes so the final write is refused (`NotStored::FileChanged`).
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        cx.update(|cx| release_scan_writes(gate, cx));
+        cx.run_until_parked();
+
+        assert_eq!(receipt.try_recv().unwrap(), Some(false));
+        assert_eq!(preserved.get(), Some(false));
+        assert_eq!(
+            cx.read(|cx| window.read(cx).unwrap().notice_texts()),
+            std::slice::from_ref(&expected_title)
+        );
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+
+        // 2. A blocked final write after close keeps the bounded exit and the reader's explicit
+        // Quit Anyway way out, rather than waiting for a disk forever.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("blocked.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        block_preferences(&profile);
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                doc.detach(false, cx);
+            });
+        });
+        drop(document);
+        cx.update(session::quit);
+        cx.run_until_parked();
+        assert!(cx.read(session::is_quitting));
+
+        cx.executor().advance_clock(session::SCAN_WRITES_WAIT);
+        cx.run_until_parked();
+        assert_eq!(cx.read(session::workspaces).len(), 1);
+        assert!(!cx.read(session::is_quitting));
+        let has_quit_anyway = cx.read(|cx| {
+            window
+                .read(cx)
+                .unwrap()
+                .toasts()
+                .read(cx)
+                .item_for_test("quit-preservation-held")
+                .is_some_and(|item| item.actions.iter().any(|action| action.id == "quit-anyway"))
+        });
+        assert!(has_quit_anyway);
+
+        exhaust_write_retries(cx);
+        assert_eq!(
+            cx.read(|cx| window.read(cx).unwrap().notice_texts()),
+            [expected_title]
+        );
+
+        cx.update(session::quit_anyway);
+        cx.run_until_parked();
+        assert!(cx.read(session::workspaces).is_empty());
+    }
+
+    #[gpui::test]
+    fn queued_document_writes_table_over_outcomes_and_close_order(cx: &mut gpui::TestAppContext) {
+        for first_ok in [false, true] {
+            for second_ok in [false, true] {
+                for close_before in [true, false] {
+                    let case = format!(
+                        "first_ok={first_ok}, second_ok={second_ok}, close_before={close_before}"
+                    );
+                    let dir = tempfile::tempdir().unwrap();
+                    let profile = dir.path().join("profile");
+                    fs::create_dir_all(&profile).unwrap();
+                    let pdf = dir.path().join("scan.pdf");
+                    fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+                    write_old_choices(&profile, &pdf);
+
+                    let window = install_test_window(profile.clone(), cx);
+                    let expected_title = expected_choices_not_stored_title(cx);
+                    let document = cx.update(|cx| opened(&pdf, cx));
+                    cx.update(|cx| {
+                        document.update(cx, |doc, cx| {
+                            doc.attach();
+                            doc.open_scan(4, cx);
+                        });
+                    });
+                    cx.run_until_parked();
+
+                    if !first_ok {
+                        block_preferences(&profile);
+                    }
+                    let gate_1 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+                    cx.update(|cx| {
+                        document.update(cx, |doc, cx| {
+                            doc.edit_scan(
+                                4,
+                                |options| options.edit_page(3, |page| page.excluded = true),
+                                cx,
+                            );
+                            drop(doc.flush_scan_preferences(cx));
+                        });
+                    });
+                    let gate_2 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+                    let mut receipt = cx.update(|cx| {
+                        document.update(cx, |doc, cx| {
+                            doc.edit_scan(
+                                4,
+                                |options| options.edit_page(4, |page| page.excluded = true),
+                                cx,
+                            );
+                            doc.flush_scan_preferences(cx)
+                        })
+                    });
+
+                    let mut open_doc = Some(document);
+                    if close_before {
+                        let document = open_doc.take().unwrap();
+                        let weak = document.downgrade();
+                        cx.update(|cx| document.update(cx, |doc, cx| doc.detach(false, cx)));
+                        drop(document);
+                        cx.run_until_parked();
+                        assert!(weak.upgrade().is_none(), "{case}");
+                    }
+
+                    // Let the first write finish while the second waits at gate 2.
+                    cx.update(|cx| release_scan_writes(gate_1, cx));
+                    if first_ok {
+                        cx.run_until_parked();
+                    } else {
+                        exhaust_write_retries(cx);
+                    }
+
+                    // Set disk state for the second write, start preservation, then release gate 2.
+                    if second_ok {
+                        unblock_preferences(&profile);
+                    } else {
+                        block_preferences(&profile);
+                    }
+                    let preserved = std::rc::Rc::new(std::cell::Cell::new(None));
+                    cx.update(|cx| {
+                        let task = session::preserve(cx);
+                        let out = preserved.clone();
+                        cx.spawn(async move |_| out.set(Some(task.await))).detach();
+                    });
+                    cx.update(|cx| release_scan_writes(gate_2, cx));
+                    if second_ok {
+                        cx.run_until_parked();
+                    } else {
+                        exhaust_write_retries(cx);
+                    }
+
+                    assert_eq!(receipt.try_recv().unwrap(), Some(second_ok), "{case}");
+                    assert_eq!(preserved.get(), Some(second_ok), "{case}");
+
+                    if let Some(document) = open_doc.take() {
+                        cx.read(|cx| {
+                            let doc = document.read(cx);
+                            assert_eq!(doc.scan.document_dirty, !second_ok, "{case}");
+                            assert_eq!(
+                                doc.scan.not_stored,
+                                (!second_ok).then_some(NotStored::Failed),
+                                "{case}"
+                            );
+                            assert!(
+                                window.read(cx).unwrap().notice_texts().is_empty(),
+                                "{case}: open tab must show not_stored in foot, not a window notice"
+                            );
+                        });
+                        cx.update(|cx| document.update(cx, |doc, cx| doc.detach(false, cx)));
+                        drop(document);
+                        if second_ok {
+                            cx.run_until_parked();
+                        } else {
+                            exhaust_write_retries(cx);
+                        }
+                    }
+
+                    let expected_notices = if second_ok {
+                        Vec::new()
+                    } else {
+                        vec![expected_title]
+                    };
+                    assert_eq!(
+                        cx.read(|cx| window.read(cx).unwrap().notice_texts()),
+                        expected_notices,
+                        "{case}"
+                    );
+
+                    unblock_preferences(&profile);
+                    let expected_pages: &[u32] = match (first_ok, second_ok) {
+                        (false, false) => &[2],
+                        (false, true) => &[2, 3, 4],
+                        (true, false) => &[2, 3],
+                        (true, true) => &[2, 3, 4],
+                    };
+                    assert_eq!(
+                        stored_exclusions_for(&profile, &pdf, 4),
+                        expected_pages,
+                        "{case}"
+                    );
+
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    cx.run_until_parked();
+                }
+            }
+        }
     }
 }

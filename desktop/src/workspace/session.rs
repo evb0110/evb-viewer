@@ -381,7 +381,7 @@ pub struct Session {
     stable_import: Option<crate::stable_import::SyncOutcome>,
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
-    scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
+    scan_writes: Vec<ScanWriteEntry>,
     next_import: Option<NextNotice>,
     /// A window can go away without the reader dismissing its notices.
     next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
@@ -392,7 +392,14 @@ pub struct Session {
     pub size: Option<(f32, f32)>,
 }
 
-type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
+struct ScanWriteEntry {
+    serial: u64,
+    path: PathBuf,
+    owner: Option<u64>,
+    done: ScanWrite,
+}
+
+type ScanWrite = futures::future::Shared<oneshot::Receiver<bool>>;
 
 /// The longest a quit waits for Scan Cleanup choices whose file is still being hashed. Inside the
 /// system's own clock for ending a session.
@@ -810,17 +817,28 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
-/// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
-pub(super) fn scan_write_started(path: PathBuf, done: oneshot::Receiver<()>, cx: &mut App) -> u64 {
+/// A write of one document's Scan Cleanup choices started; `done` carries whether the write stored
+/// its choices when it ends.
+pub(super) fn scan_write_started(
+    path: PathBuf,
+    owner: Option<u64>,
+    done: oneshot::Receiver<bool>,
+    cx: &mut App,
+) -> u64 {
     let writes = &mut cx.global_mut::<Session>().scan_writes;
-    let serial = writes.last().map_or(0, |(last, ..)| last + 1);
-    writes.push((serial, path, done.shared()));
+    let serial = writes.last().map_or(0, |last| last.serial + 1);
+    writes.push(ScanWriteEntry {
+        serial,
+        path,
+        owner,
+        done: done.shared(),
+    });
     serial
 }
 
 pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {
     let writes = &mut cx.global_mut::<Session>().scan_writes;
-    writes.retain(|(started, ..)| *started != serial);
+    writes.retain(|entry| entry.serial != serial);
 }
 
 /// Resolves once the writes under way for the file at `path`, or for every file, have ended.
@@ -832,18 +850,60 @@ pub(super) fn scan_writes(
         .try_global::<Session>()?
         .scan_writes
         .iter()
-        .filter(|(_, file, _)| path.is_none_or(|path| path == file))
-        .map(|(.., done)| done.clone())
+        .filter(|entry| path.is_none_or(|path| path == entry.path))
+        .map(|entry| entry.done.clone())
         .collect::<Vec<_>>();
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
+/// Resolves once the writes under way for `path`, or for every file, have ended, reporting whether
+/// the final write for each owner stored its choices.
+pub(super) fn scan_writes_result(
+    path: Option<&Path>,
+    cx: &App,
+) -> Option<impl Future<Output = bool> + Send + 'static + use<>> {
+    let entries = cx
+        .try_global::<Session>()?
+        .scan_writes
+        .iter()
+        .filter(|entry| path.is_none_or(|path| path == entry.path))
+        .map(|entry| (entry.owner, entry.done.clone()))
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return None;
+    }
+    let latest = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (owner, _))| owner.map(|owner| (owner, index)))
+        .collect::<HashMap<_, _>>();
+    let tracked = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (owner, done))| {
+            let counts = owner.is_none_or(|owner| latest.get(&owner) == Some(&index));
+            (counts, done)
+        })
+        .collect::<Vec<_>>();
+    Some(async move {
+        let mut ok = true;
+        for (counts, done) in tracked {
+            let written = done.await.unwrap_or(false);
+            if counts {
+                ok &= written;
+            }
+        }
+        ok
+    })
+}
+
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
-/// settings file that cannot be read or written has its own message and holds neither a quit nor an
-/// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
-/// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents, windows, and scan cleanup writes are on disk. Settings are
+/// waited for, but a settings file that cannot be read or written has its own message and holds neither
+/// a quit nor an update, unless a refusal is lost with it (`Settings::refusal_unsaved`). Scan Cleanup
+/// writes are bounded by `SCAN_WRITES_WAIT`; a refusal or timeout counts as not preserved so an
+/// ordinary quit offers Quit Anyway while a system shutdown still ends within its bound.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
@@ -884,10 +944,9 @@ fn preserve_each(
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
-    let scan_writes = scan_writes(None, cx).map(|writes| {
-        let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
-        future::select(Box::pin(writes), Box::pin(bound))
-    });
+    let scan_writes = scan_writes_result(None, cx);
+    let scan_bound = (!scan_prefs.is_empty() || scan_writes.is_some())
+        .then(|| cx.background_executor().timer(SCAN_WRITES_WAIT));
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -902,19 +961,28 @@ fn preserve_each(
                 unwritten.push(document);
             }
         }
-        let mut workspace = true;
-        for prefs in scan_prefs {
-            workspace &= prefs.await.unwrap_or(false);
-        }
         let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        workspace &= checkpoints.await.unwrap_or(false);
-        // Last, so that no checkpoint waits for a file to be hashed.
-        if let Some(scan_writes) = scan_writes {
-            drop(scan_writes.await);
+        let mut workspace = checkpoints.await.unwrap_or(false);
+        // Last, and bounded: neither a checkpoint nor a quit waits forever for a file hash or disk.
+        if let Some(bound) = scan_bound {
+            let finish = async move {
+                let mut ok = true;
+                for prefs in scan_prefs {
+                    ok &= prefs.await.unwrap_or(false);
+                }
+                if let Some(writes) = scan_writes {
+                    ok &= writes.await;
+                }
+                ok
+            };
+            workspace &= match future::select(Box::pin(finish), Box::pin(bound)).await {
+                future::Either::Left((ok, _)) => ok,
+                future::Either::Right(_) => false,
+            };
         }
         Preserved {
             workspace,

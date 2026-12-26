@@ -595,6 +595,16 @@ pub enum NotStored {
     Failed,
 }
 
+impl NotStored {
+    pub fn detail_key(self) -> &'static str {
+        match self {
+            Self::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+            Self::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+            Self::Failed => "scanCleanup.choicesNotStored.failed",
+        }
+    }
+}
+
 /// One document's own choices to write.
 #[derive(Clone, Debug)]
 pub struct DocumentWrite {
