@@ -657,11 +657,13 @@ impl DocumentDirectory {
         self.retire_unused(&names)
     }
 
-    pub fn draft_name(&self) -> Option<&str> {
+    /// The draft being opened first, then the previous one if a Save interrupted it.
+    /// A partial recovery must keep both before the new draft replaces them.
+    pub fn draft_files(&self) -> impl Iterator<Item = &str> {
         self.opening
-            .as_ref()
+            .iter()
             .map(|opening| opening.name.as_str())
-            .or(self.manifest.drafts.as_deref())
+            .chain(self.manifest.drafts.as_deref())
     }
 
     pub fn id(&self) -> &str {

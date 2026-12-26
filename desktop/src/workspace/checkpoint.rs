@@ -600,7 +600,7 @@ impl Checkpoints {
                         }
                         // A combined draft still awaits its pages. The on-disk manifest names the previous one.
                         let mut settled = document.snapshot().clone();
-                        settled.drafts = document.draft_name().map(str::to_owned);
+                        settled.drafts = document.draft_files().next().map(str::to_owned);
                         settled
                     }
                     Err(_) => manifest,

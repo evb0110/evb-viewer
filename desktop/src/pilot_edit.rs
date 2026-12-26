@@ -220,7 +220,7 @@ impl Slot {
         let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
             return Ok(());
         };
-        keep_draft_copy(store, directory)
+        keep_draft_copies(store, directory)
     }
 
     fn projection(&self, source: &Path) -> DocumentProjection {
@@ -946,19 +946,19 @@ pub struct SaveDone {
     pub left_out: Option<PathBuf>,
 }
 
-/// Also marks the document, so that its next Save names the copy.
-fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
-    let Some(name) = directory.draft_name() else {
-        return Ok(());
-    };
-    store::installed::left_out::keep_changes(
-        store.root(),
-        directory.id(),
-        name,
-        &directory.path(name),
-    )
-    .map(drop)
-    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
+/// Keep every source of unread changes. The next Save names the last copy, which can
+/// hold the only intact text of a note that could not be read from the newer draft.
+fn keep_draft_copies(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    for name in directory.draft_files() {
+        store::installed::left_out::keep_changes(
+            store.root(),
+            directory.id(),
+            name,
+            &directory.path(name),
+        )
+        .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The Save is about to replace the drafts without the notes `outgrown`, which grew too long for a draft. Of
@@ -1798,7 +1798,7 @@ impl PilotEdit {
             edits.is_partly_recovered = recovered.unread;
             // The next edit replaces the stored draft.
             if recovered.unread {
-                keep_draft_copy(store, &directory)?;
+                keep_draft_copies(store, &directory)?;
             }
         }
         directory
