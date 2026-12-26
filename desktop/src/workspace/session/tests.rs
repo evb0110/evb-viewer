@@ -1658,21 +1658,32 @@ fn work_the_start_could_not_keep_from_electron_is_kept_during_the_session(
 /// A draft that is there but cannot be read is not lost, and the reader learns where it is.
 #[gpui::test]
 fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("unreadable-draft");
+    start_with_refused_drafts("unreadable-draft", b"{ not json", cx);
+}
+
+/// The same for work that a later version wrote during a Save. The start goes on, and the PDF opens as saved.
+#[gpui::test]
+fn work_of_a_later_version_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
+    let manifest = crate::store::manifest::Manifest::new("pdf".into(), None);
+    let bytes = crate::store::manifest::encode_bytes(&manifest);
+    start_with_refused_drafts("later-version-draft", &bytes, cx);
+}
+
+fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch(name);
     let store_dir = root.join("document-store");
     let draft = store_dir.join("documents").join("draft");
     std::fs::create_dir_all(&draft).unwrap();
     let manifest = draft.join(crate::store::manifest::MANIFEST_NAME);
-    std::fs::write(&manifest, b"{ not json").unwrap();
+    std::fs::write(&manifest, record).unwrap();
 
     // A second one belongs to a tab with a file.
     let named = store_dir.join("documents").join("named");
     std::fs::create_dir_all(&named).unwrap();
-    std::fs::write(
-        named.join(crate::store::manifest::MANIFEST_NAME),
-        b"{ not json",
-    )
-    .unwrap();
+    std::fs::write(named.join(crate::store::manifest::MANIFEST_NAME), record).unwrap();
+    for folder in [&draft, &named] {
+        std::fs::write(folder.join("drafts-meanwhile-1.json"), b"{}").unwrap();
+    }
 
     let store = Store::open(&store_dir).unwrap();
     let tab = checkpoint::TabState {
@@ -1753,7 +1764,19 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
         assert!(text.contains(name), "{text}");
         assert_eq!(text.contains("as last saved"), saved, "{text}");
     }
-    assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
+    assert_eq!(std::fs::read(manifest).unwrap(), record);
+    for folder in [&draft, &named] {
+        assert!(folder.join("drafts-meanwhile-1.json").exists());
+    }
+    let shown: Vec<_> = cx.read(|cx| {
+        let window = workspaces(cx)[0].read(cx).unwrap();
+        let tabs = window.agent_tabs().1;
+        let names = tabs
+            .iter()
+            .map(|tab| tab.3.read(cx).agent_tab(cx).file_name);
+        names.flatten().collect()
+    });
+    assert_eq!(shown, ["report.pdf"], "its file still has a tab");
     delete_profile(&root, cx);
 }
 
