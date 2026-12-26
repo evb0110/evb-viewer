@@ -1808,6 +1808,46 @@ fn painted_labels(path: &Path) {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_turns_a_moved_foreign_label_and_undo_saves_its_old_angle() {
+    let mut doc = check_pdf("turned-foreign", |path| {
+        let ink = "BT /Bold 16 Tf 8 20 Td (Label) Tj ET";
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 90 /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /FreeText /P 3 0 R /NM (foreign) /Contents (Label) /Rect [70 120 230 180] /DA (/Bold 16 Tf 0 g) /AP << /N 5 0 R >> >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 60] /Resources << /Font << /Bold 6 0 R >> >> /Length {} >>\nstream\n{ink}\nendstream", ink.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+        ]);
+    });
+    let pages = boxes(&doc);
+    let id = "foreign";
+    let original = doc.edits.get(id).unwrap().fields["rect"].clone();
+    assert!(doc.edits.move_by(id, 0.1, 0.1).unwrap());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let read = || PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    let moved = read();
+    assert_ne!(moved.fields["rect"], original);
+    for (degrees, angle) in [(-90., 0), (90., 180)] {
+        assert!(
+            doc.edits
+                .change_selection([(id, super::AnnotationEdit::Turn(&pages, degrees))])
+                .unwrap()
+        );
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let turned = read();
+        assert_eq!(turned.fields["rotation"], angle);
+        assert_eq!(turned.fields["rect"], moved.fields["rect"]);
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let restored = read();
+        assert_eq!(restored.fields["rotation"], 90);
+        assert_eq!(restored.fields["rect"], moved.fields["rect"]);
+    }
+}
+
+#[test]
 #[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
 fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     use base64::Engine as _;

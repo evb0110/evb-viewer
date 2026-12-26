@@ -187,6 +187,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.newTab"), commands::NewTab)
             .disabled(ctx.has_window && !enabled(Action::NewTab)),
+        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
+            .disabled(ctx.has_window && !enabled(Action::NewWhiteboard)),
         MenuItem::action(label("menu.reopenClosedTab"), commands::ReopenClosedTab)
             .disabled(!ctx.focus.can_reopen_closed_tab),
         MenuItem::action(label("menu.closeTab"), commands::Close)
@@ -396,8 +398,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
             .checked(focus.pen_tablet_mode)
             .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
-        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
-            .disabled(!enabled(Action::NewWhiteboard)),
     ]);
     menus.push(Menu::new(label("menu.view")).items(view_items));
 
@@ -513,9 +513,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     menus.push(Menu::new(label("menu.window")).items(window_items));
 
-    // Help menu: help first, diagnostics together. macOS keeps About and
-    // Check for Updates in the application menu only.
+    // Help menu: command search first, then help and diagnostics together.
+    // macOS keeps About and Check for Updates in the application menu only.
     let mut help_items = vec![
+        MenuItem::action(label("menu.searchCommands"), commands::SearchCommands)
+            .disabled(!ctx.has_window || !enabled(Action::SearchCommands)),
+        MenuItem::separator(),
         MenuItem::action(label("menu.guide"), commands::Guide),
         MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
         MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
@@ -1343,6 +1346,8 @@ mod tests {
             rows(&menus.last().expect("Help menu present").items)
         };
         let first = [
+            "Search Commands…",
+            "-",
             "EVB Viewer Guide",
             "Keyboard Shortcuts",
             "Report a Problem…",
@@ -1368,6 +1373,21 @@ mod tests {
         );
         // macOS has About and Check for Updates in the application menu.
         assert_eq!(help(true), [&first[..], &["Acknowledgements"]].concat());
+
+        // Search Commands is enabled whenever a window is open (even on Start) and disabled without one.
+        for (has_window, expected_disabled) in [(true, false), (false, true)] {
+            let mut ctx = pdf_context(false);
+            ctx.has_window = has_window;
+            ctx.focus = Focus::default();
+            let menus = build(ctx, &Strings::default());
+            let mut actions = Vec::new();
+            collect_actions(&menus, &mut actions);
+            let row = actions
+                .iter()
+                .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::SearchCommands))
+                .expect("Search Commands in Help menu");
+            assert_eq!(row.2, expected_disabled, "has_window={has_window}");
+        }
     }
 
     #[test]
@@ -1383,6 +1403,7 @@ mod tests {
             let mut shown = app;
             shown.extend(menus.iter().flat_map(|menu| rows(&menu.items)));
             for key in [
+                "menu.searchCommands",
                 "menu.guide",
                 "menu.reportProblem",
                 "menu.hideApp",
@@ -1401,6 +1422,54 @@ mod tests {
             }
             assert!(shown.contains(&strings.text("menu.services").to_owned()));
             assert!(shown.contains(&strings.text("menu.zoomWindow").to_owned()));
+        }
+    }
+
+    #[test]
+    fn new_whiteboard_lives_in_file_menu_below_new_tab_not_view_menu() {
+        let strings = Strings::default();
+        for is_mac in [true, false] {
+            for has_window in [true, false] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.has_window = has_window;
+                if !has_window {
+                    ctx.focus = Focus::default();
+                }
+                let menus = build(ctx, &strings);
+                let file = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.file"))
+                    .expect("File menu present");
+                let mut file_actions = Vec::new();
+                collect_items(&file.items, &mut file_actions);
+                let new_tab = file_actions
+                    .iter()
+                    .position(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::NewTab))
+                    .expect("New Tab in File menu");
+                let (name, action, disabled) = file_actions[new_tab + 1];
+                assert_eq!(name, strings.text("menu.newWhiteboard"));
+                assert_eq!(
+                    Action::from_gpui_action(action),
+                    Some(Action::NewWhiteboard)
+                );
+                assert!(
+                    !disabled,
+                    "File > New Whiteboard must stay enabled (is_mac={is_mac}, has_window={has_window})"
+                );
+
+                let view = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.view"))
+                    .expect("View menu present");
+                let mut view_actions = Vec::new();
+                collect_items(&view.items, &mut view_actions);
+                assert!(
+                    view_actions.iter().all(
+                        |(_, a, _)| Action::from_gpui_action(*a) != Some(Action::NewWhiteboard)
+                    ),
+                    "View menu must not contain New Whiteboard (is_mac={is_mac})"
+                );
+            }
         }
     }
 

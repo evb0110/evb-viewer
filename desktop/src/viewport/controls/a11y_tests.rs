@@ -44,6 +44,33 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
             viewer.show_sidebar_panel(panel, window, cx)
         }));
     }
+    bad.extend(look(
+        "annotations active modes",
+        &view,
+        cx,
+        |viewer, window, cx| {
+            Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::AnnotationKeepActive(true),
+                cx,
+            );
+            viewer.show_sidebar_panel(SidebarPanel::Annotations, window, cx);
+        },
+    ));
+    bad.extend(look(
+        "annotations more menu",
+        &view,
+        cx,
+        |viewer, window, cx| {
+            viewer.open_annotations_more_menu(gpui::Bounds::default(), window, cx);
+        },
+    ));
+    cx.update(|window, cx| {
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AnnotationKeepActive(false),
+            cx,
+        );
+        view.update(cx, |viewer, cx| viewer.close_menu(window, cx));
+    });
     bad.extend(look("search all", &view, cx, |viewer, window, cx| {
         viewer.show_sidebar_panel(SidebarPanel::Search, window, cx);
         viewer.set_search_scope(crate::viewport::search_all::SearchScope::All, window, cx);

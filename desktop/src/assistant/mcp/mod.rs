@@ -554,11 +554,17 @@ impl Context<'_> {
         let total = tab.total_pages.unwrap_or(0);
         let pages: Vec<u64> = (1..=total).collect();
         let mut missing = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut any_incomplete = false;
         let mut with_text = 0u64;
         for chunk in pages.chunks(pages::MAX_PAGES) {
-            for (page, text) in self.workspace.read_pages(&tab, chunk, self.cancel)? {
-                if text.trim().is_empty() {
-                    missing.push(page);
+            for entry in self.workspace.read_pages(&tab, chunk, self.cancel)? {
+                if entry.text_unavailable {
+                    unavailable.push(entry.page);
+                }
+                any_incomplete |= entry.incomplete_text || entry.text_unavailable;
+                if entry.text.trim().is_empty() {
+                    missing.push(entry.page);
                 } else {
                     with_text += 1;
                 }
@@ -568,13 +574,15 @@ impl Context<'_> {
         let status = match (total, with_text) {
             (0, _) => "unknown",
             (_, 0) => "none",
-            (t, w) if t == w => "complete",
+            (t, w) if t == w && !any_incomplete => "complete",
             _ => "partial",
         };
         let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let recommendations = match status {
             "none" | "partial" => vec![json!({"id": "ocr_all_pages", "title": "OCR all pages",
-                "reason": if status == "none" {
+                "reason": if !unavailable.is_empty() || any_incomplete {
+                    "Text on some pages could not be read, so search results may be incomplete. OCR can recover text from page images."
+                } else if status == "none" {
                     "No searchable page text was found, so document search and page reading will be unreliable until OCR is run."
                 } else {
                     "Some text could not be searched. OCR can recover text from page images."
@@ -582,17 +590,26 @@ impl Context<'_> {
                 "toolName": "ocr.start"})],
             _ => Vec::new(),
         };
+        let mut text_status = json!({
+            "status": status, "pageCount": total, "textPageCount": with_text,
+            "missingTextPageCount": missing.len(),
+            "missingTextPageSample": missing.iter().take(80).collect::<Vec<_>>(),
+            "scanComplete": true, "pagesScanned": total,
+            "coverage": if total > 0 { with_text as f64 / total as f64 } else { 0.0 },
+            "coverageScope": "document",
+        });
+        if any_incomplete {
+            text_status["incompleteText"] = true.into();
+        }
+        if !unavailable.is_empty() {
+            text_status["unavailableTextPageCount"] = unavailable.len().into();
+            text_status["unavailableTextPageSample"] =
+                json!(unavailable.iter().take(80).copied().collect::<Vec<_>>());
+        }
         Ok(json!({
             "tabId": tab.tab_id, "fileName": tab.file_name, "originalPath": path,
             "requestedPath": path, "resolvedPdfPath": path,
-            "textStatus": {
-                "status": status, "pageCount": total, "textPageCount": with_text,
-                "missingTextPageCount": missing.len(),
-                "missingTextPageSample": missing.iter().take(80).collect::<Vec<_>>(),
-                "scanComplete": true, "pagesScanned": total,
-                "coverage": if total > 0 { with_text as f64 / total as f64 } else { 0.0 },
-                "coverageScope": "document",
-            },
+            "textStatus": text_status,
             "recommendations": recommendations,
         }))
     }
@@ -629,22 +646,23 @@ impl Context<'_> {
             .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
         cancelled(self.cancel)?;
+        let text_status = requested_pages_text_status(&texts, &plan.pages);
         let mut result = Map::new();
         result.insert("tabId".into(), tab.tab_id.clone().into());
         result.insert(
             "pages".into(),
             texts
                 .into_iter()
-                .map(|(page, text)| {
-                    let chars = text.chars().count();
+                .map(|entry| {
+                    let chars = entry.text.chars().count();
                     let start = char_offset.min(chars);
-                    let has_text = !text.trim().is_empty();
-                    let slice: String = text.chars().skip(start).take(max).collect();
+                    let has_text = !entry.text.trim().is_empty();
+                    let slice: String = entry.text.chars().skip(start).take(max).collect();
                     let returned_chars = slice.chars().count();
                     let next_offset = start.saturating_add(returned_chars);
                     let truncated = next_offset < chars;
-                    json!({
-                        "page": page,
+                    let mut page = json!({
+                        "page": entry.page,
                         "text": slice,
                         "textLength": chars,
                         "charCount": chars,
@@ -653,11 +671,19 @@ impl Context<'_> {
                         "nextCharOffset": if truncated { Value::from(next_offset) } else { Value::Null },
                         "truncated": truncated,
                         "hasText": has_text,
-                    })
+                    });
+                    if entry.text_unavailable {
+                        page["textUnavailable"] = true.into();
+                    }
+                    if entry.incomplete_text {
+                        page["incompleteText"] = true.into();
+                    }
+                    page
                 })
                 .collect::<Vec<_>>()
                 .into(),
         );
+        result.insert("textStatus".into(), text_status);
         result.extend(plan.fields);
         Ok(Value::Object(result))
     }
@@ -742,7 +768,7 @@ impl Context<'_> {
         if let Some(pages) = &scoped_pages {
             options["pages"] = json!(pages);
         }
-        Ok(json!({
+        let mut response = json!({
             "tabId": tab.tab_id,
             "fileName": tab.file_name,
             "originalPath": path,
@@ -758,8 +784,89 @@ impl Context<'_> {
             "truncated": window.truncated || tool_truncated,
             "searchTruncated": window.truncated,
             "toolTruncated": tool_truncated,
-        }))
+        });
+        if let Some(coverage) = &window.coverage {
+            response["textStatus"] = search_text_status(coverage);
+        }
+        Ok(response)
     }
+}
+
+fn search_text_status(coverage: &crate::search::Coverage) -> Value {
+    let page_count = coverage.page_count;
+    let scanned = coverage.pages_scanned.min(page_count);
+    let with_text = coverage.pages_written.min(scanned);
+    let scan_complete = !coverage.truncated && coverage.pages_scanned >= page_count;
+    let status = if page_count == 0 {
+        "unknown"
+    } else if scan_complete && with_text == page_count && !coverage.incomplete_text {
+        "complete"
+    } else if with_text == 0 {
+        "none"
+    } else {
+        "partial"
+    };
+    let mut text_status = json!({
+        "status": status,
+        "pageCount": page_count,
+        "textPageCount": with_text,
+        "missingTextPageCount": scanned.saturating_sub(with_text),
+        "missingTextPageSample": coverage.missing_text_page_sample,
+        "scanComplete": scan_complete,
+        "pagesScanned": coverage.pages_scanned,
+        "coverage": if page_count > 0 { f64::from(with_text) / f64::from(page_count) } else { 0.0 },
+        "coverageScope": "document",
+    });
+    if coverage.incomplete_text {
+        text_status["incompleteText"] = true.into();
+    }
+    text_status
+}
+
+fn requested_pages_text_status(
+    pages: &[crate::assistant::workspace::PageTextRead],
+    requested: &[u64],
+) -> Value {
+    let missing: Vec<u64> = pages
+        .iter()
+        .filter(|entry| entry.text.trim().is_empty())
+        .map(|entry| entry.page)
+        .collect();
+    let unavailable: Vec<u64> = pages
+        .iter()
+        .filter(|entry| entry.text_unavailable)
+        .map(|entry| entry.page)
+        .collect();
+    let has_incomplete = pages
+        .iter()
+        .any(|entry| entry.incomplete_text || entry.text_unavailable);
+    let with_text = pages.len().saturating_sub(missing.len());
+    let status = if pages.is_empty() {
+        "unknown"
+    } else if with_text == pages.len() && !has_incomplete {
+        "complete"
+    } else if with_text == 0 {
+        "none"
+    } else {
+        "partial"
+    };
+    let mut text_status = json!({
+        "status": status,
+        "textPageCount": with_text,
+        "missingTextPages": missing,
+        "missingTextPageSample": missing.iter().take(80).copied().collect::<Vec<_>>(),
+        "coverage": if pages.is_empty() { 0.0 } else { with_text as f64 / pages.len() as f64 },
+        "coverageScope": "requested-pages",
+        "inspectedPages": requested,
+        "recommendation": "This is a bounded page probe. Treat it as local evidence, not full-document OCR coverage.",
+    });
+    if !unavailable.is_empty() {
+        text_status["unavailableTextPages"] = json!(unavailable);
+    }
+    if has_incomplete {
+        text_status["incompleteText"] = true.into();
+    }
+    text_status
 }
 
 fn require_pdf(tab: &TabView) -> Result<(), String> {
@@ -1036,6 +1143,9 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                     }
                     target["pages"] = json!([page]);
                     let result = cx.read_pages(&target)?;
+                    if result["pages"][0]["textUnavailable"] == true {
+                        return Err(format!("Page {page} text could not be read."));
+                    }
                     let body = result["pages"][0]["text"]
                         .as_str()
                         .unwrap_or_default()

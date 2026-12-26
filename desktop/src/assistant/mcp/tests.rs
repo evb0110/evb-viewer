@@ -1285,3 +1285,89 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
     let told = tool(&cx, "evb_run_action", write);
     assert_eq!(told["structuredContent"]["ok"], true, "{told}");
 }
+
+#[test]
+fn unreadable_and_incomplete_pages_report_honest_search_and_read_status() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    fake.unavailable_pages.lock().unwrap().insert(1);
+    fake.page_texts.lock().unwrap().insert(2, "marker".into());
+    fake.page_texts.lock().unwrap().insert(3, String::new());
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(4, "partial math".into());
+    fake.incomplete_pages.lock().unwrap().insert(4);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+
+    let search = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-a", "query": "missing-term"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(search["results"], json!([]));
+    assert_eq!(search["textStatus"]["status"], "partial");
+    assert_eq!(search["textStatus"]["incompleteText"], true);
+    assert_eq!(search["textStatus"]["missingTextPageSample"], json!([1, 3]));
+
+    let read = tool(
+        &cx,
+        "evb_read_document_pages",
+        json!({"tabId": "tab-a", "pages": [1, 2, 3, 4]}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(read["pages"][0]["textUnavailable"], true);
+    assert_eq!(read["pages"][0]["hasText"], false);
+    assert!(read["pages"][2].get("textUnavailable").is_none());
+    assert_eq!(read["pages"][3]["incompleteText"], true);
+    assert_eq!(read["textStatus"]["status"], "partial");
+    assert_eq!(read["textStatus"]["incompleteText"], true);
+    assert_eq!(read["textStatus"]["unavailableTextPages"], json!([1]));
+
+    let inspected = tool(&cx, "evb_inspect_document_text", json!({}))["structuredContent"].clone();
+    assert_eq!(inspected["textStatus"]["status"], "partial");
+    assert_eq!(inspected["textStatus"]["incompleteText"], true);
+    assert_eq!(
+        inspected["textStatus"]["unavailableTextPageSample"],
+        json!([1])
+    );
+
+    let page_res = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/page/1"}),
+    );
+    assert_eq!(page_res["error"]["code"], -32603);
+    assert!(
+        page_res["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
+}
+
+#[test]
+fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
+    let truncated_last_page = crate::search::Coverage {
+        page_count: 2,
+        pages_scanned: 2,
+        pages_written: 2,
+        truncated: true,
+        incomplete_text: false,
+        wordless: false,
+        missing_text_page_sample: Vec::new(),
+    };
+    let status = super::search_text_status(&truncated_last_page);
+    assert_eq!(status["status"], "partial");
+    assert_eq!(status["scanComplete"], false);
+
+    let empty_requested = super::requested_pages_text_status(&[], &[]);
+    assert_eq!(empty_requested["status"], "unknown");
+}

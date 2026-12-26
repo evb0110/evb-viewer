@@ -215,6 +215,7 @@ enum Status {
 
 struct Document {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     id: u64,
     name: String,
     /// The file the search worker reads (M16).
@@ -448,6 +449,7 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
 
 pub struct Opened {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -455,9 +457,23 @@ pub struct Opened {
     source: Source,
 }
 
+impl Document {
+    /// The grant and working read lease of the exact revision this view opened.
+    pub(super) fn revision_authority(
+        &self,
+    ) -> (Grant, Option<Arc<crate::store::lease::ReadLease>>) {
+        (self.grant.clone(), self.lease.clone())
+    }
+}
+
 impl Opened {
     pub fn grant(&self) -> &Grant {
         &self.grant
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Option<&Arc<crate::store::lease::ReadLease>> {
+        self.lease.as_ref()
     }
 
     pub(crate) fn open(
@@ -475,6 +491,11 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
+        if let Some(lease) = &lease
+            && lease.path != grant.path
+        {
+            return Err(Error::new("revision", "The working revision changed"));
+        }
         let path = grant.path.clone();
         if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
@@ -492,8 +513,9 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let reader = if let Some(reader) = readers.find(&grant, &revision) {
-            reader
+        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+            let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
+            (reader, lease)
         } else {
             let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
@@ -545,7 +567,7 @@ impl Opened {
                 (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
-            readers.register(
+            let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
@@ -553,14 +575,16 @@ impl Opened {
                 catalog,
                 djvu,
                 session,
-                lease,
-            )?
+                lease.clone(),
+            )?;
+            (reader, lease)
         };
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         Ok(Self {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -774,6 +798,9 @@ pub struct Viewer {
     scroll: Scroll,
     /// Last committed scroll position, used to derive scroll direction and motion.
     last_scroll: Scroll,
+    /// At a jump landing, two partially visible facing pages can tie. Keep the
+    /// requested page until the reader moves away from this position.
+    spread_landing: Option<Scroll>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -1005,6 +1032,7 @@ impl Viewer {
             rotation: 0,
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
+            spread_landing: None,
             scroll_dir: (0, 1),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
@@ -1234,6 +1262,7 @@ impl Viewer {
             self.rested = false;
         }
         freed = freed.saturating_add(self.scan.clear_caches());
+        self.controls.clear_caches();
         cx.notify();
         freed
     }
@@ -1344,7 +1373,9 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+        let lease = self
+            .owner()
+            .and_then(|owner| owner.read(cx).lease_for(&path));
         let task = cx
             .background_executor()
             .spawn(async move { Opened::open(path, edits, readers, lease) });
@@ -1362,6 +1393,7 @@ impl Viewer {
         }
         let Opened {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -1495,6 +1527,7 @@ impl Viewer {
         self.link_tip = Default::default();
         self.document = Some(Document {
             grant,
+            lease,
             id,
             name,
             path: search_path,
@@ -2434,13 +2467,15 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll =
-            geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
-        self.geometry = Some(geometry);
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)));
+    }
+
+    fn position_anchor(&mut self, anchor: Anchor) {
+        self.hold_for_jump(anchor.page);
+        self.page = anchor.page;
+        self.land(&anchor);
+        self.spread_landing =
+            (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
     }
@@ -2459,11 +2494,8 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let anchor = Anchor {
-            page: self.geometry_page(self.page),
+        self.position_anchor(Anchor {
+            page: page.clamp(1, count),
             page_x_fraction: 0.5,
             page_y_fraction: fraction.clamp(0., 1.),
             viewport_x_fraction: 0.5,
@@ -2471,12 +2503,7 @@ impl Viewer {
             affinity: layout::Affinity::Center,
             row_gap_fraction: None,
             pointer_y: None,
-        };
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.resize_anchor = None;
-        self.rested = false;
+        });
     }
 
     /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
@@ -3174,6 +3201,14 @@ impl Viewer {
         self.geometry = Some(geometry);
     }
 
+    fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
+        if self.spread_landing == Some(scroll) {
+            self.page
+        } else {
+            geometry.page_indicator(scroll, self.page)
+        }
+    }
+
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
@@ -3230,8 +3265,11 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
+        if self.spread_landing != Some(self.scroll) {
+            self.spread_landing = None;
+        }
         if self.continuous {
-            self.page = geometry.page_indicator(self.scroll, self.page);
+            self.page = self.indicated_page(&geometry, self.scroll);
         }
         geometry
     }
@@ -3255,7 +3293,7 @@ impl Viewer {
             && let Some(geometry) = &self.geometry
         {
             // A fling passes several pages in a frame, so last frame's number is already wrong.
-            self.page = geometry.page_indicator(geometry.settled(self.scroll), self.page);
+            self.page = self.indicated_page(geometry, geometry.settled(self.scroll));
         }
     }
 
@@ -3291,7 +3329,13 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
+        let page_before = self.page;
         let geometry = self.fit(viewport, scale_factor, cx);
+        if self.page != page_before
+            && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
+        {
+            cx.notify();
+        }
         let now = cx.background_executor().now();
         let moving = self.wheel.motion(now).moving;
         let driven = self.dragging_pages() || moving;
@@ -4944,6 +4988,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         Some(Opened {
             grant: doc.grant.clone(),
+            lease: doc.lease.clone(),
             path: doc.path.clone(),
             revision: doc.revision.to_string(),
             pages: doc.pages.clone(),
@@ -5269,6 +5314,9 @@ impl Render for Viewer {
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
+        // Keep `self.page` (and geometry on resize/Undo) current before sidebar/review elements
+        // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
+        self.fit_before_toolbar(window, cx);
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
@@ -6225,6 +6273,26 @@ mod tests {
         assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
         let b270 = r270.as_bytes(0).unwrap();
         assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
+    }
+
+    #[gpui::test]
+    fn a_facing_jump_keeps_its_page_until_scroll(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = Zoom::Manual(1.);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.jump(2);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 2);
+            viewer.scroll_by(0., 80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling restores the partial-tie rule");
+            viewer.scroll_by(0., -80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling back must not replay the jump");
+        });
     }
 
     /// L03: growing a viewport near the end of a document clamps scroll, and

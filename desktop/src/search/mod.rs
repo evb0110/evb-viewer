@@ -264,16 +264,20 @@ pub struct Window {
 }
 
 /// The engine's account of what an index could not take.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub page_count: u32,
     pub pages_scanned: u32,
+    #[serde(default)]
+    pub pages_written: u32,
     /// The document's text passed the index's total size limit.
     pub truncated: bool,
     /// Some page's text could not be read.
     #[serde(default)]
     pub incomplete_text: bool,
+    #[serde(default)]
+    pub missing_text_page_sample: Vec<u32>,
     /// Every page was read, and none has any text. The worker knows it, not the engine.
     #[serde(skip)]
     pub wordless: bool,

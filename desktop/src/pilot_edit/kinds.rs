@@ -495,11 +495,8 @@ fn timestamps(entity: &Entity) -> (Value, Value) {
 pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     let rect = rect_of(entity.fields.get("rect"))
         .ok_or_else(|| Error::new("free-text", "A FreeText note has no rectangle"))?;
-    let rotation = entity
-        .fields
-        .get("rotation")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let explicit_rotation = entity.fields.get("rotation").and_then(Value::as_u64);
+    let rotation = explicit_rotation.unwrap_or(0);
     let rect = rect
         .label_pdf(page, rotation as u16)
         .map_err(|e| Error::new("free-text", e))?;
@@ -513,6 +510,14 @@ pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     });
     if let Some(pdf_ref) = &entity.identity.pdf_ref {
         request["annotationId"] = pdf_ref.clone().into();
+        // A left turn on a 90° page deliberately writes zero. Name the
+        // frame used for this angle so the writer can distinguish it from
+        // a client that defaulted a missing turn to zero.
+        if page.rotation != 0
+            && explicit_rotation.is_some_and(|angle| angle != u64::from(page.rotation))
+        {
+            request["pageRotation"] = page.rotation.into();
+        }
     }
     if let Some(data) = entity.fields.get("recoveryData").and_then(Value::as_str) {
         request["originalAppearance"] = json!({"recoveryData": data});

@@ -282,7 +282,7 @@ pub(crate) fn build_text_box_appearance_pdf(
                 &mut document,
                 original,
                 id,
-                page,
+                (page, i64::from(rotation), rect),
                 None,
                 &editor,
                 "D:19700101000000Z",
@@ -889,11 +889,14 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         validate_rect_approximately(actual_rect, expected_rect, "FreeText editor Rect")?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let rotation = i64::from(editor.rotation);
+        let stored_rotation = read_optional(document, dict, b"Rotate", Object::as_i64)?
+            .unwrap_or(0)
+            .rem_euclid(360);
         let (source_rect, _) = crate::text_box_font::stored_editor_geometry(
             document,
             dict,
             actual_rect,
-            rotation,
+            stored_rotation,
             page_rotation,
         )?;
         let [x1, y1, x2, y2] = editor.rect;
@@ -963,6 +966,9 @@ pub(crate) struct TextBoxOriginalAppearance {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TextBoxMutation {
+    /// Page frame in which the editor explicitly chose a different angle.
+    #[serde(default)]
+    pub(crate) page_rotation: Option<u16>,
     #[serde(default)]
     pub(crate) original_appearance: Option<TextBoxOriginalAppearance>,
     #[serde(default)]

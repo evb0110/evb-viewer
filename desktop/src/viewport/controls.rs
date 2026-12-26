@@ -29,6 +29,16 @@ use gpui::{
 };
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Transient Undo notice emitted after removing an annotation from the list.
+#[derive(Clone, Copy)]
+pub(super) struct AnnotationRemovedNotice {
+    pub(super) seq: u64,
+    pub(super) generation: u64,
+}
 
 #[cfg(test)]
 mod a11y_tests;
@@ -46,7 +56,7 @@ mod protected;
 mod save_log;
 mod settings_page;
 pub(crate) use settings_page::AboutFrom;
-mod status_bar;
+pub(super) mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
@@ -101,6 +111,8 @@ pub(super) enum Choice {
     Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
+    ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
 }
@@ -264,8 +276,11 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
-    menu_trigger: Option<&'static str>,
+    pub(super) menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
     menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
@@ -291,6 +306,8 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
+    /// Transient Undo toast state after deleting an annotation from the list.
+    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -299,12 +316,24 @@ pub(super) struct Controls {
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
+    /// Cached shaped widths for the two toolbar task triggers ("Annotate", "Scan & OCR").
+    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, display_scale)`
+    /// and cleared by `Controls::clear_caches` on Free Memory.
+    pub(super) task_label_widths: std::cell::Cell<Option<TaskLabelWidths>>,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
     /// The open document showing the form-field notice.
     pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaskLabelWidths {
+    pub(super) language: usize,
+    pub(super) scale_bits: u32,
+    pub(super) scale_factor_bits: u32,
+    pub(super) widths: [f32; 2],
 }
 
 impl Controls {
@@ -343,6 +372,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -357,11 +387,13 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
+            annotation_removed: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
             recent_click: None,
             update_status_focus: cx.focus_handle(),
+            task_label_widths: std::cell::Cell::new(None),
             xfa_dismissed: None,
             form_notice: None,
             #[cfg(test)]
@@ -375,6 +407,15 @@ impl Controls {
 
     pub(super) fn zoom_popover_field(&self) -> Option<&Entity<Field>> {
         self.zoom_popover.as_ref().map(|popover| &popover.field)
+    }
+
+    pub(super) fn menu_stale(&self) -> bool {
+        self.menu_stale
+    }
+
+    /// Clears rebuildable toolbar layout caches (called on Free Memory).
+    pub(super) fn clear_caches(&mut self) {
+        self.task_label_widths.set(None);
     }
     /// A file picker of this view is open (M18's insert and extract pickers).
     pub(super) fn set_picker(&mut self, open: bool) {
@@ -512,6 +553,7 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
         }
     }
@@ -679,10 +721,18 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
+    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
+        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
+            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
+            generation,
+        });
+    }
+
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
+        self.controls.annotation_removed = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -1430,7 +1480,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1620,7 +1669,9 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 
@@ -1672,6 +1723,13 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::ToggleKeepToolActive => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                let next = !cx.global::<Settings>().active.annotation_keep_active;
+                self.set_keep_tool_active(next, cx);
             }
             Choice::TakeOut(form) => {
                 if let Some(previous) = previous {
@@ -2350,15 +2408,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(
@@ -2535,7 +2587,10 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors_except(
-            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            matches!(
+                action,
+                Reader(PageNavigation) | FirstPage | LastPage | PreviousPage | NextPage
+            ),
             window,
             cx,
         );
@@ -2638,6 +2693,10 @@ impl Viewer {
                 self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
             }
+            FirstPage | LastPage => {
+                self.jump_edge(action == LastPage, cx);
+                self.sync_page_editor_text(Some(window), cx);
+            }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
                 self.sync_page_editor_text(Some(window), cx);
@@ -2675,6 +2734,11 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::PenTabletMode(next),
                     cx,
                 );
+                self.record(json!({
+                    "event": "pen-tablet-mode",
+                    "enabled": next,
+                }));
+                cx.notify();
             }
             Reader(DragMode | TextSelect) => {
                 self.choose_pointer(action == Reader(DragMode), cx);
@@ -2936,6 +3000,19 @@ impl Viewer {
                         window,
                         cx,
                     );
+                }
+            }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
                 }
             }
             Close => cx.emit(super::TabEvent::CloseRequested),

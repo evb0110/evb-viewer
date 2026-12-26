@@ -961,6 +961,23 @@ impl Viewer {
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
+    pub(super) fn can_toggle_keep_tool_active(&self, cx: &gpui::App) -> bool {
+        !self.keep_every_tool(cx) && self.tool_in_hand(cx) != Some(Tool::Note)
+    }
+
+    pub(super) fn set_keep_tool_active(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_toggle_keep_tool_active(cx) {
+            return false;
+        }
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(enabled), cx);
+        self.record(json!({
+            "event": "annotation-keep-active",
+            "enabled": enabled,
+        }));
+        cx.notify();
+        true
+    }
+
     /// The tool a press of `source` on a page uses. The press, the cursor and the marked button all
     /// ask here. In Pen tablet mode the mouse leaves the tool to a pen that has touched a page, until
     /// a tool is chosen again without the pen.
