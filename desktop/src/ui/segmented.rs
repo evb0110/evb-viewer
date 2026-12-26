@@ -406,7 +406,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{
+        Context, Edges, Render, Rgba, ScaledPixels, TestAppContext, VisualTestContext, size,
+    };
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Choice {
@@ -467,23 +469,8 @@ mod tests {
         cx.simulate_keystrokes("left");
         cx.run_until_parked();
         assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Light);
-    }
 
-    #[gpui::test]
-    fn selected_segment_keyboard_ring_contrasts_with_its_fill(cx: &mut TestAppContext) {
-        use gpui::{Edges, Rgba, ScaledPixels};
-
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| SegmentedHarness {
-            selected: Choice::Light,
-        });
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
+        // The left arrow moved keyboard focus and selection back to the first segment.
         for dark in [false, true] {
             cx.update(|window, cx| {
                 cx.global_mut::<Settings>().active.dark = dark;
@@ -506,7 +493,9 @@ mod tests {
                             && q.border_widths
                                 == Edges::all(ScaledPixels(DROP_INDICATOR_HEIGHT * scale))
                     })
-                    .expect("inset keyboard focus border");
+                    .unwrap_or_else(|| {
+                        panic!("no inset focus border in {bounds:?}, dark={dark}, quads={quads:?}")
+                    });
                 assert_eq!(fill, Theme::new(dark).raised.on);
                 assert_eq!(ring.border_color.a, 1.);
                 let ratio = crate::ui::contrast::ratio(
