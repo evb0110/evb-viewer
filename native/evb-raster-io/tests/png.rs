@@ -525,6 +525,119 @@ fn ordinary_decode_enforces_pixel_limits_without_a_compression_ratio_ceiling() {
 }
 
 #[test]
+fn admits_uncompressed_rows_and_refuses_data_far_beyond_the_pixels() {
+    let (width, height) = (48usize, 900usize);
+    let rows: Vec<u8> = (0..height)
+        .flat_map(|y| std::iter::once(0).chain((0..width).map(move |x| (x * 7 + y * 13) as u8)))
+        .collect();
+    // Simple writers store each row as a deflate block of its own.
+    let mut stored = vec![0x78, 0x01];
+    for (y, row) in rows.chunks(width + 1).enumerate() {
+        let len = row.len() as u16;
+        stored.push(u8::from(y + 1 == height));
+        stored.extend(len.to_le_bytes());
+        stored.extend((!len).to_le_bytes());
+        stored.extend(row);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &rows {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    stored.extend((b << 16 | a).to_be_bytes());
+    assert!(stored.len() > rows.len() * 11 / 10);
+    let png = |idat: &[u8]| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend((width as u32).to_be_bytes());
+        ihdr.extend((height as u32).to_be_bytes());
+        ihdr.extend([8, 0, 0, 0, 0]);
+        append_chunk(&mut png, b"IHDR", &ihdr);
+        append_chunk(&mut png, b"IDAT", idat);
+        append_chunk(&mut png, b"IEND", &[]);
+        png
+    };
+    let kept = read_png_passthrough(png(&stored).as_slice(), PASSTHROUGH).unwrap();
+    assert_eq!(kept.idat, stored);
+    read_png_metadata(png(&stored).as_slice(), PASSTHROUGH).unwrap();
+
+    let mut padded = stored;
+    padded.resize(rows.len() * 2 + height * 10 + 64 * 1024 + 1, 0);
+    for error in [
+        read_png_passthrough(png(&padded).as_slice(), PASSTHROUGH).unwrap_err(),
+        read_png_metadata(png(&padded).as_slice(), PASSTHROUGH).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("compressed image data exceeds"));
+    }
+}
+
+#[test]
+fn admits_tall_narrow_images_flushed_at_every_row() {
+    let height = 40_000usize;
+    let tall = PassthroughLimits {
+        max_dimension: height as u32,
+        ..PASSTHROUGH
+    };
+    for width in [1usize, 2, 8] {
+        let png = |idat: &[u8]| {
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut ihdr = Vec::new();
+            ihdr.extend((width as u32).to_be_bytes());
+            ihdr.extend((height as u32).to_be_bytes());
+            ihdr.extend([8, 0, 0, 0, 0]);
+            append_chunk(&mut png, b"IHDR", &ihdr);
+            append_chunk(&mut png, b"IDAT", idat);
+            append_chunk(&mut png, b"IEND", &[]);
+            png
+        };
+        let pixel = |x: usize, y: usize| (x * 7 + y * 13 + y / 251) as u8;
+        let mut largest = 0;
+        for level in [Compression::none(), Compression::default()] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), level);
+            for y in 0..height {
+                let row: Vec<u8> = std::iter::once(0)
+                    .chain((0..width).map(|x| pixel(x, y)))
+                    .collect();
+                encoder.write_all(&row).unwrap();
+                encoder.flush().unwrap();
+            }
+            let idat = encoder.finish().unwrap();
+            largest = largest.max(idat.len());
+            let file = png(&idat);
+            let kept = read_png_passthrough(file.as_slice(), tall).unwrap();
+            assert_eq!(kept.idat, idat, "{width} px");
+            read_png_metadata(file.as_slice(), tall).unwrap();
+            let decoded = decode_png_gray(
+                file.as_slice(),
+                DecodeLimits {
+                    max_pixels: tall.max_pixels,
+                    max_dimension: tall.max_dimension,
+                    max_compressed_bytes: file.len(),
+                },
+            )
+            .unwrap();
+            assert_eq!(decoded.data()[width * 1_000], pixel(0, 1_000), "{width} px");
+        }
+        // A block and a flush of its own cost every row ten bytes beside its pixels.
+        assert!(
+            largest >= height * (width + 1 + 10),
+            "{width} px: {largest}"
+        );
+
+        let padded = vec![0; height * (2 * (width + 1) + 10) + 64 * 1024 + 1];
+        for error in [
+            read_png_passthrough(png(&padded).as_slice(), tall).unwrap_err(),
+            read_png_metadata(png(&padded).as_slice(), tall).unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("compressed image data exceeds"),
+                "{width} px: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rejects_truncation_and_short_or_long_inflated_payloads() {
     for name in [
         "truncated-chunk.png",

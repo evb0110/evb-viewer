@@ -6,7 +6,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import { FIXTURE_SERIF_FONT_FAMILY } from '@tests/e2e/electron/helpers/fixtureFonts';
+import { FIXTURE_SERIF_FONT_FAMILY } from '@tests/helpers/fixtureFonts';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import {

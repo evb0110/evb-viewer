@@ -1,3 +1,4 @@
+use super::external_tool;
 use super::requests::{self, Op};
 use serde_json::{json, Value};
 use std::{
@@ -157,9 +158,12 @@ fn run_page_sizes(input: &Path, metadata_only: bool) -> Vec<Value> {
 }
 
 fn assert_qpdf_valid(path: &Path) {
-    let Ok(output) = Command::new("qpdf").args(["--check"]).arg(path).output() else {
-        return;
-    };
+    let qpdf = external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+    let output = Command::new(&qpdf)
+        .arg("--check")
+        .arg(path)
+        .output()
+        .unwrap_or_else(|error| panic!("run {}: {error}", qpdf.display()));
     assert!(
         output.status.success(),
         "qpdf --check failed for {}: {}\n{}",

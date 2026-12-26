@@ -1,4 +1,5 @@
-use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool, Viewer};
+use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
 use std::fs;
@@ -15,10 +16,7 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.ocr_adopted(crate::pilot_edit::Adopted {
-                before: 1,
-                after: 2,
-            });
+            edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
             edits
                 .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
                 .unwrap();
@@ -37,6 +35,231 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
         });
         assert_eq!(b.read(cx).note_draft(cx), Some(note));
     });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// No draft is written while a Save runs, so a crash would lose an Undo done meanwhile: every view waits.
+#[gpui::test]
+fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
+    use crate::history::ledger::Direction;
+    let (views, cx) = linked(cx, "history-during-save");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+    let ticket = cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        shared.update(cx, |doc, cx| {
+            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
+                .unwrap()
+                .unwrap()
+        })
+    });
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        }
+        shared.update(cx, |doc, cx| {
+            doc.finish_save(ticket.run(), cx).unwrap();
+            let edits = doc.edits.as_mut().unwrap();
+            assert!(edits.step(Direction::Undo, false).unwrap());
+            assert_eq!(edits.live().count(), 0);
+        });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A page operation cannot keep a stroke. It was drawn all the same and gone at the release.
+#[gpui::test]
+fn nothing_is_drawn_while_a_page_is_added(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stroke-during-pages", cx);
+    let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
+    let at = bounds.origin + gpui::point(gpui::px(40.), gpui::px(50.));
+    let paging = |on: bool, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, _, _| {
+            let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
+            edits.set_paging(on);
+        });
+    };
+    for tool in [
+        Tool::Draw,
+        Tool::Shape(crate::viewport::figures::Figure::Line),
+    ] {
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        for held in [true, false] {
+            paging(held, cx);
+            view.update_in(cx, |viewer, _, _| {
+                let taken = viewer.sketch_from(at) || viewer.stroke_from(at);
+                assert!(taken, "the press is the tool's");
+                let drawn = viewer.editor.stroke.is_some() || viewer.editor.sketch.is_some();
+                assert_eq!(drawn, !held);
+                viewer.editor.stroke = None;
+                viewer.editor.sketch = None;
+            });
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Whoever writes with a pen does not wait for a Save: a stroke begun meanwhile stays, unsaved.
+#[gpui::test]
+fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stroke-during-save", cx);
+    let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
+    let at = |x: f32, y: f32| bounds.origin + gpui::point(gpui::px(x), gpui::px(y));
+    let draw = |y: f32, viewer: &mut crate::viewport::Viewer, cx: &mut gpui::Context<_>| {
+        assert!(viewer.stroke_from(at(40., y)), "the pen draws");
+        viewer.stroke_to(at(70., y + 20.));
+        viewer.stroke_end(cx);
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            viewer.commit_edits(edits, cx);
+            viewer.arm(Tool::Draw, cx);
+            draw(50., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "the Save runs");
+            draw(120., viewer, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.busy());
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+            assert!(viewer.unsaved(cx), "the first Save did not take it");
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        assert!(!viewer.unsaved(cx), "the second Save did");
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
+/// views follow, and an agent gets its answer when the step is done.
+#[gpui::test]
+fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::TestAppContext) {
+    use crate::{pilot_edit::NoteDrafts, store::Store};
+    let (views, cx) = linked(cx, "history-file-step");
+    let (a, b, shared, dir, log) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+            views.log.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.import(Vec::new(), &revision).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = dir.join("candidate.pdf");
+    fs::write(&candidate, b"%PDF-1.4\n% searchable\n").unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    let held = edits.clone();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let generation = cx.read(|cx| shared.read(cx).generation);
+    // A worker holds the document's directory; the view does not wait for it.
+    held.with_directory_held_for_test(|| {
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| viewer.history(false, cx));
+            assert!(shared.read(cx).paging);
+            b.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+    let steps = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.paging);
+            for view in [&a, &b] {
+                let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+                assert_eq!(edits.generation(), doc.edits.as_ref().unwrap().generation());
+                assert!(edits.editable());
+            }
+            let edits = doc.edits.as_ref().unwrap();
+            (doc.generation, edits.can_undo(), edits.can_redo())
+        })
+    };
+    assert_eq!(steps(cx), (generation + 1, false, true));
+    // The view went on to read the new bytes, which this fixture has no engine for.
+    assert_eq!(
+        cx.read(|cx| a.read(cx).editor.feedback_state().map(|n| n.key())),
+        Some("errors.save.reopenFailed")
+    );
+    let logged = crate::viewport::tab::tests::logged;
+    assert_eq!(logged(&log, "tab-a", "undo").len(), 1);
+    assert_eq!(logged(&log, "tab-b", "undo").len(), 0);
+
+    let run = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    let Ok(crate::viewport::agent::Run::Change(mut wait, commit)) = run else {
+        panic!("the agent waits for a file step");
+    };
+    assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+    assert!(commit.get().is_none());
+    // A second one meanwhile does not take the first one's change for its own.
+    let second = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    assert!(!matches!(
+        second,
+        Ok(crate::viewport::agent::Run::Change(..))
+    ));
+    cx.run_until_parked();
+    assert!(commit.get().is_some(), "the step tells what it changed");
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    assert_eq!(answer["canUndo"], true);
+    assert_eq!(answer["canRedo"], false);
+    assert_eq!(steps(cx), (generation + 2, true, false));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -90,7 +313,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
     let (dir, view, cx) = editable_tab("save-as-after-reopen", cx);
     let path = dir.join("copy.pdf");
     for choice in [None, Some(path.clone())] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1));
@@ -109,6 +332,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
 fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (dir, view, cx) = editable_tab("save-languages", cx);
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
     for (code, suffix) in [
         ("conflict", "originalChanged"),
         ("file-busy", "fileBusy"),
@@ -178,143 +402,226 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     let _ = fs::remove_dir_all(dir);
 }
 
+/// An edit that no file holds yet.
+fn leave_open_edit(viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>) {
+    let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+    let quads = [[20., 180., 100., 180., 20., 166., 100., 166.]];
+    edits.highlight(0, doc.pages[0], &quads).unwrap();
+    viewer.commit_edits(edits, cx);
+}
+
+/// Save As and Repair also run without any edit: their failure must not speak of open changes, and with
+/// one it must still say that the work is safe.
 #[gpui::test]
-fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_saved(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (dir, view, cx) = editable_tab("failed-save-as-retry", cx);
-    let copy_path = dir.join("copy.pdf");
-
-    // Case 1: clean document A, Save As to copy B fails; retry must retry copy B, not clear failure as saved.
+fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::TestAppContext) {
+    use crate::engine::{Error, UserReason};
+    let (dir, view, cx) = editable_tab("save-failure-open-edits", cx);
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            viewer.publish(
-                FailedSave::SaveAs {
-                    path: copy_path.clone(),
-                    fact: None,
-                },
-                cx,
-            );
+            for open in [false, true] {
+                if open {
+                    leave_open_edit(viewer, cx);
+                }
+                for code in [
+                    "publication",
+                    "uncertain",
+                    "signed-original",
+                    "incomplete-original",
+                    "name-taken",
+                    "reserved-target",
+                    "native-failure",
+                    "too-large",
+                    "conflict",
+                    "working-copy-missing",
+                    "unheard-of",
+                ] {
+                    let error = match code {
+                        "uncertain" => Error::new("publication", "")
+                            .with_reason(UserReason::PublicationUncertain),
+                        code => Error::new(code, ""),
+                    };
+                    viewer.save_refused_intent(error, FailedSave::Repair, cx);
+                    let toast = viewer
+                        .collect_toasts("t", &cx.entity(), cx)
+                        .into_iter()
+                        .find(|t| t.id.as_ref() == "viewer-editor-t")
+                        .unwrap();
+                    let told = ["Your edits", "Your changes", "these changes"]
+                        .iter()
+                        .any(|words| toast.title.contains(words));
+                    assert_eq!(told, open, "{code}: {}", toast.title);
+                }
+            }
         });
     });
-    cx.run_until_parked();
-    cx.read(|cx| {
-        let viewer = view.read(cx);
-        assert!(
-            viewer.shared().unwrap().read(cx).save_failed(),
-            "failed Save As must mark save_failed"
-        );
-    });
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.editor.last_publish_target = None;
-            viewer.save(cx);
-        });
-    });
-    assert_eq!(
-        cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
-        Some(Some(copy_path.clone())),
-        "retrying after failed Save As on a clean document must retry the copy, not treat it as saved"
-    );
-    cx.run_until_parked();
-
-    // Case 2: dirty document A, Save As to copy B fails; retry must retry copy B, never write original A.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .highlight(
-                    0,
-                    doc.pages[0],
-                    &[[20., 180., 100., 180., 20., 166., 100., 166.]],
-                )
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-            viewer.publish(
-                FailedSave::SaveAs {
-                    path: copy_path.clone(),
-                    fact: None,
-                },
-                cx,
-            );
-        });
-    });
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.editor.last_publish_target = None;
-            viewer.save(cx);
-        });
-    });
-    assert_eq!(
-        cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
-        Some(Some(copy_path.clone())),
-        "retrying after failed Save As on a dirty document must target the copy, never the original"
-    );
-    cx.run_until_parked();
     let _ = fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
-fn retry_after_failed_save_as_prompts_before_replacing_a_new_file(cx: &mut gpui::TestAppContext) {
-    let (dir, view, cx) = editable_tab("failed-save-as-new-file", cx);
-    let path = dir.join("copy.pdf");
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
-    cx.run_until_parked();
-    cx.simulate_new_path_selection(|_| Some(path.clone()));
-    cx.run_until_parked();
-    assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
-    assert!(!path.exists());
-    fs::write(&path, b"new file").unwrap();
-
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
-    cx.run_until_parked();
-    assert!(cx.did_prompt_for_new_path());
-    assert_eq!(fs::read(&path).unwrap(), b"new file");
-    cx.simulate_new_path_selection(|_| None);
-    cx.run_until_parked();
-    assert_eq!(fs::read(&path).unwrap(), b"new file");
-    fs::remove_dir_all(dir).unwrap();
+fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("save-other-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "Could not save. Try Save As in another folder. Your edits are still open."
+            );
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
 }
 
-/// The answer in the dialog was for the file as it was then. A retry must notice a write that left its size
-/// and time as they were.
+/// A Save As that failed leaves the document with its own file: the next Save writes that one, whatever the
+/// failure was, and touches nothing at the other name.
 #[gpui::test]
-fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui::TestAppContext) {
-    let (dir, view, cx) = editable_tab("failed-save-as-unseen-change", cx);
-    let path = dir.join("copy.pdf");
-    fs::write(&path, b"approved").unwrap();
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
-    cx.run_until_parked();
-    cx.simulate_new_path_selection(|_| Some(path.clone()));
-    cx.run_until_parked();
-    assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
+fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::TestAppContext) {
+    use crate::store::directory::{Change, DocumentDirectory, Init, Mutation, Name};
+    use crate::store::drill::{Forced, testing as hooks};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document, session::Session};
+    use gpui::AppContext as _;
+    use std::io;
 
-    // Unchanged, the answer still stands.
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
-    cx.run_until_parked();
-    assert!(!cx.did_prompt_for_new_path());
-
-    // Systems stamp a change with a clock that ticks every few milliseconds.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
-    fs::write(&path, b"replaced").unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(modified)
+    const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
+    // The store takes the real path of a linked folder, as a Mac's temporary folder is one.
+    let dir = crate::store::testing::scratch("save-after-failed-save-as");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let original = crate::whiteboard::build_blank_pdf(4);
+    let edited = [original.as_slice(), EDIT].concat();
+    let root = dir.join("store");
+    let store = crate::store::Store::open(&root).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
+    });
+    let disk_full: fn() -> io::Error = || io::ErrorKind::StorageFull.into();
+    let interrupted: fn() -> io::Error = || io::Error::other(Forced);
+    // The last one fails after the copy is in place: nobody can tell the reader whether it was written.
+    for (case, folder, fault, copied) in [
+        ("refused", &root, None, false),
+        ("disk-full", &dir, Some(("s3-copied", disk_full)), false),
+        ("uncertain", &dir, Some(("s4-replaced", interrupted)), true),
+    ] {
+        let source = dir.join(format!("{case}.pdf"));
+        let copy = folder.join(format!("{case}-copy.pdf"));
+        fs::write(&source, &original).unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("sample.pdf"),
+            Some(case.into()),
+            Init::Destination(&source),
+        )
         .unwrap();
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
-    cx.run_until_parked();
-    assert!(cx.did_prompt_for_new_path());
-    cx.simulate_new_path_selection(|_| None);
-    cx.run_until_parked();
-    assert_eq!(fs::read(&path).unwrap(), b"replaced");
+        directory
+            .mutate(None, Mutation::new(Change::Append(EDIT)))
+            .unwrap();
+        drop(directory);
+        let directory = DocumentDirectory::open(&store, case).unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared = document::recovered(source.clone(), edits, notes, cx);
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab(case, shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = "".into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+        if let Some((point, error)) = fault {
+            hooks::on(point, move || Err(error()));
+        }
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        hooks::clear();
+        cx.read(|cx| {
+            let shared = view.read(cx).shared().unwrap().read(cx);
+            assert!(shared.save_failed() && shared.dirty(), "{case}");
+            assert_eq!(shared.destination(), source, "{case}");
+        });
+        assert_eq!(fs::read(&source).unwrap(), original, "{case}");
+        assert_eq!(copy.exists(), copied, "{case}");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path(), "{case}");
+        assert_eq!(fs::read(&source).unwrap(), edited, "{case}");
+        assert_eq!(copy.exists(), copied, "{case}");
+        cx.read(|cx| {
+            let shared = view.read(cx).shared().unwrap().read(cx);
+            assert!(!shared.save_failed() && !shared.dirty(), "{case}");
+            assert_eq!(shared.destination(), source, "{case}");
+        });
+        // Opening the saved file would start a real reader, whose thread this test's scheduler does not allow.
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Without changes there is nothing to write to the document's own file, so the next Save only ends the
+/// failure. It neither asks for a name nor writes at the one that failed.
+#[gpui::test]
+fn a_save_after_a_failed_save_as_of_an_unchanged_document_writes_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("failed-save-as-unchanged", cx);
+    let path = dir.join("copy.pdf");
+    for another_program in [false, true] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
+        assert!(!path.exists());
+        if another_program {
+            fs::write(&path, b"new file").unwrap();
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.last_publish_target = None;
+                viewer.save(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.editor.last_publish_target, None);
+            assert!(!viewer.shared().unwrap().read(cx).save_failed());
+        });
+        assert_eq!(path.exists(), another_program);
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"new file");
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time. The reader is
 /// asked again at most once.
 #[gpui::test]
 fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
@@ -362,11 +669,14 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
             if !moves {
                 return Err(io::Error::other(Forced));
             }
+            if fs::read(&target)? != b"approved" {
+                return Ok(());
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
             let file = fs::File::options().write(true).open(&target)?;
             file.set_modified(file.metadata()?.modified()?)
         });
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
@@ -430,6 +740,125 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         .collect();
     assert_eq!(texts.len(), LANGUAGES.len());
     assert!(!texts.contains(key));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bookmarks recovered after a crash, on a PDF whose own cannot be read: Save says that they are not in the
+/// file, and a close that follows leaves them stored without asking again.
+#[gpui::test]
+fn a_close_after_a_save_keeps_recovered_bookmarks_it_could_not_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered", false, || Saved::Done);
+}
+
+/// With newer work the close asks, and the answer counts for the bookmarks too.
+#[gpui::test]
+fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-newer", true, || Saved::Done);
+}
+
+/// What else the Save has to say does not hide it: the close asks nothing here either.
+#[gpui::test]
+fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
+        Saved::LostRights
+    });
+}
+
+fn close_after_a_save_that_left_bookmarks(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    newer: bool,
+    outcome: fn() -> Saved,
+) {
+    use crate::{
+        history::metadata::Recovered,
+        workspace::{
+            checkpoint::holds_unsaved_work,
+            close::{Confirmations, Decision, Scope},
+        },
+    };
+    let (views, cx) = linked(cx, name);
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source, Some(store.clone()));
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.recover_metadata_for_test(Recovered {
+        bookmarks: Some(vec![serde_json::json!({"title": "Mine", "items": []})]),
+        ..Recovered::default()
+    });
+    edits.import_metadata(Default::default());
+    edits.fake_publish_as_for_test(outcome);
+    let permit = std::sync::Arc::new(());
+    let id = edits
+        .clone()
+        .store_drafts(
+            &revision,
+            &Default::default(),
+            &std::sync::Arc::downgrade(&permit),
+        )
+        .unwrap()
+        .unwrap();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(Scope::Tab, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            })
+        })
+    };
+    // Before any Save the reader is asked.
+    assert_eq!(ask(cx), Decision::Prompted);
+    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
+    cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let told = viewer.editor.feedback_state().map(|n| n.key());
+        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        assert_eq!(told, other);
+        let toasts = viewer.collect_toasts("tab-1", &a, cx);
+        let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
+        assert!(shown("viewer-recovered-tab-1"));
+        assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
+        // An assistant that waits for this Save learns the same.
+        assert!(viewer.agent_tab(cx).dirty);
+        assert_eq!(answer["recoveredChangesNotWritten"], true);
+    });
+    assert_eq!(ask(cx), Decision::Ready);
+    if newer {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits.accept_sticky(sticky("Newer")).unwrap();
+            });
+        });
+        assert_eq!(ask(cx), Decision::Prompted);
+    }
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 0);
+    assert_eq!(holds_unsaved_work(store.root(), &id), !newer);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -679,7 +1108,6 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
 }
 
 #[gpui::test]
-#[ignore = "requires evb-engine beside the test executable"]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
     let (a, b, dir) = cx.read(|cx| {
@@ -751,6 +1179,66 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     assert!(cancelled.get(), "a pending close still waits for a Save");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A label being shaped loses its draft, then a later close begins: the old worker ends neither it
+/// nor the work under way.
+#[gpui::test]
+fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::TabEvent;
+    use crate::workspace::close::{Changes, Scope};
+
+    let (dir, view, cx) = editable_tab("stale-label-close", cx);
+    let cancelled = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = cancelled.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::Cancelled(scope) = event {
+                observed.borrow_mut().push(*scope);
+            }
+        })
+    });
+    for way in ["removed", "taken by another view", "document closed"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+                label.text = "In progress".into();
+                viewer.edit_draft(label.clone(), window, cx);
+                viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+                assert!(viewer.editor.busy(), "the label is being shaped");
+                assert!(viewer.controls.closing.is_some());
+                match way {
+                    "removed" => viewer.close_draft_silently(cx),
+                    "document closed" => viewer.close(cx),
+                    _ => {
+                        let shared = viewer.shared().unwrap().clone();
+                        shared.update(cx, |doc, cx| doc.edit_note("another", label, cx));
+                    }
+                }
+            })
+        });
+        // The worker has not returned yet.
+        view.update_in(cx, |viewer, _, _| {
+            assert!(viewer.editor.draft.is_none(), "{way}");
+            viewer.controls.closing = Some((Scope::Window, Changes::default()));
+            viewer.editor.set_busy_for_test(true);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, _| {
+            let later = viewer.controls.closing.take();
+            assert!(
+                matches!(later, Some((Scope::Window, _))),
+                "{way}: the later close still waits"
+            );
+            assert!(viewer.editor.busy(), "{way}: the later work still runs");
+            viewer.editor.set_busy_for_test(false);
+        });
+        assert!(
+            matches!(cancelled.take()[..], [Scope::Tab]),
+            "{way}: only the close that waited on the label is cancelled"
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1966,6 +2454,60 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
     let _ = fs::remove_dir_all(dir);
 }
 
+/// The label goes in the other view while this one still shapes its text: the tab must not stay busy.
+#[gpui::test]
+fn a_label_removed_elsewhere_during_its_commit_leaves_the_tab_usable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "label-removed-during-commit");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let id = "removed-during-commit";
+    let seed = saved_label_entity(id, 3, "Label");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&seed).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.busy(), "the worker shapes the text");
+        });
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.remove(id).unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the label is gone");
+        assert!(!viewer.editor.busy(), "nothing is under way any more");
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx: &mut gpui::TestAppContext,
@@ -2377,7 +2919,10 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
     cx.run_until_parked();
     cx.update(|window, cx| {
         b.update(cx, |viewer, cx| {
-            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            // The open note does not know of the lock, or it could not be typed in.
+            let mut open = seed.clone();
+            open.fields.remove("readOnly");
+            viewer.edit_draft(NoteDraft::editing(&open).unwrap(), window, cx);
             let field = viewer.editor.draft.as_ref().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
         });
@@ -2513,6 +3058,7 @@ fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpu
             cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
             let detail = "ENGINE_SENTINEL_UNTRANSLATED";
             let key = "errors.save.nativeFailure";
+            leave_open_edit(viewer, cx);
             viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
             let toast = viewer
                 .collect_toasts("t", &cx.entity(), cx)

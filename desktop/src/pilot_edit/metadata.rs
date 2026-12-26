@@ -4,14 +4,22 @@ use super::{Error, PilotEdit};
 use crate::{
     engine::{self, Scratch},
     history::metadata::Metadata,
+    jobs::Stop,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
 /// The engine's catalog read of the `total`-page PDF at `path`; runs the engine, so call it on a worker.
+#[cfg(test)]
 pub(super) fn read(path: &Path, total: u32) -> Result<Metadata, Error> {
+    read_cancellable(path, total, &Stop::default())
+}
+
+pub(super) fn read_cancellable(path: &Path, total: u32, stop: &Stop) -> Result<Metadata, Error> {
     let scratch = Scratch::create()?;
-    let report = engine::run(&[path], &scratch, catalog_job())?.report;
+    let stopped = || stop.stopped();
+    let report =
+        engine::run_cancellable(&[path], &scratch, catalog_job(), &stopped, |_, _| {})?.report;
     from_report(&report, total)
 }
 
@@ -36,6 +44,23 @@ impl PilotEdit {
     /// The labels, bookmarks and opening page the views show.
     pub fn metadata(&self) -> &Metadata {
         self.history.metadata().current()
+    }
+
+    /// Whether recovered labels, bookmarks or an opening page still wait for a read of the PDF that
+    /// holds them. No Save writes them until then.
+    pub fn metadata_waits(&self) -> bool {
+        self.history.metadata().waiting().is_some()
+    }
+
+    /// Whether those recovered parts are all this document has unsaved.
+    pub fn only_metadata_waits(&self) -> bool {
+        !self.unpublished && !self.unplaced() && self.history.only_metadata_waits()
+    }
+
+    /// What a crash left unsaved, as `recover` puts it before the read.
+    #[cfg(test)]
+    pub(crate) fn recover_metadata_for_test(&mut self, parts: crate::history::metadata::Recovered) {
+        Arc::make_mut(&mut self.history).recover_metadata(parts);
     }
 
     /// Makes `next` the metadata as one undoable edit; false when nothing changes.

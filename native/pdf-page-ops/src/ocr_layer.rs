@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "ocr_correction.rs"]
 pub(crate) mod correction;
+#[path = "ocr_layer_drawn.rs"]
+pub mod drawn;
 #[path = "ocr_layer_layout.rs"]
 pub(crate) mod layout;
 #[path = "ocr_layer_visibility.rs"]

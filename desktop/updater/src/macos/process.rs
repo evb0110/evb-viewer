@@ -1,10 +1,11 @@
 //! System tools with a deadline, and which processes run from a bundle.
 
-use std::ffi::{OsStr, c_int, c_void};
+use std::ffi::{OsStr, c_int, c_uint, c_void};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,8 @@ pub(crate) struct ToolOutput {
 }
 
 /// Runs an absolute-path system tool with no stdin and kills it at the
-/// deadline. Its output is drained on threads so a full pipe cannot stall it.
+/// deadline, which also ends the wait for something it started that keeps its
+/// output open. The output is drained on threads so a full pipe cannot stall it.
 pub(crate) fn run_tool(
     program: &str,
     args: &[&OsStr],
@@ -31,19 +33,30 @@ pub(crate) fn run_tool(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    fn drain(pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
+    fn drain(pipe: impl Read + Send + 'static) -> Receiver<io::Result<String>> {
+        let (send, text) = mpsc::channel();
         thread::spawn(move || {
             let mut text = Vec::new();
-            pipe.take(32 * 1024 * 1024).read_to_end(&mut text)?;
-            if text.len() == 32 * 1024 * 1024 {
-                return Err(io::Error::other("system tool output too large"));
-            }
-            Ok(String::from_utf8_lossy(&text).into_owned())
-        })
+            let read = pipe.take(32 * 1024 * 1024).read_to_end(&mut text);
+            let _ = send.send(match read {
+                Err(error) => Err(error),
+                Ok(_) if text.len() == 32 * 1024 * 1024 => {
+                    Err(io::Error::other("system tool output too large"))
+                }
+                Ok(_) => Ok(String::from_utf8_lossy(&text).into_owned()),
+            });
+        });
+        text
     }
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
     let deadline = Instant::now() + timeout;
+    let late = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program} did not finish in {timeout:?}"),
+        )
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -51,17 +64,13 @@ pub(crate) fn run_tool(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{program} did not finish in {timeout:?}"),
-            ));
+            return Err(late());
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let read = |thread: thread::JoinHandle<io::Result<String>>| {
-        thread
-            .join()
-            .map_err(|_| io::Error::other("tool reader failed"))?
+    let read = |text: Receiver<io::Result<String>>| {
+        text.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| late())?
     };
     Ok(ToolOutput {
         status,
@@ -74,6 +83,14 @@ unsafe extern "C" {
     // libproc.h, part of libSystem.
     fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: c_uint,
+        old: *mut c_void,
+        old_size: *mut usize,
+        new: *mut c_void,
+        new_size: usize,
+    ) -> c_int;
 }
 
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4 * 1024;
@@ -98,27 +115,90 @@ pub(crate) fn processes_inside(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
     if count == 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut found = Vec::new();
-    let mut path = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
-    for &pid in pids.iter().take(count as usize).filter(|&&pid| pid > 0) {
-        // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
-        let length = unsafe {
-            proc_pidpath(
-                pid,
-                path.as_mut_ptr().cast(),
-                PROC_PIDPATHINFO_MAXSIZE as u32,
-            )
-        };
-        // Exited, a zombie, or not ours to inspect: nothing runs from the bundle.
-        let Ok(length) = usize::try_from(length) else {
-            continue;
-        };
-        let image = &path[..length.min(path.len())];
-        if image.starts_with(&prefix) {
-            found.push((pid as u32, PathBuf::from(OsStr::from_bytes(image))));
-        }
-    }
+    let running = pids.iter().take(count as usize).filter(|&&pid| pid > 0);
+    Ok(running
+        .filter_map(|&pid| {
+            let image = image(pid as u32)?;
+            let inside = image.as_os_str().as_bytes().starts_with(&prefix);
+            inside.then_some((pid as u32, image))
+        })
+        .collect())
+}
+
+/// The executable of a live process of any user. `None` if it has exited, is a
+/// zombie or is not ours to inspect.
+pub(crate) fn image(pid: u32) -> Option<PathBuf> {
+    let pid = c_int::try_from(pid).ok()?;
+    let mut path = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+    // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
+    let length = unsafe {
+        proc_pidpath(
+            pid,
+            path.as_mut_ptr().cast(),
+            PROC_PIDPATHINFO_MAXSIZE as u32,
+        )
+    };
+    let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
+    let image = &path[..length.min(path.len())];
+    Some(PathBuf::from(OsStr::from_bytes(image)))
+}
+
+/// The processes that keep the app at `bundle` busy: itself and its workers, but
+/// not the MCP proxies, which other programs start and hold. Those run on when
+/// the bundle is replaced, as they do in an update by Squirrel, and serve the new
+/// version. One whose arguments cannot be read, such as another user's, counts.
+pub(crate) fn app_processes(bundle: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
+    let mut found = processes_inside(bundle)?;
+    found.retain(|(pid, _)| !arguments(*pid).is_ok_and(|text| runs_proxy(&text)));
     Ok(found)
+}
+
+/// The kernel's copy of the command line: the count, the image, padding, then the
+/// arguments and the environment.
+fn arguments(pid: u32) -> io::Result<Vec<u8>> {
+    const CTL_KERN: c_int = 1;
+    const KERN_PROCARGS2: c_int = 49;
+    const ARG_MAX: usize = 1024 * 1024;
+    let mut name = [CTL_KERN, KERN_PROCARGS2, pid as c_int];
+    let mut text = vec![0u8; ARG_MAX];
+    let mut size = text.len();
+    // SAFETY: `name` has the stated length, and `text` holds `size` bytes.
+    let status = unsafe {
+        sysctl(
+            name.as_mut_ptr(),
+            name.len() as c_uint,
+            text.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    text.truncate(size);
+    Ok(text)
+}
+
+fn runs_proxy(text: &[u8]) -> bool {
+    let Some((count, rest)) = text.split_first_chunk() else {
+        return false;
+    };
+    let Some(image) = rest.iter().position(|&byte| byte == 0) else {
+        return false;
+    };
+    let rest = &rest[image..];
+    let Some(start) = rest.iter().position(|&byte| byte != 0) else {
+        return false;
+    };
+    let count = usize::try_from(c_int::from_ne_bytes(*count)).unwrap_or(0);
+    let arguments: Vec<&OsStr> = rest[start..]
+        .split(|&byte| byte == 0)
+        .take(count)
+        .skip(1)
+        .map(OsStr::from_bytes)
+        .collect();
+    crate::mcp_proxy::is_invocation(&arguments)
 }
 
 /// Whether Squirrel.Mac's ShipIt is installing into `bundle_id`, from
@@ -205,8 +285,10 @@ mod tests {
         let mut child = Command::new(&tool).arg("5").spawn().unwrap();
         let dir_path = dir.path().canonicalize().unwrap();
         let found = processes_inside(&dir_path).unwrap();
+        assert!(image(child.id()).is_some());
         child.kill().unwrap();
         child.wait().unwrap();
+        assert_eq!(image(child.id()), None);
         assert_eq!(
             found.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(),
             vec![child.id()]
@@ -219,6 +301,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_exact_command_line_is_a_proxy() {
+        let script = "/Applications/A.app/Contents/Resources/app.asar/scripts/evb-mcp-proxy.mjs";
+        for (arguments, proxy) in [
+            (&["--mcp-proxy"][..], true),
+            (&[script], true),
+            (&[], false),
+            (&["/Users/a/--mcp-proxy"], false),
+            (&["--mcp-proxy", "a.pdf"], false),
+            (&["/Users/a/evb-mcp-proxy.mjs"], false),
+        ] {
+            let mut text = (arguments.len() as c_int + 1).to_ne_bytes().to_vec();
+            text.extend(b"/Applications/A.app/Contents/MacOS/A\0\0\0\0A\0");
+            for argument in arguments {
+                text.extend(argument.as_bytes());
+                text.push(0);
+            }
+            text.extend(b"HOME=/Users/a\0--mcp-proxy\0");
+            assert_eq!(runs_proxy(&text), proxy, "{arguments:?}");
+        }
+        assert!(!runs_proxy(b""));
+    }
+
+    #[test]
     fn tools_are_killed_at_the_deadline() {
         let error = run_tool("/bin/sleep", &[OsStr::new("5")], Duration::from_millis(100))
             .err()
@@ -227,5 +332,11 @@ mod tests {
         let output = run_tool("/bin/echo", &[OsStr::new("ok")], Duration::from_secs(5)).unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, "ok\n");
+        // It ends at once, but what it started keeps its output open.
+        let start = Instant::now();
+        let left = [OsStr::new("-c"), OsStr::new("/bin/sleep 20 & echo ok")];
+        let error = run_tool("/bin/sh", &left, Duration::from_millis(500)).err();
+        assert_eq!(error.unwrap().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

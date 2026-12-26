@@ -163,6 +163,9 @@ pub struct Coverage {
     /// Some page's text could not be read.
     #[serde(default)]
     pub incomplete_text: bool,
+    /// Every page was read, and none has any text. The worker knows it, not the engine.
+    #[serde(skip)]
+    pub wordless: bool,
 }
 
 /// What the worker tells its document's views.
@@ -362,6 +365,21 @@ fn budgeted(text: PageText, total_bytes: &mut usize) -> PageText {
     }
 }
 
+/// The page records of an index being built.
+struct Records {
+    file: BufWriter<File>,
+    /// No page written so far has text or may have some that could not be read.
+    wordless: bool,
+}
+
+impl Records {
+    fn write(&mut self, page: u32, text: &PageText) -> io::Result<()> {
+        self.wordless &=
+            matches!(text, PageText::Text { text, incomplete: false } if text.trim().is_empty());
+        write_record(&mut self.file, page, text)
+    }
+}
+
 /// Writes one `encodePdfSearchPageRecord` frame directly into a buffered writer.
 fn write_record(writer: &mut impl Write, page: u32, text: &PageText) -> io::Result<()> {
     let (flags, bytes): (u32, &[u8]) = match text {
@@ -506,7 +524,7 @@ struct Follow<'a> {
 
 impl Index {
     fn run(self, inbox: mpsc::Receiver<Work>) {
-        let mut index = None;
+        let mut index: Option<(PathBuf, bool)> = None;
         for work in inbox {
             let worker = Worker {
                 index: &self,
@@ -527,6 +545,10 @@ impl Index {
                 continue;
             }
             let started = Instant::now();
+            // Something that cleans the temp folder took the index of a file left open: read again.
+            if index.as_ref().is_some_and(|(path, _)| !path.exists()) {
+                index = None;
+            }
             if index.is_none() {
                 let mut follow = work
                     .request
@@ -540,7 +562,7 @@ impl Index {
                         finished: false,
                     });
                 match worker.build(&mut follow) {
-                    Ok(path) => index = Some(path),
+                    Ok(built) => index = Some(built),
                     Err(error) => {
                         if let Some(request) = &work.request
                             && !worker.cancelled()
@@ -554,7 +576,7 @@ impl Index {
                     }
                 }
             }
-            let (Some(request), Some(index)) = (&work.request, &index) else {
+            let (Some(request), Some((index, wordless))) = (&work.request, &index) else {
                 continue;
             };
             let generation = request.generation;
@@ -563,12 +585,17 @@ impl Index {
                 continue;
             }
             let event = match answer {
-                Ok(window) => Event::Results {
-                    generation,
-                    window,
-                    elapsed: started.elapsed(),
-                    provisional: false,
-                },
+                Ok(mut window) => {
+                    if let Some(coverage) = &mut window.coverage {
+                        coverage.wordless = *wordless;
+                    }
+                    Event::Results {
+                        generation,
+                        window,
+                        elapsed: started.elapsed(),
+                        provisional: false,
+                    }
+                }
                 Err(error) => Event::Failed {
                     generation,
                     message: error,
@@ -654,13 +681,13 @@ impl Worker<'_> {
         &self,
         follow: &mut Option<Follow>,
         records: &Path,
-        file: &mut BufWriter<File>,
+        file: &mut Records,
     ) -> Result<(), Error> {
         let Some(follow) = follow.as_mut().filter(|f| !f.finished) else {
             return Ok(());
         };
-        file.flush()?;
-        let committed = file.stream_position()?;
+        file.file.flush()?;
+        let committed = file.file.stream_position()?;
         if committed <= follow.searched {
             return Ok(());
         }
@@ -726,8 +753,20 @@ impl Worker<'_> {
         });
     }
 
-    fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
-        let records = self.index.scratch.path().join("pages");
+    /// The index, and whether no page of the document has text.
+    fn build(&self, follow: &mut Option<Follow>) -> Result<(PathBuf, bool), Error> {
+        let folder = self.index.scratch.path();
+        if !folder.is_dir() {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(folder)?;
+        }
+        let records = folder.join("pages");
         let raw_file = File::options()
             // A cancelled build may have left a prefix in this index's private scratch.
             .create(true)
@@ -735,7 +774,10 @@ impl Worker<'_> {
             .read(true)
             .write(true)
             .open(&records)?;
-        let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
+        let mut file = Records {
+            file: BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file),
+            wordless: true,
+        };
         let page_count = match &self.index.source {
             Source::Pdf { path, pages } => {
                 self.read_pdf(path, *pages, &mut file, &records, follow)?;
@@ -748,7 +790,8 @@ impl Worker<'_> {
                 components,
             } => Some(self.read_djvu(grant, revision, components, &mut file, &records, follow)?),
         };
-        file.flush()?;
+        file.file.flush()?;
+        let wordless = file.wordless;
         drop(file);
         let result = self.job(
             &[&records],
@@ -765,7 +808,7 @@ impl Worker<'_> {
         let index = self.index.scratch.path().join("index");
         fs::rename(output, &index)?;
         fs::remove_file(&records)?;
-        Ok(index)
+        Ok((index, wordless))
     }
 
     /// Extracts one batch of PDF pages (`ocrTextVisibility` + chunked `search:text`).
@@ -816,7 +859,7 @@ impl Worker<'_> {
         &self,
         path: &Path,
         pages: u32,
-        file: &mut BufWriter<File>,
+        file: &mut Records,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
@@ -873,7 +916,7 @@ impl Worker<'_> {
                         return Ok(());
                     };
                     let text = budgeted(text, &mut total_bytes);
-                    write_record(file, page, &text)?;
+                    file.write(page, &text)?;
                     let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
                     if at_stride || text == PageText::OverBudget {
                         self.progress(page, pages);
@@ -981,7 +1024,7 @@ impl Worker<'_> {
         grant: &Grant,
         revision: &str,
         components: &[(engine::ComponentGrant, String)],
-        file: &mut BufWriter<File>,
+        file: &mut Records,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<u32, Error> {
@@ -1008,7 +1051,7 @@ impl Worker<'_> {
                 })?
             };
             let text = budgeted(text, &mut total_bytes);
-            write_record(file, page, &text)?;
+            file.write(page, &text)?;
             self.progress(page, total);
             let over = text == PageText::OverBudget;
             if page >= next_follow || page == total || over {
@@ -1131,11 +1174,22 @@ pub fn djvu_page(value: &Value) -> String {
     djvu_zones(value).text
 }
 
-/// A DjVu page's search text with each zone's UTF-16 span in it and its box
-/// (`xmin, ymin, xmax, ymax`, raw image pixels from the bottom left).
+/// One word, letter or line of a DjVu page's text layer.
+pub struct DjvuZone {
+    /// Its UTF-16 span of the search text. Empty for text that search leaves out.
+    pub found: (usize, usize),
+    /// Its bytes of the printed text.
+    pub printed: std::ops::Range<usize>,
+    /// `xmin, ymin, xmax, ymax`, raw image pixels from the bottom left.
+    pub rect: [f64; 4],
+}
+
+/// A DjVu page's text: as search reads it, and as the page prints it.
 pub struct DjvuZones {
     pub text: String,
-    pub zones: Vec<((usize, usize), [f64; 4])>,
+    pub printed: String,
+    /// In reading order. Empty when the text cannot be matched to its places.
+    pub zones: Vec<DjvuZone>,
     /// The text root's size, in raw image pixels.
     pub size: (f64, f64),
 }
@@ -1163,10 +1217,22 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
             .iter()
             .any(|zone| zone["type"].as_str() == Some("char"))
     });
-    let (text, spans) = if character_leaves && !raw.is_empty() {
+    let (printed, spans) = if character_leaves && !raw.is_empty() {
         text::djvu_character_text(&pairs, raw)
     } else {
         text::djvu_text(&pairs, raw)
+    };
+    let (text, found) = text::djvu_search_text(&printed, &spans);
+    let mut chars = printed.char_indices();
+    let (mut unit, mut byte) = (0, 0);
+    let mut byte_at = |offset: usize| {
+        while unit < offset
+            && let Some((start, c)) = chars.next()
+        {
+            unit += c.len_utf16();
+            byte = start + c.len_utf8();
+        }
+        byte
     };
     // Spans follow the non-empty zones; a page without zones has none.
     let boxes = zones
@@ -1177,13 +1243,20 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
         value["pageWidth"].as_f64().unwrap_or(0.0),
         value["pageHeight"].as_f64().unwrap_or(0.0),
     );
+    let zones = spans
+        .into_iter()
+        .zip(found)
+        .zip(boxes)
+        .map(|(((start, end), found), rect)| DjvuZone {
+            found,
+            printed: byte_at(start)..byte_at(end),
+            rect,
+        })
+        .collect();
     DjvuZones {
         text,
-        zones: if pairs.iter().any(|(_, t)| !t.is_empty()) {
-            spans.into_iter().zip(boxes).collect()
-        } else {
-            Vec::new()
-        },
+        printed,
+        zones,
         size,
     }
 }

@@ -33,6 +33,9 @@ thread_local! {
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
     _timer: Option<Task<()>>,
+    /// The elapsed time a test set. It stands still, so a slow machine cannot run past it.
+    #[cfg(test)]
+    elapsed: Option<Duration>,
 }
 
 impl DelayedLoading {
@@ -97,6 +100,10 @@ impl DelayedLoading {
         if NO_LOADING_INDICATORS.get() {
             return false;
         }
+        #[cfg(test)]
+        if let Some(elapsed) = self.elapsed {
+            return elapsed >= LOADING_REVEAL_DELAY;
+        }
         self.since
             .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
@@ -104,11 +111,16 @@ impl DelayedLoading {
     pub(crate) fn clear(&mut self) {
         self.since = None;
         self._timer = None;
+        #[cfg(test)]
+        {
+            self.elapsed = None;
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
         self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
+        self.elapsed = Some(elapsed);
         self._timer = None;
     }
 }
@@ -338,10 +350,7 @@ pub fn follow_system(cx: &mut App) {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use zbus::{
-        Connection, Proxy,
-        zvariant::{OwnedValue, Value},
-    };
+    use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
     /// The desktop's setting through the settings portal: the shared one, else GNOME's switch,
     /// which GTK and Chromium follow. `None` where no portal answers.
@@ -357,27 +366,27 @@ mod linux {
         .ok()?;
         // `Read` wraps the value once more than the newer `ReadOne`, which older portals lack.
         if let Ok(value) = portal
-            .call::<_, _, OwnedValue>("Read", &("org.freedesktop.appearance", "reduced-motion"))
+            .call::<_, _, OwnedVariant>("Read", &("org.freedesktop.appearance", "reduced-motion"))
             .await
-            && let Value::U32(reduce) = inner(&value)
+            && let Variant::U32(reduce) = inner(&value)
         {
             return Some(*reduce == 1);
         }
         let value = portal
-            .call::<_, _, OwnedValue>(
+            .call::<_, _, OwnedVariant>(
                 "Read",
                 &("org.gnome.desktop.interface", "enable-animations"),
             )
             .await
             .ok()?;
         match inner(&value) {
-            Value::Bool(animate) => Some(!animate),
+            Variant::Bool(animate) => Some(!animate),
             _ => None,
         }
     }
 
-    fn inner<'a>(mut value: &'a Value<'a>) -> &'a Value<'a> {
-        while let Value::Value(next) = value {
+    fn inner<'a>(mut value: &'a Variant<'a>) -> &'a Variant<'a> {
+        while let Variant::Variant(next) = value {
             value = next;
         }
         value

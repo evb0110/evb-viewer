@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::{tokens, tooltip::TooltipExt as _};
+use super::{Heading as _, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -364,12 +364,45 @@ fn shadows(list: &[tokens::Shadow]) -> Vec<BoxShadow> {
         .collect()
 }
 
+/// Below this height a fixed header and footer would leave the body no room.
+const WHOLE_SCROLL_HEIGHT: f32 = 400.;
+
+/// The place of the footer in the scroll handle of a short dialog that has a body.
+pub const FOOTER: usize = 2;
+
+/// The one part of a dialog that scrolls: its body, or everything in a short window.
+fn scrolling_section(
+    section: gpui::Div,
+    id: &'static str,
+    scroll: Option<ScrollHandle>,
+) -> AnyElement {
+    let section = section.flex_1().min_h_0();
+    let Some(scroll) = scroll else {
+        return section.overflow_y_scrollbar().id(id).into_any_element();
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(
+            section
+                .id(id)
+                .overflow_y_scroll()
+                .lock_scroll_axis()
+                .track_scroll(&scroll),
+        )
+        .vertical_scrollbar(&scroll)
+        .into_any_element()
+}
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         let viewport = window.viewport_size();
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
@@ -379,6 +412,9 @@ impl RenderOnce for Dialog {
         let pad = |s: f32| px(s * scale);
         // AppModal.vue reserves a balanced scrollbar gutter on all three sections.
         let wide = viewport.width >= px(40. * tokens::FONT_SIZE_BASE);
+        let whole_scroll = !self.fullscreen
+            && !self.flush_body
+            && viewport.height < px(WHOLE_SCROLL_HEIGHT * scale);
         let short = !self.panel_layout && viewport.height <= px(320.);
         let padding = if wide {
             tokens::SPACE_16XL
@@ -440,7 +476,8 @@ impl RenderOnce for Dialog {
                     .child(
                         div()
                             .id("dialog-title")
-                            .role(Role::Heading)
+                            .heading(2)
+                            .aria_label(self.title.clone())
                             .font_family(super::display_font(cx))
                             .text_size(pad(if compact_header {
                                 tokens::COMPACT_TITLE_SIZE
@@ -457,6 +494,10 @@ impl RenderOnce for Dialog {
                         |column, description| {
                             column.child(
                                 div()
+                                    .id("dialog-description")
+                                    .role(Role::Label)
+                                    .aria_label(description.clone())
+                                    .aria_value(description.clone())
                                     .text_size(pad(description_size))
                                     .text_color(theme.muted)
                                     .whitespace_normal()
@@ -525,8 +566,6 @@ impl RenderOnce for Dialog {
             .debug_selector(|| "dialog-body".into())
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
             .gap(pad(tokens::SPACE_3XL))
             .px(pad(inline))
             .pt(pad(body_top))
@@ -538,6 +577,10 @@ impl RenderOnce for Dialog {
                 |body, description| {
                     body.child(
                         div()
+                            .id("dialog-description")
+                            .role(Role::Label)
+                            .aria_label(description.clone())
+                            .aria_value(description.clone())
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(theme.muted)
                             .whitespace_normal()
@@ -546,27 +589,23 @@ impl RenderOnce for Dialog {
                 },
             )
             .children(self.body);
+        let mut body_scroll = self.body_scroll;
+        // The keys can select a button that is below the fold of a short window.
+        let show_buttons = whole_scroll.then(|| {
+            let scroll = body_scroll.get_or_insert_with(|| {
+                window
+                    .use_keyed_state("dialog-scroll", cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            });
+            (scroll.clone(), 1 + usize::from(has_body))
+        });
         let body = if self.flush_body {
-            body.into_any_element()
-        } else if let Some(scroll) = self.body_scroll {
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    body.id("dialog-body")
-                        .overflow_y_scroll()
-                        .lock_scroll_axis()
-                        .track_scroll(&scroll),
-                )
-                .vertical_scrollbar(&scroll)
-                .into_any_element()
+            body.flex_1().min_h_0().into_any_element()
+        } else if whole_scroll {
+            body.flex_none().into_any_element()
         } else {
-            body.overflow_y_scrollbar()
-                .id("dialog-body")
-                .into_any_element()
+            scrolling_section(body, "dialog-body", body_scroll.take())
         };
 
         let has_leading =
@@ -581,7 +620,7 @@ impl RenderOnce for Dialog {
                 ),
                 ButtonKind::Danger => (
                     theme.error,
-                    color(palette.primary_fg),
+                    color(palette.text_inverted),
                     theme.error,
                     theme.error.opacity(0.9),
                 ),
@@ -721,9 +760,11 @@ impl RenderOnce for Dialog {
 
         let mut surface = div()
             .id(ElementId::from(SharedString::from("reader-dialog")))
+            .debug_selector(|| "dialog-surface".into())
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .when_some(self.description, |s, description| {
                 s.aria_description(description)
             })
@@ -743,9 +784,17 @@ impl RenderOnce for Dialog {
                 surface.size_full().max_h_full().rounded_none().border_0()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .when(has_body, |surface| surface.child(body))
-            .children(footer);
+            .map(|surface| {
+                let sections = std::iter::once(header.into_any_element())
+                    .chain(has_body.then_some(body))
+                    .chain(footer.map(IntoElement::into_any_element));
+                if whole_scroll {
+                    let content = div().flex().flex_col().children(sections);
+                    surface.child(scrolling_section(content, "dialog-content", body_scroll))
+                } else {
+                    surface.children(sections)
+                }
+            });
         if self.keyboard {
             let buttons = buttons.clone();
             let dismiss = self.on_dismiss.clone();
@@ -772,6 +821,9 @@ impl RenderOnce for Dialog {
                         if let (Some(next), Some(select)) =
                             (step(&buttons, selected, back), &select)
                         {
+                            if let Some((scroll, footer)) = &show_buttons {
+                                scroll.scroll_to_item(*footer);
+                            }
                             select(next, window, cx);
                         }
                     }
@@ -970,6 +1022,24 @@ mod tests {
             assert!(actions.contains(&"Click".into()), "{node}");
             assert_eq!(tree["active_descendant_focus"], save.as_str());
         });
+    }
+
+    #[gpui::test]
+    fn the_dialog_its_title_and_its_description_are_readable(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        let title = "Close window with unsaved changes?";
+        let text = "There are unsaved changes.";
+        for (role, label) in [("Dialog", title), ("Heading", title), ("Label", text)] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| { node["aria"]["role"] == role && node["aria"]["label"] == label }),
+                "no {role} {label}: {nodes:#?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -1359,6 +1429,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_brings_the_selected_button_into_a_short_window(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.update(|_, cx| {
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(4),
+                cx,
+            );
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let below = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("dialog-button-0").unwrap().bottom() > px(200.)
+        };
+        assert!(below(cx), "the window must be too short for this test");
+        press(cx, "tab");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.read(|cx| host.read(cx).selected), Some(0));
+        assert!(!below(cx), "the selected button is out of sight");
+    }
+
+    #[gpui::test]
     fn dialog_body_has_no_sliver_scroll_when_window_has_room(cx: &mut TestAppContext) {
         struct ScrollHost {
             focus: FocusHandle,
@@ -1421,5 +1515,32 @@ mod tests {
             short_max_y > px(0.),
             "dialog in a genuinely short window must scroll: {short_max_y:?}"
         );
+        // The smallest window at the largest size: the buttons scroll into reach.
+        cx.update(|_, cx| {
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(4),
+                cx,
+            );
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(320.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let scroll = cx.read(|cx| host.read(cx).scroll.clone());
+        let view = scroll.bounds();
+        assert!(
+            view.size.height > px(250.),
+            "too little of the dialog is visible: {view:?}"
+        );
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        for button in ["dialog-button-0", "dialog-button-1"] {
+            let bounds = cx.debug_bounds(button).unwrap();
+            assert!(
+                bounds.top() >= view.top() && bounds.bottom() <= view.bottom(),
+                "{button} {bounds:?} stays outside {view:?}"
+            );
+        }
     }
 }

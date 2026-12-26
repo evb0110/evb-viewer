@@ -473,7 +473,7 @@ fn parse_rect_shape(
         read_shape_rect(document, dict).ok_or_else(|| "Missing or malformed /Rect".to_string())?;
     let marker_rect = marker_rect_from_pdf_rect(rect, page_view, page_rotation)
         .ok_or_else(|| "Cannot project /Rect into marker coordinates".to_string())?;
-    let common = read_common_shape_fields(document, dict, true, false);
+    let common = read_common_shape_fields(document, dict, true, false)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -519,11 +519,11 @@ fn parse_line_shape(
     }
     let start = marker_point_from_pdf_point(values[0], values[1], page_view, page_rotation);
     let end = marker_point_from_pdf_point(values[2], values[3], page_view, page_rotation);
-    if !point_is_finite(start) || !point_is_finite(end) {
-        return Err("/L contains non-finite coordinates".to_string());
+    if !point_is_in_reach(start) || !point_is_in_reach(end) {
+        return Err("/L reaches too far from the page".to_string());
     }
 
-    let common = read_common_shape_fields(document, dict, false, true);
+    let common = read_common_shape_fields(document, dict, false, true)?;
     let shape_type = if common.line_start_style.as_deref().unwrap_or("none") == "none"
         && common.line_end_style.as_deref().unwrap_or("none") == "none"
     {
@@ -576,7 +576,7 @@ fn parse_vertices_shape(
         return Err("/Vertices must contain at least two complete points".to_string());
     }
     let (x, y, width, height) = points_bounds(&points)?;
-    let common = read_common_shape_fields(document, dict, subtype == "Polygon", true);
+    let common = read_common_shape_fields(document, dict, subtype == "Polygon", true)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -638,9 +638,8 @@ fn parse_ink_shape(
         let Some(values) = resolved_numbers(document, stroke_values) else {
             continue;
         };
-        let Ok(points) = marker_points_from_pdf_numbers(&values, page_view, page_rotation) else {
-            continue;
-        };
+        // Without this stroke, a save would erase it from the file.
+        let points = marker_points_from_pdf_numbers(&values, page_view, page_rotation)?;
         if points.len() >= 2 {
             point_count = point_count
                 .checked_add(points.len())
@@ -656,7 +655,7 @@ fn parse_ink_shape(
     }
     let all_points = strokes.iter().flatten().cloned().collect::<Vec<_>>();
     let (x, y, width, height) = points_bounds(&all_points)?;
-    let common = read_common_shape_fields(document, dict, false, false);
+    let common = read_common_shape_fields(document, dict, false, false)?;
     Ok(EmbeddedShapeIndexEntry {
         page_index,
         object_number: u64::from(object_id.0),
@@ -702,7 +701,7 @@ fn read_common_shape_fields(
     dict: &Dictionary,
     include_fill: bool,
     include_line_endings: bool,
-) -> CommonShapeFields {
+) -> std::result::Result<CommonShapeFields, String> {
     let fill_color = if include_fill {
         let color = pdf_color_to_hex(read_shape_color(document, dict, b"IC").as_deref(), "");
         (!color.is_empty()).then_some(color)
@@ -715,16 +714,16 @@ fn read_common_shape_fields(
         (None, None)
     };
     let (created_at, modified_at) = read_shape_dates(dict);
-    CommonShapeFields {
+    Ok(CommonShapeFields {
         color: read_shape_stroke_color(document, dict),
         fill_color,
         opacity: read_shape_opacity(document, dict),
-        stroke_width: read_shape_stroke_width(document, dict),
+        stroke_width: read_shape_stroke_width(document, dict)?,
         line_start_style,
         line_end_style,
         created_at,
         modified_at,
-    }
+    })
 }
 
 fn read_shape_stroke_color(document: &impl PdfObjectSource, dict: &Dictionary) -> String {
@@ -815,8 +814,8 @@ fn marker_points_from_pdf_numbers(
         .map_err(|_| "Point array is too large")?;
     for pair in values.chunks_exact(2) {
         let point = marker_point_from_pdf_point(pair[0], pair[1], page_view, page_rotation);
-        if !point_is_finite(point) {
-            return Err("Point array contains non-finite coordinates".to_string());
+        if !point_is_in_reach(point) {
+            return Err("Point array reaches too far from the page".to_string());
         }
         points.push(EmbeddedShapeIndexPoint {
             x: point.0,
@@ -826,8 +825,8 @@ fn marker_points_from_pdf_numbers(
     Ok(points)
 }
 
-fn point_is_finite(point: (f64, f64)) -> bool {
-    point.0.is_finite() && point.1.is_finite()
+fn point_is_in_reach(point: (f64, f64)) -> bool {
+    point.0.abs() <= READ_SHAPE_REACH && point.1.abs() <= READ_SHAPE_REACH
 }
 
 fn points_bounds(
@@ -838,8 +837,8 @@ fn points_bounds(
         .ok_or_else(|| "Shape contains no points".to_string())?;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x, first.y);
     for point in &points[1..] {
-        if !point_is_finite((point.x, point.y)) {
-            return Err("Shape contains non-finite points".to_string());
+        if !point_is_in_reach((point.x, point.y)) {
+            return Err("Shape reaches too far from the page".to_string());
         }
         min_x = min_x.min(point.x);
         min_y = min_y.min(point.y);
@@ -914,10 +913,18 @@ pub(crate) fn read_shape_opacity(document: &impl PdfObjectSource, dict: &Diction
         .unwrap_or(1.0)
 }
 
-fn read_shape_stroke_width(document: &impl PdfObjectSource, dict: &Dictionary) -> f64 {
-    shape_stroke_width(document, dict)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(1.0)
+/// A save would write the width back, so a mark with one the writer refuses is not offered.
+fn read_shape_stroke_width(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<f64, String> {
+    let width = shape_stroke_width(document, dict)
+        .filter(|value| *value >= 0.0)
+        .unwrap_or(1.0);
+    if width > MAX_SHAPE_STROKE_WIDTH {
+        return Err("Stroke is too wide to write back".to_string());
+    }
+    Ok(width)
 }
 
 fn read_line_ending_styles(
@@ -1565,6 +1572,42 @@ mod tests {
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.reason.contains("/InkList")));
+    }
+
+    #[test]
+    fn a_mark_too_far_or_too_wide_to_write_is_not_offered() {
+        let far = 1e30;
+        let mut line = complete_shape_dict("Line", Some("evb-shape:far-line"));
+        line.set("L", number_array(&[10.0, 10.0, far, 20.0]));
+        let mut polyline = complete_shape_dict("PolyLine", Some("evb-shape:far-poly"));
+        polyline.set("Vertices", number_array(&[10.0, 10.0, 20.0, -far]));
+        let mut near = complete_shape_dict("Line", Some("evb-shape:near-line"));
+        near.set("L", number_array(&[10.0, 10.0, 20_000.0, 20.0]));
+        let mut wide = complete_shape_dict("Square", Some("evb-shape:wide"));
+        wide.set("BS", dictionary! { "W" => number_object(far) });
+        let mut ink = complete_shape_dict("Ink", Some("evb-shape:far-stroke"));
+        ink.set(
+            "InkList",
+            vec![
+                number_array(&[10.0, 10.0, 20.0, 20.0]),
+                number_array(&[10.0, 10.0, far, 20.0]),
+            ],
+        );
+        let (mut document, page_id) = page_document(0);
+        let ids = [line, polyline, near, wide, ink]
+            .into_iter()
+            .map(|dict| document.add_object(Object::Dictionary(dict)))
+            .collect::<Vec<_>>();
+        set_page_annotations(&mut document, page_id, &ids);
+
+        let collection = collect_embedded_shape_index(&document).unwrap();
+        let offered = collection
+            .entries
+            .iter()
+            .map(|entry| entry.stable_key.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(offered, ["evb-shape:near-line"]);
+        assert_eq!(collection.diagnostics.len(), 4);
     }
 
     #[test]

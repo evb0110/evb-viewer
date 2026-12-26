@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { app } from 'electron';
+import { ASSISTANT_ROLE_PROMPT } from '@contracts/mcp/assistantRolePrompt';
 import {
     query,
     type AccountInfo,
@@ -32,7 +33,6 @@ import {
     ASSISTANT_MCP_TOOLS,
     ASSISTANT_MCP_TOKEN_ENV,
     ASSISTANT_MCP_TOOL_TIMEOUT_SECONDS,
-    ASSISTANT_ROLE_PROMPT,
 } from '@electron/features/agent/codexAssistantConfig';
 import { te } from '@electron/te';
 import { createLogger } from '@electron/utils/createLogger';
