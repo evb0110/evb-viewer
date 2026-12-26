@@ -316,7 +316,7 @@ pub struct Launch {
     pub launch_args: Vec<String>,
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

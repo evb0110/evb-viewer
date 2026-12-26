@@ -612,6 +612,35 @@ fn catalog_job(job: &Value) -> bool {
     job["kind"] == "pdf-operation" && job["options"]["operation"] == "readCatalog"
 }
 
+/// Whether an engine of this process has said anything that could be read.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// An engine that has answered once can start, whatever a file did to it since.
+#[cfg(not(test))]
+pub(crate) fn answered() -> bool {
+    ANSWERED.load(Ordering::Relaxed)
+}
+
+/// The tests of one process share the engines, but not what they expect of them.
+#[cfg(test)]
+pub(crate) fn answered() -> bool {
+    ANSWERED_HERE.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANSWERED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Our own codes for a reply that never came or cannot be read count as silence.
+/// An engine can use them too, which then only counts for less.
+fn is_answer<R>(result: &Result<JobResult<R>, Error>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => !matches!(error.code.as_str(), "exited" | "io" | "protocol"),
+    }
+}
+
 /// Only the complete catalog carries recursive bookmark trees. Keep ordinary
 /// typed job replies streaming; capture this report raw before bounded decode.
 fn parse_job_reply<R: DeserializeOwned + Send>(
@@ -620,9 +649,13 @@ fn parse_job_reply<R: DeserializeOwned + Send>(
     catalog: bool,
 ) -> Result<JobResult<R>, Error> {
     if !catalog {
-        return parse_reply_typed(reader, progress);
+        let result = parse_reply_typed(reader, progress);
+        ANSWERED.fetch_or(is_answer(&result), Ordering::Relaxed);
+        return result;
     }
-    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress)?;
+    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress);
+    ANSWERED.fetch_or(is_answer(&raw), Ordering::Relaxed);
+    let raw = raw?;
     let report = crate::bounded_json::from_slice(raw.report.get().as_bytes())
         .map_err(|error| Error::new("protocol", error))?;
     Ok(JobResult {
@@ -1173,6 +1206,9 @@ impl ViewProcess {
                 let mut reader = BufReader::with_capacity(1 << 16, stdout);
                 loop {
                     let reply = read_reply(&mut reader);
+                    if reply.is_ok() {
+                        ANSWERED.store(true, Ordering::Relaxed);
+                    }
                     let last = reply.is_err();
                     if replies.send((epoch, reply)).is_err() || last {
                         break;
@@ -1790,6 +1826,25 @@ mod tests {
                 error,
                 Error::new("protocol", "inconsistent DjVu page sizes")
             );
+        }
+    }
+
+    #[test]
+    fn only_a_reply_shows_that_the_engine_can_start() {
+        for (reply, answers) in [
+            (
+                r#"{"type":"result","result":{"output":null,"report":{}}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"error","code":"corrupt-xref","message":"broken"}"#,
+                true,
+            ),
+            ("", false),
+            ("Segmentation fault", false),
+        ] {
+            let result = parse_reply(reply.as_bytes(), &mut |_| ());
+            assert_eq!(is_answer(&result), answers, "{reply}");
         }
     }
 

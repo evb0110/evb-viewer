@@ -120,6 +120,15 @@ fn main() -> ExitCode {
             std::thread::sleep(std::time::Duration::from_millis(time.unwrap_or(0)));
             ExitCode::SUCCESS
         }
+        // Stands in for the app's own proxy, which also ends with its input.
+        #[cfg(all(target_os = "macos", feature = "fixture"))]
+        (Some(proxy), None)
+            if proxy == evb_updater::mcp_proxy::NATIVE_ARG
+                || evb_updater::mcp_proxy::is_legacy_script(&proxy) =>
+        {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            ExitCode::SUCCESS
+        }
         _ => ExitCode::from(USAGE),
     }
 }
