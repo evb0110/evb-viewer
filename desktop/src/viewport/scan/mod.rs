@@ -5228,12 +5228,14 @@ mod tests {
                     "same-turn resized scan-list row must reuse retained 0-degree image"
                 );
 
+                assert!(viewer.scan_loading_original(0, cx).is_some());
                 // Turning page 1 to 90 or 180 degrees withholds the 0-degree image until ready.
                 for turn in [90u16, 180u16] {
                     viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(turn)), cx);
                     viewer.prepare_scan_rail(narrow, 1.0, cx);
                     let turned_key = viewer.scan.rail.items[0].key.clone().unwrap();
                     assert_eq!(turned_key.rotation, turn);
+                    assert!(viewer.scan_loading_original(turn, cx).is_none());
                     assert!(
                         viewer
                             .document
@@ -5265,8 +5267,12 @@ mod tests {
                     assert!(delivered_180);
                     assert!(doc.tiles.thumbnail_image(&turned_180).is_some());
                 }
+                assert!(viewer.scan_loading_original(180, cx).is_some());
             });
+            window.draw(cx).clear(cx);
         });
+        assert!(cx.debug_bounds("scan-preview-original-loading").is_some());
+        assert!(cx.debug_bounds("scan-cleaned").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
