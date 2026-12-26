@@ -887,7 +887,7 @@ pub(super) mod tests {
             view: [0., 0., 200., 300.],
         }));
         assert!(layer.request(1, 1).is_some());
-        assert_eq!(layer.receive(1, 1, Some(PageData::Text(page))), Some(1));
+        assert_eq!(layer.receive(1, Some(PageData::Text(page))), Some(1));
         layer
     }
 
