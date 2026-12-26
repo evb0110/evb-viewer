@@ -39,7 +39,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -63,8 +63,11 @@ pub(super) enum Notice {
 struct LeftOut {
     documents: BTreeMap<String, Notice>,
     told_windows: BTreeSet<String>,
-    /// The copy of unsaved changes of each document that was not saved since, by its file name.
+    /// Keep the first name in the format earlier versions read. Later recoveries can add others.
     unsaved: BTreeMap<String, String>,
+    additional_unsaved: BTreeMap<String, BTreeSet<String>>,
+    /// Earlier drafts already missing when a combined draft was read, relative to documents.
+    missing_drafts: BTreeSet<PathBuf>,
     /// Unreadable folders, by their path from the folder that holds the store, and other stores of
     /// this profile with work in them, by their whole path.
     folders: BTreeMap<String, Notice>,
@@ -92,7 +95,15 @@ fn document_place(root: &Path, id: &str) -> PathBuf {
 fn load(root: &Path) -> io::Result<LeftOut> {
     fsio::assert_no_symlink(&dir(root))?;
     match std::fs::read(dir(root).join(FILE_NAME)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            let mut left: LeftOut = serde_json::from_slice(&bytes)?;
+            left.unsaved.retain(|id, name| belongs_to(id, name));
+            left.additional_unsaved.retain(|id, names| {
+                names.retain(|name| belongs_to(id, name));
+                !names.is_empty()
+            });
+            Ok(left)
+        }
         Err(error) if fsio::is_missing(&error) => Ok(LeftOut::default()),
         Err(error) => Err(error),
     }
@@ -742,19 +753,153 @@ fn change<T>(root: &Path, change: impl FnOnce(&mut LeftOut) -> T) -> io::Result<
     Ok(done)
 }
 
-/// Whether `target` is a regular file with exactly `bytes`. If so, it is durable.
-fn holds(target: &Path, bytes: &[u8]) -> io::Result<bool> {
-    if !target.symlink_metadata()?.is_file() || std::fs::read(target)? != bytes {
+const SUFFIX_BYTES: usize = 4;
+
+fn alternate_stem(name: &str) -> Option<&str> {
+    let (stem, suffix) = name.strip_suffix(".json")?.rsplit_once('-')?;
+    (suffix.len() == SUFFIX_BYTES * 2 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(stem)
+}
+
+/// A restored index cannot point outside the folder or at another document's copy.
+fn belongs_to(document: &str, name: &str) -> bool {
+    let Some((id, draft)) = name.split_once('.') else {
+        return false;
+    };
+    id == document
+        && manifest::is_store_id(id)
+        && (manifest::is_drafts_file(draft)
+            || alternate_stem(draft)
+                .is_some_and(|stem| manifest::is_drafts_file(&format!("{stem}.json"))))
+}
+
+/// Check the bytes while the source is available. At startup and Save the source may be gone,
+/// but the file and both directory entries must still be durable before we name it.
+fn durable_copy(root: &Path, name: &str, expected: Option<&[u8]>) -> io::Result<bool> {
+    let folder = dir(root);
+    let target = folder.join(name);
+    let meta = match fsio::entry(&target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+        Ok(meta) => meta,
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    if let Some(bytes) = expected
+        && (meta.len() != bytes.len() as u64 || std::fs::read(&target)? != bytes)
+    {
         return Ok(false);
     }
     // Windows flushes only through a handle that may write.
     let file = std::fs::File::options()
         .read(true)
-        .write(true)
+        .write(cfg!(windows))
         .open(target)?;
     fsio::sync_file(&file)?;
-    target.parent().map_or(Ok(()), fsio::sync_dir)?;
+    fsio::sync_dir(&folder)?;
+    fsio::sync_dir(root)?;
     Ok(true)
+}
+
+/// Only verified bytes get a visible copy name. Never replace a file that arrived meanwhile.
+fn publish_copy(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let folder = dir(root);
+    std::fs::create_dir_all(&folder)?;
+    // A previous attempt may have made the folder without syncing its entry.
+    fsio::sync_dir(root)?;
+    let temp = folder.join(format!("{}.tmp", fsio::random_uuid()));
+    let mut file = fsio::private_file(&mut std::fs::File::options())
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        fsio::sync_file(&file)?;
+        drop(file);
+        if std::fs::read(&temp)? != bytes {
+            return Err(fsio::invalid("the copy of the draft changed"));
+        }
+        fsio::create_from(&temp, &folder.join(name))?;
+        fsio::sync_dir(&folder)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+
+impl LeftOut {
+    fn owe(&mut self, document: &str, copy: String) {
+        let first = self
+            .unsaved
+            .entry(document.to_owned())
+            .or_insert_with(|| copy.clone());
+        if *first != copy {
+            self.additional_unsaved
+                .entry(document.to_owned())
+                .or_default()
+                .insert(copy);
+        }
+    }
+
+    fn take_unsaved(&mut self, document: &str) -> impl Iterator<Item = String> + use<> {
+        self.unsaved.remove(document).into_iter().chain(
+            self.additional_unsaved
+                .remove(document)
+                .into_iter()
+                .flatten(),
+        )
+    }
+}
+
+/// The combined draft has already been kept. Only a genuinely absent earlier source can be
+/// skipped. A link, a refused name or a file the directory still lists is not proof of absence.
+pub(crate) fn keep_earlier(root: &Path, document: &str, name: &str) -> io::Result<()> {
+    let folder = document_place(root, document);
+    let path = folder.join(name);
+    match fsio::entry(&path) {
+        Ok(meta) if meta.is_file() => keep_changes(root, document, name, &path).map(drop),
+        Ok(_) => Err(fsio::invalid("the earlier draft is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // fsio::list treats a missing folder as empty. Here the folder itself must be readable.
+            for entry in std::fs::read_dir(&folder)? {
+                if entry?.file_name() == name {
+                    return Err(error);
+                }
+            }
+            change(root, |left| {
+                left.missing_drafts.insert(Path::new(document).join(name));
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A start that stopped after publishing the copy may never have recorded its name.
+fn keep_copy(root: &Path, document: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let usual = format!("{document}.{name}");
+    let stem = usual
+        .strip_suffix(".json")
+        .ok_or_else(|| fsio::invalid("invalid draft name"))?;
+    for copy in load(root)?.take_unsaved(document).chain([usual.clone()]) {
+        if durable_copy(root, &copy, Some(bytes))? {
+            return Ok(copy);
+        }
+    }
+    let folder = dir(root);
+    for copy in fsio::list(&folder)? {
+        if alternate_stem(&copy) == Some(stem) && durable_copy(root, &copy, Some(bytes))? {
+            return Ok(copy);
+        }
+    }
+    let copy = match fsio::entry(&folder.join(&usual)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => usual,
+        Err(error) => return Err(error),
+        Ok(_) => format!("{stem}-{}.json", fsio::random_hex(SUFFIX_BYTES)),
+    };
+    publish_copy(root, &copy, bytes)?;
+    Ok(copy)
 }
 
 /// Keeps a copy of the unsaved changes `drafts` of `document` and returns its place. By then the copy is
@@ -765,51 +910,39 @@ pub(crate) fn keep_changes(
     name: &str,
     drafts: &Path,
 ) -> io::Result<PathBuf> {
-    let bytes = std::fs::read(drafts)?;
-    let dir = dir(root);
-    fsio::assert_no_symlink(&dir)?;
-    // A start that stopped before the next edit left the same copy. Whatever else has its name stays.
-    let usual = format!("{document}.{name}");
-    let earlier = load(root)?.unsaved.remove(document);
-    let kept = earlier
-        .into_iter()
-        .chain([usual.clone()])
-        .find(|name| holds(&dir.join(name), &bytes).unwrap_or(false));
-    let copy = match kept {
-        Some(copy) => copy,
-        None => {
-            let free = dir
-                .join(&usual)
-                .symlink_metadata()
-                .is_err_and(|error| fsio::is_missing(&error));
-            let copy = if free {
-                usual
-            } else {
-                let stem = usual.strip_suffix(".json").unwrap_or(&usual);
-                format!("{stem}-{}.json", fsio::random_hex(4))
-            };
-            fsio::write_atomic(&dir.join(&copy), &bytes)?;
-            copy
-        }
-    };
-    let place = dir.join(&copy);
+    let copy = keep_copy(root, document, name, &std::fs::read(drafts)?)?;
+    let place = dir(root).join(&copy);
     change(root, |left| {
         let documents = root.join(DOCUMENTS_DIR);
-        left.unsaved.retain(|id, _| documents.join(id).exists());
-        left.unsaved.insert(document.to_owned(), copy);
+        let present = |id: &str| !matches!(documents.join(id).try_exists(), Ok(false));
+        left.unsaved.retain(|id, _| present(id));
+        left.additional_unsaved.retain(|id, _| present(id));
+        left.owe(document, copy);
     })?;
     Ok(place)
 }
 
-/// After the first Save of a document that lacks some recovered changes: the place of their copy. From
-/// then on it is named until the reader closes the notice.
-pub(crate) fn name_again(root: &Path, document: &str) -> io::Result<Option<PathBuf>> {
-    change(root, |left| {
-        let name = left.unsaved.remove(document)?;
-        let copy = dir(root).join(&name);
-        left.told_windows.remove(&name);
-        copy.symlink_metadata().is_ok().then_some(copy)
-    })
+/// The first successful Save names every kept copy again, even after its startup notice was closed.
+pub(crate) fn name_again(root: &Path, document: &str) -> io::Result<Vec<PathBuf>> {
+    let mut copies = Vec::new();
+    let recorded = change(root, |left| {
+        for name in left.take_unsaved(document) {
+            if matches!(durable_copy(root, &name, None), Ok(true)) {
+                left.told_windows.remove(&name);
+                copies.push(dir(root).join(name));
+            } else {
+                left.owe(document, name);
+            }
+        }
+    });
+    // A failed acknowledgement can repeat a notice, but must not hide it on this Save.
+    if let Err(error) = recorded {
+        if copies.is_empty() {
+            return Err(error);
+        }
+        log::warn!("Cannot record which recovery copies were named: {error}");
+    }
+    Ok(copies)
 }
 
 /// The reader closed the notice of `copy`, a file of the folder.
@@ -856,6 +989,7 @@ pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> Stri
 /// What the reader has not been told yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Untold {
+    missing_drafts: BTreeSet<PathBuf>,
     documents: Vec<String>,
     /// The files of the folder: window records and copies of unsaved changes.
     files: Vec<String>,
@@ -917,10 +1051,15 @@ pub(crate) fn untold(root: &Path) -> Untold {
 fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
     Ok(Untold {
+        missing_drafts: left.missing_drafts,
         files: fsio::list(&dir(root))?
             .into_iter()
             .filter(|name| {
-                name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
+                name.ends_with(".json")
+                    && name != FILE_NAME
+                    && !left.told_windows.contains(name)
+                    && (!name.contains(CHANGES)
+                        || matches!(durable_copy(root, name, None), Ok(true)))
             })
             .collect(),
         publishes: due(left.publishes, |_| root.to_owned()),
@@ -980,7 +1119,8 @@ impl Untold {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.documents.is_empty()
+        self.missing_drafts.is_empty()
+            && self.documents.is_empty()
             && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
@@ -1028,7 +1168,14 @@ impl Untold {
             .lists
             .iter()
             .map(|list| text("errors.workspace.keptOriginalsLeftOut", list.clone()));
+        let missing = self.missing_drafts.iter().map(|path| {
+            text(
+                "errors.workspace.earlierDraftMissing",
+                root.join(DOCUMENTS_DIR).join(path),
+            )
+        });
         folders
+            .chain(missing)
             .chain(documents)
             .chain(files)
             .chain(originals)
@@ -1045,6 +1192,9 @@ impl Untold {
                 if let Some(notice) = left.documents.get_mut(&id) {
                     *notice = Notice::Settled;
                 }
+            }
+            for path in self.missing_drafts {
+                left.missing_drafts.remove(&path);
             }
             left.told_windows.extend(self.files);
             for name in self.folders {

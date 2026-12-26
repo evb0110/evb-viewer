@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import * as v from 'valibot';
+import { PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { PDF_ANNOTATION_PARSE_MAX_ENTRIES } from '@contracts/pdfAnnotationParseTypes';
 import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
@@ -25,6 +27,15 @@ function decodeEntries<T extends { entries: ReadonlyArray<{ kind: string }> }>(c
 }
 
 describe('PDF annotation parse IPC contracts', () => {
+    it('rejects unreadable page indices outside the document in headers and results', () => {
+        const header = { format: 'evb-pdf-annotation-parse', schemaVersion: 1, chunkBytes: 4096, pageCount: 2 };
+        const result = { documentRevisionToken: token, pageCount: 2, entities: [], foreign: [] };
+        expect(v.is(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, { ...header, unreadablePages: [1] })).toBe(true);
+        expect(v.is(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, { ...header, unreadablePages: [2] })).toBe(false);
+        expect(workingCopyParseCodec.decodeResult({ ...result, unreadablePages: [1] }).unreadablePages).toEqual([1]);
+        expect(() => workingCopyParseCodec.decodeResult({ ...result, unreadablePages: [2] })).toThrow();
+    });
+
     it('admits native-validated rotated base rectangles while rejecting impossible bounds', () => {
         const textBox = {
             kind: 'text-box',
@@ -417,6 +428,47 @@ describe('WS-12a annotation parse contract extensions (L-56 transparent stroke &
                         inlineKey: '0R0',
                     },
                 ],
+            }),
+        ).toThrow();
+    });
+
+    it('admits read-only inline note entries and rejects editable or mixed inline notes', () => {
+        const inlineNote = {
+            kind: 'note' as const,
+            pageIndex: 1,
+            inlineKey: 'inline:1:0',
+            name: 'inline-comment',
+            author: 'Reader',
+            createdAt: null,
+            modifiedAt: null,
+            position: { left: 0.1, top: 0.2, width: 0.08, height: 0.08 },
+            contents: 'Stored directly in /Annots',
+            color: '#ffeb3b',
+            open: false,
+            readOnly: true as const,
+            replies: [],
+        };
+        const decoded = decodeEntries({ entries: [inlineNote] });
+        expect(decoded.entries).toEqual([inlineNote]);
+
+        // An inline note must always be readOnly: true.
+        expect(() =>
+            decodeEntries({
+                entries: [{ ...inlineNote, readOnly: undefined }],
+            }),
+        ).toThrow();
+
+        // Mixing inlineKey with indirect objectNumber/generationNumber must be rejected.
+        expect(() =>
+            decodeEntries({
+                entries: [{ ...inlineNote, objectNumber: 5, generationNumber: 0 }],
+            }),
+        ).toThrow();
+
+        // Mismatched pageIndex vs inlineKey must be rejected.
+        expect(() =>
+            decodeEntries({
+                entries: [{ ...inlineNote, inlineKey: 'inline:0:0' }],
             }),
         ).toThrow();
     });
