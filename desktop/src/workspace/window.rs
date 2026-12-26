@@ -794,7 +794,7 @@ impl WorkspaceWindow {
                 .toasts
                 .update(cx, |host, cx| host.set_window_active(active, cx));
             if active {
-                attention::window_activated(window.window_handle().window_id(), cx);
+                attention::window_activated(window, cx);
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
@@ -3039,7 +3039,11 @@ impl WorkspaceWindow {
             TabEvent::CloseRequested => self.close_tab(tab, window, cx),
             TabEvent::Discarded { scope, changes } => match scope {
                 Scope::Tab => {
-                    attention::cancel_for(window.window_handle().window_id(), cx);
+                    attention::cancel_for(
+                        window.window_handle().window_id(),
+                        attention::Reason::Close,
+                        cx,
+                    );
                     let mut answers = Confirmations::default();
                     answers.record(changes);
                     if self.try_close_tab(tab, &answers, window, cx) != Decision::Prompted {
@@ -3047,7 +3051,11 @@ impl WorkspaceWindow {
                     }
                 }
                 Scope::Window => {
-                    attention::cancel_for(window.window_handle().window_id(), cx);
+                    attention::cancel_for(
+                        window.window_handle().window_id(),
+                        attention::Reason::Close,
+                        cx,
+                    );
                     session::close_answers(window, cx).record(changes);
                     if self.try_close(window, cx) {
                         window.remove_window();
@@ -3060,11 +3068,19 @@ impl WorkspaceWindow {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
                 Scope::Window => {
-                    attention::cancel_for(window.window_handle().window_id(), cx);
+                    attention::cancel_for(
+                        window.window_handle().window_id(),
+                        attention::Reason::Close,
+                        cx,
+                    );
                     session::take_close_answers(window, cx);
                 }
                 Scope::Tab => {
-                    attention::cancel_for(window.window_handle().window_id(), cx);
+                    attention::cancel_for(
+                        window.window_handle().window_id(),
+                        attention::Reason::Close,
+                        cx,
+                    );
                     self.close_answered(tab, window, cx);
                 }
             },
@@ -4268,7 +4284,7 @@ impl WorkspaceWindow {
             }
             Decision::Prompted => {
                 *session::close_answers(window, cx) = answers;
-                self.present_close_prompt(window, cx);
+                self.present_close_prompt(Scope::Window, window, cx);
                 false
             }
             Decision::Blocked => {
@@ -4287,9 +4303,14 @@ impl WorkspaceWindow {
     }
 
     /// Focuses the active tab's question and brings this window to the front.
-    pub(super) fn present_close_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn present_close_prompt(
+        &self,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_active(window, cx);
-        attention::present(window, cx);
+        attention::present(window, attention::Reason::from_scope(scope), cx);
     }
 
     /// Switches to `tab` for a close prompt or blocking reason without calling
@@ -4319,17 +4340,19 @@ impl WorkspaceWindow {
             return false;
         };
         self.activate_tab_for_prompt(&tab, window, cx);
-        attention::present(window, cx);
+        attention::present(window, attention::Reason::from_scope(scope), cx);
         true
     }
 
     fn push_close_blocked_toast(
         &mut self,
+        scope: Scope,
         title_key: &'static str,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let window_id = window.window_handle().window_id();
+        let reason = attention::Reason::from_scope(scope);
         let (title, description) = {
             let strings = &cx.global::<Settings>().active.strings;
             (
@@ -4342,7 +4365,7 @@ impl WorkspaceWindow {
                 ui::ToastItem::new("close-blocked", ui::ToastTone::Warning, title)
                     .description(description)
                     .lifetime(ui::ToastLifetime::Persistent)
-                    .on_dismiss(move |_, cx| attention::cancel_for(window_id, cx)),
+                    .on_dismiss(move |_, cx| attention::cancel_for(window_id, reason, cx)),
                 cx,
             );
         });
@@ -4357,12 +4380,18 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reason = attention::Reason::from_scope(scope);
         if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
             let viewer = self.tabs[tab].read(cx);
             viewer.deciding_close().is_some() && viewer.dialog_kind() == Some("confirm-close")
         }) {
+            let existing_reason = self.tabs[&tab]
+                .read(cx)
+                .deciding_close()
+                .map(attention::Reason::from_scope)
+                .unwrap_or(reason);
             self.activate_tab_for_prompt(&tab, window, cx);
-            attention::present(window, cx);
+            attention::present(window, existing_reason, cx);
             return;
         }
         if let Some(tab) = self
@@ -4372,19 +4401,19 @@ impl WorkspaceWindow {
             .find(|tab| self.tabs[tab].read(cx).holds_close_visibly(cx))
         {
             self.activate_tab_for_prompt(&tab, window, cx);
-            attention::present(window, cx);
+            attention::present(window, reason, cx);
             return;
         }
         if crate::application::update::exiting(cx) {
             return;
         }
         if crate::application::update::held(cx) {
-            attention::present(window, cx);
+            attention::present(window, attention::Reason::UpdateRestart, cx);
             return;
         }
         if !self.outgoing.is_empty() || !self.incoming.is_empty() {
-            self.push_close_blocked_toast("tabs.moving", window, cx);
-            attention::present(window, cx);
+            self.push_close_blocked_toast(scope, "tabs.moving", window, cx);
+            attention::present(window, reason, cx);
             return;
         }
         if let Some(tab) = self.model.tabs().into_iter().find(|tab| {
@@ -4396,8 +4425,8 @@ impl WorkspaceWindow {
                 })
         }) {
             self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast("notifications.documentBusyTitle", window, cx);
-            attention::present(window, cx);
+            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
+            attention::present(window, reason, cx);
             return;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -4416,12 +4445,12 @@ impl WorkspaceWindow {
             viewer.is_close_blocked(scope, survives, cx)
         }) {
             self.activate_tab_for_prompt(&tab, window, cx);
-            self.push_close_blocked_toast("notifications.documentBusyTitle", window, cx);
-            attention::present(window, cx);
+            self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
+            attention::present(window, reason, cx);
             return;
         }
-        self.push_close_blocked_toast("notifications.documentBusyTitle", window, cx);
-        attention::present(window, cx);
+        self.push_close_blocked_toast(scope, "notifications.documentBusyTitle", window, cx);
+        attention::present(window, reason, cx);
     }
 
     pub(super) fn prepare_close(
@@ -4469,7 +4498,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
-        attention::cancel_for(self.window, cx);
+        attention::window_closed(self.window, cx);
         self.subscriptions.clear();
         // A tab still opening goes with its window. The start must not wait for it.
         for tab in std::mem::take(&mut self.restoring) {
