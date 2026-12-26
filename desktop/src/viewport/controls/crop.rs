@@ -1296,10 +1296,9 @@ impl Viewer {
         };
         let dialog_inner_w =
             (dialog_w - 2.0 - 2.0 * (dialog_padding + tokens::SCROLLBAR_SIZE) * scale).max(0.0);
-        let margins_min_w = (tokens::CROP_MARGIN_LABEL_WIDTH
-            + tokens::SPACE_3XL
-            + tokens::CROP_MARGIN_INPUT_WIDTH)
-            * scale;
+        let margins_min_w =
+            (tokens::CROP_MARGIN_LABEL_WIDTH + tokens::SPACE_3XL + tokens::CROP_MARGIN_INPUT_WIDTH)
+                * scale;
         let required_row_w = preview_col_w + tokens::SPACE_12XL * scale + margins_min_w;
         let wide = dialog_inner_w >= required_row_w;
         let main_section = div()
@@ -2629,7 +2628,10 @@ mod tests {
             let Panel::Crop(crop) = &dialog.panel else {
                 panic!("crop dialog expected");
             };
-            assert!(!crop.mirror_effective(), "Enter must disable mirror cleanly");
+            assert!(
+                !crop.mirror_effective(),
+                "Enter must disable mirror cleanly"
+            );
             assert_eq!(
                 crop.scope,
                 Scope::Current,
