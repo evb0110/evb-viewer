@@ -524,7 +524,7 @@ struct Follow<'a> {
 
 impl Index {
     fn run(self, inbox: mpsc::Receiver<Work>) {
-        let mut index: Option<PathBuf> = None;
+        let mut index: Option<(PathBuf, bool)> = None;
         for work in inbox {
             let worker = Worker {
                 index: &self,
@@ -546,7 +546,7 @@ impl Index {
             }
             let started = Instant::now();
             // Something that cleans the temp folder took the index of a file left open: read again.
-            if index.as_ref().is_some_and(|path| !path.exists()) {
+            if index.as_ref().is_some_and(|(path, _)| !path.exists()) {
                 index = None;
             }
             if index.is_none() {
