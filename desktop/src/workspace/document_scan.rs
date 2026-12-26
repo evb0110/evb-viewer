@@ -33,6 +33,15 @@ enum Ran {
     Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
 }
 
+/// The interface key for why no engine could be started.
+fn start_error(error: &std::io::Error) -> &'static str {
+    if jobs::is_root_unavailable(error) {
+        "scanCleanup.errors.temporaryFolderUnavailable"
+    } else {
+        "scanCleanup.errors.toolsUnavailable"
+    }
+}
+
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
 fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     match error.code.as_str() {
@@ -92,7 +101,7 @@ impl SharedDocument {
             crate::app_log::error(&format!(
                 "cannot start scan cleanup (job supervisor): {error}"
             ));
-            "scanCleanup.errors.toolsUnavailable"
+            start_error(&error)
         })?;
         let options = self.scan.options.clone();
         let serial = self.scan.admit_run();
@@ -476,7 +485,7 @@ impl SharedDocument {
                                 crate::app_log::error(&format!(
                                     "cannot start queued scan cleanup (job supervisor): {error}"
                                 ));
-                                "scanCleanup.errors.toolsUnavailable"
+                                start_error(&error)
                             })?;
                             let records = self
                                 .scan

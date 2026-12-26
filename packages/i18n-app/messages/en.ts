@@ -1239,6 +1239,8 @@ export default {
             panic: 'The native scan cleanup engine failed unexpectedly.',
             nativeFailure: 'The native scan cleanup engine could not complete the operation.',
             toolsUnavailable: 'The tools required for scan cleanup are unavailable on this system.',
+            temporaryFolderUnavailable:
+                'The folder for temporary files cannot be used. Check the free disk space and your access to that folder, then try again.',
             sourceMissing: 'The source PDF is no longer available. It may have been moved or deleted.',
             insufficientScratch: 'Not enough free space on the temporary disk to analyze this document.',
             insufficientScratchSpace: 'Free up disk space and try again: {required} is needed, {available} is free.',
@@ -2749,7 +2751,8 @@ export default {
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
-                'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',
+                'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
+            nameTaken: 'A file with this name already exists and was not replaced. Choose another name, or select that file to replace it.',
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
             settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
@@ -2784,7 +2787,9 @@ export default {
             start: 'Could not start OCR',
             noPdfData: 'No PDF data or path in response',
             createSearchablePdf: 'Could not create a searchable PDF',
-            changedReload: 'OCR results were not applied because the document changed. Reload the file and run OCR again.',
+            documentChanged: 'The document changed during OCR, so the results were not applied. Run OCR again.',
+            fileChanged:
+                'EVB Viewer could not confirm that the file on disk is the same one, so the OCR results were not applied. If you have unsaved changes, keep them with Save As. Then reload the file and run OCR again.',
             noText: 'No OCR text found. Run OCR first.',
             exportDocx: 'Could not export the DOCX',
             cancel: 'Could not cancel OCR',
@@ -2908,6 +2913,8 @@ export default {
                 'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
+            graphicsStartUnfinished:
+                'The previous start did not finish, so the app draws without the graphics driver for now. Your documents are not affected, but scrolling can be slower.',
             documentNotReopenedTitle: 'Document not reopened',
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
@@ -2935,6 +2942,8 @@ export default {
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
+            fileUnusable:
+                'The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer.',
             recovered:
                 'Saved settings could not be used, so defaults were restored. The previous file was kept as a recovery copy when possible.',
             recoveredWithPath: 'Saved settings could not be used, so defaults were restored. The previous file was kept as {path}.',

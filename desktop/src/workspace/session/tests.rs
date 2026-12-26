@@ -580,7 +580,7 @@ fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
+fn settings_load_failure_toast_has_a_title_and_says_what_to_do(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     let options = cx.update(|cx| {
@@ -600,7 +600,9 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
         assert_eq!(item.title.as_ref(), "Could not load the settings");
         assert_eq!(
             item.description.as_deref(),
-            Some("Access to storage is blocked. Allow access and try again."),
+            Some(
+                "The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer."
+            ),
         );
     });
 }
@@ -1403,6 +1405,47 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
     );
     assert!(!working.exists());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_completed_log_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let taken = root.join("log.txt");
+    std::fs::write(&taken, b"original").unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        save_log_for_period(
+            crate::app_log::Period::All,
+            jiff::Timestamp::now(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(root.join("log")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(taken).unwrap(), b"original");
+    cx.read(|cx| {
+        let toasts = workspaces(cx)[0].read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("errors.export.nameTaken");
+        assert!(
+            host.ids()
+                .iter()
+                .any(|id| host.item_for_test(id).unwrap().title.as_ref() == expected)
+        );
+    });
 }
 
 #[gpui::test]
@@ -9214,7 +9257,7 @@ fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext
     cx.run_until_parked();
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("could not be put back yet"));
+    assert!(notices[0].contains("could not finish checking the files"));
 }
 
 #[gpui::test]

@@ -467,6 +467,8 @@ export default {
             panic: 'Die native Scanbereinigungs-Engine ist unerwartet fehlgeschlagen.',
             nativeFailure: 'Die native Scanbereinigungs-Engine konnte den Vorgang nicht abschließen.',
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
+            temporaryFolderUnavailable:
+                'Der Ordner für temporäre Dateien kann nicht verwendet werden. Prüfen Sie den freien Speicherplatz und Ihren Zugriff auf diesen Ordner und versuchen Sie es erneut.',
             sourceMissing: 'Die Quell-PDF ist nicht mehr verfügbar. Sie wurde möglicherweise verschoben oder gelöscht.',
             canceled: 'Die Scanbereinigung wurde abgebrochen.',
             detectionResultsUnavailable: 'Die Ergebnisse der Seitenprüfung sind nicht mehr verfügbar. Prüfen Sie die Seiten erneut.',
@@ -2829,7 +2831,9 @@ export default {
             originalKept:
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
-                'Einige vom Export ersetzte Dateien konnten noch nicht wiederhergestellt werden. EVB Viewer stellt sie beim nächsten Start wieder her.',
+                'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            nameTaken:
+                'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:
                 'Ein unterbrochener Export hat frühere Versionen Ihrer Dateien unter versteckten Namen in {folder} hinterlassen: {files}. EVB Viewer versucht es bei jedem Start erneut. Sie können sie auch selbst zurückbenennen.',
             settledOnStart: 'Ein unterbrochener Export wurde jetzt bereinigt. Sie müssen nichts tun.',
@@ -2867,8 +2871,10 @@ export default {
             start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
-            changedReload:
-                'OCR-Ergebnisse wurden nicht angewendet, weil das Dokument geändert wurde. Laden Sie die Datei neu und führen Sie OCR erneut aus.',
+            documentChanged:
+                'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',
+            fileChanged:
+                'EVB Viewer konnte nicht bestätigen, dass die Datei auf dem Datenträger noch dieselbe ist. Daher wurden die OCR-Ergebnisse nicht angewendet. Sichern Sie nicht gespeicherte Änderungen mit „Speichern unter“. Laden Sie die Datei dann neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
             exportDocx: 'DOCX konnte nicht exportiert werden',
             cancel: 'OCR konnte nicht abgebrochen werden',
@@ -3004,6 +3010,8 @@ export default {
                 'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb arbeitet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
+            graphicsStartUnfinished:
+                'Der vorherige Start wurde nicht abgeschlossen, deshalb arbeitet die App vorerst ohne den Grafiktreiber. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
@@ -3031,6 +3039,8 @@ export default {
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',
+            fileUnusable:
+                'Die Einstellungsdatei konnte nicht verwendet werden. Sie wurde nicht verändert, und vorerst gelten die Standardeinstellungen. Prüfen Sie die Datei und starten Sie EVB Viewer dann neu.',
             recovered:
                 'Die gespeicherten Einstellungen konnten nicht verwendet werden. Die Standardeinstellungen wurden wiederhergestellt. Die vorherige Datei wurde, wenn möglich, als Wiederherstellungskopie behalten.',
             recoveredWithPath:

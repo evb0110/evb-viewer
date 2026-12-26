@@ -1191,7 +1191,9 @@ impl Viewer {
 
         if let Some(error_key) = settings.error {
             let error_message = t(match error_key {
-                "errors.settings.storageUnavailable" => "errors.settings.load",
+                "errors.settings.storageUnavailable" | "errors.settings.fileUnusable" => {
+                    "errors.settings.load"
+                }
                 key => key,
             });
             let retry_label = t("common.retry");
@@ -3500,6 +3502,7 @@ mod tests {
             "about.thirdPartyNoticesLinkLabel",
             "errors.settings.load",
             "errors.settings.storageUnavailable",
+            "errors.settings.fileUnusable",
             "errors.settings.save",
             "djvu.bannerHint",
             "djvu.convertToPdf",
