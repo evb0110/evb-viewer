@@ -676,7 +676,16 @@ impl Updater {
         if request.follows_native_nightly() {
             // Only Stable participates in rollout. Never replace its cohort with
             // a cookie from the independent prerelease endpoint.
-            let nightly = self.query_landing(Channel::Nightly, &mut None)?;
+            let stable_is_newer = selected
+                .as_ref()
+                .is_some_and(|stable| stable.tag > *request.running);
+            let nightly = match self.query_landing(Channel::Nightly, &mut None) {
+                Ok(nightly) => nightly,
+                // A missing Nightly route must not strand a build below Stable.
+                // Otherwise keep the outage retryable, including at handoff.
+                Err(Refusal::Unavailable(_)) if stable_is_newer => None,
+                Err(error) => return Err(error),
+            };
             selected = selected
                 .into_iter()
                 .chain(nightly)

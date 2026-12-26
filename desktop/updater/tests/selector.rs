@@ -1697,16 +1697,48 @@ fn a_release_for_a_newer_system_is_no_update_and_no_error() {
     ));
 }
 
+const VIEWER_APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
+    team_id: "TEST000001",
+    bundle_id: "com.evb.viewer",
+};
+
+#[test]
+fn native_nightly_can_return_to_a_newer_stable_when_its_route_is_missing() {
+    let release = Release::new(MAC, "v0.2.1");
+    release.server.set(NATIVE_MAC, Response::status(404));
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let stage = updater
+        .recheck(&request, dir.path(), &Signer("TEST000001"))
+        .unwrap();
+    assert_eq!(stage.tag(), &tag("v0.2.1"));
+}
+
+#[test]
+fn native_nightly_outage_keeps_the_staged_update_when_stable_is_older() {
+    let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
+    release.server.set(NATIVE_MAC, Response::status(502));
+    assert!(matches!(recheck(), Err(Refusal::Unavailable(_))));
+    landing(&release.server, NATIVE_MAC, &release.tag);
+    assert_eq!(recheck().unwrap().tag(), &tag("v0.2.1-nightly.20261226.10"));
+}
+
 #[test]
 fn native_nightly_rechecks_both_feeds_and_yields_to_stable() {
     let running = tag("v0.2.1-nightly.20261226.9");
     let request = stable(&running);
     let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
-    let policy = PublisherPolicy::MacDeveloperId {
-        team_id: "TEST000001",
-        bundle_id: "com.evb.viewer",
-    };
-    let updater = release.updater(MAC, policy);
+    let updater = release.updater(MAC, VIEWER_APPLE);
     let candidate = available(&updater, &request);
     assert_eq!(
         candidate.artifact_name(),
@@ -1721,7 +1753,7 @@ fn native_nightly_rechecks_both_feeds_and_yields_to_stable() {
 
     let final_release = Release::new(MAC, "v0.2.1");
     landing(&final_release.server, NATIVE_MAC, &release.tag);
-    let updater = final_release.updater(MAC, policy);
+    let updater = final_release.updater(MAC, VIEWER_APPLE);
     assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
     final_release.server.set(NATIVE_MAC, none_eligible());
     assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
