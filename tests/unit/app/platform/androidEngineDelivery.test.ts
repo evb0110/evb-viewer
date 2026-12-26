@@ -303,7 +303,7 @@ describe('Android finished result delivery', () => {
         },
     );
 
-    it.each(['healthy', 'missing', 'short', 'wrong bytes'] as const)(
+    it.each(['healthy', 'missing', 'short', 'wrong bytes', 'missing manifest', 'corrupt manifest'] as const)(
         'rechecks a live cleanup after a lost acknowledgement with localStorage intact (%s)',
         async (condition) => {
             const first = await startProcess();
@@ -325,6 +325,10 @@ describe('Android finished result delivery', () => {
             expect(new TextDecoder().decode(await port.read(path))).toBe(PDF);
             if (condition === 'missing') {
                 await port.remove(path);
+            } else if (condition === 'missing manifest') {
+                await port.remove(dir + '/manifest.json');
+            } else if (condition === 'corrupt manifest') {
+                await port.writeAtomic(dir + '/manifest.json', new TextEncoder().encode('{not-json'));
             } else if (condition !== 'healthy') {
                 await port.writeAtomic(
                     path,
@@ -338,6 +342,7 @@ describe('Android finished result delivery', () => {
             await second.store.documentOf(ref);
             const opened = second.subscribe();
             await vi.waitFor(() => expect(service.acknowledged).toEqual([job]));
+            expect(notices).toEqual([]);
             expect(localStorage.getItem('evb-viewer:android:engine-outcome')).toBeNull();
             if (condition === 'healthy') {
                 expect(opened).toEqual([]);

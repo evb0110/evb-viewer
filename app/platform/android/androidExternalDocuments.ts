@@ -281,7 +281,7 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         const adopted = stored && tryBrowserDocumentRefId(stored) ? parseDocumentRef(stored) : null;
         if (adopted) {
             const alreadyOpen = browserDocumentStore.openEntries().some((entry) => entry.ref === adopted);
-            const owner = await browserDocumentStore.ensureEntry(adopted);
+            const owner = await browserDocumentStore.ensureEntry(adopted).catch(() => null);
             const current = owner?.doc?.state().current;
             if (owner && !owner.memoryOnly && current?.length) {
                 const checked = await browserDocumentStore
