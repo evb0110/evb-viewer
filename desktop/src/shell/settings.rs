@@ -4,7 +4,7 @@ use super::catalog::{LANGUAGES, Strings, language};
 use crate::{
     assistant::consent,
     crash_report::{self, Consent},
-    store::fsio,
+    store::{fsio, gate},
 };
 use evb_updater::ReleaseTag;
 use futures::channel::oneshot;
@@ -955,6 +955,7 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
 
 /// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
 pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
+    let _write = gate::write()?;
     let aside = aside(path);
     fs::rename(path, &aside)?;
     Ok(aside)

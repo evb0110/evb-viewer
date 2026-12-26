@@ -13,7 +13,7 @@
 use crate::{
     bounded_json,
     layout::Anchor,
-    store::{fsio, witness},
+    store::{fsio, gate, witness},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -280,6 +280,7 @@ fn continues(entries: &[Entry], older: &Value) -> bool {
 }
 
 fn remove_list(path: &Path) -> io::Result<()> {
+    let _write = gate::write()?;
     match fs::remove_file(path) {
         Err(error) if !fsio::is_missing(&error) => Err(error),
         _ => Ok(()),

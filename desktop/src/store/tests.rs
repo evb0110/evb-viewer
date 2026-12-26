@@ -2580,12 +2580,13 @@ fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
 }
 
 /// An update starts the app again at once, while the threads of the old process still run. A child stands for
-/// that process: its Save waits in the drive, it gives the store back, and the Save goes on only after the next
-/// owner has opened the document.
+/// that process: its Save waits in the drive, or it is about to cut a copy, it gives the store back, and its
+/// thread goes on only after the next owner has opened the document.
 #[cfg(unix)]
 #[test]
 fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
     const CHILD: &str = "EVB_TEST_SAVE_AFTER_RELEASE";
+    const CUT: &str = "copy-before-cut";
     let wait_for = |file: &Path| {
         let since = Instant::now();
         while !file.exists() {
@@ -2618,6 +2619,16 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
             .unwrap();
         let (waits, waiting) = std::sync::mpsc::channel();
         let point = fs::read_to_string(base.join("point")).unwrap();
+        let is_cut = point == CUT;
+        if is_cut {
+            // Undo, with a redo that names more of the same file.
+            let first = doc.state().current.unwrap().id;
+            let second = append(&mut doc, EDIT_B).id;
+            doc.retain(&[first, second]).unwrap();
+            doc.restore(Some(second), first, DraftsAfter::Clear)
+                .unwrap();
+            assert!(doc.state().history.iter().any(|kept| kept.id() == second));
+        }
         let opened = base.join("opened");
         let late = std::thread::spawn(move || {
             hooks::on(&point, move || {
@@ -2626,11 +2637,15 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
                 Ok(())
             });
             let state = doc.state();
-            let _ = doc.save(SaveOptions {
-                expected: state.current.map(|current| current.id),
-                byte_revision: Some(state.byte_revision),
-                ..SaveOptions::default()
-            });
+            if is_cut {
+                assert!(doc.own_current_file().is_err());
+            } else {
+                let _ = doc.save(SaveOptions {
+                    expected: state.current.map(|current| current.id),
+                    byte_revision: Some(state.byte_revision),
+                    ..SaveOptions::default()
+                });
+            }
             let next = doc.state().current.map(|current| current.id);
             assert!(
                 doc.mutate(next, Mutation::new(Change::Append(EDIT_B)))
@@ -2662,7 +2677,11 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         }
         found.sort();
     }
-    for (point, is_installed) in [("s4-checked", false), ("s5-before-acknowledge", true)] {
+    for (point, is_installed) in [
+        ("s4-checked", false),
+        ("s5-before-acknowledge", true),
+        (CUT, false),
+    ] {
         let base = testing::scratch(&format!("save-after-release-{point}"));
         fs::write(base.join("point"), point).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -2680,9 +2699,16 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         super::installed::lock::StoreLock::new(&profile).unwrap();
         let store = Fixture::at(base.clone()).store.clone();
         let id = store.document_ids().unwrap().pop().unwrap();
-        let doc = DocumentDirectory::open(&store, &id).unwrap();
+        let mut doc = DocumentDirectory::open(&store, &id).unwrap();
         let edited = [ORIGINAL, EDIT_A].concat();
         assert_eq!(current_bytes(&doc), edited, "{point}");
+        if point == CUT {
+            // The name of the copy that the old process is about to cut, for more bytes than it leaves.
+            let copy = format!("r{}.pdf", doc.snapshot().next);
+            let bytes = EDIT_B.repeat(3);
+            append(&mut doc, &bytes);
+            assert_eq!(doc.snapshot().current.as_ref().unwrap().file, copy);
+        }
         let now = || {
             let mut found = Vec::new();
             files(store.root(), &mut found);

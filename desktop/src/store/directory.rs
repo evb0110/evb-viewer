@@ -2454,6 +2454,9 @@ impl DocumentDirectory {
         let target = self.dir.join(&name);
         let copied = (|| {
             fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
+            drill::point("copy-before-cut")?;
+            // The next start removes this unnamed copy and can give its name to a file of its own.
+            let _write = gate::write()?;
             let file = open_rw(&target)?;
             if file.metadata()?.len() > length {
                 file.set_len(length)?;

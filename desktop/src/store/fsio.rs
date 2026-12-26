@@ -194,7 +194,6 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = target.with_file_name(name);
     let placed = copy(&temp).and_then(|()| {
-        super::reach::still_wanted()?;
         let _write = super::gate::write()?;
         rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
     });
@@ -333,6 +332,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 /// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;

@@ -1723,7 +1723,8 @@ fn write_kept_note(notice: KeptOriginal, cx: &mut App) {
 /// How long a quit waits for the disk of the profile to take the kept versions.
 const KEPT_NOTES_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether all of them are on the disk. One that failed is tried once more.
+/// Whether all of them are on the disk. One that a quit saw fail is tried again by the next quit: only a wait
+/// learns how a note ended (`peek`).
 fn kept_notes_written(cx: &mut App) -> gpui::Task<bool> {
     let notes = &mut cx.global_mut::<Session>().kept_notes;
     let is_failed = |noted: &future::Shared<oneshot::Receiver<bool>>| {

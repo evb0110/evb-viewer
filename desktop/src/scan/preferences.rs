@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     pilot_edit::{self, OpenedContent},
-    store::{fsio, witness},
+    store::{fsio, gate, witness},
 };
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
@@ -221,6 +221,7 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     match decode(&bytes) {
         Some(saved) => Ok(saved),
         None => {
+            let _write = gate::write()?;
             let _ = std::fs::rename(
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
