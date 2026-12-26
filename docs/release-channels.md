@@ -142,6 +142,12 @@ inputs. The Store edition stays on Electron.
   was there comes back if the new one ends before its first page. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
+- `latest-mac.yml` must not carry `minimumSystemVersion` yet, also not the one of
+  0.2.1. `next-v0.1.638-nightly.20261225.5` and the native 0.2.0 refuse a Mac feed
+  with it, so their readers could no longer update. Electron and the native app
+  from 0.2.1 on accept it. The feed of 0.2.2 is the first that may carry it, and
+  only once nobody has to come from those two versions. The value is a Darwin
+  version, so macOS 14 is `23.0.0`.
 - Way back: publish a version above the installed native one with
   `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
   Installed native apps take it from the same update files on Windows and macOS.
@@ -235,6 +241,53 @@ An Electron version takes part over port 47311. Build one with
 `scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
 on a computer of that platform: `0.1.637` as the installed version, or a higher
 drill version to test the way back.
+
+## Native EVB Viewer Nightly
+
+This installer replaces EVB Viewer and uses its profile. Back up your work
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
+
+Deploy the landing site separately before publishing the first build with
+this updater. The build and publish commands do not deploy the site.
+A dated build of EVB Viewer checks both Stable and
+`/api/releases/native-nightly?platform=mac` (Apple silicon) or
+`/api/releases/native-nightly?platform=all` (Windows and Linux). The Mac
+answer requires the DMG, ZIP and update metadata. The other answer requires
+all nine desktop files, so a Mac-only release cannot hide a full release.
+To withdraw a build, include its complete `native-v…` tag in
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+The app chooses the higher eligible version and checks again before installing.
+For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
+to Stable updates only. There is no channel switch in Settings.
+
+From an up-to-date checkout of protected `origin/main`, keep main fixed and run
+`node scripts/release/cut-next.mjs --native-nightly --build`. The default is
+Apple silicon only. Append `--platforms all` to include both Windows and Linux
+architectures. The command sets `channel=nightly`, `native_nightly=true` and
+`platforms=mac` or `all`. It starts packaging in parallel with push CI and
+the platform breakpoint. Resume app merges at `APP MERGES OK` after tag
+reservation. Keep `.github/` frozen and the shared release lock in place
+through draft creation (`FREEZE OVER`).
+
+Test the signed, notarized Mac installer from the draft, including opening
+existing documents and checking the profile. Leave a rejected draft private
+and cut a fresh number. To publish an accepted build, run
+`node scripts/release/cut-next.mjs --native-nightly --publish <version>`
+with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
+Publication requires successful push CI and a green platform breakpoint on
+the tagged commit. It checks the selected platforms, release ID, commit,
+version, names, sizes and SHA-256 digests against that build's 30-day
+`native-release-<version>` artifact and respects `NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+Tags use `native-v<next-patch>-nightly.YYYYMMDD.N`. Slots 1 through 99 reset
+each UTC day, independently of Electron and Next. GitHub marks the release as
+a prerelease and leaves Latest unchanged. No mirror, Android, Store or web
+publication runs.
 
 ## Standalone EVB Viewer Next
 

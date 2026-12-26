@@ -453,6 +453,31 @@ impl DocumentHistory {
         }
     }
 
+    /// The annotations the next step in `direction` changes, as it leaves them.
+    pub fn next_annotations(&self, direction: Direction) -> impl Iterator<Item = &Entity> {
+        let command = match self.ledger.next_command(direction) {
+            Some(Command::Annotation(command)) => Some(command),
+            _ => None,
+        };
+        command
+            .into_iter()
+            .flat_map(move |command| command.outcome(direction == Direction::Undo))
+    }
+
+    /// Makes the newest file entry the one of a page operation, so its steps move pages.
+    #[cfg(test)]
+    pub fn page_map_for_test(&mut self, map: PageMap) {
+        let newest = self
+            .ledger
+            .commands_mut()
+            .rev()
+            .find_map(|command| match command {
+                Command::File(checkpoint) => Some(checkpoint),
+                _ => None,
+            });
+        newest.expect("a file entry").pages = Some(Arc::new(map));
+    }
+
     /// Check the metadata target before beginning a ledger inverse. File
     /// entries restore their actual bytes and matching metadata side, not
     /// a newly generated bookmark tree.
