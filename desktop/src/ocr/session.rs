@@ -41,6 +41,28 @@ pub enum Status {
     Finished(Outcome),
 }
 
+/// The unread part of a selection, on the history side that holds its finished pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rest {
+    pub settings: Settings,
+    pub chosen: Pages,
+    pub unread: Pages,
+    pub models: Vec<&'static str>,
+}
+
+pub enum Start {
+    Read(Pages),
+    Continue,
+    Retry,
+}
+
+/// A stopped run whose pages have not yet reached the document.
+pub struct Retry {
+    pub basis: Arc<crate::pilot_edit::OcrBasis>,
+    pub chosen: Pages,
+    pub run: Arc<Run>,
+}
+
 /// One admitted run: what it was asked for, its own stop and its own ending. Whoever
 /// started it keeps it, so a later run of the document never answers for it.
 pub struct Run {
@@ -48,7 +70,7 @@ pub struct Run {
     pub pages: Pages,
     /// What applying its result changed.
     pub commit: Commit,
-    handle: Handle,
+    pub(crate) handle: Handle,
     outcome: OnceLock<Outcome>,
 }
 
@@ -85,6 +107,9 @@ pub struct Session {
     pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
+    pub retry: Option<Retry>,
+    /// The file command behind the current success notice.
+    pub applied_command: Option<u64>,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -119,6 +144,33 @@ impl Session {
         self.status == Status::Applying
     }
 
+    /// Whether a stop now can leave finished pages behind.
+    pub fn can_keep(&self) -> bool {
+        !self.stopping
+            && matches!(
+                self.status,
+                Status::Running(Phase::Processing {
+                    has_words: true,
+                    ..
+                })
+            )
+    }
+
+    /// Cancelling the writer, including a retry, discards the pages it is keeping.
+    pub fn stop_discards_pages(&self) -> bool {
+        self.can_keep() || self.run.as_ref().is_some_and(|run| run.handle.keeping())
+    }
+
+    /// Stops reading and goes on to add the finished pages to the document.
+    pub fn keep(&mut self) {
+        if self.can_keep()
+            && let Some(run) = &self.run
+        {
+            run.handle.keep();
+            self.status = Status::Running(Phase::Keeping);
+        }
+    }
+
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
@@ -139,17 +191,25 @@ impl Session {
     /// Admits a run and shows it from its first phase.
     pub fn begin(&mut self, run: Arc<Run>) {
         self.run = Some(run);
+        self.applied_command = None;
         self.stopping = false;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
     }
 
+    pub fn current(&self, run: &Arc<Run>) -> bool {
+        self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run))
+    }
+
     /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
     pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
         let _ = run.outcome.set(outcome.clone());
-        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+        if !self.current(run) {
             return;
+        }
+        if !matches!(outcome, Outcome::Failed { .. } | Outcome::Changed) {
+            self.retry = None;
         }
         self.unseen = true;
         self.status = Status::Finished(outcome);
@@ -233,7 +293,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
             };
             (text, Some(percent as f32))
         }
-        Phase::Processing { done, total } => (
+        Phase::Processing { done, total, .. } => (
             fill(
                 strings.text("ocr.processingPages"),
                 &[
@@ -247,6 +307,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 (*done as f32 * 100.0 / *total as f32).round()
             }),
         ),
+        Phase::Keeping => (strings.text("ocr.progressStage.keeping").to_owned(), None),
         Phase::Validating => (
             strings.text("ocr.progressStage.indexing").to_owned(),
             Some(100.0),
@@ -254,8 +315,24 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     }
 }
 
-/// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
-pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
+/// How many pages got text, how many did not, and whether that is saved.
+fn counts(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<String> {
+    if outline.read == 0 {
+        return None;
+    }
+    let mut parts = vec![strings.count("ocr.result.withText", outline.read as usize)];
+    if outline.textless > 0 {
+        parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
+    }
+    if unsaved {
+        parts.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
+    Some(parts.join(" "))
+}
+
+/// The outcome as the reader reads it: a title, whether it warns, and its detail lines. `unsaved` is
+/// the document's state now.
+pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -290,7 +367,12 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 ));
             }
             lines.dedup();
-            let title = if warn {
+            if let Some(counts) = counts(outline, unsaved, strings) {
+                lines.insert(0, counts);
+            }
+            let title = if outline.stopped && !outline.unread.is_empty() {
+                "ocr.stopped"
+            } else if warn {
                 "ocr.partialComplete"
             } else {
                 "ocr.complete"
@@ -340,6 +422,19 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         Outcome::Failed { code, outline } => {
             let mut lines: Vec<String> = outline.errors.clone();
             lines.extend(outline.warnings(false).filter_map(diagnostic));
+            if let Some(model) = code
+                .strip_prefix("missing-model:")
+                .and_then(registry::model)
+            {
+                return (
+                    fill(
+                        strings.text("ocr.continueMissingModel"),
+                        &[("model", strings.text(model.name_key).to_owned())],
+                    ),
+                    true,
+                    lines,
+                );
+            }
             let title = if code.starts_with("model:") {
                 lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());
                 "errors.ocr.errorCode.modelDownloadFailed"
@@ -365,8 +460,12 @@ pub fn models(cx: &mut App) -> Models {
     }
     let profile: Option<PathBuf> = crate::workspace::session::profile(cx);
     let models = Models::new(super::models::default_dir(profile.as_deref()));
-    cx.set_global(Shared(models.clone(), 0));
+    install_models(models.clone(), cx);
     models
+}
+
+pub(crate) fn install_models(models: Models, cx: &mut App) {
+    cx.set_global(Shared(models, 0));
 }
 
 /// Revision of the process-wide model inventory.

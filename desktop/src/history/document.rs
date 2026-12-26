@@ -12,7 +12,7 @@ use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
 use super::pages::PageMap;
 use super::plan::{self, Plan};
-use crate::layout::PageBox;
+use crate::{layout::PageBox, ocr::session::Rest};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -60,6 +60,7 @@ pub enum Command {
 #[derive(Clone)]
 struct Side {
     revision: u64,
+    ocr_rest: Option<Arc<Rest>>,
     inventory: Option<crate::pilot_edit::AnnotationInventory>,
     annotations: PageState,
     metadata: MetadataSide,
@@ -76,6 +77,7 @@ impl Side {
     ) -> Self {
         Self {
             revision,
+            ocr_rest: None,
             inventory,
             memory: annotations.memory(),
             annotations,
@@ -89,6 +91,7 @@ pub struct DocumentHistory {
     pub(crate) inventory: Option<crate::pilot_edit::AnnotationInventory>,
     /// The store revision of the bytes the live state is over; 1 is the document as opened.
     revision: u64,
+    ocr_rest: Option<Arc<Rest>>,
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
     next_file: u64,
@@ -102,6 +105,7 @@ impl Default for DocumentHistory {
         Self {
             inventory: None,
             revision: 1,
+            ocr_rest: None,
             ledger: Ledger::default(),
             annotations: AnnotationStore::default(),
             next_file: 0,
@@ -145,6 +149,14 @@ impl DocumentHistory {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn ocr_rest(&self) -> Option<&Rest> {
+        self.ocr_rest.as_deref()
+    }
+
+    pub fn set_ocr_rest(&mut self, rest: Option<Rest>) {
+        self.ocr_rest = rest.map(Arc::new);
     }
 
     /// The live state is now over `revision`: a Save wrote it, or a recovery opened it.
@@ -373,9 +385,15 @@ impl DocumentHistory {
         Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
 
-    fn record_checkpoint(&mut self, after: u64, pages: Option<Arc<PageMap>>, side: Side) -> u64 {
+    fn record_checkpoint(
+        &mut self,
+        after: u64,
+        pages: Option<Arc<PageMap>>,
+        mut side: Side,
+    ) -> u64 {
         self.next_file += 1;
         let key = self.next_file;
+        side.ocr_rest = self.ocr_rest.take();
         self.revision = after;
         self.sides.insert(key, Arc::new(side));
         let checkpoint = FileCheckpoint { pages, key };
@@ -515,6 +533,7 @@ impl DocumentHistory {
                     .expect("a file entry has its other side");
                 let side = Arc::make_mut(side);
                 std::mem::swap(&mut self.revision, &mut side.revision);
+                std::mem::swap(&mut self.ocr_rest, &mut side.ocr_rest);
                 std::mem::swap(&mut self.inventory, &mut side.inventory);
                 self.annotations.exchange(&mut side.annotations);
                 side.memory = side.annotations.memory();
@@ -539,6 +558,7 @@ impl DocumentHistory {
 
     /// Drops the whole timeline, as reopening the document does.
     pub fn reset(&mut self) {
+        self.ocr_rest = None;
         let discarded = self.ledger.reset();
         self.release(discarded);
     }

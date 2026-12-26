@@ -25,11 +25,22 @@ if "holdUntilReleased" in options:
         sys.exit(3)
 if request["job"]["kind"] == "ocr":
     if options.get("selectOnly"):
-        print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected"}}}))
+        print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected", "neededModels": ["eng"]}}}))
         sys.exit(0)
     if options["pages"]["pageCount"] == 1:
+        # The reader has held this slot longer than its normal lifetime.
+        os.utime(os.path.join(scratch, ".evb-checkpoint.json"), (1, 1))
         os._exit(3)
     options.update(steps=100, delayMs=100)
+    if options.get("finishedOnly"):
+        assert options["models"] == ["eng"] and len(request["inputs"]) == 2
+        assert os.path.basename(request["inputs"][1]) == "eng.traineddata"
+        names = [name for name in os.listdir(scratch) if name.startswith("done-")]
+        open(os.path.join(scratch, "output"), "w").close()
+        print(json.dumps({"type": "result", "result": {"kind": "ocr", "output": "output", "report": {
+            "outcome": "written", "requestedPages": 100, "skippedPages": 0, "recognizedPages": len(names),
+            "unreadPages": [page + 1 for page in range(100) if "done-%d" % page not in names]}}}))
+        sys.exit(0)
 steps = options.get("steps", 1)
 done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
 def emit(event):
@@ -53,6 +64,33 @@ if options.get("output"):
     output = "job/output"
 emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done, "cores": request.get("cores"), "memoryMb": request.get("memoryMb")}}})
 "#;
+
+fn ocr_models(dir: &Path) -> crate::ocr::models::Models {
+    use crate::ocr::models::{Models, Pin, hash};
+
+    let model = dir.join("eng.traineddata");
+    let mut bytes = [0_u8; 2048];
+    bytes[0] = 1;
+    bytes[4] = 12;
+    fs::write(&model, bytes).unwrap();
+    let pin = Pin {
+        url: String::new(),
+        sha256: hash(&model, &|| false).unwrap(),
+        bytes: bytes.len() as u64,
+    };
+    let installed = dir.to_owned();
+    Models::with(
+        dir.to_owned(),
+        Box::new(move |code| {
+            installed
+                .join(format!("{code}.traineddata"))
+                .is_file()
+                .then(|| pin.clone())
+        }),
+        Default::default(),
+        1,
+    )
+}
 
 struct Fixture {
     root: PathBuf,
@@ -756,7 +794,7 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
 
 #[test]
 fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
-    use crate::ocr::{chooser::Pages, models::Models, run};
+    use crate::ocr::{chooser::Pages, run};
     const CHILD: &str = "EVB_TEST_OCR_HOOK";
     if env::var_os(CHILD).is_none() {
         let output = Command::new(env::current_exe().unwrap())
@@ -781,12 +819,13 @@ fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
     let active = supervisor.clone();
     let _handle = run::start(
         run::Request {
+            mode: run::Mode::Read,
             input,
             pages: Pages::All { count: 2 },
             settings: Default::default(),
             owner: 1,
         },
-        Models::new(fixture.root.join("models")),
+        ocr_models(fixture.engine.parent().unwrap()),
         supervisor.clone(),
         move |event| match event {
             run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
@@ -820,7 +859,7 @@ fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
 
 #[test]
 fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
-    use crate::ocr::{chooser::Pages, models::Models, run};
+    use crate::ocr::{chooser::Pages, run};
 
     let fixture = Fixture::new("ocr-ending");
     let supervisor = fixture.supervisor(1);
@@ -831,12 +870,13 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         let jobs = supervisor.clone();
         let _handle = run::start(
             run::Request {
+                mode: run::Mode::Read,
                 input: input.clone(),
                 pages: Pages::All { count },
                 settings: Default::default(),
                 owner: 1,
             },
-            Models::new(fixture.root.join("models")),
+            ocr_models(fixture.engine.parent().unwrap()),
             supervisor.clone(),
             move |event| match event {
                 run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
@@ -852,10 +892,431 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         if count == 1 {
             assert!(matches!(finish, run::Finish::Failed { code, outline }
                 if code == "engine" && !outline.errors.is_empty()));
+            let next = DirCheckpoints::new(&fixture.root);
+            assert_eq!(next.sweep(checkpoint::MAX_AGE), 0);
+            assert_eq!(fixture.leftovers().len(), 1);
+            assert_eq!(next.sweep(Duration::ZERO), 1, "the claim was released");
         } else {
             assert!(matches!(finish, run::Finish::Cancelled));
         }
     }
+}
+
+#[test]
+fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
+    use crate::ocr::{chooser::Pages, run};
+    use std::sync::OnceLock;
+
+    for keeps in [true, false] {
+        let fixture = Fixture::new(if keeps { "ocr-keep" } else { "ocr-discard" });
+        let supervisor = fixture.supervisor(1);
+        let input = fixture.engine.with_extension("pdf");
+        fs::write(&input, b"unused by fake OCR").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle: Arc<OnceLock<run::Handle>> = Arc::default();
+        let stops = handle.clone();
+        let started = run::start(
+            run::Request {
+                mode: run::Mode::Read,
+                input,
+                pages: Pages::All { count: 2 },
+                settings: Default::default(),
+                owner: 1,
+            },
+            ocr_models(fixture.engine.parent().unwrap()),
+            supervisor.clone(),
+            move |event| {
+                if let run::Event::Phase(run::Phase::Processing { done: 3, .. }) = event {
+                    match keeps {
+                        true => stops.wait().keep(),
+                        false => stops.wait().cancel(),
+                    }
+                }
+                let _ = tx.send(event);
+            },
+        )
+        .unwrap();
+        let _ = handle.set(started);
+        let mut kept = false;
+        let finish = loop {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                run::Event::Phase(phase) => kept |= phase == run::Phase::Keeping,
+                run::Event::Finished(finish) => break finish,
+            }
+        };
+        assert_eq!(kept, keeps);
+        if keeps {
+            // The stand-in writes no PDF, so the check of the copy ends the run.
+            let run::Finish::Failed { code, outline } = finish else {
+                panic!("the finished pages were not written");
+            };
+            assert_eq!(code, "invalid-result");
+            assert!((3..100).contains(&outline.read), "{}", outline.read);
+            assert_eq!(outline.unread.len() as u32, 100 - outline.read);
+            assert_eq!(outline.textless, 0);
+            // Validation refused the PDF. The checkpoint survives until discard.
+            assert_eq!(fixture.leftovers().len(), 1);
+            handle.get().unwrap().work.retire();
+        } else {
+            assert!(matches!(finish, run::Finish::Cancelled));
+        }
+        assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    }
+}
+
+/// Use a separate test process so geometry reads see the same stand-in engine
+/// and the app supervisor has exactly two places, even on a one-core machine.
+#[gpui::test]
+fn identical_ocr_stops_retry_and_continue_after_undo(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        history::ledger::Direction,
+        ocr::{
+            chooser::Pages,
+            session::{Outcome, Start},
+        },
+        pilot_edit::PilotEdit,
+        store::{Store, drill::testing as hooks},
+        workspace::{document::SharedDocument, recent::Recent, session},
+    };
+    use gpui::AppContext;
+
+    const CHILD: &str = "EVB_OCR_KEEP_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("ocr-keep-test");
+        let me = env::current_exe().unwrap();
+        crate::test_exec::copy_executable(&me, &runner);
+        let engine = dir.path().join("evb-engine");
+        crate::test_exec::write_script(
+            &engine,
+            r#"#!/usr/bin/env python3
+import json, signal, sys
+from pathlib import Path
+r = json.loads(sys.stdin.readline())
+opts = r["job"]["options"]
+source = Path(r["inputs"][0])
+scratch = Path(r["scratch"])
+tail = Path(__file__).parent / "tail-result"
+def result(report, output=None):
+    print(json.dumps({"type":"result", "result":{"output":output, "report":report}}))
+if r["job"]["kind"] == "pdf-operation":
+    result({"data":{"pageCount":4, "pages":[{"pageNumber":p,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1} for p in range(1,5)]}})
+elif tail.exists() and tail.read_text() == "no-pages-to-process":
+    assert opts.get("selectOnly") and [p["pageNumber"] for p in opts["pages"]["pages"]] == [4]
+    result({"outcome":"no-pages-to-process", "requestedPages":1, "skippedPages":1})
+elif opts.get("selectOnly"):
+    result({"outcome":"selected", "neededModels":["eng"], "optionalModels":["fra"]})
+elif tail.exists() and tail.read_text() == "partial":
+    assert not opts.get("finishedOnly") and [p["pageNumber"] for p in opts["pages"]["pages"]] == [2,3,4]
+    (scratch / "recognized").write_text("2")
+    tail.with_name("checkpoint").write_text(str(scratch / "recognized"))
+    (scratch / "output").write_bytes(source.read_bytes() + b"read-2")
+    result({"outcome":"written", "requestedPages":3, "recognizedPages":1,
+            "diagnostics":[{"code":"OCR_NO_TEXT_RECOGNIZED","pageNumber":3}],
+            "errors":["Page 4 failed"], "unreadPages":[4]}, "output")
+elif tail.exists():
+    result({"outcome":tail.read_text(), "requestedPages":3, "recognizedPages":0})
+elif (source.parent / "skip-only").exists():
+    if not opts.get("finishedOnly"):
+        print(json.dumps({"type":"progress","completed":1,"total":4}), flush=True)
+        signal.pause()
+    result({"outcome":"no-pages-to-process", "requestedPages":4,
+            "skippedPages":1, "recognizedPages":0, "unreadPages":[2,3,4]})
+else:
+    selected = opts["pages"]
+    assert [Path(p).stem for p in r["inputs"][1:]] == opts["models"]
+    if selected["kind"] == "pages":
+        # Continue the original offline run, even after French is installed.
+        assert opts["models"] == ["eng"]
+    pages = [p["pageNumber"] for p in selected["pages"]] if selected["kind"] == "pages" else [1,2,3,4]
+    checkpoint = scratch / "recognized"
+    if not opts.get("finishedOnly"):
+        # Only this process knows which page of each identical file it finished.
+        page = 2 if source.name == "second.pdf" else pages[0]
+        checkpoint.write_text(str(page))
+        print(json.dumps({"type":"progress","completed":1,"total":len(pages),"phase":"ocr-words"}), flush=True)
+        signal.pause()
+    page = int(checkpoint.read_text())
+    (scratch / "output").write_bytes(source.read_bytes() + bytes([page]))
+    result({"outcome":"written","requestedPages":len(pages),"recognizedPages":1,
+            "unreadPages":[p for p in pages if p != page]}, "output")
+"#,
+        );
+        let out = Command::new(runner)
+            .args([
+                "--include-ignored",
+                "identical_ocr_stops_retry_and_continue_after_undo",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let root = env::temp_dir();
+    let store = Store::open(&root.join("store")).unwrap();
+    let mut config = Config::for_app().unwrap();
+    config.max_running = 2;
+    assert!(APP.set(Supervisor::new(config)).is_ok());
+    cx.executor().allow_parking();
+    let models = ocr_models(&root);
+    let [first, second] = cx.update(|cx| {
+        crate::ocr::session::install_models(models.clone(), cx);
+        cx.set_global(crate::shell::settings::Settings::load(None));
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: vec![],
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        session::install(
+            None,
+            None,
+            Recent::load(None, false).unwrap(),
+            options,
+            (800., 600.),
+            cx,
+        );
+        ["first.pdf", "second.pdf"].map(|name| {
+            let pdf = root.join(name);
+            fs::write(&pdf, b"%PDF-1.7 scan\n%%EOF\n").unwrap();
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), Some(store.clone()));
+            cx.new(|cx| {
+                let mut doc = SharedDocument::new(pdf, revision, Some(edits), cx);
+                doc.set_total_pages(4);
+                doc
+            })
+        })
+    });
+    let wait =
+        |doc: &gpui::Entity<SharedDocument>, reading: bool, cx: &mut gpui::TestAppContext| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                if cx.read(|cx| {
+                    let ocr = &doc.read(cx).ocr;
+                    assert!(Instant::now() < deadline, "OCR stalled: {:?}", ocr.status);
+                    if reading {
+                        matches!(
+                            ocr.status,
+                            crate::ocr::session::Status::Running(
+                                crate::ocr::run::Phase::Processing { done: 1, .. }
+                            )
+                        )
+                    } else {
+                        !ocr.active()
+                    }
+                }) {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        };
+    let read = |doc: &gpui::Entity<SharedDocument>, start, cx: &mut gpui::TestAppContext| {
+        let run = cx.update(|cx| doc.update(cx, |doc, cx| doc.start_ocr(start, cx).unwrap()));
+        wait(doc, true, cx);
+        run
+    };
+    let keep = |doc: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            doc.update(cx, |doc, cx| {
+                assert!(doc.ocr.can_keep());
+                doc.keep_ocr(cx);
+            })
+        });
+        wait(doc, false, cx);
+    };
+    let left = |doc: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            let rest = doc
+                .ocr_rest()
+                .unwrap_or_else(|| panic!("{:?}", doc.ocr.status));
+            assert_eq!(rest.chosen, Pages::All { count: 4 });
+            rest.unread.numbers().collect::<Vec<_>>()
+        })
+    };
+    let all = || Start::Read(Pages::All { count: 4 });
+    // Skipping an existing text page is progress but gives Keep nothing.
+    // Even a late keep request reaching an empty writer ends without Retry.
+    let marker = root.join("skip-only");
+    fs::write(&marker, b"").unwrap();
+    let skipped = read(&first, all(), cx);
+    cx.read(|cx| assert!(!first.read(cx).ocr.can_keep()));
+    skipped.handle.keep();
+    wait(&first, false, cx);
+    assert_eq!(skipped.outcome(), Some(&Outcome::Cancelled));
+    assert!(skipped.commit.get().is_none());
+    cx.read(|cx| {
+        let doc = first.read(cx);
+        assert!(doc.ocr.retry.is_none());
+        assert!(!doc.unsaved());
+    });
+    fs::remove_file(marker).unwrap();
+    let a = read(&first, all(), cx);
+    let b = read(&second, all(), cx);
+    // The second PDF is in private scratch. Refuse its adoption while the
+    // first one still owns the common slot, then retry after that slot is gone.
+    hooks::on("revision-directory-sync", || {
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    });
+    keep(&second, cx);
+    hooks::clear();
+    assert!(
+        matches!(b.outcome(), Some(Outcome::Failed {code, ..}) if code.starts_with("adopt:")),
+        "{:?}",
+        b.outcome()
+    );
+    assert!(b.commit.get().is_none());
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    assert!(a.commit.get().is_some());
+    let retry =
+        cx.update(|cx| second.update(cx, |doc, cx| doc.start_ocr(Start::Retry, cx).unwrap()));
+    wait(&second, false, cx);
+    assert_eq!(left(&second, cx), [1, 3, 4]);
+    assert!(retry.commit.get().is_some());
+    assert!(b.commit.get().is_none());
+    assert!(!retry.handle.work.available() && !a.handle.work.available());
+
+    // Both readers were offline. A newly available optional model belongs
+    // only to a fresh run, including after Retry or Undo.
+    fs::copy(models.path("eng"), models.path("fra")).unwrap();
+    cx.read(|cx| {
+        for doc in [&first, &second] {
+            assert_eq!(doc.read(cx).ocr_rest().unwrap().models, ["eng"]);
+        }
+    });
+    // A page failure leaves the selection available. A blank tail finishes
+    // it without adding an Undo step.
+    let tail = root.join("tail-result");
+    for (outcome, expected) in [("failed", "failed"), ("no-text-recognized", "no-text")] {
+        assert_eq!(left(&second, cx), [1, 3, 4]);
+        fs::write(&tail, outcome).unwrap();
+        let finished = cx
+            .update(|cx| second.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+        wait(&second, false, cx);
+        assert!(
+            matches!(finished.outcome(), Some(Outcome::Failed { code, .. }) if code == expected)
+        );
+        assert!(finished.commit.get().is_none());
+    }
+    fs::remove_file(&tail).unwrap();
+    cx.update(|cx| {
+        second.update(cx, |doc, cx| {
+            assert!(doc.ocr_rest().is_none());
+            assert!(doc.start_ocr(Start::Continue, cx).is_err());
+            let edits = doc.edits.as_mut().unwrap();
+            assert!(edits.undo());
+            assert!(!edits.can_undo());
+        })
+    });
+    let next = read(&first, Start::Continue, cx);
+    assert_eq!(next.pages, Pages::of(&[2, 3, 4]));
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
+    let step = |direction, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            first.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(direction, false).unwrap());
+                doc.set_edits("tab", edits, cx);
+            })
+        });
+    };
+    step(Direction::Undo, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    step(Direction::Redo, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
+    step(Direction::Undo, cx);
+    let again = read(&first, Start::Continue, cx);
+    assert_eq!(again.pages, Pages::of(&[2, 3, 4]));
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
+
+    // Let Continue finish normally. The store has space for the copy only
+    // once the reader's checkpoint is gone. Page 3 was blank, only 4 failed.
+    step(Direction::Undo, cx);
+    fs::write(&tail, "partial").unwrap();
+    let checkpoint = root.join("checkpoint");
+    let copied = root.join("copied");
+    let receipt = copied.clone();
+    hooks::on("revision-directory-sync", move || {
+        if Path::new(&fs::read_to_string(&checkpoint)?).exists() {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        fs::write(&receipt, b"")
+    });
+    let partial =
+        cx.update(|cx| first.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+    wait(&first, false, cx);
+    hooks::clear();
+    assert!(
+        copied.exists() && partial.commit.get().is_some(),
+        "{:?}",
+        partial.outcome()
+    );
+    assert!(
+        matches!(partial.outcome(), Some(Outcome::Applied { outline })
+        if !outline.stopped && outline.textless == 1)
+    );
+    assert_eq!(left(&first, cx), [4]);
+    step(Direction::Undo, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    step(Direction::Redo, cx);
+    assert_eq!(left(&first, cx), [4]);
+
+    fs::write(&tail, "no-pages-to-process").unwrap();
+    let done =
+        cx.update(|cx| first.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+    wait(&first, false, cx);
+    fs::remove_file(tail).unwrap();
+    assert!(matches!(done.outcome(), Some(Outcome::NothingToDo { .. })));
+    assert!(done.commit.get().is_none());
+    cx.read(|cx| assert!(first.read(cx).ocr_rest().is_none()));
+
+    // A new run did have French. Removing it must refuse continuation
+    // before reading, without changing either the document or the selection.
+    read(&first, all(), cx);
+    keep(&first, cx);
+    cx.read(|cx| assert_eq!(first.read(cx).ocr_rest().unwrap().models, ["eng", "fra"]));
+    fs::remove_file(models.path("fra")).unwrap();
+    let refused =
+        cx.update(|cx| first.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+    wait(&first, false, cx);
+    assert!(
+        matches!(refused.outcome(), Some(Outcome::Failed { code, .. }) if code == "missing-model:fra"),
+        "{:?}",
+        refused.outcome()
+    );
+    assert!(refused.commit.get().is_none());
+    cx.read(|cx| {
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        let (title, warning, _) =
+            crate::ocr::session::outcome(refused.outcome().unwrap(), true, strings);
+        let french = crate::ocr::registry::model("fra").unwrap();
+        assert!(
+            warning && title.contains(strings.text(french.name_key)),
+            "{title}"
+        );
+    });
+    assert_eq!(left(&first, cx), [2, 3, 4]);
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

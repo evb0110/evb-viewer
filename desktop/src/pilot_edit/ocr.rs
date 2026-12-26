@@ -10,6 +10,7 @@
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
+    ocr::session::Rest,
     store::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
@@ -185,6 +186,14 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
+    }
+
+    pub fn ocr_rest(&self) -> Option<&Rest> {
+        self.history.ocr_rest()
+    }
+
+    pub fn set_ocr_rest(&mut self, rest: Option<Rest>) {
+        Arc::make_mut(&mut self.history).set_ocr_rest(rest);
     }
 
     /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.

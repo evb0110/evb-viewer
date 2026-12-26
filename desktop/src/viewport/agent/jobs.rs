@@ -235,16 +235,19 @@ fn ocr_snapshot(
     let active = matches!(status, Status::Running(_) | Status::Applying);
     let (label, _) = ocr_session::progress(status, strings);
     let (phase, done, total) = match status {
-        Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
+        Status::Running(crate::ocr::run::Phase::Processing { done, total, .. }) => {
             ("processing", *done, *total)
         }
         Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
         Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
         Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
-        Status::Applying => ("applying", 0, 0),
+        Status::Running(crate::ocr::run::Phase::Keeping) | Status::Applying => ("applying", 0, 0),
         _ => ("idle", 0, 0),
     };
     let (outcome, error) = match status {
+        Status::Finished(Outcome::Applied { outline }) if !outline.unread.is_empty() => {
+            (Value::from("partial"), Value::Null)
+        }
         Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
         Status::Finished(Outcome::NothingToDo { .. }) => {
             (Value::from("no-pages-to-process"), Value::Null)
@@ -273,8 +276,13 @@ fn ocr_snapshot(
         Some(run) if shown => form(&run.settings),
         _ => Value::Null,
     };
-    let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
     let mut out = draft.clone();
+    let applied = if let Status::Finished(Outcome::Applied { outline }) = status {
+        out["unreadCount"] = outline.unread.len().into();
+        true
+    } else {
+        false
+    };
     let extra = json!({
         "isRunning": active, "phase": phase, "phaseLabel": label,
         "currentPage": page, "totalPages": total_pages,
@@ -477,7 +485,7 @@ impl Viewer {
         }
         let started = shared.update(cx, |document, cx| {
             let before = std::mem::replace(&mut document.ocr.settings, settings);
-            let started = document.start_ocr(pages, cx);
+            let started = document.start_ocr(ocr_session::Start::Read(pages), cx);
             if started.is_err() {
                 document.ocr.settings = before;
             }
@@ -503,6 +511,14 @@ impl Viewer {
                 let ocr = ocr_snapshot(&status, &run.settings, Some(&**run), place, cx);
                 let strings = strings(cx);
                 Some(Ok(match outcome {
+                    Outcome::Applied { outline } if !outline.unread.is_empty() => {
+                        let warning = if outline.stopped {
+                            "ocr.stopped"
+                        } else {
+                            "ocr.partialComplete"
+                        };
+                        json!({"ok": true, "warning": strings.text(warning), "ocr": ocr})
+                    }
                     Outcome::Applied { .. } => json!({"ok": true, "ocr": ocr}),
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
@@ -1472,6 +1488,35 @@ mod tests {
             });
             assert_eq!(cancel(cx)["ok"], true);
             assert!(second.cancelled());
+            shared.update(cx, |doc, _| {
+                let run = doc.ocr.run.clone().unwrap();
+                doc.ocr.end(&run, Outcome::Cancelled);
+            });
+
+            // A Keep committed text, but did not read the whole selection.
+            let start = view.update(cx, |viewer, cx| {
+                viewer.agent_action("ocr.start", &input, false, window, cx)
+            });
+            let Run::Change(mut kept, _) = start.unwrap() else {
+                panic!("expected Change");
+            };
+            shared.update(cx, |doc, _| {
+                doc.ocr.cancel();
+                let run = doc.ocr.run.clone().unwrap();
+                let outline = crate::ocr::run::Outline {
+                    read: 1,
+                    stopped: true,
+                    unread: vec![2, 3],
+                    ..Default::default()
+                };
+                doc.ocr.end(&run, Outcome::Applied { outline });
+            });
+            let answer = (kept.poll)(cx).unwrap().unwrap();
+            assert_eq!(answer["ok"], true);
+            assert_eq!(answer["warning"], strings(cx).text("ocr.stopped"));
+            assert_eq!(answer["ocr"]["outcome"], "partial");
+            assert_eq!(answer["ocr"]["unreadCount"], 2);
+            assert_eq!(answer["ocr"]["hasResults"], true);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -220,6 +220,11 @@ pub struct OcrOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub select_only: Option<bool>,
+    /// Writes only the pages an earlier attempt left in this scratch and recognizes none.
+    /// The pages it did not find are the report's `unreadPages`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub finished_only: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +285,14 @@ pub struct OcrReport {
     pub page_count: u32,
     pub requested_pages: u32,
     pub recognized_pages: u32,
+    /// Requested pages that kept the text they had.
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub skipped_pages: u32,
+    /// Pages without a finished result after a stop or recognition failure, ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<u32>>", optional))]
+    pub unread_pages: Vec<u32>,
     pub needed_models: Vec<String>,
     pub optional_models: Vec<String>,
     pub errors: Vec<String>,
@@ -392,14 +405,17 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let (needed_models, optional_models) = collect_selection_models(&selected);
         host.progress(requested_pages, requested_pages)?;
         if selected.is_empty() {
-            return Ok(build_empty_report(
-                page_count,
-                requested_pages,
-                false,
-                warnings,
-                errors,
-                diagnostics,
-            ));
+            return Ok(OcrReport {
+                skipped_pages: requested_pages,
+                ..build_empty_report(
+                    page_count,
+                    requested_pages,
+                    false,
+                    warnings,
+                    errors,
+                    diagnostics,
+                )
+            });
         }
         let omitted_count =
             u32::try_from(warnings.omitted + diagnostics.omitted).unwrap_or(u32::MAX);
@@ -408,6 +424,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages: requested_pages.saturating_sub(selected.len() as u32),
+            unread_pages: Vec::new(),
             needed_models,
             optional_models,
             errors: warnings.items,
@@ -432,10 +450,20 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 accepted_pages.push(page.page_number);
             }
             completed = completed.saturating_add(1);
-            host.progress(completed, requested_pages)?;
+            host.progress_detail(
+                completed,
+                requested_pages,
+                (!accepted_pages.is_empty()).then_some("ocr-words"),
+                None,
+            )?;
         } else {
             pages_to_recognize.push(page);
         }
+    }
+
+    let mut unread_pages = Vec::new();
+    if options.finished_only == Some(true) {
+        unread_pages.extend(pages_to_recognize.drain(..).map(|page| page.page_number));
     }
 
     if !pages_to_recognize.is_empty() {
@@ -570,13 +598,22 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         });
                     }
                     Err(err) => {
+                        // A continuation needs every failed page, even beyond the message limit.
+                        unread_pages.push(page.page_number);
                         page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
                         break;
                     }
                 }
             }
             *completed = completed.saturating_add(1);
-            host.progress(*completed, requested_pages)?;
+            // Only a saved layer can be kept. Skips, blank pages and
+            // failures advance progress without making a write possible.
+            host.progress_detail(
+                *completed,
+                requested_pages,
+                (!accepted_pages.is_empty()).then_some("ocr-words"),
+                None,
+            )?;
             Ok(())
         };
 
@@ -851,17 +888,24 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     }
 
     drop(pdf);
+    unread_pages.sort_unstable();
 
     if accepted_pages.is_empty() {
         host.progress(requested_pages, requested_pages)?;
-        return Ok(build_empty_report(
-            page_count,
-            requested_pages,
-            had_target_pages,
-            warnings,
-            errors,
-            diagnostics,
-        ));
+        return Ok(OcrReport {
+            skipped_pages: skipped_count,
+            unread_pages,
+            ..build_empty_report(
+                page_count,
+                requested_pages,
+                // The writer has no work when no saved layer contains words.
+                // Reading and writing errors still propagate separately.
+                had_target_pages && options.finished_only != Some(true),
+                warnings,
+                errors,
+                diagnostics,
+            )
+        });
     }
 
     accepted_pages.sort_unstable();
@@ -893,6 +937,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         page_count: written_page_count,
         requested_pages,
         recognized_pages,
+        skipped_pages: skipped_count,
+        unread_pages,
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: completion_messages,
@@ -1422,6 +1468,8 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages: 0,
+            unread_pages: Vec::new(),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1437,6 +1485,8 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages: 0,
+            unread_pages: Vec::new(),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1451,6 +1501,8 @@ fn build_empty_report(
         page_count,
         requested_pages,
         recognized_pages: 0,
+        skipped_pages: 0,
+        unread_pages: Vec::new(),
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: if completion_messages.is_empty() {

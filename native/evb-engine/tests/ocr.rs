@@ -23,6 +23,7 @@ struct MemoryHost {
     inputs: Vec<Vec<u8>>,
     scratch: RefCell<HashMap<String, Vec<u8>>>,
     progress_log: RefCell<Vec<(u32, u32)>>,
+    words_ready: Cell<bool>,
     workers: Cell<usize>,
     workers_after_first_page: Option<usize>,
     cancelled: AtomicBool,
@@ -34,6 +35,7 @@ impl MemoryHost {
             inputs,
             scratch: RefCell::new(HashMap::new()),
             progress_log: RefCell::new(Vec::new()),
+            words_ready: Cell::new(false),
             workers: Cell::new(workers),
             workers_after_first_page: None,
             cancelled: AtomicBool::new(false),
@@ -139,6 +141,19 @@ impl Host for MemoryHost {
             }
         }
         Ok(())
+    }
+
+    fn progress_detail(
+        &self,
+        done: u32,
+        total: u32,
+        phase: Option<&'static str>,
+        _page: Option<u32>,
+    ) -> io::Result<()> {
+        if phase == Some("ocr-words") {
+            self.words_ready.set(true);
+        }
+        self.progress(done, total)
     }
 
     fn workers(&self) -> usize {
@@ -254,6 +269,7 @@ fn ocr_validation_refusals() {
             supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -275,6 +291,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -297,6 +314,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -326,6 +344,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -347,6 +366,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -373,6 +393,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -403,6 +424,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -430,6 +452,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -478,6 +501,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -520,6 +544,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -558,6 +583,7 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         };
         run(&host, &options).unwrap().outcome
     };
@@ -609,12 +635,15 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
     assert_eq!(empty_report.outcome, OcrOutcome::NoTextRecognized);
     assert!(empty_report.errors.is_empty());
+    assert!(empty_report.unread_pages.is_empty());
     assert!(empty_host.output().is_none());
+    assert!(!empty_host.words_ready.get());
 
     // Page failure isolation: page 1 succeeds via checkpoint while page 2 fails (missing model).
     let scan_2 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
@@ -649,11 +678,13 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
     assert_eq!(iso_report.outcome, OcrOutcome::Written);
     assert_eq!(iso_report.recognized_pages, 1);
+    assert_eq!(iso_report.unread_pages, [2]);
     let progress = iso_host.progress_log.borrow();
     assert_eq!(progress.first(), Some(&(0, 2)));
     assert!(progress.contains(&(1, 2)));
@@ -669,6 +700,189 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     assert!(iso_host.output().is_some());
     // Failed page 2 must NOT be checkpointed so a rerun retries it.
     assert!(iso_host.scratch_bytes("page-2.json").is_none());
+}
+
+fn finished_page_two() -> Vec<u8> {
+    let page = OcrCheckpoint {
+        version: 1,
+        recognizer: evb_ocr::REVISION,
+        page_number: 2,
+        layer: Some(sample_layer("FinishedPageTwo")),
+        text: "FinishedPageTwo".into(),
+        words: vec![],
+        mean_confidence: None,
+        diagnostics: vec![],
+    };
+    serde_json::to_vec(&page).unwrap()
+}
+
+#[test]
+fn stopped_reader_and_finished_writer_use_the_same_engine_checkpoint() {
+    use evb_engine::Control;
+    use serde_json::json;
+
+    let root = std::env::temp_dir().join(format!("evb-ocr-keep-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let scratch = root.join("work");
+    let source = root.join("scan.pdf");
+    let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    fs::write(&source, &scan).unwrap();
+    let model = root.join("eng.traineddata");
+    fs::write(&model, b"model A").unwrap();
+    let mut request = json!({
+        "inputs": [source, model], "scratch": scratch,
+        "job": {"kind": "ocr", "options": {
+            "pages": {"kind": "all", "pageCount": 2, "languages": ["eng"]},
+            "models": ["eng"]
+        }}
+    });
+
+    // Seed one saved layer when the real reader opens its directory. Stop
+    // after it restores that page, before recognition needs a trained model.
+    let control = Control::default();
+    let seeded = Cell::new(false);
+    let reader =
+        evb_engine::run_with_progress(&serde_json::to_vec(&request).unwrap(), &control, &|event| {
+            let evb_engine::Event::Progress {
+                completed,
+                total,
+                phase,
+                ..
+            } = event
+            else {
+                unreachable!()
+            };
+            assert_eq!(total, 2);
+            if !seeded.replace(true) {
+                let dir = fs::read_dir(&scratch)
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                fs::write(dir.join("page-2.json"), finished_page_two()).unwrap();
+            }
+            if completed == 1 {
+                assert_eq!(phase, Some("ocr-words"));
+                control.cancel();
+            }
+        });
+    let reader = serde_json::to_value(reader).unwrap();
+    assert_eq!(reader["code"], "cancelled", "{reader}");
+
+    request["job"]["options"]["finishedOnly"] = json!(true);
+    let write = || {
+        serde_json::to_value(evb_engine::run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap()
+    };
+    let written = write();
+    let result = &written["result"];
+    assert_eq!(result["report"]["recognizedPages"], 1, "{written}");
+    assert_eq!(result["report"]["unreadPages"], json!([1]));
+    let output = fs::read(scratch.join(result["output"].as_str().unwrap())).unwrap();
+    let host = MemoryHost::new(vec![output], 1);
+    let mut pdf = OcrPdfSession::open(&host).unwrap();
+    let texts = pdf.probe_page_texts(&[1, 2]).unwrap();
+    assert!(texts[&2].text.contains("FinishedPageTwo"));
+
+    // Neither a different model of the same size nor a changed document
+    // can claim the layer. A refusal leaves it available for a retry.
+    fs::write(&model, b"model B").unwrap();
+    assert_eq!(write()["type"], "error");
+    fs::write(&model, b"model A").unwrap();
+    fs::write(&source, [&scan[..], b"\n"].concat()).unwrap();
+    assert_eq!(write()["type"], "error");
+    fs::write(&source, scan).unwrap();
+    assert_eq!(write()["result"]["report"]["recognizedPages"], 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_finished_only_job_writes_what_is_there_and_names_the_rest() {
+    let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    let options = OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: Some(2),
+            languages: vec!["eng".into()],
+        },
+        // Reading a page would need this model, and there is none.
+        models: vec![],
+        render_dpi: None,
+        quality_profile: None,
+        preprocessing_mode: None,
+        page_segmentation_mode: None,
+        supersession_policy: None,
+        replace_all_acknowledged: None,
+        select_only: None,
+        finished_only: Some(true),
+    };
+    let nothing = MemoryHost::new(vec![scan.clone()], 1);
+    let report = run(&nothing, &options).unwrap();
+    assert_eq!(report.recognized_pages, 0);
+    assert_eq!(report.unread_pages, [1, 2]);
+    assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(report.errors.is_empty());
+    assert!(!nothing.words_ready.get());
+    assert!(nothing.output().is_none());
+
+    // A different reader's saved layer cannot be used by Keep either.
+    let mut stale: OcrCheckpoint = serde_json::from_slice(&finished_page_two()).unwrap();
+    stale.recognizer -= 1;
+    nothing.set_scratch("page-2.json", serde_json::to_vec(&stale).unwrap());
+    let report = run(&nothing, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+    assert_eq!(report.unread_pages, [1, 2]);
+    assert!(nothing.output().is_none());
+
+    let host = MemoryHost::new(vec![scan], 1);
+    host.set_scratch("page-2.json", finished_page_two());
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!((report.requested_pages, report.recognized_pages), (2, 1));
+    assert_eq!((report.skipped_pages, &report.unread_pages), (0, &vec![1]));
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let texts = session.probe_page_texts(&[1, 2]).unwrap();
+    assert!(host.words_ready.get());
+    assert!(texts[&2].text.contains("FinishedPageTwo"));
+    assert!(!texts
+        .get(&1)
+        .is_some_and(|page| page.text.contains("Finished")));
+
+    // Page 2 is now searchable. Skipping it advances to 1/2 while the
+    // remaining scan has no checkpoint. A stop must not offer a futile retry.
+    drop(session);
+    let mixed = OcrOptions {
+        supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+        ..options
+    };
+    let stopped = run(&written, &mixed).unwrap();
+    assert!(written.progress_log.borrow().contains(&(1, 2)));
+    assert!(!written.words_ready.get());
+    assert_eq!(stopped.skipped_pages, 1);
+    assert_eq!(stopped.unread_pages, [1]);
+    assert_eq!(stopped.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(stopped.errors.is_empty());
+    assert!(written.output().is_none());
+
+    // An actual recognition attempt without a model fails on the first
+    // scan. It still has no words and its error must remain visible.
+    let failed = run(
+        &written,
+        &OcrOptions {
+            finished_only: None,
+            ..mixed
+        },
+    )
+    .unwrap();
+    assert_eq!(failed.outcome, OcrOutcome::Failed);
+    assert!(!failed.errors.is_empty());
+    assert!(!written.words_ready.get());
 }
 
 #[test]
@@ -696,6 +910,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
         supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
         replace_all_acknowledged: None,
         select_only: None,
+        finished_only: None,
     };
 
     let t0 = Instant::now();
@@ -815,6 +1030,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
                 replace_all_acknowledged: None,
                 select_only: None,
+                finished_only: None,
             },
         )
         .unwrap();
@@ -893,6 +1109,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
                 replace_all_acknowledged: None,
                 select_only: None,
+                finished_only: None,
             },
         )
         .unwrap();
@@ -958,6 +1175,7 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -1083,6 +1301,7 @@ fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> 
         supersession_policy: Some(policy),
         replace_all_acknowledged: (policy == OcrSupersessionPolicy::ReplaceAll).then_some(true),
         select_only: Some(select_only),
+        finished_only: None,
     }
 }
 

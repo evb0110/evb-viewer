@@ -168,7 +168,17 @@ fn worker_count(request: &Request) -> usize {
 fn identity(host: &impl Host, request: &Request, control: &Control) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(option_env!("EVB_NATIVE_BUILD_ID_EVB_ENGINE").unwrap_or(env!("CARGO_PKG_VERSION")));
-    hash.update(serde_json::to_vec(&request.job)?);
+    // A stopped reader and its writer share the same page checkpoints.
+    // Keep every recognition option and every input in the identity.
+    let job = match &request.job {
+        Job::Ocr(options) if options.finished_only.is_some() => {
+            let mut reader = options.clone();
+            reader.finished_only = None;
+            serde_json::to_vec(&Job::Ocr(reader))?
+        }
+        job => serde_json::to_vec(job)?,
+    };
+    hash.update(job);
     for index in 0..request.inputs.len() {
         hash.update(host.input_len(index)?.to_le_bytes());
         hash_input(host, index, &mut hash, control)?;
@@ -248,6 +258,16 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         | Job::DjvuToPdf(_)
         | Job::ImageExport(_) => identity(&host, request, control)?,
     };
+    // A changed input must refuse the write, not turn the original pages
+    // into an empty result that the caller would discard.
+    #[cfg(not(target_family = "wasm"))]
+    if matches!(&request.job, Job::Ocr(options) if options.finished_only == Some(true))
+        && !std::path::Path::new(&request.scratch)
+            .join(&id)
+            .try_exists()?
+    {
+        return Err("No matching OCR checkpoint for these inputs".into());
+    }
     host.files.prepare(&id)?;
     let outcome = match &request.job {
         Job::DjvuToPdf(options) => {

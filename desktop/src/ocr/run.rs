@@ -9,6 +9,9 @@
 //! during recognition or at validation ends the run with `Cancelled` and no candidate, and the
 //! adoption checks the same stop under the store's lock just before it commits.
 //!
+//! `Handle::keep` stops only the reading. The run then writes the pages in its checkpoint with a
+//! `finishedOnly` job and ends with that copy, which is checked and adopted like any other.
+//!
 //! The engine options are the ones Electron's `buildEngineOcrOptions` sends, field for field: the
 //! page selection with the language order as chosen, the quality profile, the preprocessing mode,
 //! the page segmentation mode when one is set, and the existing-text policy. Nothing here changes
@@ -26,6 +29,10 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -40,7 +47,10 @@ pub enum Phase {
     Processing {
         done: u32,
         total: u32,
+        has_words: bool,
     },
+    /// The run was stopped, and a copy with the pages it finished is written.
+    Keeping,
     /// The candidate is checked before the document may adopt it.
     Validating,
 }
@@ -74,10 +84,18 @@ pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    /// The pages that got text.
+    pub read: u32,
+    /// The pages that got none and had none of their own.
+    pub textless: u32,
+    /// Pages left unfinished by a stop or a recognition failure, ascending.
+    pub unread: Vec<u32>,
+    pub stopped: bool,
 }
 
 impl Outline {
     fn from_report(report: &Value) -> Self {
+        let count = |key: &str| report[key].as_u64().unwrap_or(0) as u32;
         let strings = |value: &Value| {
             value
                 .as_array()
@@ -86,8 +104,31 @@ impl Outline {
                 .filter_map(|item| item.as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         };
+        let unread: Vec<_> = report["unreadPages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|page| page.as_u64().map(|page| page as u32))
+            .collect();
+        let errors = strings(&report["errors"]);
+        let textless = if report["noTextPages"].is_u64() {
+            count("noTextPages")
+        } else if errors.is_empty() {
+            count("requestedPages")
+                .saturating_sub(count("recognizedPages"))
+                .saturating_sub(count("skippedPages"))
+                .saturating_sub(unread.len() as u32)
+        } else {
+            // Failures are not clean no-text results.
+            report["diagnostics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|d| d["code"] == "OCR_NO_TEXT_RECOGNIZED")
+                .count() as u32
+        };
         Self {
-            errors: strings(&report["errors"]),
+            errors,
             diagnostics: report["diagnostics"]
                 .as_array()
                 .into_iter()
@@ -100,7 +141,11 @@ impl Outline {
                     })
                 })
                 .collect(),
-            omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
+            omitted: count("omittedCount"),
+            read: count("recognizedPages"),
+            textless,
+            unread,
+            stopped: false,
         }
     }
 
@@ -156,29 +201,56 @@ pub enum Event {
     Finished(Finish),
 }
 
+pub enum Mode {
+    Read,
+    Continue(Vec<&'static str>),
+    Retry(Handle),
+}
+
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
     pub input: PathBuf,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
+    pub mode: Mode,
 }
 
-/// A running OCR. Dropping it does not stop the run; `cancel` does.
+/// A running OCR. Dropping it does not stop the run; `cancel` and `keep` do.
 #[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
+    keep: Arc<AtomicBool>,
+    /// The job that writes the finished pages after `keep` has stopped the reading.
+    writer: jobs::Stop,
+    pub(crate) work: jobs::OcrWork,
+    /// Models actually admitted, including only available optional models.
+    pub(crate) models: Arc<OnceLock<Vec<&'static str>>>,
 }
 
 impl Handle {
+    /// Stops the run and drops what it finished.
     pub fn cancel(&self) {
         self.cancel.cancel();
         self.job.stop();
+        self.writer.stop();
+    }
+
+    /// Stops reading. The run goes on to a result with the pages it finished.
+    pub fn keep(&self) {
+        self.keep.store(true, Ordering::Release);
+        self.job.stop();
+    }
+
+    pub fn keeping(&self) -> bool {
+        self.keep.load(Ordering::Acquire)
     }
 
     pub fn cancelled(&self) -> bool {
-        self.cancel.is_cancelled() || self.job.stopped()
+        self.cancel.is_cancelled()
+            || self.writer.stopped()
+            || (self.job.stopped() && !self.keeping())
     }
 }
 
@@ -252,9 +324,14 @@ pub fn start(
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
 ) -> std::io::Result<Handle> {
-    let handle = Handle {
-        cancel: Cancel::default(),
-        job: jobs::Stop::default(),
+    let handle = match &request.mode {
+        Mode::Retry(reader) => Handle {
+            work: reader.work.clone(),
+            models: reader.models.clone(),
+            keep: Arc::new(AtomicBool::new(true)),
+            ..Default::default()
+        },
+        _ => Handle::default(),
     };
     let run = handle.clone();
     #[cfg(test)]
@@ -271,12 +348,21 @@ pub fn start(
                 recognize(&request, &models, &supervisor, &run, &events)
             }));
             RECOVERING.set(false);
+            let crashed = outcome.is_err();
             let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
-            let finish = if run.cancelled() {
+            let mut finish = if run.cancelled() {
                 Finish::Cancelled
             } else {
                 finish
             };
+            // The validated PDF has its own scratch. Free the page files before
+            // the store copies it, unless Keep may need them for another try.
+            match &mut finish {
+                Finish::Written(_, outline) if run.keeping() => outline.stopped = true,
+                Finish::Failed { .. } if run.keeping() => {}
+                Finish::Failed { .. } if !crashed => run.work.release(),
+                _ => run.work.retire(),
+            }
             events(Event::Finished(finish));
         })?;
     Ok(handle)
@@ -322,7 +408,11 @@ fn recognize(
         pages,
         settings,
         owner,
+        mode,
     } = request;
+    if matches!(mode, Mode::Retry(_)) {
+        return write_finished(request, supervisor, handle, events);
+    }
     events(Event::Phase(Phase::Preparing));
     let preflight = engine_run(
         supervisor,
@@ -337,7 +427,8 @@ fn recognize(
     );
     let report = match preflight {
         Ok((_, report)) => report,
-        Err(_) if handle.cancelled() => return Finish::Cancelled,
+        // A stop this early leaves no finished page.
+        Err(_) if handle.cancelled() || handle.keeping() => return Finish::Cancelled,
         Err(error) => return failed("start", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
@@ -354,88 +445,150 @@ fn recognize(
     if requested == 0 {
         requested = pages.count();
     }
-    // `filterValidOcrModelCodes` then the sub-languages each loads.
-    let listed = |key: &str| -> Vec<&'static str> {
-        let mut codes = Vec::new();
-        for code in report[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if let Some(model) = registry::model(code)
-                && !codes.contains(&model.code)
-            {
-                codes.push(model.code);
+    let all = if let Mode::Continue(saved) = mode {
+        // A newly available optional model must not change the rest of a book.
+        // Check the same pinned files without downloading or substituting any.
+        events(Event::Phase(Phase::Models(None)));
+        for &code in saved {
+            if handle.cancelled() {
+                return Finish::Cancelled;
+            }
+            if models.state(code) != models::State::Installed {
+                return failed(&format!("missing-model:{code}"), outline);
             }
         }
-        codes
+        saved.clone()
+    } else {
+        // `filterValidOcrModelCodes` then the sub-languages each loads.
+        let listed = |key: &str| -> Vec<&'static str> {
+            let mut codes = Vec::new();
+            for code in report[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(model) = registry::model(code)
+                    && !codes.contains(&model.code)
+                {
+                    codes.push(model.code);
+                }
+            }
+            codes
+        };
+        let required = registry::with_sublanguages(listed("neededModels"));
+        let optional: Vec<_> = listed("optionalModels")
+            .into_iter()
+            .filter(|code| !required.contains(code))
+            .collect();
+        drill::delay_at("ocr-model-load");
+        if handle.cancelled() {
+            return Finish::Cancelled;
+        }
+        if !required.is_empty() {
+            events(Event::Phase(Phase::Models(None)));
+            if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                return if error.cancelled() || handle.cancelled() {
+                    Finish::Cancelled
+                } else {
+                    failed(&format!("model:{}:{}", error.model, error.code), outline)
+                };
+            }
+        }
+        // Early-print models are best effort: a run continues without one that cannot be had.
+        let mut ready = Vec::new();
+        for code in optional {
+            match models.ensure(&[code], &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                Ok(()) => ready.push(code),
+                Err(_) if handle.cancelled() => return Finish::Cancelled,
+                Err(_) => {}
+            }
+        }
+        required.into_iter().chain(ready).collect()
     };
-    let required = registry::with_sublanguages(listed("neededModels"));
-    let optional: Vec<_> = listed("optionalModels")
-        .into_iter()
-        .filter(|code| !required.contains(code))
-        .collect();
-    drill::delay_at("ocr-model-load");
     if handle.cancelled() {
         return Finish::Cancelled;
     }
-    if !required.is_empty() {
-        events(Event::Phase(Phase::Models(None)));
-        if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            return if error.cancelled() || handle.cancelled() {
-                Finish::Cancelled
-            } else {
-                failed(&format!("model:{}:{}", error.model, error.code), outline)
-            };
-        }
-    }
-    // Early-print models are best effort: a run continues without one that cannot be had.
-    let mut ready = Vec::new();
-    for code in optional {
-        match models.ensure(&[code], &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            Ok(()) => ready.push(code),
-            Err(_) if handle.cancelled() => return Finish::Cancelled,
-            Err(_) => {}
-        }
-    }
-    if handle.cancelled() {
-        return Finish::Cancelled;
-    }
-    let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
     let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
     events(Event::Phase(Phase::Processing {
         done: 0,
         total: requested,
+        has_words: false,
     }));
-    let run = engine_run(
-        supervisor,
-        handle,
+    let job = engine_options(pages, settings, &all, false);
+    let _ = handle.models.set(all);
+    let mut has_words = false;
+    let run = supervisor.run_ocr(
         Spec {
             owner: *owner,
-            job: engine_options(pages, settings, &all, false),
+            job,
             inputs,
             resumable: true,
         },
-        &mut |completed, total| {
-            let total = if total > 0 { total } else { requested };
+        &handle.work,
+        &handle.job,
+        &mut |progress| {
+            has_words |= progress.phase.as_deref() == Some("ocr-words");
+            let total = if progress.total > 0 {
+                progress.total
+            } else {
+                requested
+            };
             events(Event::Phase(Phase::Processing {
-                done: completed.min(total),
+                done: progress.completed.min(total),
                 total,
+                has_words,
             }))
         },
     );
+    if run.is_err() && handle.keeping() && !handle.cancelled() {
+        return write_finished(request, supervisor, handle, events);
+    }
+    checked(input, run, handle, events)
+}
+
+/// Assemble checkpointed layers using the reader's inputs. The engine hashes
+/// the models to verify the checkpoint but never recognizes another page.
+fn write_finished(
+    request: &Request,
+    supervisor: &Supervisor,
+    handle: &Handle,
+    events: &dyn Fn(Event),
+) -> Finish {
+    events(Event::Phase(Phase::Keeping));
+    let Some(spec) = handle.work.writer_spec() else {
+        return failed("engine", Outline::default());
+    };
+    let run = supervisor.run_ocr(spec, &handle.work, &handle.writer, &mut |_| {});
+    checked(&request.input, run, handle, events)
+}
+
+fn checked(
+    input: &Path,
+    run: Result<(Option<jobs::Output>, Value), Option<engine::Error>>,
+    handle: &Handle,
+    events: &dyn Fn(Event),
+) -> Finish {
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
         Err(error) => return failed("engine", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
+    if handle.keeping()
+        && outline.read == 0
+        && matches!(
+            report["outcome"].as_str(),
+            Some("no-text-recognized" | "no-pages-to-process")
+        )
+    {
+        return Finish::Cancelled;
+    }
     match report["outcome"].as_str() {
         Some("written") => {}
         Some("no-pages-to-process") => return Finish::NothingToDo(outline),
@@ -476,6 +629,19 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
+
+    #[test]
+    fn stopped_ocr_never_counts_unread_or_failed_pages_as_textless() {
+        let mut report = json!({"requestedPages": 500, "recognizedPages": 400,
+            "skippedPages": 0, "unreadPages": (401..=500).collect::<Vec<_>>()});
+        assert_eq!(Outline::from_report(&report).textless, 0);
+        report["recognizedPages"] = json!(397);
+        report["skippedPages"] = json!(1);
+        assert_eq!(Outline::from_report(&report).textless, 2);
+        report["errors"] = json!(["page failed"]);
+        report["diagnostics"] = json!([{"code": "OCR_NO_TEXT_RECOGNIZED"}]);
+        assert_eq!(Outline::from_report(&report).textless, 1);
+    }
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.
@@ -573,10 +739,7 @@ mod tests {
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
-            let handle = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let handle = Handle::default();
             let other = handle.clone();
             let signal = dir.join("started");
             let release = dir.join("release");
@@ -604,10 +767,7 @@ mod tests {
                 1,
                 "Stop must not launch a second page-size read"
             );
-            let uninterrupted = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let uninterrupted = Handle::default();
             assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))

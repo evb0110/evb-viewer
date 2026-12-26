@@ -367,7 +367,7 @@ impl SharedDocument {
         };
         let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
             let pages = match self.ocr.status {
-                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                Status::Running(Phase::Processing { done, total, .. }) => Some((done, total)),
                 _ => None,
             };
             (job(JobKind::Ocr, self.ocr.generation), pages)
@@ -726,6 +726,14 @@ impl SharedDocument {
         self.drafts.reset();
         self.generation += 1;
         self.scan.expire_queued_run(self.generation);
+        // Command keys increase across edits. Crossing back past this one undoes the OCR.
+        if let Some(key) = self.ocr.applied_command
+            && self.edits.as_ref().and_then(PilotEdit::last_command_key) < Some(key)
+        {
+            self.ocr.applied_command = None;
+            self.ocr.status = crate::ocr::session::Status::Idle;
+            self.ocr.unseen = false;
+        }
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
             offer.revised(edits.file_revision(), map);
         }

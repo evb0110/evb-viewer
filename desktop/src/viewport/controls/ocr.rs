@@ -49,6 +49,10 @@ enum Act {
     Policy,
     Options,
     Start,
+    /// Read only the pages a stopped run left.
+    Continue,
+    Retry,
+    Discard,
     Close,
     Promote(&'static str),
     Remove(&'static str),
@@ -59,6 +63,9 @@ enum Act {
     Defaults,
     EditorCancel,
     EditorDone,
+    /// Stop and add the finished pages.
+    Keep,
+    /// Stop and drop the finished pages.
     Stop,
     Hide,
     Acknowledge,
@@ -212,7 +219,12 @@ impl Viewer {
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
-                && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
+                && !session::outcome(
+                    outcome,
+                    doc.unsaved(),
+                    &cx.global::<Settings>().active.strings,
+                )
+                .1
             {
                 doc.ocr.status = Status::Idle;
                 doc.ocr.unseen = false;
@@ -499,6 +511,9 @@ impl Viewer {
                 if !session.stopping {
                     targets.push(Act::Stop);
                 }
+                if session.can_keep() {
+                    targets.push(Act::Keep);
+                }
             }
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
@@ -507,7 +522,7 @@ impl Viewer {
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
                 _,
             ) => {
-                let (_, warn, _) = session::outcome(outcome, strings);
+                let (_, warn, _) = session::outcome(outcome, document.unsaved(), strings);
                 if warn {
                     targets.push(Act::CopyLogs);
                 }
@@ -516,9 +531,15 @@ impl Viewer {
                     targets.push(Act::ExportDocx);
                 }
             }
+            (Status::Finished(_), _) if session.retry.is_some() => {
+                targets.extend([Act::Close, Act::Discard]);
+                if !document.saving {
+                    targets.push(Act::Retry);
+                }
+            }
             (_, Page::Main) => {
                 if let Status::Finished(outcome) = &session.status {
-                    let (_, warn, _) = session::outcome(outcome, strings);
+                    let (_, warn, _) = session::outcome(outcome, document.unsaved(), strings);
                     if warn {
                         targets.push(Act::CopyLogs);
                     }
@@ -533,6 +554,9 @@ impl Viewer {
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
                 if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
+                    if self.ocr_pages_left(cx).is_some() {
+                        targets.push(Act::Continue);
+                    }
                 }
             }
             (_, Page::Languages) => {
@@ -771,7 +795,17 @@ impl Viewer {
             Act::Options => self.ocr_editor(Page::Options, window, cx),
             Act::EditorCancel => self.close_ocr_editor(false, window, cx),
             Act::EditorDone => self.close_ocr_editor(true, window, cx),
-            Act::Start => self.start_ocr(window, cx),
+            Act::Start | Act::Continue | Act::Retry => self.start_ocr(act, window, cx),
+            Act::Discard => {
+                if let Some(document) = self.ocr_document() {
+                    document.update(cx, |document, cx| document.discard_ocr_result(cx));
+                }
+            }
+            Act::Keep => {
+                if let Some(document) = self.ocr_document() {
+                    document.update(cx, |document, cx| document.keep_ocr(cx));
+                }
+            }
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
@@ -809,31 +843,56 @@ impl Viewer {
         });
     }
 
-    fn start_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The pages the dialog names now.
+    fn chosen_pages(
+        &self,
+        dialog: &OcrDialog,
+        settings: &Choice,
+        cx: &App,
+    ) -> Option<chooser::Pages> {
+        let total = self.pages().len() as u32;
+        if settings.page_range == PageRange::Custom {
+            chooser::custom_pages(dialog.custom.read(cx).text(), total)
+        } else {
+            settings.pages(self.page as u32, total)
+        }
+    }
+
+    /// What a stopped run left, while the dialog names the same pages and settings.
+    fn ocr_pages_left(&self, cx: &App) -> Option<u32> {
+        let document = self.shared()?.read(cx);
+        let rest = document.ocr_rest()?;
+        let settings = &document.ocr.settings;
+        let chosen = self.chosen_pages(self.ocr_dialog()?, settings, cx)?;
+        (rest.settings == *settings && rest.chosen == chosen).then(|| rest.unread.count())
+    }
+
+    fn start_ocr(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
             return;
         };
         let Some(dialog) = self.ocr_dialog() else {
             return;
         };
-        let custom = dialog.custom.read(cx).text().to_owned();
-        let total = self.pages().len() as u32;
-        let current = self.page as u32;
+        if act == Act::Continue && self.ocr_pages_left(cx).is_none() {
+            return;
+        }
+        let pages = self.chosen_pages(dialog, &document.read(cx).ocr.settings, cx);
         let shown = self.shown_generation();
         let refusal = document.update(cx, |document, cx| {
             // The current page and the selection are where this view shows them (T3).
             if document.current(shown).is_err() {
                 return Some("errors.pageOps.changed");
             }
-            let pages = if document.ocr.settings.page_range == PageRange::Custom {
-                chooser::custom_pages(&custom, total)
-            } else {
-                document.ocr.settings.pages(current, total)
+            let start = match act {
+                Act::Continue => session::Start::Continue,
+                Act::Retry => session::Start::Retry,
+                _ => session::Start::Read(match pages {
+                    Some(pages) => pages,
+                    None => return Some("errors.ocr.noValidPages"),
+                }),
             };
-            let Some(pages) = pages else {
-                return Some("errors.ocr.noValidPages");
-            };
-            document.start_ocr(pages, cx).err()
+            document.start_ocr(start, cx).err()
         });
         if refusal.is_none() {
             self.dismiss(window, cx);
@@ -1237,7 +1296,7 @@ impl Viewer {
                 show_document_subtitle = true;
                 let (line, percent) = session::progress(&session.status, &strings);
                 let progress_caption: AnyElement = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => {
+                    Status::Running(Phase::Processing { done, total, .. }) => {
                         let template = strings.text("ocr.processingPages");
                         let processed_str = strings.format_uint(u64::from(*done));
                         let total_str = strings.format_uint(u64::from(*total));
@@ -1329,11 +1388,23 @@ impl Viewer {
                             .whitespace_normal()
                             .child(t("ocr.keepReading")),
                     );
+                    let stop = if session.stop_discards_pages() {
+                        "ocr.stopDiscard"
+                    } else {
+                        "ocr.cancel"
+                    };
                     footer_buttons.push(
-                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
+                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t(stop))
                             .icon("ph:x")
                             .enabled(!session.stopping),
                     );
+                }
+                if session.can_keep() {
+                    footer_buttons.push(FooterAction::new(
+                        Act::Keep,
+                        ButtonKind::Primary,
+                        t("ocr.stopKeep"),
+                    ));
                 }
             }
             (
@@ -1341,7 +1412,8 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, lines) = session::outcome(outcome, &strings);
+                let (headline, warn, lines) =
+                    session::outcome(outcome, document.unsaved(), &strings);
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -1444,12 +1516,44 @@ impl Viewer {
                         .enabled(!self.exporting()),
                 );
             }
+            (Status::Finished(outcome), _) if session.retry.is_some() => {
+                show_document_subtitle = true;
+                let (headline, _, lines) = session::outcome(outcome, document.unsaved(), &strings);
+                let message = ocr.refusal.map(t).unwrap_or_else(|| {
+                    std::iter::once(headline)
+                        .chain(lines)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                body = body.child(
+                    div()
+                        .id("ocr-retry-alert")
+                        .message(Voice::Alert, message.clone())
+                        .whitespace_normal()
+                        .child(message),
+                );
+                footer_buttons.push(FooterAction::new(
+                    Act::Close,
+                    ButtonKind::Ghost,
+                    t("common.close"),
+                ));
+                footer_buttons.push(FooterAction::new(
+                    Act::Discard,
+                    ButtonKind::Ghost,
+                    t("combinePdf.discardPending"),
+                ));
+                footer_buttons.push(
+                    FooterAction::new(Act::Retry, ButtonKind::Primary, t("common.retry"))
+                        .enabled(!document.saving),
+                );
+            }
             (_, Page::Main) => {
                 show_document_subtitle = true;
                 // Failure or refusal alert block above settings, matching `OcrPopup.vue`.
                 let error_block: Option<(String, bool, bool)> = match &session.status {
                     Status::Finished(outcome) => {
-                        let (headline, warn, lines) = session::outcome(outcome, &strings);
+                        let (headline, warn, lines) =
+                            session::outcome(outcome, document.unsaved(), &strings);
                         if warn {
                             let body_text = if lines.is_empty() {
                                 headline
@@ -1681,10 +1785,34 @@ impl Viewer {
                     ButtonKind::Ghost,
                     t("common.cancel"),
                 ));
-                footer_buttons.push(
-                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
-                        .enabled(states.is_some() && valid && !document.saving),
-                );
+                let ready = states.is_some() && valid && !document.saving;
+                if let Some(count) = self.ocr_pages_left(cx) {
+                    let left = strings.count("ocr.pagesLeft", count as usize);
+                    body = body.child(
+                        div()
+                            .id("ocr-pages-left")
+                            .debug_selector(|| "ocr-pages-left".into())
+                            .message(Voice::Quiet, left.clone())
+                            .py(pad(tokens::SPACE_3XL))
+                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(left),
+                    );
+                    footer_buttons.push(
+                        FooterAction::new(Act::Start, ButtonKind::Ghost, t("ocr.startOver"))
+                            .enabled(ready),
+                    );
+                    footer_buttons.push(
+                        FooterAction::new(Act::Continue, ButtonKind::Primary, t("ocr.continue"))
+                            .enabled(ready),
+                    );
+                } else {
+                    footer_buttons.push(
+                        FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
+                            .enabled(ready),
+                    );
+                }
             }
             (_, Page::Languages) => {
                 let query = ocr.search.read(cx).text().to_owned();
@@ -2149,12 +2277,13 @@ impl Viewer {
         let document = self.shared()?;
         let id = format!("ocr-{}", document.entity_id());
         let session = &document.read(cx).ocr;
+        let unsaved = document.read(cx).unsaved();
         let strings = &cx.global::<Settings>().active.strings;
         let details = ToastAction::new("ocr-status-open", text(cx, "activity.details"), open);
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => {
+                    Status::Running(Phase::Processing { done, total, .. }) => {
                         let count = session::fill(
                             strings.text("activity.count"),
                             &[
@@ -2172,11 +2301,27 @@ impl Viewer {
                     .dismissible(false)
                     .action(details);
                 toast.spinning = true;
-                if matches!(session.status, Status::Running(_)) && !session.stopping {
+                if session.can_keep() {
+                    let document = document.downgrade();
+                    toast = toast.action(ToastAction::new(
+                        "ocr-status-stop",
+                        text(cx, "ocr.stopKeep"),
+                        move |_, cx| {
+                            let _ = document.update(cx, |document, cx| document.keep_ocr(cx));
+                        },
+                    ));
+                } else if matches!(session.status, Status::Running(_)) && !session.stopping {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",
-                        text(cx, "common.cancel"),
+                        text(
+                            cx,
+                            if session.stop_discards_pages() {
+                                "ocr.stopDiscard"
+                            } else {
+                                "common.cancel"
+                            },
+                        ),
                         move |_, cx| {
                             let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
                         },
@@ -2185,7 +2330,7 @@ impl Viewer {
                 Some(toast)
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
-                let (title, warn, lines) = session::outcome(outcome, strings);
+                let (title, warn, lines) = session::outcome(outcome, unsaved, strings);
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2208,6 +2353,9 @@ impl Viewer {
                         let mut item = ToastItem::new(id, tone, title);
                         if let Some(first) = first_line {
                             item = item.description(first);
+                        }
+                        if matches!(outcome, Outcome::Applied { outline } if outline.read > 0) {
+                            item = item.lifetime(ToastLifetime::Persistent);
                         }
                         item
                     }
@@ -2285,7 +2433,7 @@ mod tests {
                                 info: true,
                                 page: Some(2),
                             }],
-                            omitted: 0,
+                            ..Default::default()
                         },
                     });
                     document.ocr.unseen = true;
@@ -2321,7 +2469,11 @@ mod tests {
         cx.update(|_, cx| {
             let document = view.read(cx).ocr_document().unwrap();
             document.update(cx, |document, cx| {
-                document.ocr.status = Status::Running(Phase::Processing { done: 2, total: 9 });
+                document.ocr.status = Status::Running(Phase::Processing {
+                    has_words: false,
+                    done: 2,
+                    total: 9,
+                });
                 cx.notify();
             });
         });
@@ -2408,6 +2560,151 @@ mod tests {
             (failed.actions[0].on_click)(window, cx);
             assert!(toast(cx).is_none());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn stop_keeps_the_finished_pages_and_the_end_says_what_happened(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-stop-keeps", cx);
+        cx.executor().allow_parking();
+        let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
+        cx.update(|window, cx| {
+            let toast = |cx: &App| view.read(cx).ocr_toast(|_, _| {}, cx).unwrap();
+            doc.update(cx, |doc, _| {
+                doc.admit_ocr_for_test(chooser::Pages::All { count: 500 });
+                doc.ocr.status = Status::Running(Phase::Processing {
+                    // Existing text or a failed scan advances the count, but
+                    // neither leaves words for the writer.
+                    has_words: false,
+                    done: 1,
+                    total: 500,
+                });
+            });
+            assert_eq!(toast(cx).actions[1].label.as_ref(), "Cancel");
+            doc.update(cx, |doc, cx| {
+                doc.keep_ocr(cx);
+                assert!(!doc.ocr.run.as_ref().unwrap().handle.keeping());
+                assert!(doc.ocr.retry.is_none());
+            });
+            doc.update(cx, |doc, _| {
+                doc.ocr.status = Status::Running(Phase::Processing {
+                    has_words: true,
+                    done: 400,
+                    total: 500,
+                });
+            });
+            let running = toast(cx);
+            assert_eq!(running.actions[1].label.as_ref(), "Stop and keep pages");
+            view.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+            let targets = view.read(cx).ocr_targets(cx);
+            assert_eq!(targets, [Act::Hide, Act::Stop, Act::Keep]);
+            view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+            (running.actions[1].on_click)(window, cx);
+            let ocr = &doc.read(cx).ocr;
+            assert_eq!(ocr.status, Status::Running(Phase::Keeping));
+            assert!(ocr.run.as_ref().unwrap().handle.keeping());
+            assert!(!ocr.run.as_ref().unwrap().handle.cancelled() && !ocr.stopping);
+            assert_eq!(toast(cx).actions[1].label.as_ref(), "Stop and discard");
+            doc.update(cx, |doc, _| {
+                doc.ocr.status = Status::Running(Phase::Validating);
+            });
+            assert_eq!(toast(cx).actions[1].label.as_ref(), "Stop and discard");
+
+            doc.update(cx, |doc, _| {
+                doc.ocr.status = Status::Finished(Outcome::Applied {
+                    outline: Outline {
+                        read: 1_400,
+                        textless: 1,
+                        stopped: true,
+                        unread: vec![7],
+                        ..Outline::default()
+                    },
+                });
+                doc.ocr.unseen = true;
+            });
+            let ended = toast(cx);
+            assert_eq!(ended.title.as_ref(), "OCR stopped");
+            assert_eq!(ended.lifetime, ui::ToastLifetime::Persistent);
+            assert_eq!(
+                ended.description.as_deref(),
+                Some("Text recognized on 1,400 pages. No text recognized on 1 page."),
+                "this document has nothing to save"
+            );
+            let strings = &cx.global::<Settings>().active.strings;
+            let ocr = &doc.read(cx).ocr;
+            let Status::Finished(outcome) = &ocr.status else {
+                unreachable!()
+            };
+            let (_, warn, lines) = session::outcome(outcome, true, strings);
+            assert!(!warn);
+            assert_eq!(
+                lines,
+                ["Text recognized on 1,400 pages. No text recognized on 1 page. Not saved yet."]
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_dialog_offers_the_pages_a_stop_left_for_the_same_choice_only(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-continue", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
+        cx.update(|_, cx| {
+            let count = view.read(cx).pages().len() as u32;
+            doc.update(cx, |doc, cx| {
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .set_ocr_rest(Some(session::Rest {
+                        settings: doc.ocr.settings.clone(),
+                        chosen: chooser::Pages::All { count },
+                        unread: chooser::Pages::of(&[1]),
+                        models: vec!["eng"],
+                    }));
+                cx.notify();
+            });
+        });
+        let offered = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let shown = cx.debug_bounds("ocr-pages-left").is_some();
+            let targets = cx.read(|cx| view.read(cx).ocr_targets(cx));
+            assert!(targets.contains(&Act::Start));
+            assert_eq!(targets.contains(&Act::Continue), shown);
+            shown
+        };
+        assert!(offered(cx));
+        let quality = |quality, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                doc.update(cx, |doc, cx| {
+                    doc.ocr.settings.set_quality(quality);
+                    cx.notify();
+                });
+            });
+        };
+        quality(Quality::PoorScan, cx);
+        assert!(!offered(cx), "the finished pages were read another way");
+        quality(Quality::Balanced, cx);
+        cx.update(|_, cx| {
+            doc.update(cx, |doc, _| {
+                doc.ocr.settings = doc.ocr_rest().unwrap().settings.clone();
+            });
+        });
+        assert!(offered(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Continue, window, cx);
+            });
+            assert!(doc.read(cx).ocr.active());
+            assert!(!view.read(cx).ocr_dialog_open());
+            doc.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2641,7 +2938,7 @@ mod tests {
         });
         open(&b, cx);
         cx.read(|cx| assert!(!a.read(cx).ocr_targets(cx).contains(&Act::Start)));
-        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.start_ocr(window, cx)));
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.start_ocr(Act::Start, window, cx)));
         cx.read(|cx| {
             assert_eq!(shared.read(cx).ocr.status, Status::Idle);
             assert_eq!(
@@ -2990,7 +3287,8 @@ mod tests {
             // Without an engine the run could fail before the cancel.
             crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
             other.update(cx, |doc, cx| {
-                doc.start_ocr(chooser::Pages::All { count: 1 }, cx).unwrap();
+                doc.start_ocr(session::Start::Read(chooser::Pages::All { count: 1 }), cx)
+                    .unwrap();
                 doc.cancel_ocr(cx);
             });
         });
@@ -3138,7 +3436,7 @@ mod tests {
                         .download_count(&|code| rows[code]),
                     1
                 );
-                viewer.start_ocr(window, cx);
+                viewer.start_ocr(Act::Start, window, cx);
                 assert!(
                     document.read(cx).ocr.active(),
                     "Start must reach OCR's existing model repair path"

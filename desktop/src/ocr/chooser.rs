@@ -209,6 +209,18 @@ impl Pages {
         }
     }
 
+    /// Ascending page numbers as ranges.
+    pub fn of(numbers: &[u32]) -> Self {
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for &page in numbers {
+            match ranges.last_mut() {
+                Some(last) if page == last.1 + 1 => last.1 = page,
+                _ => ranges.push((page, page)),
+            }
+        }
+        Self::Ranges(ranges)
+    }
+
     pub fn numbers(&self) -> impl Iterator<Item = u32> + use<> {
         let ranges = match self {
             Self::All { count } => vec![(1, *count)],
