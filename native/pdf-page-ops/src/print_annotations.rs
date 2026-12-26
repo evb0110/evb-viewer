@@ -59,8 +59,7 @@ pub(super) fn resolved_subtype<'a>(
 }
 
 /// Shared optional `/Annots` reader for print materialization, flattening, and
-/// Auto font discovery. Missing key, explicit/resolved `null`, and missing
-/// indirect objects (`ObjectNotFound`) return `Ok(None)`; wrong types, cycles,
+/// Auto font discovery. Only missing keys and null are empty. Wrong types, cycles,
 /// depth limits, and real read/I/O errors propagate.
 pub(super) fn read_optional_page_annots<'a>(
     document: &'a Document,
@@ -94,7 +93,6 @@ where
                         array_id = Some(*id);
                         current = next;
                     }
-                    Err(lopdf::Error::ObjectNotFound(_)) => return Ok(None),
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -258,6 +256,9 @@ pub(super) fn flatten_printable_annotations_on_sheet(
             .dereference(item)
             .and_then(|(_, value)| value.as_dict())
         else {
+            if !matches!(item, Object::Null) {
+                report.record_omission(placed_page.page_number, annotation_index, PrintAnnotationOmissionReason::InvalidAppearance);
+            }
             continue;
         };
         let annotation = annotation.clone();

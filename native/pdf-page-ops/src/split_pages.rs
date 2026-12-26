@@ -270,13 +270,13 @@ fn transform_annotation_geometry_inner(
 /// points at one. qpdf writes the indirect form, and reading only the direct
 /// one leaves every coordinate array on such a page unscaled — the annotations
 /// stay where the untransformed content used to be.
-pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> Option<Vec<Object>> {
-    let annotations = page.get(b"Annots").ok()?;
-    // lopdf's dereference is bounded, so a reference that points at itself
-    // answers an error rather than looping; a page whose list cannot be read is
-    // left exactly as it is.
-    let (_, resolved) = document.dereference(annotations).ok()?;
-    resolved.as_array().ok().cloned()
+pub(crate) fn page_annotation_array<'a>(document: &'a impl PdfObjectSource, page: &'a Dictionary) -> Result<&'a [Object]> {
+    let Ok(value) = page.get(b"Annots") else { return Ok(&[]); };
+    match document.resolved(value)? {
+        Object::Null => Ok(&[]),
+        Object::Array(entries) => Ok(entries),
+        _ => Err("PDF page /Annots must be an array or null".into()),
+    }
 }
 
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for

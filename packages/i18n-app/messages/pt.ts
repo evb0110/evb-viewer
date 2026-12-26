@@ -1131,9 +1131,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, por isso as suas anotações não constam desta lista.',
-        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler a página {pages}, por isso as suas anotações não constam desta lista.',
-        inventoryIncompleteUnreadablePagesAt:
-            'Não foi possível ler as páginas {pages}, por isso as suas anotações não constam desta lista.',
+        incompleteThread: 'Não é possível eliminar este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é demasiado grande para ser analisado por completo, por isso faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',

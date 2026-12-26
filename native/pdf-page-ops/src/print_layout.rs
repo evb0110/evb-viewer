@@ -1786,8 +1786,7 @@ mod tests {
         let dangling = dictionary! { "Annots" => Object::Reference((99, 0)) };
         assert!(
             read_optional_page_annots_with(&dangling, |id| Err(lopdf::Error::ObjectNotFound(id)))
-                .unwrap()
-                .is_none()
+                .is_err()
         );
 
         let wrong_type = dictionary! { "Annots" => Object::Integer(42) };

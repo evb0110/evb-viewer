@@ -273,7 +273,6 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> Result<Paged, Error> {
         self.paging = false;
-        let next_inventory = done.inventory().cloned();
         let edits = self.edits.as_mut().expect("a page operation ran on edits");
         edits.set_paging(false);
         let result = edits.finish_pages(done);
@@ -284,9 +283,6 @@ impl SharedDocument {
             Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
         );
         let movement = changed.then(|| (edits.moved(), edits.moved_checkpoint()));
-        if changed && let Some(inventory) = next_inventory {
-            self.inventory = Some(inventory);
-        }
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
             self.advance_generation(moved.as_deref());

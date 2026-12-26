@@ -69,14 +69,14 @@ fn stamp_stream_refs(document: &impl PdfObjectSource) -> Result<Vec<(ObjectId, u
         .into_iter()
         .flat_map(|managed| pages.values().map(move |page| (managed, *page)))
     {
-        let Ok(annots) = get_page_annots(document, page_id) else {
+        let Ok(annots) = document.dictionary(page_id).and_then(|page| page_annotation_array(document, page)) else {
             continue;
         };
         if annots.len() > crate::annotation_parse::MAX_PAGE_ANNOTATIONS {
             continue;
         }
         for annotation in annots {
-            let Ok(annotation) = document.resolved(&annotation) else {
+            let Ok(annotation) = document.resolved(annotation) else {
                 continue;
             };
             let Ok(dictionary) = annotation.as_dict() else {
@@ -130,7 +130,7 @@ fn stamp_stream_refs(document: &impl PdfObjectSource) -> Result<Vec<(ObjectId, u
 fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(ObjectId, usize)>> {
     let mut page_annotations = Vec::new();
     for page_id in document.page_ids().into_values() {
-        let Ok(annots) = get_page_annots(document, page_id) else {
+        let Ok(annots) = document.dictionary(page_id).and_then(|page| page_annotation_array(document, page)) else {
             continue;
         };
         if annots.len() > crate::annotation_parse::MAX_PAGE_ANNOTATIONS {

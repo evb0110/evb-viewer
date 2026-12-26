@@ -557,10 +557,13 @@ fn format_unreadable_pages(pages: &[u32]) -> String {
         });
         i += 1;
     }
+    if runs.len() > 8 {
+        return format!("{} … ({})", runs[..8].join(", "), sorted.len());
+    }
     runs.join(", ")
 }
 
-fn unreadable_pages_detail(pages: &[u32], strings: &Strings) -> String {
+pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings) -> String {
     if pages.is_empty() {
         return strings
             .text("annotations.inventoryIncompleteUnreadablePages")
@@ -740,7 +743,7 @@ impl Viewer {
             !filter.read(cx).text(cx).trim().is_empty()
         });
         let strings = cx.global::<Settings>().active.strings.clone();
-        let copy = if filtered {
+        let copy = if filtered || self.shared().is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete)) {
             strings.count("annotations.copyShown", count)
         } else {
             strings.text("annotations.copyAll").to_owned()
@@ -1118,7 +1121,7 @@ impl Viewer {
                             )
                             .child(div().text_color(theme.muted).child(detail)),
                     )
-                    .when(!capped, |d| {
+                    .when(!capped && !unreadable, |d| {
                         d.child(
                             ui::IconButton::new(
                                 "notes-retry",
@@ -3016,12 +3019,15 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
                 edits.import(entities.clone(), "rev-partial").unwrap();
+                edits.set_inventory(inventory.clone());
+                let before = edits.generation();
+                assert!(edits.remove("good-page-note").is_err());
+                assert!(edits.change_selection([("good-page-note", crate::pilot_edit::AnnotationEdit::Delete)]).is_err());
+                assert_eq!(edits.generation(), before);
+                assert!(edits.get("good-page-note").is_some());
                 viewer.commit_edits(edits, cx);
-                let shared = viewer.shared().unwrap().clone();
-                shared.update(cx, |doc, cx| {
-                    doc.set_test_inventory(inventory.clone());
-                    cx.notify();
-                });
+                let request = json!({"stableKey": "good-page-note"});
+                assert!(viewer.agent_action("annotation.delete", request.as_object().unwrap(), false, window, cx).is_err());
                 assert!(
                     viewer
                         .document
@@ -3042,7 +3048,7 @@ mod tests {
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(tree.contains("notes-inventory-incomplete"), "{tree}");
             assert!(
-                tree.contains("Page \u{2068}2\u{2069} could not be read"),
+                !tree.contains("notes-retry") && tree.contains("page \u{2068}2\u{2069} could not be read"),
                 "expected unreadable page number in notice: {tree}"
             );
             assert!(

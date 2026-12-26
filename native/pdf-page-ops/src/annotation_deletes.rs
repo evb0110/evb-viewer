@@ -48,6 +48,7 @@ fn resolve_popup_ref_canonical(
 /// /Page dictionary reachable some other way is outside the document.
 #[derive(Default)]
 pub(crate) struct AnnotationListing {
+    incomplete_threads: bool,
     pub(crate) pages: HashMap<ObjectId, Vec<ObjectId>>,
     pub(crate) listed_by_canonical: HashMap<ObjectId, Vec<ObjectId>>,
     pub(crate) canonical_listed: HashSet<ObjectId>,
@@ -78,6 +79,7 @@ impl AnnotationListing {
                 continue;
             }
             let Ok(dict) = document.dictionary(page) else {
+                listing.incomplete_threads = true;
                 continue;
             };
             let is_page = dict
@@ -89,14 +91,11 @@ impl AnnotationListing {
             if !is_page {
                 continue;
             }
-            let annots = dict
-                .get(b"Annots")
-                .ok()
-                .and_then(|value| document.resolved(value).ok())
-                .and_then(|value| value.as_array().ok());
-            let Some(annots) = annots else {
+            let Ok(annots) = page_annotation_array(document, dict) else {
+                listing.incomplete_threads = true;
                 continue;
             };
+            listing.incomplete_threads |= annots.len() > crate::annotation_parse::MAX_PAGE_ANNOTATIONS;
             for (slot_index, item) in annots.iter().enumerate() {
                 match item {
                     Object::Reference(listed_id) if listed_id.0 > 0 => {
@@ -156,15 +155,16 @@ impl AnnotationListing {
                 continue;
             }
             let Ok(dict) = document.dictionary(listed_id) else {
+                listing.incomplete_threads = true;
                 continue;
             };
             if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
                 continue;
             }
-            let Ok(Some(relationship)) =
-                crate::annotation_parse::classify_annotation_relationship(document, dict)
-            else {
-                continue;
+            let relationship = match crate::annotation_parse::classify_annotation_relationship(document, dict) {
+                Ok(Some(relationship)) => relationship,
+                Ok(None) => continue,
+                Err(_) => { listing.incomplete_threads = true; continue; }
             };
             match &relationship {
                 crate::annotation_parse::AnnotationRelationship::Reply(parent_id) => {
@@ -388,6 +388,9 @@ pub(crate) fn collect_annotation_delete_batch(
     };
 
     let mut seen_canonical = HashSet::new();
+    if listing.incomplete_threads && matches!(annotation_subtype(document.dictionary(logical_root_id)?).as_str(), "text" | "freetext") {
+        return Err("Cannot delete this comment because some replies could not be read".into());
+    }
     let mut pending = vec![logical_root_id];
     while let Some(object_id) = pending.pop() {
         let canonical_id = crate::annotation_parse::canonical_indirect_id(document, object_id)

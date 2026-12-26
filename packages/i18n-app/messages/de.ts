@@ -1136,9 +1136,9 @@ export default {
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
         inventoryIncompleteDocumentParseFailure: 'Vorhandene Anmerkungen konnten nicht aus dieser PDF-Datei gelesen werden.',
         inventoryIncompleteUnreadablePages: 'Einige Seiten konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
-        inventoryIncompleteUnreadablePageAt: 'Seite {pages} konnte nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
-        inventoryIncompleteUnreadablePagesAt:
-            'Die Seiten {pages} konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
+        incompleteThread: 'Dieser Kommentar kann nicht gelöscht werden, da möglicherweise Antworten fehlen.',
+        inventoryIncompleteUnreadablePageAt: 'Einige Anmerkungen auf Seite {pages} konnten nicht gelesen werden.',
+        inventoryIncompleteUnreadablePagesAt: 'Einige Anmerkungen auf den Seiten {pages} konnten nicht gelesen werden.',
         inventoryIncompleteScanLimit:
             'Dieses Dokument ist zu groß, um vollständig analysiert zu werden, daher fehlen einige Anmerkungen in dieser Liste.',
         noAnnotationsFound: 'Keine Anmerkungen gefunden.',

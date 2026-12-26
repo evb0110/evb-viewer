@@ -172,16 +172,6 @@ pub struct PagesDone {
     result: Result<Option<Committed>, Error>,
 }
 
-impl PagesDone {
-    pub(crate) fn inventory(&self) -> Option<&super::AnnotationInventory> {
-        self.result
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .map(|committed| &committed.inventory)
-    }
-}
-
 /// What one operation did, for the user.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
@@ -306,7 +296,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
-            inventory: _,
+            inventory,
             pages,
             metadata,
             equalized,
@@ -327,6 +317,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.inventory = Some(inventory);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         let before = self.content();

@@ -761,7 +761,7 @@ fn page_subset<S: ByteSource>(
         let mut annotations = crate::split_output::SplitAnnotationMap::new();
         for page in page_sequence {
             let output_page = clone_context.object_map[&(0, page.page_id)];
-            for entry in crate::split_navigation::source_annotation_entries(source, page.page_id) {
+            for entry in crate::split_navigation::source_annotation_entries(source, page.page_id)? {
                 if let Some(id) = source.dereference(&entry)?.0 {
                     let copy = *clone_context
                         .object_map
@@ -1062,7 +1062,7 @@ fn add_imported_fields(
     for page in page_sequence.iter().filter(|page| page.document_index > 0) {
         let source_index = page.document_index;
         let source = clone_context.source(source_index)?;
-        for entry in crate::split_navigation::source_annotation_entries(source, page.page_id) {
+        for entry in crate::split_navigation::source_annotation_entries(source, page.page_id)? {
             let Ok(src_widget_id) = entry.as_reference() else {
                 continue;
             };

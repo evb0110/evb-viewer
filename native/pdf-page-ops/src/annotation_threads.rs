@@ -7,8 +7,7 @@ pub(crate) fn page_listed_annotation_ids(
 ) -> Result<HashSet<ObjectId>> {
     #[cfg(test)]
     THREAD_OWNER_ANNOTS_SCANS.with(|count| count.set(count.get().saturating_add(1)));
-    Ok(page_annotation_array(source, source.get_dictionary(page)?)
-        .unwrap_or_default()
+    Ok(page_annotation_array(source, source.get_dictionary(page)?)?
         .iter()
         .filter_map(|entry| entry.as_reference().ok())
         .collect())

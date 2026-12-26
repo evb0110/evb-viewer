@@ -234,16 +234,15 @@ pub(crate) fn parse_bounded_stream(
     if header["format"] != "evb-pdf-annotation-parse" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
-    let unreadable_pages: Vec<u32> = header
-        .get("unreadablePages")
-        .and_then(Value::as_array)
-        .map(|pages| {
-            pages
-                .iter()
-                .filter_map(|page| page.as_u64().and_then(|v| u32::try_from(v).ok()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut unreadable_pages: Vec<u32> = header.get("unreadablePages")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose().map_err(|e| Error::new("protocol", e))?.unwrap_or_default();
+    let count = header["pageCount"].as_u64().unwrap_or(total_page_count as u64);
+    if unreadable_pages.iter().any(|&page| u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)) {
+        return Err(Error::new("protocol", "Invalid unreadable page index"));
+    }
+    unreadable_pages.sort_unstable();
+    unreadable_pages.dedup();
     let mut entities = Vec::new();
     let mut total_records = 0;
     for line in lines {
