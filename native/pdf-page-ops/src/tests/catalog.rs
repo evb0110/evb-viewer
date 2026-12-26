@@ -46,7 +46,8 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
                     italic: false,
                     color: Some("#336699".to_string()),
                     items: Vec::new(),
-                }],
+                }
+                .into()],
             }),
             opening_page: None,
             shapes: None,
@@ -354,7 +355,7 @@ fn a_renamed_bookmark_with_a_twice_defined_name_opens_the_same_page() {
     let mutation = BookmarksMutation {
         total_pages: 2,
         untitled_label: "Untitled".to_string(),
-        items,
+        items: items.into_iter().map(Into::into).collect(),
     };
     set_bookmarks(&mut document, &mutation, None).unwrap();
 
@@ -388,7 +389,7 @@ fn saves_and_reopens_10_001_bookmarks_across_path_addressed_fragments() {
             bookmarks: Some(BookmarksMutation {
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
-                items,
+                items: items.into_iter().map(Into::into).collect(),
             }),
             continuation: chunk_index.map(|chunk_index| NativeMutationContinuation {
                 family: NativeMutationContinuationFamily::Bookmarks,
@@ -598,7 +599,8 @@ fn appends_metadata_removal_as_incremental_revision() {
                 italic: false,
                 color: None,
                 items: Vec::new(),
-            }],
+            }
+            .into()],
         },
         None,
     )
@@ -938,7 +940,8 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
                 italic: false,
                 color: None,
                 items: Vec::new(),
-            },
+            }
+            .into(),
             BookmarkEntry {
                 title: "Last".to_string(),
                 page_index: Some(999_999),
@@ -951,7 +954,8 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
                 italic: true,
                 color: Some("#336699".to_string()),
                 items: Vec::new(),
-            },
+            }
+            .into(),
         ],
     };
     set_bookmarks(&mut document, &bookmarks, None).unwrap();
@@ -2820,4 +2824,248 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("outside valid bounds"));
+}
+
+#[test]
+fn renaming_or_moving_bookmark_preserves_unrepresentable_actions_in_both_writers() {
+    for append in [false, true] {
+        let (mut document, _page_id) = create_test_document();
+        let filespec = dictionary! {
+            "Type" => "Filespec",
+            "F" => Object::string_literal("chapter-two.pdf"),
+            "UF" => Object::String(encode_pdf_text_string("chapter-two.pdf"), StringFormat::Hexadecimal),
+        };
+        let filespec_id = document.add_object(filespec.clone());
+        let embedded = document.add_object(Stream::new(dictionary! {}, b"attached".to_vec()));
+        let long_uri = Object::String(vec![b'a'; 20_000], StringFormat::Literal);
+        let outlines_id = document.new_object_id();
+        let action = |file: Object| {
+            dictionary! {"S" => "GoToR", "F" => file, "D" => vec![0.into(), Object::Name(b"Fit".to_vec())]}
+        };
+        let streamed_action = action(
+            dictionary! {
+                "Type" => "Filespec",
+                "F" => Object::string_literal("a.pdf"),
+                "EF" => dictionary! {"F" => embedded},
+            }
+            .into(),
+        );
+        let long_uri_action = dictionary! {"S" => "URI", "URI" => long_uri.clone()};
+        let remote_action = action(filespec_id.into());
+
+        let remote = document.add_object(dictionary! {
+            "Title" => Object::string_literal("Remote"),
+            "Parent" => outlines_id,
+            "A" => remote_action.clone(),
+        });
+        let streamed = document.add_object(dictionary! {
+            "Title" => Object::string_literal("Streamed"),
+            "Parent" => outlines_id,
+            "Prev" => remote,
+            "A" => streamed_action.clone(),
+        });
+        let long_item = document.add_object(dictionary! {
+            "Title" => Object::string_literal("Long URI"),
+            "Parent" => outlines_id,
+            "Prev" => streamed,
+            "A" => long_uri_action.clone(),
+        });
+        document.get_dictionary_mut(remote).unwrap().set("Next", streamed);
+        document.get_dictionary_mut(streamed).unwrap().set("Next", long_item);
+        document.set_object(
+            outlines_id,
+            dictionary! {"Type" => "Outlines", "First" => remote, "Last" => long_item, "Count" => 3},
+        );
+        document
+            .get_dictionary_mut(document.root_id().unwrap())
+            .unwrap()
+            .set("Outlines", outlines_id);
+
+        let catalog = read_pdf_document_catalog_with_opening_page(&document);
+        let mut items = catalog["bookmarks"].clone();
+        assert!(items[1].get("originalAction").is_none());
+        assert!(items[2].get("originalAction").is_none());
+        assert!(items[0].get("sourceActionItem").is_some());
+        assert!(items[1].get("sourceActionItem").is_some());
+        assert!(items[2].get("sourceActionItem").is_some());
+
+        // Rename the streamed bookmark and reorder the long-URI bookmark to the front.
+        items[1]["title"] = "Streamed renamed".into();
+        let moved = items.as_array_mut().unwrap().remove(2);
+        items.as_array_mut().unwrap().insert(0, moved);
+
+        let saved = save_outline_entries(&mut document, items, append);
+        let targets = outline_targets(&saved);
+        assert_eq!(targets[0].0, "Long URI");
+        assert_eq!(targets[0].2, Some(Object::Dictionary(long_uri_action)), "append {append}");
+        assert_eq!(targets[1].0, "Remote");
+        assert_eq!(targets[1].2, Some(Object::Dictionary(remote_action)), "append {append}");
+        assert_eq!(targets[2].0, "Streamed renamed");
+        assert_eq!(targets[2].2, Some(Object::Dictionary(streamed_action)), "append {append}");
+    }
+}
+
+#[test]
+fn renaming_bookmark_preserves_action_chains_and_page_edits_still_remap_next_goto() {
+    for append in [false, true] {
+        let mut document = create_opening_page_test_document(3);
+        let pages = document.get_pages();
+        let page1_id = pages[&1];
+        let page2_id = pages[&2];
+        let page3_id = pages[&3];
+
+        let outlines_id = document.new_object_id();
+        let plain_item = document.add_object(dictionary! {
+            "Title" => Object::string_literal("Intro"),
+            "Parent" => outlines_id,
+            "Dest" => vec![Object::Reference(page1_id), "Fit".into()],
+        });
+        let uri_chain_action = dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://example.invalid/"),
+            "Next" => vec![
+                dictionary! {
+                    "S" => "GoTo",
+                    "D" => vec![Object::Reference(page2_id), "Fit".into()],
+                }
+                .into(),
+                dictionary! {
+                    "S" => "Named",
+                    "N" => "FirstPage",
+                }
+                .into(),
+            ],
+        };
+        let named_chain_action = dictionary! {
+            "S" => "Named",
+            "N" => "FirstPage",
+            "Next" => dictionary! {
+                "S" => "GoTo",
+                "D" => vec![Object::Reference(page3_id), "Fit".into()],
+            },
+        };
+        let goto_chain_action = dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(page2_id), "Fit".into()],
+            "Next" => dictionary! {
+                "S" => "GoTo",
+                "D" => vec![Object::Reference(page3_id), "Fit".into()],
+            },
+        };
+        let uri_item = document.add_object(dictionary! {
+            "Title" => Object::string_literal("URI with Next"),
+            "Parent" => outlines_id,
+            "Prev" => plain_item,
+            "A" => uri_chain_action.clone(),
+        });
+        let named_item = document.add_object(dictionary! {
+            "Title" => Object::string_literal("Named with Next"),
+            "Parent" => outlines_id,
+            "Prev" => uri_item,
+            "A" => named_chain_action.clone(),
+        });
+        let goto_item = document.add_object(dictionary! {
+            "Title" => Object::string_literal("GoTo with Next"),
+            "Parent" => outlines_id,
+            "Prev" => named_item,
+            "A" => goto_chain_action.clone(),
+        });
+        document.get_dictionary_mut(plain_item).unwrap().set("Next", uri_item);
+        document.get_dictionary_mut(uri_item).unwrap().set("Next", named_item);
+        document.get_dictionary_mut(named_item).unwrap().set("Next", goto_item);
+        document.set_object(
+            outlines_id,
+            dictionary! {
+                "Type" => "Outlines",
+                "First" => plain_item,
+                "Last" => goto_item,
+                "Count" => 4,
+            },
+        );
+        let root_id = document.root_id().unwrap();
+        document.get_dictionary_mut(root_id).unwrap().set("Outlines", outlines_id);
+
+        // Rename an unrelated bookmark and save; every action chain must stay whole.
+        let catalog = read_pdf_document_catalog_with_opening_page(&document);
+        let mut items = catalog["bookmarks"].clone();
+        items[0]["title"] = "Intro renamed".into();
+        let mutations = read_native_mutations_bytes(
+            &serde_json::to_vec(&serde_json::json!({
+                "bookmarks": {
+                    "totalPages": 3,
+                    "untitledLabel": "Untitled",
+                    "items": items,
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let saved = if append {
+            let mut input = Vec::new();
+            document.save_to(&mut input).unwrap();
+            Document::load_mem(
+                &append_native_mutations_to_bytes(&input, &mutations, "D:20261012000000Z")
+                    .unwrap()
+                    .data,
+            )
+            .unwrap()
+        } else {
+            let mut rewritten = document.clone();
+            set_bookmarks(&mut rewritten, mutations.bookmarks.as_ref().unwrap(), None).unwrap();
+            rewritten
+        };
+
+        let targets = outline_targets(&saved);
+        assert_eq!(targets[0].0, "Intro renamed");
+        assert_eq!(targets[1].2, Some(Object::Dictionary(uri_chain_action)), "append {append}");
+        assert_eq!(targets[2].2, Some(Object::Dictionary(named_chain_action)), "append {append}");
+        assert_eq!(targets[3].1, None, "GoTo with /Next stays an /A chain, append {append}");
+        assert_eq!(targets[3].2, Some(Object::Dictionary(goto_chain_action)), "append {append}");
+
+        // Delete page 1 via page structure edit: surviving local GoTo sub-actions in /Next
+        // must remap cleanly to the new page IDs (old page 2 -> new page 1, old page 3 -> new page 2).
+        let mut saved_bytes = Vec::new();
+        saved.clone().save_to(&mut saved_bytes).unwrap();
+        let after_delete = delete_browser_pdf_pages(&saved_bytes, &[1]).unwrap();
+        assert_eq!(after_delete.page_count, 2);
+        let remapped = Document::load_mem(&after_delete.data).unwrap();
+        let remapped_pages = remapped.get_pages();
+        let new_page1_id = remapped_pages[&1];
+        let new_page2_id = remapped_pages[&2];
+        let remapped_targets = outline_targets(&remapped);
+        assert_eq!(remapped_targets.len(), 4);
+
+        let uri_action = remapped_targets[1].2.as_ref().unwrap().as_dict().unwrap();
+        let uri_next = uri_action.get(b"Next").unwrap().as_array().unwrap();
+        assert_eq!(uri_next.len(), 2, "append {append}: URI /Next kept both sub-actions");
+        let uri_goto = uri_next[0].as_dict().unwrap();
+        assert_eq!(uri_goto.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
+        assert_eq!(
+            uri_goto.get(b"D").unwrap().as_array().unwrap()[0].as_reference().unwrap(),
+            new_page1_id,
+            "append {append}: URI /Next GoTo remapped to new page 1"
+        );
+
+        let named_action = remapped_targets[2].2.as_ref().unwrap().as_dict().unwrap();
+        let named_next = named_action.get(b"Next").unwrap().as_dict().unwrap();
+        assert_eq!(named_next.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
+        assert_eq!(
+            named_next.get(b"D").unwrap().as_array().unwrap()[0].as_reference().unwrap(),
+            new_page2_id,
+            "append {append}: Named /Next GoTo remapped to new page 2"
+        );
+
+        let goto_action = remapped_targets[3].2.as_ref().unwrap().as_dict().unwrap();
+        assert_eq!(
+            goto_action.get(b"D").unwrap().as_array().unwrap()[0].as_reference().unwrap(),
+            new_page1_id,
+            "append {append}: GoTo root remapped to new page 1"
+        );
+        let goto_next = goto_action.get(b"Next").unwrap().as_dict().unwrap();
+        assert_eq!(
+            goto_next.get(b"D").unwrap().as_array().unwrap()[0].as_reference().unwrap(),
+            new_page2_id,
+            "append {append}: GoTo /Next GoTo remapped to new page 2"
+        );
+    }
 }

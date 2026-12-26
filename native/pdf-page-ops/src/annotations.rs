@@ -1463,7 +1463,10 @@ pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, mo
 /// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
 /// new text can be compared with it; also in a popup the annotation holds inline. The object itself
 /// stays as it is. A reference to a text that cannot be read stays, one to nothing becomes null.
-fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
+pub(crate) fn take_in_contents(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+) -> Result<()> {
     let taken_in = |dict: &Dictionary| {
         dict.get(b"Contents").and_then(Object::as_reference).ok()?;
         let text = resolve_optional(document, dict, b"Contents").ok()?;
@@ -1490,12 +1493,9 @@ fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> 
 
 /// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
 /// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
-/// formatting. A text that cannot be read counts as another one.
-fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
-    let old = match dict.get(b"Contents") {
-        Err(_) | Ok(Object::Null) => Some(String::new()),
-        Ok(contents) => pdf_string_to_text(contents),
-    };
+/// formatting. An absent, null, or unreadable `/Contents` does not match an explicit plain-text write.
+pub(crate) fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+    let old = dict.get(b"Contents").ok().and_then(pdf_string_to_text);
     let lines = |text: &str| {
         text.trim_matches('\0')
             .replace("\r\n", "\n")

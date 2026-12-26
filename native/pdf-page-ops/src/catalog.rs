@@ -1,7 +1,5 @@
 use super::*;
-pub(crate) use evb_native_support::pdf_catalog::{
-    normalize_bookmark_entries, BookmarkEntry, PageLabelRange,
-};
+pub(crate) use evb_native_support::pdf_catalog::{BookmarkEntry, PageLabelRange};
 pub(crate) use evb_pdf_reader::catalog::*;
 use lopdf::dictionary;
 
@@ -1772,6 +1770,12 @@ pub(crate) fn read_pdf_document_catalog_with_opening_page(
 ) -> serde_json::Value {
     let mut catalog = read_pdf_document_catalog(document);
     if let Some(map) = catalog.as_object_mut() {
+        if let Some(bookmarks) = map
+            .get_mut("bookmarks")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            crate::outline::attach_source_action_items(document, bookmarks);
+        }
         match read_pdf_opening_page_index(document) {
             Ok(page_index) => {
                 map.insert(

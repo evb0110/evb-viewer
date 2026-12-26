@@ -1353,3 +1353,233 @@ fn saved_deleted_edited_text_box_retains_frame_in_both_writers() {
         assert_eq!(restored_source.raw_rd, source.raw_rd);
     }
 }
+
+#[test]
+fn saved_deleted_highlight_restores_nested_and_other_author_replies_in_both_writers() {
+    for append in [false, true] {
+        let mut document = Document::with_version("1.7");
+        let pages_id = document.new_object_id();
+        let page1 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            "Resources" => dictionary! {},
+        });
+        let page2 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            "Resources" => dictionary! {},
+        });
+        document.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page1), Object::Reference(page2)],
+                "Count" => 2,
+            },
+        );
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+
+        let highlight = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "P" => page1,
+            "NM" => Object::string_literal("hl-with-thread"),
+            "Rect" => vec![30.into(), 120.into(), 180.into(), 140.into()],
+            "QuadPoints" => vec![
+                30.into(), 140.into(), 180.into(), 140.into(),
+                30.into(), 120.into(), 180.into(), 120.into(),
+            ],
+            "C" => vec![1.into(), 1.into(), 0.into()],
+            "T" => Object::string_literal("Alice"),
+            "Contents" => Object::string_literal("Highlighted passage"),
+            "EVBPrivate" => Object::string_literal("keep-root"),
+        });
+        let reply1 = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "P" => page1,
+            "IRT" => highlight,
+            "RT" => "R",
+            "NM" => Object::string_literal("reply-by-bob"),
+            "Rect" => vec![30.into(), 120.into(), 50.into(), 140.into()],
+            "T" => Object::string_literal("Bob"),
+            "Contents" => Object::string_literal("First reply by another author"),
+            "CreationDate" => Object::string_literal("D:20261012010000Z"),
+        });
+        let nested_reply = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "P" => page2,
+            "IRT" => reply1,
+            "RT" => "R",
+            "NM" => Object::string_literal("reply-to-reply"),
+            "Rect" => vec![40.into(), 100.into(), 60.into(), 120.into()],
+            "T" => Object::string_literal("Carol"),
+            "Contents" => Object::string_literal("Nested cross-page reply"),
+            "CreationDate" => Object::string_literal("D:20261012020000Z"),
+        });
+        document
+            .get_dictionary_mut(page1)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(highlight), Object::Reference(reply1)]);
+        document
+            .get_dictionary_mut(page2)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(nested_reply)]);
+
+        let parsed = collect_parsed_annotations(&document, "D:20261012000000Z").unwrap();
+        let PdfAnnotationParseEntry::Highlight(saved_hl) = &parsed[0] else {
+            panic!("expected highlight");
+        };
+        assert_eq!(saved_hl.replies.len(), 2, "append {append}");
+        let recovery_data = saved_hl
+            .recovery_data
+            .clone()
+            .expect("highlight with replies must carry recovery_data");
+
+        // Delete the highlight and save (cascades its replies).
+        let after_delete = recovery_save(
+            document,
+            &NativeMutationsFile {
+                deletes: vec![AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(highlight.0),
+                    generation_number: Some(highlight.1),
+                    stable_key: Some("hl-with-thread".into()),
+                    created_at: None,
+                }],
+                ..Default::default()
+            },
+            append,
+        );
+        assert!(
+            collect_parsed_annotations(&after_delete, "D:20261012000000Z")
+                .unwrap()
+                .is_empty(),
+            "append {append}: delete should remove highlight and replies"
+        );
+
+        // Undo -> Save restores the highlight via markup hint with recoveryData.
+        let restore_hint: MarkupSubtypeHint = serde_json::from_value(serde_json::json!({
+            "subtype": "Highlight",
+            "pageIndex": 0,
+            "markerRect": saved_hl.quad_points[0],
+            "markupGeometry": saved_hl.quad_points,
+            "appAnnotationId": "hl-with-thread",
+            "color": saved_hl.color,
+            "opacity": saved_hl.opacity,
+            "contents": saved_hl.contents,
+            "author": saved_hl.author,
+            "source": "editor",
+            "recoveryData": recovery_data,
+        }))
+        .unwrap();
+        let restored = recovery_save(
+            after_delete,
+            &NativeMutationsFile {
+                markup: Some(MarkupMutation {
+                    hints: vec![restore_hint],
+                }),
+                ..Default::default()
+            },
+            append,
+        );
+
+        let reopened = collect_parsed_annotations(&restored, "D:20261012000000Z").unwrap();
+        assert_eq!(reopened.len(), 1, "append {append}");
+        let PdfAnnotationParseEntry::Highlight(reopened_hl) = &reopened[0] else {
+            panic!("expected restored highlight");
+        };
+        assert_eq!(reopened_hl.contents, "Highlighted passage");
+        assert_eq!(reopened_hl.replies.len(), 2, "append {append}: both replies restored");
+        let reply_pairs: Vec<(&str, &str)> = reopened_hl
+            .replies
+            .iter()
+            .map(|r| (r.author.as_deref().unwrap_or(""), r.contents.as_str()))
+            .collect();
+        assert_eq!(
+            reply_pairs,
+            vec![
+                ("Bob", "First reply by another author"),
+                ("Carol", "Nested cross-page reply"),
+            ],
+            "append {append}"
+        );
+        // Verify restored highlight kept fresh object ID and private key, and nested reply kept cross-page /P and /IRT.
+        let new_hl_id = (
+            reopened_hl.object_number as u32,
+            reopened_hl.generation_number as u16,
+        );
+        assert_ne!(new_hl_id, highlight, "append {append}: fresh object ID");
+        assert_eq!(
+            restored
+                .get_dictionary(new_hl_id)
+                .unwrap()
+                .get(b"EVBPrivate")
+                .unwrap(),
+            &Object::string_literal("keep-root"),
+            "append {append}: root private field kept"
+        );
+        let page2_annots = get_page_annots(&restored, page2).unwrap();
+        assert_eq!(
+            page2_annots.len(),
+            1,
+            "append {append}: nested cross-page reply restored on page 2"
+        );
+    }
+
+    // A highlight with a locked reply must refuse deletion.
+    let (mut locked_doc, page) = create_test_document();
+    let hl = locked_doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Highlight",
+        "P" => page,
+        "NM" => Object::string_literal("hl-locked"),
+        "Rect" => vec![30.into(), 120.into(), 180.into(), 140.into()],
+        "QuadPoints" => vec![
+            30.into(), 140.into(), 180.into(), 140.into(),
+            30.into(), 120.into(), 180.into(), 120.into(),
+        ],
+        "C" => vec![1.into(), 1.into(), 0.into()],
+    });
+    let locked_reply = locked_doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "P" => page,
+        "IRT" => hl,
+        "RT" => "R",
+        "F" => 128, // Locked flag
+        "Rect" => vec![30.into(), 120.into(), 50.into(), 140.into()],
+        "T" => Object::string_literal("Reviewer"),
+        "Contents" => Object::string_literal("Locked reply"),
+    });
+    locked_doc
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(hl), Object::Reference(locked_reply)]);
+    let delete_err = apply_native_mutations(
+        &mut locked_doc,
+        &NativeMutationsFile {
+            deletes: vec![AnnotationDelete {
+                page_index: 0,
+                object_number: Some(hl.0),
+                generation_number: Some(hl.1),
+                stable_key: Some("hl-locked".into()),
+                created_at: None,
+            }],
+            ..Default::default()
+        },
+        "D:20261012000000Z",
+    )
+    .unwrap_err();
+    assert!(
+        delete_err.to_string().contains("edit restrictions"),
+        "unexpected error: {delete_err}"
+    );
+}

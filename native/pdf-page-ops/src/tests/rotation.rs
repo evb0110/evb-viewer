@@ -361,7 +361,8 @@ fn incremental_rotation_normalizes_inherited_values_and_keeps_other_metadata() {
                 italic: false,
                 color: None,
                 items: Vec::new(),
-            }],
+            }
+            .into()],
         },
         None,
     )

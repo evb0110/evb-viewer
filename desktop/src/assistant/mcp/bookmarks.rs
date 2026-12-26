@@ -1013,6 +1013,8 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             let drop_original = |entry: &mut Value| {
                 if let Value::Object(map) = entry {
                     map.remove("originalDestination");
+                    map.remove("originalAction");
+                    map.remove("sourceActionItem");
                 }
             };
             if ["page", "pageNumber", "pageIndex"]

@@ -1280,7 +1280,7 @@ pub(crate) fn validate_bookmarks_document_postconditions(
     located_pages: Option<&LocatedPages>,
 ) -> Result<()> {
     let catalog = document.dictionary(document.root_id()?)?;
-    let normalized = normalize_bookmark_entries(
+    let normalized = normalize_mutation_bookmark_entries(
         &bookmarks.items,
         bookmarks.total_pages,
         &bookmarks.untitled_label,
@@ -1329,7 +1329,7 @@ fn validate_bookmarks_fragment_postconditions(
     let catalog = document.dictionary(document.root_id()?)?;
     let outlines_id = catalog.get(b"Outlines")?.as_reference()?;
     let parent_id = resolve_bookmark_parent_postcondition(document, outlines_id, bookmark_path)?;
-    let normalized = normalize_bookmark_entries(
+    let normalized = normalize_mutation_bookmark_entries(
         &bookmarks.items,
         bookmarks.total_pages,
         &bookmarks.untitled_label,
@@ -1365,7 +1365,7 @@ fn validate_bookmarks_fragment_postconditions(
 fn validate_bookmark_level(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
-    items: &[BookmarkEntry],
+    items: &[MutationBookmarkEntry],
     parent_id: ObjectId,
     first: ObjectId,
     last: ObjectId,

@@ -68,7 +68,8 @@
                         color: None,
                         items: Vec::new(),
                     }],
-                }],
+                }
+                .into()],
             },
             None,
         )

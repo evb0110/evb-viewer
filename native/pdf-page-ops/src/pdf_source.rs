@@ -11,10 +11,11 @@ use crate::placed_images::{
 };
 pub(crate) use crate::types::io_domain_error;
 use crate::types::{
-    annotation_subtype, page_tree_damaged, parse_pdf_object_ref, NativeMutationContinuationFamily,
-    NativeMutationsFile, PageTreeResolver, PdfObjectSource, Result,
+    annotation_subtype, page_tree_damaged, parse_pdf_object_ref, MutationBookmarkEntry,
+    NativeMutationContinuationFamily, NativeMutationsFile, PageTreeResolver, PdfObjectSource,
+    Result, PDF_REFERENCE_LIMIT,
 };
-use evb_native_support::{pdf_catalog::BookmarkEntry, NativeError, NativeErrorCode};
+use evb_native_support::{NativeError, NativeErrorCode};
 pub(crate) use evb_pdf_reader::pdf_source::{
     check_indexed_page_count, check_page_count_ceiling, collect_document_pages,
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
@@ -560,6 +561,9 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
     }
+    for &id in &plan.source_action_items {
+        load_bookmark_source_action_item(target, id)?;
+    }
 
     let mut touched_located_ids = BTreeMap::new();
     let mut touched_page_ids = HashSet::new();
@@ -668,6 +672,7 @@ struct MutationLoadPlan<'a> {
     touched_pages: std::collections::BTreeSet<u32>,
     addressed_annotations: Vec<ObjectId>,
     restored_images: Vec<ObjectId>,
+    source_action_items: Vec<ObjectId>,
 }
 
 impl<'a> MutationLoadPlan<'a> {
@@ -741,11 +746,13 @@ impl<'a> MutationLoadPlan<'a> {
             touched_pages.insert(page_index);
         }
         let mut has_bookmark_raw_refs = false;
+        let mut source_action_items = Vec::new();
         if let Some(bookmarks) = &mutations.bookmarks {
             collect_bookmark_load_targets(
                 &bookmarks.items,
                 &mut touched_pages,
                 &mut has_bookmark_raw_refs,
+                &mut source_action_items,
             );
         }
         if let Some(opening_page) = &mutations.opening_page {
@@ -777,6 +784,9 @@ impl<'a> MutationLoadPlan<'a> {
         if let Some(markup) = &mutations.markup {
             for hint in &markup.hints {
                 touched_pages.insert(hint.page_index);
+                if hint.recovery_data.is_some() {
+                    has_note_recovery = true;
+                }
                 if let Some(id) = hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
                     addressed_annotations.push(id);
                 }
@@ -844,19 +854,86 @@ impl<'a> MutationLoadPlan<'a> {
             touched_pages,
             addressed_annotations,
             restored_images,
+            source_action_items,
         }
     }
 }
 
+fn load_bookmark_source_action_item<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    id: ObjectId,
+) -> Result<()> {
+    if !index_has_object(target.index, id) {
+        return Ok(());
+    }
+    target.ensure_object(id)?;
+    let mut action_ref = target
+        .document
+        .dictionary(id)
+        .ok()
+        .and_then(|dict| dict.get(b"A").ok())
+        .and_then(|value| value.as_reference().ok());
+    let mut seen = HashSet::new();
+    let mut resolved_action_id = None;
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        let Some(ref_id) = action_ref else {
+            break;
+        };
+        if !seen.insert(ref_id) || !index_has_object(target.index, ref_id) {
+            break;
+        }
+        target.ensure_object(ref_id)?;
+        match target.document.objects.get(&ref_id) {
+            Some(Object::Reference(next)) => action_ref = Some(*next),
+            Some(Object::Dictionary(_)) => {
+                resolved_action_id = Some(ref_id);
+                break;
+            }
+            _ => break,
+        }
+    }
+    // For GoTo actions with /Next, also load any indirect /S or /D needed to
+    // verify whether the bookmark's target was left unchanged.
+    let action_dict = resolved_action_id
+        .and_then(|action_id| target.document.dictionary(action_id).ok())
+        .or_else(|| {
+            target
+                .document
+                .dictionary(id)
+                .ok()
+                .and_then(|dict| dict.get(b"A").ok())
+                .and_then(|value| value.as_dict().ok())
+        });
+    let (s_ref, d_ref) = match action_dict {
+        Some(dict) => (
+            dict.get(b"S").ok().and_then(|v| v.as_reference().ok()),
+            dict.get(b"D").ok().and_then(|v| v.as_reference().ok()),
+        ),
+        None => (None, None),
+    };
+    for extra in [s_ref, d_ref].into_iter().flatten() {
+        if index_has_object(target.index, extra) {
+            target.ensure_object(extra)?;
+        }
+    }
+    Ok(())
+}
+
 fn collect_bookmark_load_targets(
-    items: &[BookmarkEntry],
+    items: &[MutationBookmarkEntry],
     touched_pages: &mut std::collections::BTreeSet<u32>,
     has_raw_refs: &mut bool,
+    source_action_items: &mut Vec<ObjectId>,
 ) {
     use evb_native_support::pdf_catalog::BookmarkSourceTarget;
     for item in items {
         if let Some(index) = item.page_index {
             touched_pages.insert(index);
+        }
+        if let Some(source_item) = item.source_action_item {
+            if source_item.num > 0 {
+                source_action_items.push((source_item.num, source_item.gen));
+            }
         }
         if let Some(original) = &item.original_destination {
             match original.source_target {
@@ -875,7 +952,12 @@ fn collect_bookmark_load_targets(
                 BookmarkSourceTarget::Reference { .. } => {}
             }
         }
-        collect_bookmark_load_targets(&item.items, touched_pages, has_raw_refs);
+        collect_bookmark_load_targets(
+            &item.items,
+            touched_pages,
+            has_raw_refs,
+            source_action_items,
+        );
     }
 }
 

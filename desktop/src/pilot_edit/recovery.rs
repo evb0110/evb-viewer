@@ -195,6 +195,7 @@ fn bookmark(entry: &Value) -> Option<Value> {
         || field("originalDestination").is_some_and(|d| !destination_valid(d))
         || field("originalAction").is_some_and(|a| !action_valid(a))
         || field("originalNamedDest").is_some_and(|n| !name_valid(n))
+        || field("sourceActionItem").is_some_and(|item| !object_ref_valid(item))
     {
         return None;
     }
@@ -211,6 +212,7 @@ fn bookmark(entry: &Value) -> Option<Value> {
         "originalDestination",
         "originalAction",
         "originalNamedDest",
+        "sourceActionItem",
         "namedDest",
         "bold",
         "italic",
@@ -237,6 +239,21 @@ fn finite_f32(value: &Value) -> bool {
         .is_some_and(|v| v.is_finite() && (v as f32).is_finite())
 }
 
+fn object_ref_valid(value: &Value) -> bool {
+    let Some(reference) = value.as_object() else {
+        return false;
+    };
+    reference.len() == 2
+        && reference
+            .get("num")
+            .and_then(safe_integer)
+            .is_some_and(|n| (1..=i64::from(u32::MAX)).contains(&n))
+        && reference
+            .get("gen")
+            .and_then(safe_integer)
+            .is_some_and(|g| (0..=65_535).contains(&g))
+}
+
 /// `PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA`.
 fn destination_valid(value: &Value) -> bool {
     let Some(map) = value.as_object() else {
@@ -250,17 +267,7 @@ fn destination_valid(value: &Value) -> bool {
         _ => return false,
     };
     let target_ok = match map.get("sourceTarget") {
-        Some(Value::Object(reference)) => {
-            reference.len() == 2
-                && reference
-                    .get("num")
-                    .and_then(safe_integer)
-                    .is_some_and(|n| (1..=i64::from(u32::MAX)).contains(&n))
-                && reference
-                    .get("gen")
-                    .and_then(safe_integer)
-                    .is_some_and(|g| (0..=65_535).contains(&g))
-        }
+        Some(reference @ Value::Object(_)) => object_ref_valid(reference),
         Some(page) => safe_integer(page).is_some_and(|p| (0..=i64::from(u32::MAX)).contains(&p)),
         None => false,
     };
@@ -493,7 +500,13 @@ fn known(kind: Kind, key: &str) -> bool {
             ),
             Kind::TextMarkup => matches!(
                 key,
-                "subtype" | "contents" | "quadPoints" | "color" | "opacity" | "selectedText"
+                "subtype"
+                    | "contents"
+                    | "quadPoints"
+                    | "color"
+                    | "opacity"
+                    | "selectedText"
+                    | "recoveryData"
             ),
             Kind::PlacedImage => matches!(key, "rect" | "rotation" | "image"),
             Kind::Shape => matches!(

@@ -58,6 +58,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
                     id: None,
                     page_markup_index: Some(0),
                     source: Some("editor-live".to_string()),
+                    recovery_data: None,
                 }],
             }),
             placed_images: Vec::new(),
@@ -134,6 +135,7 @@ fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
                 opacity: None,
+                recovery_data: None,
             }],
         },
         "D:20260831130000Z",
@@ -181,6 +183,7 @@ fn resolves_a_legacy_markup_prefix_without_rewriting_it() {
         page_markup_index: Some(0),
         source: Some("editor".to_string()),
         opacity: None,
+        recovery_data: None,
     };
     let mut states = vec![MarkupHintState {
         annotation_ref: None,
@@ -239,6 +242,7 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
                     id: None,
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),
+                    recovery_data: None,
                 }],
             },
             "D:20260831130000Z",
@@ -704,6 +708,7 @@ fn creates_new_text_markup_annotations_with_quad_geometry() {
         page_markup_index: None,
         source: Some("editor".to_string()),
         opacity: None,
+        recovery_data: None,
     })
     .collect();
 
@@ -798,6 +803,7 @@ fn recreates_markup_after_deleted_pdf_ref_in_the_same_revision() {
             page_markup_index: None,
             source: Some("editor".to_string()),
             opacity: None,
+            recovery_data: None,
         }],
     };
     apply_markup_mutations(&mut incremental, &mutation, "D:20260829120500+04'00'")
@@ -843,6 +849,7 @@ fn emits_exact_identity_binding_for_new_native_markup() {
             page_markup_index: None,
             source: Some("editor".to_string()),
             opacity: None,
+            recovery_data: None,
         }],
     };
     let mut bindings = Vec::new();
@@ -904,6 +911,7 @@ fn rejects_new_native_markup_without_a_canonical_identity_binding() {
             page_markup_index: None,
             source: Some("editor".to_string()),
             opacity: None,
+            recovery_data: None,
         }],
     };
     let error = apply_markup_mutations_with_bindings(
@@ -1009,6 +1017,7 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
                 page_markup_index: None,
                 source: Some("editor".to_string()),
                 opacity: None,
+                recovery_data: None,
             })
             .collect(),
         }),
@@ -1126,6 +1135,7 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
                     page_markup_index: Some(0),
                     source: Some("pdf".to_string()),
                     opacity: None,
+                    recovery_data: None,
                 }],
             }),
             placed_images: Vec::new(),
@@ -1190,6 +1200,7 @@ fn appends_existing_markup_geometry_for_all_text_markup_subtypes() {
                         id: None,
                         page_markup_index: Some(0),
                         source: Some("editor".to_string()),
+                        recovery_data: None,
                     }],
                 }),
                 ..NativeMutationsFile::default()
@@ -1248,6 +1259,7 @@ fn opacity_only_markup_rewrite_updates_a_foreign_appearance() {
                 id: None,
                 page_markup_index: Some(0),
                 source: Some("pdf".to_string()),
+                recovery_data: None,
             }],
         },
         "D:20260831123456Z",
@@ -1299,6 +1311,7 @@ fn recreates_managed_markup_after_an_incremental_delete_retired_its_object() {
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
                 opacity: None,
+                recovery_data: None,
             }],
         }),
         ..NativeMutationsFile::default()
@@ -1409,6 +1422,7 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
                 page_markup_index: Some(0),
                 source: Some("pdf".to_string()),
                 opacity: None,
+                recovery_data: None,
             }],
         }),
         ..NativeMutationsFile::default()
@@ -1604,6 +1618,7 @@ fn rewrites_high_index_markup_by_page_hint_without_a_page_walk() {
             page_markup_index: Some(0),
             source: None,
             opacity: None,
+            recovery_data: None,
         }],
     };
 
@@ -1659,6 +1674,7 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
             page_markup_index: Some(0),
             source: Some("editor-live".to_string()),
             opacity: None,
+            recovery_data: None,
         }],
     };
 
@@ -1742,6 +1758,7 @@ fn recolours_a_highlight_whose_page_reference_names_another_page() {
                 page_markup_index: Some(0),
                 source: Some("editor".to_string()),
                 opacity: None,
+                recovery_data: None,
             }],
         };
 
@@ -1981,6 +1998,7 @@ fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
         page_markup_index: Some(index as u32),
         source: None,
         opacity: None,
+        recovery_data: None,
     }
 }
 
@@ -2214,6 +2232,7 @@ fn spatial_markup_assignment_preserves_best_geometry_matches() {
             page_markup_index: Some(index as u32),
             source: None,
             opacity: None,
+            recovery_data: None,
         })
         .collect::<Vec<_>>();
     let hint_states = dedupe_markup_subtype_hints(&hints).expect("dedupe hints");

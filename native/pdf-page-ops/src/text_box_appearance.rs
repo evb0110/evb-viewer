@@ -467,10 +467,15 @@ pub(crate) fn parse_text_box_entry(
     // Admit the visible rectangle once before recovering private layout
     // coordinates, which may cross the page edge for rotated text.
     pdf_rect_to_marker_rect(rect, page_view, page_rotation).map_err(|error| error.to_string())?;
-    if dict.get(b"Contents").is_err() && dict.get(b"RC").is_ok() {
-        return Err("FreeText has rich text without plain text contents".to_string());
-    }
-    let text = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    let text = match read_optional_annotation_text(document, dict, b"Contents")? {
+        Some(text) => text,
+        None => {
+            if resolve_optional(document, dict, b"RC")?.is_some() {
+                return Err("FreeText has rich text without plain text contents".to_string());
+            }
+            String::new()
+        }
+    };
     let (font_size, color) = parse_default_appearance(document, dict)?;
     // The editor draws a solid border; another style keeps its producer's
     // appearance, and the label is selectable and copyable but not editable.

@@ -19,6 +19,8 @@ mod capture;
 mod changed;
 pub(crate) mod chrome;
 mod comments;
+#[cfg(test)]
+pub(crate) use comments::row_replies as comment_row_replies;
 mod context_menu;
 mod controls;
 mod editor;

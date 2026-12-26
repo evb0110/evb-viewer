@@ -139,7 +139,7 @@ pub(crate) fn validate_page_labels_mutation(page_labels: &PageLabelsMutation) ->
     Ok(())
 }
 
-pub(crate) fn count_bookmark_items(items: &[BookmarkEntry]) -> usize {
+pub(crate) fn count_bookmark_items(items: &[MutationBookmarkEntry]) -> usize {
     items.iter().fold(0usize, |total, item| {
         total
             .saturating_add(1)
@@ -147,7 +147,7 @@ pub(crate) fn count_bookmark_items(items: &[BookmarkEntry]) -> usize {
     })
 }
 
-pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> Result<()> {
+pub(crate) fn validate_bookmark_items(items: &[MutationBookmarkEntry], depth: usize) -> Result<()> {
     if depth > 64 {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
@@ -165,6 +165,11 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
         }
         if let Some(name) = &item.original_named_dest {
             bookmark_name_object(name)?;
+        }
+        if let Some(source_item) = item.source_action_item {
+            if source_item.num == 0 {
+                return Err("Invalid bookmark source action item reference".into());
+            }
         }
         validate_bookmark_items(&item.items, depth + 1)?;
     }
@@ -1031,7 +1036,7 @@ fn consume_text_bytes(total: &mut usize, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn consume_bookmark_text(total: &mut usize, items: &[BookmarkEntry]) -> Result<()> {
+fn consume_bookmark_text(total: &mut usize, items: &[MutationBookmarkEntry]) -> Result<()> {
     for item in items {
         consume_text_bytes(total, &item.title)?;
         for value in [item.named_dest.as_deref(), item.color.as_deref()]
@@ -1785,6 +1790,7 @@ mod bounded_input_tests {
                     page_markup_index: None,
                     source: None,
                     opacity: Some(0.5),
+                    recovery_data: None,
                 }],
             }),
             ..NativeMutationsFile::default()
@@ -1832,6 +1838,7 @@ mod bounded_input_tests {
                     page_markup_index: None,
                     source: None,
                     opacity: Some(0.5),
+                    recovery_data: None,
                 }],
             }),
             ..NativeMutationsFile::default()

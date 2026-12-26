@@ -160,6 +160,8 @@ pub(crate) struct PdfAnnotationParseHighlight {
     pub(crate) color: String,
     pub(crate) opacity: f64,
     pub(crate) contents: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_data: Option<String>,
     #[serde(default)]
     pub(crate) replies: Vec<PdfAnnotationParseReply>,
 }
@@ -1200,7 +1202,15 @@ where
             let replies = replies?;
             let target = match &mut entry {
                 PdfAnnotationParseEntry::TextBox(parent) => &mut parent.replies,
-                PdfAnnotationParseEntry::Highlight(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::Highlight(parent) => {
+                    if !reply_refs.is_empty() {
+                        parent.recovery_data = Some(
+                            capture_markup_recovery(document, (object_id, page_index), &reply_refs)
+                                .map_err(|error| error.to_string())?,
+                        );
+                    }
+                    &mut parent.replies
+                }
                 PdfAnnotationParseEntry::Stamp(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Shape(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
@@ -1507,6 +1517,7 @@ fn parse_highlight_entry(
         color,
         opacity: read_shape_opacity(document, dict),
         contents: read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default(),
+        recovery_data: None,
     })
 }
 
@@ -3925,6 +3936,7 @@ mod tests {
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),
                     opacity: None,
+                    recovery_data: None,
                 }],
             },
             "D:20260830130000Z",

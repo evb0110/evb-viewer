@@ -4,6 +4,13 @@ use std::borrow::Cow;
 pub(crate) const MAX_RECOVERY_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_RECOVERY_OBJECTS: usize = 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    NoteThread,
+    MarkupThread,
+    TextBoxAppearance,
+}
+
 /// A bounded, native-owned snapshot lives in annotation undo history. No
 /// deleted content is added to the output PDF until the user restores it.
 /// Each reply keeps its page, as an offset from the note's page.
@@ -16,7 +23,35 @@ pub(crate) fn capture_note_recovery(
         .iter()
         .map(|(&id, &at)| (id, at as i64 - page as i64))
         .collect();
-    capture_annotation_recovery(source, root, &replies, false, MAX_RECOVERY_BYTES)
+    capture_annotation_recovery(
+        source,
+        root,
+        &replies,
+        CaptureMode::NoteThread,
+        MAX_RECOVERY_BYTES,
+    )
+}
+
+/// Captures a text markup's root metadata, popup, and reply thread for undo
+/// recovery. The markup writer always regenerates the root `/AP` stream on
+/// restore, so dropping root `/AP` here avoids carrying and orphaning an old
+/// appearance stream while keeping reply and popup appearances intact.
+pub(crate) fn capture_markup_recovery(
+    source: &impl PdfObjectSource,
+    (root, page): (ObjectId, u64),
+    replies: &BTreeMap<ObjectId, u64>,
+) -> Result<String> {
+    let replies: Vec<_> = replies
+        .iter()
+        .map(|(&id, &at)| (id, at as i64 - page as i64))
+        .collect();
+    capture_annotation_recovery(
+        source,
+        root,
+        &replies,
+        CaptureMode::MarkupThread,
+        MAX_RECOVERY_BYTES,
+    )
 }
 
 pub(crate) fn capture_text_box_recovery(
@@ -31,7 +66,7 @@ pub(crate) fn capture_text_box_recovery(
         source,
         root,
         &[],
-        true,
+        CaptureMode::TextBoxAppearance,
         (*remaining_bytes).min(MAX_RECOVERY_BYTES),
     )?;
     *remaining_bytes -= data.len() / 2;
@@ -42,14 +77,14 @@ fn capture_annotation_recovery(
     source: &impl PdfObjectSource,
     root: ObjectId,
     related_notes: &[(ObjectId, i64)],
-    appearance_only: bool,
+    mode: CaptureMode,
     max_bytes: usize,
 ) -> Result<String> {
     let mut graph = capture_annotation_graph(
         source,
         root,
         related_notes,
-        appearance_only,
+        mode,
         max_bytes,
         MAX_RECOVERY_OBJECTS,
         false,
@@ -67,11 +102,12 @@ fn capture_annotation_graph(
     source: &impl PdfObjectSource,
     root: ObjectId,
     related_notes: &[(ObjectId, i64)],
-    appearance_only: bool,
+    mode: CaptureMode,
     max_bytes: usize,
     max_objects: usize,
     allow_unavailable: bool,
 ) -> Result<Document> {
+    let appearance_only = mode == CaptureMode::TextBoxAppearance;
     // The parser already owns the document's reply index. Visit only this
     // note's descendants instead of rescanning every annotation per note. A
     // popup sits on its annotation's page.
@@ -120,9 +156,17 @@ fn capture_annotation_graph(
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
             }
-            if appearance_only && reference == root {
-                for key in TEXT_BOX_METADATA_FIELDS {
-                    dict.remove(key);
+            if reference == root {
+                match mode {
+                    CaptureMode::NoteThread => {}
+                    CaptureMode::MarkupThread => {
+                        dict.remove(b"AP");
+                    }
+                    CaptureMode::TextBoxAppearance => {
+                        for key in TEXT_BOX_METADATA_FIELDS {
+                            dict.remove(key);
+                        }
+                    }
                 }
             }
         }
@@ -182,7 +226,7 @@ pub(crate) fn hydrate_text_box_original_appearances<'a>(
             source,
             root,
             &[],
-            true,
+            CaptureMode::TextBoxAppearance,
             remaining,
             MAX_COLLECTION_ITEMS,
             false,
@@ -219,7 +263,7 @@ pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSourc
             &base,
             root,
             &[],
-            true,
+            CaptureMode::TextBoxAppearance,
             MAX_SIDECAR_BYTES,
             MAX_COLLECTION_ITEMS,
             true,
@@ -404,6 +448,26 @@ fn inspect_recovery_object_with_limit(
 }
 
 pub(crate) fn decode_note_recovery(data: &str) -> Result<Document> {
+    decode_annotation_recovery(
+        data,
+        &["text", "freetext"],
+        "Note recovery root is not a note",
+    )
+}
+
+pub(crate) fn decode_markup_recovery(data: &str) -> Result<Document> {
+    decode_annotation_recovery(
+        data,
+        &["highlight", "underline", "strikeout", "squiggly"],
+        "Markup recovery root is not text markup",
+    )
+}
+
+fn decode_annotation_recovery(
+    data: &str,
+    allowed_subtypes: &[&str],
+    root_error: &str,
+) -> Result<Document> {
     if data.is_empty() || data.len() > MAX_RECOVERY_BYTES * 2 || !data.len().is_multiple_of(2) {
         return Err("Invalid note recovery graph size".into());
     }
@@ -428,11 +492,9 @@ pub(crate) fn decode_note_recovery(data: &str) -> Result<Document> {
         return Err("Note recovery graph exceeds the object ceiling".into());
     }
     let root = graph.trailer.get(b"Root")?.as_reference()?;
-    if !matches!(
-        annotation_subtype(graph.get_dictionary(root)?).as_str(),
-        "text" | "freetext"
-    ) {
-        return Err("Note recovery root is not a note".into());
+    let subtype = annotation_subtype(graph.get_dictionary(root)?);
+    if !allowed_subtypes.contains(&subtype.as_str()) {
+        return Err(root_error.into());
     }
     let members = recovery_members(&graph)?;
     let annotation_refs: HashSet<_> = members.iter().map(|(id, _)| *id).collect();
@@ -503,6 +565,20 @@ pub(crate) fn restore_note_recovery<S: PdfObjectStore>(
             pages.page_id(document, number)
         },
     )
+}
+
+pub(crate) fn restore_markup_recovery<S: PdfObjectStore>(
+    document: &mut S,
+    data: &str,
+    root: ObjectId,
+    page_number: u32,
+    pages: &PageLookup<'_>,
+) -> Result<Vec<(ObjectId, ObjectId)>> {
+    let graph = decode_markup_recovery(data)?;
+    restore_recovery_graph(document, &graph, root, None, |document: &S, offset| {
+        let number = u32::try_from(i64::from(page_number) + offset).unwrap_or(0);
+        pages.page_id(document, number)
+    })
 }
 
 fn restore_recovery_graph<S: PdfObjectStore>(

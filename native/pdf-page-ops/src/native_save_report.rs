@@ -468,7 +468,8 @@ mod tests {
                     italic: false,
                     color: None,
                     items: Vec::new(),
-                }],
+                }
+                .into()],
             }),
             ..NativeMutationsFile::default()
         };

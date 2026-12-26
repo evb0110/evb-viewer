@@ -464,6 +464,10 @@ pub(crate) fn merge_subtype_hints(
         id: existing.id.clone().or_else(|| incoming.id.clone()),
         page_markup_index: existing.page_markup_index.or(incoming.page_markup_index),
         source: existing.source.clone().or_else(|| incoming.source.clone()),
+        recovery_data: existing
+            .recovery_data
+            .clone()
+            .or_else(|| incoming.recovery_data.clone()),
     }
 }
 
