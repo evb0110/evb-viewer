@@ -1161,7 +1161,7 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     let extract = |pages: Vec<u32>, path: PathBuf| -> Result<PathBuf, engine::Error> {
         let source = output_source(&check);
         let strings = Default::default();
-        let copy = source.choose_copy(path, &strings)?;
+        let copy = source.choose_copy(std::time::SystemTime::now(), path, &strings)?;
         let written = source.extract(
             pages,
             crate::output::ExtractOptions::default(),
@@ -6154,7 +6154,11 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     assert!(supervisor.stop_all(false, std::time::Instant::now()));
     let extract = || {
         let source = output_source(&check);
-        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        let copy = source.choose_copy(
+            std::time::SystemTime::now(),
+            chosen.clone(),
+            &Default::default(),
+        )?;
         source.extract(
             vec![0],
             crate::output::ExtractOptions::default(),
@@ -6182,7 +6186,9 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
         fs::write(&chosen, b"old-bytes").unwrap();
         let source = output_source(&check);
-        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), chosen, &Default::default())
+            .unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
             .extract(

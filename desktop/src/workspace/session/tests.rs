@@ -2349,6 +2349,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
+    cx.run_until_parked();
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
     // The Save names all the copies, each until its own notice is closed.
@@ -5800,7 +5801,7 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
     gpui::TestAppContext::update(&view, |cx| {
         let path = root.join("locked.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        crate::workspace::session::open_prepared(path, true, cx);
+        crate::workspace::session::open_prepared(path, None, true, cx);
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 5, "a prepared open starts in a separate tab");
         assert!(tabs.iter().any(|tab| tab.0 == &start));
@@ -14367,7 +14368,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         }
 
         // There is no engine here to read the pages.
-        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap();
@@ -14464,7 +14465,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             drop(edits);
 
             // There is no engine here to read the pages.
-            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            let restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
                 Box::new(move |_| Some(page))
             })
             .unwrap();
@@ -14513,7 +14514,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     drop(edits);
 
     let start = || {
-        claim_reading(&checkpoints, &Waiting::default(), |_| {
+        claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap()
@@ -14852,6 +14853,17 @@ fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
     assert_eq!(std::fs::read(other).unwrap(), other_bytes);
 }
 
+/// The document that already holds the file at `path` when it asks for its password.
+fn prepared_at(
+    path: &std::path::Path,
+    cx: &gpui::App,
+) -> Option<gpui::Entity<document::SharedDocument>> {
+    document::find_prepared(
+        &crate::application::grant::Grant::acquire(path.to_owned()).unwrap(),
+        cx,
+    )
+}
+
 /// An encrypted open also consults shared-document identity before asking for
 /// a password. The new generated document must never take that disk file's place.
 #[gpui::test]
@@ -14867,7 +14879,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
         let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
         let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
         // This is the exact lookup called by Viewer::unlock before opening the PDF.
-        assert!(document::find_prepared(&outside, cx).is_none());
+        assert!(prepared_at(&outside, cx).is_none());
         assert!(shared.read(cx).published_path().is_none());
         // Positive: genuine on-disk file with an already named owner is still joinable.
         let disk = document::recovered(
@@ -14876,7 +14888,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
             Default::default(),
             cx,
         );
-        assert_eq!(document::find_prepared(&outside, cx), Some(disk));
+        assert_eq!(prepared_at(&outside, cx), Some(disk));
     });
 }
 
@@ -15047,10 +15059,99 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
         assert!(doc.requires_save_as);
         assert!(doc.published_path().is_none());
         assert!(!doc.shows(&grant));
-        assert!(document::find_prepared(&path, cx).is_none());
+        assert!(prepared_at(&path, cx).is_none());
         assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
     });
     assert_eq!(std::fs::read(path).unwrap(), replacement);
+}
+
+/// A reader can begin before a Save and end after it. It has the replaced file under the document's name, and must
+/// not become the disk version of what was saved.
+#[gpui::test]
+fn a_reader_from_before_a_save_never_joins_the_saved_document(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let path = full_name(&root.path().join("Book.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let before = Grant::acquire(path.clone()).unwrap();
+    let staged = root.path().join("staged");
+    std::fs::write(&staged, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    std::fs::rename(&staged, &path).unwrap();
+    let after = Grant::acquire(path.clone()).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let doc = cx.new(|cx| SharedDocument::new(path, "saved".into(), None, cx));
+        doc.update(cx, |doc, _| {
+            doc.saved_for_test();
+            assert!(!doc.shows(&before));
+            doc.adopt_grant(&before);
+            // It is still without a file of its own, so the right one is known by its version.
+            assert!(doc.shows(&after));
+            doc.adopt_grant(&after);
+            assert!(doc.shows(&after));
+            assert!(!doc.shows(&before));
+        });
+    });
+}
+
+/// The drive of a protected file can stop to answer once its open has ended. Showing the open tab of that file asks
+/// it nothing, and the next file does not wait. What was cancelled shows nothing.
+#[gpui::test]
+fn showing_a_protected_file_asks_its_drive_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let (root, handle, mut view) = window_of("prepared-asks-nothing", &["one.pdf", "two.pdf"], cx);
+    let [first, second] = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        [tabs[0].0.clone(), tabs[1].0.clone()]
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&first, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    viewer.update(&mut view, |viewer, cx| {
+        drop(viewer.linked_seed(cx).unwrap())
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&second, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let files = [
+        (root.join("one.pdf"), "encrypted"),
+        (root.join("two.pdf"), "file-type"),
+    ];
+    for is_cancelled in [true, false] {
+        view.update(|_, cx| crate::application::refuse_for_test(&files, cx));
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = asked.clone();
+        hooks::on("grant-acquired", move || {
+            counts.set(counts.get() + 1);
+            Ok(())
+        });
+        view.update(|_, cx| {
+            if is_cancelled {
+                crate::application::cancel(cx);
+            }
+            crate::application::present_for_test(cx);
+        });
+        view.run_until_parked();
+        hooks::clear();
+        assert_eq!(asked.get(), 0);
+        cx.read(|cx| {
+            assert_eq!(crate::application::pending(cx), 0);
+            let workspace = handle.read(cx).unwrap();
+            let shown = if is_cancelled { &second } else { &first };
+            assert_eq!(workspace.agent_tabs().0, Some(shown));
+            assert_eq!(workspace.agent_tabs().1.len(), 2);
+            let notices = workspace.toasts().read(cx).dismissible_count();
+            assert_eq!(notices, usize::from(!is_cancelled));
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Moves the shown tab through the Move Tab to New Window command.
@@ -15130,10 +15231,10 @@ fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestA
     let file = std::fs::File::options().write(true).open(&replacement);
     file.unwrap().set_modified(time).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), None));
     let second = answer_password(&viewers[1], &path, &mut view);
     assert_ne!(first, second, "the new file has a document of its own");
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), Some(second)));
     std::fs::remove_dir_all(root).unwrap();
 }
 

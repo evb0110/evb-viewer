@@ -307,6 +307,7 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
     let path = journal_path(destination);
     let temp = sibling_temp(&path);
     let written = (|| {
+        super::reach::still_wanted()?;
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         fs::write(&temp, bytes)?;
@@ -412,7 +413,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Runs `read`, and if `path` is missing settles a present replacement journal before reading once
+/// Runs `read`, and if `path`, one of our own files, is missing settles a present replacement journal before reading once
 /// more. A journal that cannot be settled returns an `ErrorKind::Other` error so callers treat the
 /// file as unreadable, never as missing or damaged content. Files that are not missing are
 /// untouched.
@@ -423,7 +424,8 @@ pub fn read_recovered<T>(
     match read() {
         Ok(value) => Ok(Some(value)),
         Err(error) if fsio::is_missing(&error) => {
-            if !recover(path).map_err(io::Error::other)? {
+            let recovered = super::gate::write().and_then(|_write| recover(path));
+            if !recovered.map_err(io::Error::other)? {
                 return Ok(None);
             }
             match read() {
@@ -480,6 +482,14 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
         ) else {
             return Exchange::Refused;
         };
+        #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        // The looks above can have waited for the drive.
+        if super::reach::still_wanted().is_err() {
+            return Exchange::Refused;
+        }
         let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -492,10 +502,6 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
                 libc::RENAME_EXCHANGE,
             )
         };
-        #[cfg(target_vendor = "apple")]
-        if !evb_updater::macos::can_swap(destination) {
-            return Exchange::Refused;
-        }
         #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
@@ -546,6 +552,9 @@ pub enum Target<'a> {
     Missing,
     /// As `Missing`, and only on a volume that itself refuses to replace a file.
     New,
+    /// As `New`, for a name that no earlier step can have used. Nothing is recovered there: what stands beside it
+    /// is of one that found the new file.
+    Fresh,
     BackUp(&'a Path),
 }
 
@@ -597,7 +606,7 @@ pub fn atomic_replace(
 ) -> io::Result<Replaced> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
-    if cfg!(windows) {
+    if cfg!(windows) && !matches!(target, Target::Fresh) {
         recover(destination)?;
     }
     let mut kept = prepare(temp, destination, &target)?;
@@ -618,13 +627,13 @@ pub fn atomic_replace(
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
-        match fsio::move_to_missing(temp, destination, false) {
+        match fsio::move_to_new(temp, destination) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
         return installed(lost_rights);
     }
-    if matches!(target, Target::New) {
+    if matches!(target, Target::New | Target::Fresh) {
         if let Err(error) = fsio::create_from(temp, destination) {
             log::warn!("The volume did not create the file: {error}");
             return Err(changed());
@@ -668,7 +677,13 @@ pub fn atomic_replace(
             fsio::sync_parent(destination);
             return Ok(Replaced { lost_rights, stamp });
         }
-        retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
+        retry_before_displacement(
+            || {
+                drill::point("s4-displace")?;
+                fs::rename(destination, backup)
+            },
+            assert_current,
+        )?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
         (_, lost_rights) = follow(backup, temp)?;
@@ -726,7 +741,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fs::remove_file(journal_path(destination));
+                let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -749,8 +764,9 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove(&backup).is_ok() {
-        let _ = fs::remove_file(journal_path(destination));
+    if fsio::remove_on_drive(&backup).is_ok() {
+        // Never a folder that took the name.
+        let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
     }
     Ok(())
 }

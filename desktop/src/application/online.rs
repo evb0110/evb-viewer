@@ -2,6 +2,7 @@
 //! (iCloud Drive / FileProvider dataless files on macOS; OneDrive / Cloud Files
 //! placeholders on Windows) and classification of OS errors returned when a
 //! cloud provider cannot download them.
+use crate::store::reach;
 use std::{io, path::Path};
 
 #[cfg(any(target_os = "macos", windows))]
@@ -117,7 +118,10 @@ pub(crate) fn is_online_only(path: &Path) -> bool {
     if test_marked_online(path) {
         return true;
     }
-    metadata_online_only(path)
+    // A transport failure can mean that its drive answers nothing at all, not even this.
+    let asked = path.to_owned();
+    cfg!(any(target_os = "macos", windows))
+        && reach::within(path, reach::BRIEF, move || metadata_online_only(&asked)) == Some(true)
 }
 
 /// Whether failing a direct OS operation on `path` with `error` was caused by

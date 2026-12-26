@@ -7,7 +7,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -99,7 +99,7 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
     let mut left = length;
     while left > 0 {
         let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
-        let read = file.read(&mut buffer[..want])?;
+        let read = fill(file, &mut buffer[..want])?;
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -112,6 +112,18 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
         left -= read as u64;
     }
     Ok(())
+}
+
+/// Reads until `into` is full or the file ends, in small pieces: others see that a slow drive goes on.
+fn fill(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < into.len() {
+        match super::fsio::read_piece(file, &mut into[filled..])? {
+            0 => break,
+            read => filled += read,
+        }
+    }
+    Ok(filled)
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
@@ -291,8 +303,11 @@ fn compare(
     let mut rest = length;
     while rest > 0 {
         let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
-        left.read_exact(&mut buffers.0[..count])?;
-        right.read_exact(&mut buffers.1[..count])?;
+        if fill(&mut left, &mut buffers.0[..count])? < count
+            || fill(right, &mut buffers.1[..count])? < count
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         #[cfg(test)]
         super::drill::testing::count_read(count as u64);
         if buffers.0[..count] != buffers.1[..count] {
@@ -580,6 +595,21 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
         Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
         approval => Ok(approval),
     }
+}
+
+/// Whether another program made or wrote the file at `path` after `closed`, when the chooser gave this name to the reader,
+/// and before now. The question of the system whether to replace the file cannot have been about it then.
+/// A drive whose clock is wrong says no more than one that does not tell when a file was made.
+pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
+    let Ok(found) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now();
+    let times = [found.created(), found.modified()];
+    times
+        .into_iter()
+        .flatten()
+        .any(|time| time > closed && time <= now)
 }
 
 /// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes

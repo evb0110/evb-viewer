@@ -1104,12 +1104,19 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
 /// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
 #[test]
 fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
-    for (folder, hidden, named) in [
-        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
-        ("files", Some(".0123456789abcdef.tmp"), true),
-        ("files", None, false),
-        // Nothing can tell what is in this one.
-        ("half \u{fffd}", None, true),
+    use crate::store::reach::drills;
+    for (folder, hidden, is_silent, named) in [
+        (
+            "files",
+            Some(".half \u{fffd}.pdf.evb-replaced"),
+            false,
+            true,
+        ),
+        ("files", Some(".0123456789abcdef.tmp"), false, true),
+        ("files", None, false, false),
+        // Nothing can tell what is in these. The second one does not hold the start.
+        ("half \u{fffd}", None, false, true),
+        ("files", None, true, true),
     ] {
         let copy = Copy::new();
         let dir = copy.document("book");
@@ -1128,7 +1135,10 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
         });
         let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
         fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        let drive = is_silent.then(|| drills::Dead::new(&files));
         assert!(copy.start().unwrap().0.is_empty());
+        drop(drive);
+        drills::next_start(&files);
         // Nothing of the document is left when the reader is told.
         let store = Store {
             root: copy.root.clone(),
@@ -1323,6 +1333,94 @@ fn a_refused_document_is_not_a_leftover() {
     let before = copy.files();
     checkpoints(&copy, refused).remove_leftovers();
     assert_eq!(copy.files(), before);
+}
+
+/// The bytes of two documents are only on drives that do not answer: one never tells whether the file is
+/// there, the other opens it and never delivers it. Those of the third are in the store, though its drive
+/// does not answer either.
+#[test]
+fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let ids = ["far", "gone", "here", "near"];
+    let file = |id: &str| copy.base.join(id).join("same.pdf");
+    for id in ids {
+        let dir = copy.document(id);
+        fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        fs::write(file(id), b"first bytes").unwrap();
+        if ["far", "gone"].contains(&id) {
+            let record = dir.join("manifest.json");
+            let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+            manifest.current = None;
+            fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        }
+    }
+    copy.window("one", &ids);
+    let drives = [
+        Dead::new(&file("far")),
+        Dead::in_reads(&file("gone")),
+        Dead::in_reads(&file("here")),
+    ];
+    let waiting_files = || {
+        let mut files = copy.files();
+        let is_open = |part: std::path::Component| {
+            ["here", "near"]
+                .map(std::ffi::OsStr::new)
+                .contains(&part.as_os_str())
+        };
+        files.retain(|path, _| !path.components().any(is_open));
+        files
+    };
+    let before = waiting_files();
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    // chance-ok: the limit is what is tested, and three drives that never answer cost only one
+    assert!(since.elapsed() < Duration::from_secs(20));
+    // Nothing says that they are damaged.
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    assert_eq!(
+        ids.map(|id| store.waits_for_drive(id)),
+        [true, true, false, false]
+    );
+    let checkpoints = Checkpoints::new(store.clone());
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
+    checkpoints.remove_leftovers();
+    for id in ["far", "gone"] {
+        assert!(DocumentDirectory::open(&store, id).is_err());
+    }
+    for id in ["here", "near"] {
+        let document = DocumentDirectory::open(&store, id).unwrap();
+        assert!(document.state().dirty && document.lease_current().is_some());
+        assert_eq!(document.is_away(), id == "here");
+    }
+    assert_eq!(waiting_files(), before);
+
+    // The drives answer late. Those who still asked them change nothing.
+    for drive in drives {
+        drive.answer();
+    }
+    // chance-ok: nothing tells that a late thread changes nothing; a short pause can only miss it
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(waiting_files(), before);
+    assert!(DocumentDirectory::open(&store, "far").is_err());
+
+    for id in ids {
+        next_start(&file(id));
+    }
+    // The first start is over.
+    drop(prepared.lock);
+    assert!(copy.prepare(None).unwrap().refused.is_empty());
+    for id in ids {
+        assert!(!store.waits_for_drive(id));
+        DocumentDirectory::open(&store, id).unwrap();
+    }
 }
 
 #[test]

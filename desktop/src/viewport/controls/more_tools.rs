@@ -942,7 +942,7 @@ impl Viewer {
                     .replace("{total}", &total.to_string()),
             );
         }
-        if let Some(bytes) = self.document_file_bytes(cx) {
+        if let Some(bytes) = self.document_file_bytes() {
             parts.push(
                 strings
                     .text("status.fileSizeValue")

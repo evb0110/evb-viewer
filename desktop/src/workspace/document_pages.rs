@@ -8,7 +8,7 @@ use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::PageBox,
     output::pdf_copy::{PdfCopy, Written},
     pilot_edit::{Commit, Committed, PageOp, PageProgress, Paged, PagesDone, StepDone, StepTicket},
@@ -34,7 +34,7 @@ pub(crate) const EXTRACTION_WAIT: Duration = EXTRACTION_LIMIT.saturating_add(EXT
 /// What became of an extraction. The limit stops it, but only the worker knows whether its file was written
 /// by then.
 async fn extracted(
-    task: Task<Result<Written, Error>>,
+    task: impl Future<Output = Result<Written, Error>> + Unpin,
     stop: &Stop,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<Written, Error> {
@@ -321,9 +321,9 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { ticket.run_cancellable(&stop, on_progress) });
+        let task = files::run(self.destination(), cx.background_executor(), move || {
+            ticket.run_cancellable(&stop, on_progress)
+        });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| {
@@ -402,7 +402,9 @@ impl SharedDocument {
         self.paging = true;
         cx.notify();
         ticket.set_review(self.review.snapshot());
-        let task = cx.background_executor().spawn(async move { ticket.run() });
+        let task = files::run(self.destination(), cx.background_executor(), move || {
+            ticket.run()
+        });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_step(done, cx))
@@ -467,9 +469,11 @@ impl SharedDocument {
             .clone();
         let stop = Stop::default();
         let running = stop.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { source.extract(pages, options, copy, &strings, &running) });
+        let task = files::run(
+            source.destination.clone(),
+            cx.background_executor(),
+            move || source.extract(pages, options, copy, &strings, &running),
+        );
         let job = Job {
             document: self.key,
             kind: JobKind::Export,

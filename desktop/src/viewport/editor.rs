@@ -8,17 +8,18 @@ mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
+    jobs::files,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
     shell::{
         catalog::{Command, NoticeText},
-        commands::Action,
+        commands::{Action, Origin},
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{FailedSave, SaveKind},
+        document::{FailedSave, SaveFailure, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -66,9 +67,9 @@ pub(super) enum Tool {
     Squiggly,
     /// A FreeText label.
     Text,
-    /// Freehand ink; stays armed for the next stroke.
+    /// Freehand ink.
     Draw,
-    /// A shape drawn by dragging; stays armed for the next one.
+    /// A shape drawn by dragging.
     Shape(super::figures::Figure),
 }
 
@@ -309,6 +310,8 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The failed Save that `notice` tells of.
+    failed: Option<SaveFailure>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -427,6 +430,7 @@ impl Editor {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
         self.detail = None;
         self.notice_warning = false;
+        self.failed = None;
     }
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
@@ -463,6 +467,12 @@ impl Editor {
         self.notice = Some(notice);
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
+        self.failed = None;
+    }
+
+    /// Whether the notice tells of a copy that could not be made.
+    pub(super) fn is_copy_refused(&self) -> bool {
+        (self.failed).is_some_and(|failed| failed.kind == SaveKind::NewCopy)
     }
 
     /// A freehand stroke is being drawn. The wheel and a pinch leave the page still under it; a figure or a text
@@ -668,8 +678,10 @@ impl Viewer {
                     Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
                     Tool::Squiggly => styles.squiggly_color = Some(color.into()),
                     Tool::Text => styles.text_color = color.into(),
-                    Tool::Draw => styles.ink_color = Some(color.into()),
-                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
+                    Tool::Draw | Tool::Shape(_) => {
+                        styles.ink_color = Some(color.into());
+                        styles.shape_color = Some(color.into());
+                    }
                 }
                 Settings::set_annotation_styles(styles, cx);
             }
@@ -1197,8 +1209,15 @@ impl Viewer {
         let page_index = stroke.page_index;
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
-            Ok(_) => {
+            Ok(id) => {
                 self.commit_edits(edits, cx);
+                if self.keep_tool_active(Tool::Draw, cx) {
+                    self.editor.select(None);
+                } else {
+                    self.editor.tool = None;
+                    self.editor.hand_before = false;
+                    self.editor.select(Some(id));
+                }
                 self.record(json!({"event":"ink-added","page":page_index + 1,
                     "points":paths.iter().map(Vec::len).sum::<usize>(),"paths":paths.len()}));
             }
@@ -1577,8 +1596,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
-        if matches!(saving, super::controls::Saving::SaveAs) {
+        if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
         self.after_note(window, cx, move |viewer, window, cx| {
@@ -1923,6 +1943,24 @@ impl Viewer {
         }
     }
 
+    /// As `publish` leaves the view while its Save runs. `closing`: the reader chose Save in the question of
+    /// that close.
+    #[cfg(test)]
+    pub(crate) fn wait_for_save_for_test(
+        &mut self,
+        closing: Option<crate::workspace::close::Scope>,
+    ) {
+        self.editor.busy = Some(BusyKind::Saving);
+        self.controls.closing = closing.map(|scope| (scope, Default::default()));
+    }
+
+    /// The reader types: the open note's field has the text, and the document hears of it.
+    #[cfg(test)]
+    pub(crate) fn type_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
+        self.editor.restore_note(note, cx);
+        self.sync_note(cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn editor_notice_for_test(&self) -> String {
         self.editor.notice_json().to_string()
@@ -1991,22 +2029,31 @@ impl Viewer {
     }
 
     fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
+        let mut failed = None;
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
             let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
             shared.update(cx, |shared, cx| {
                 shared.refuse_save(intent, owner, cx);
+                failed = shared.failed_save;
             });
         }
-        self.show_save_failure(&error, cx);
+        self.show_save_failure(&error, failed, cx);
     }
 
-    fn show_save_failure(&mut self, error: &Error, cx: &mut Context<Self>) {
+    /// `failed`: the attempt that the notice tells of, which its Retry repeats.
+    fn show_save_failure(
+        &mut self,
+        error: &Error,
+        failed: Option<SaveFailure>,
+        cx: &mut Context<Self>,
+    ) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         let notice = Self::save_notice(error, self.has_open_edits(cx));
         self.editor.feedback_refused(notice, error);
+        self.editor.failed = failed;
     }
 
     fn save_notice(error: &Error, unsaved: bool) -> NoticeText {
@@ -2015,6 +2062,7 @@ impl Viewer {
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",
+            "drive-silent" => "errors.save.driveSilent",
             "conflict" => "errors.save.originalChanged",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",
@@ -2068,6 +2116,47 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
+    /// The document on view and the failed attempt that its notice tells of.
+    pub(super) fn told_failure(&self) -> (Option<u64>, Option<SaveFailure>) {
+        (self.document.as_ref().map(|doc| doc.id), self.editor.failed)
+    }
+
+    /// What this view's notice tells of, once more. A new name is asked for again. A folder too, but only while no
+    /// view has saved or been refused since. Only a Save writes the document's own file, and only while no view
+    /// has asked for a name since either.
+    pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let target = self.document.as_ref().map(|doc| doc.id);
+        let failed = self.editor.failed;
+        let is_last = (self.shared()).is_some_and(|it| it.read(cx).failed_save == failed);
+        let (command, origin) = match failed.map(|failed| failed.kind) {
+            Some(SaveKind::NewCopy) => return self.ask_new_copy(window, cx),
+            Some(SaveKind::SaveAs) => (Command::SaveAs, Origin::Toolbar),
+            // As the status bar, which repeats this very attempt and compares it again before it writes.
+            Some(SaveKind::Save | SaveKind::Repair) if is_last => {
+                (Command::Save, Origin::StatusBar)
+            }
+            _ => {
+                self.editor.feedback_key("");
+                return cx.notify();
+            }
+        };
+        self.dispatch(Action::Reader(command), origin, target, window, cx);
+    }
+
+    /// The `Save a copy` of a notice, in place of the attempt it tells of. Like a Save As it takes an open note
+    /// along and asks what a Save As asks, and its chooser ends the authority of earlier retries. When a view has
+    /// saved or been refused since, also while it waits for the note or an answer, it asks for no folder.
+    pub(super) fn ask_new_copy(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let saving = super::controls::Saving::NewCopy(self.editor.failed);
+        if !saving.current(self, cx) {
+            self.editor.feedback_key("");
+            return cx.notify();
+        }
+        self.keep_note_open_then(window, cx, |viewer, window, cx| {
+            viewer.save_guarded(saving, window, cx);
+        });
+    }
+
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
     /// name for a protected PDF, or another one beside a damaged original that must stay.
     pub(super) fn save_as_with_receipt(
@@ -2081,6 +2170,23 @@ impl Viewer {
     pub(super) fn disarm_save_retry(&self, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared() {
             shared.update(cx, |shared, cx| shared.disarm_retry(cx));
+        }
+    }
+
+    /// The chooser of this document failed when its tab showed another one already.
+    fn detached_choice_error(
+        shared: &Entity<crate::workspace::document::SharedDocument>,
+        kind: SaveKind,
+        error: &Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        shared.update(cx, |document, cx| {
+            document.refuse_save(kind, None, cx);
+            Self::detached_save_error(error, document, cx);
+        });
+        if let Some(receipt) = receipt {
+            receipt.finish(Err(error.to_string()));
         }
     }
 
@@ -2127,18 +2233,18 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let choice = match choice {
                 Ok(Some(path)) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            let version = if changed.as_ref() == Some(&path) {
-                                file_witness(&path, true)
-                            } else {
-                                witness::choice(&path)
-                            };
-                            let fact = version
-                                .map_err(|error| classify_save_as_choice_error(&path, error))?;
-                            Ok(Some(FailedSave::SaveAs { path, fact }))
-                        })
-                        .await
+                    files::run(path.clone(), cx.background_executor(), move || {
+                        let version = if changed.as_ref() == Some(&path) {
+                            file_witness(&path, true)
+                        } else {
+                            witness::choice(&path)
+                        };
+                        // Asks the drive once more, so not on the window thread.
+                        let fact =
+                            version.map_err(|error| classify_save_as_choice_error(&path, error))?;
+                        Ok(Some(FailedSave::SaveAs { path, fact }))
+                    })
+                    .await
                 }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
@@ -2148,13 +2254,8 @@ impl Viewer {
                 .unwrap_or(false)
             {
                 if let Err(error) = choice {
-                    shared.update(cx, |document, cx| {
-                        document.refuse_save(SaveKind::SaveAs, None, cx);
-                        Self::detached_save_error(&error, document, cx);
-                    });
-                    if let Some(receipt) = receipt.take() {
-                        receipt.finish(Err(error.to_string()));
-                    }
+                    let receipt = receipt.take();
+                    Self::detached_choice_error(&shared, SaveKind::SaveAs, &error, receipt, cx);
                 }
                 return;
             }
@@ -2180,9 +2281,88 @@ impl Viewer {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
-        self.publish_with_receipt(intent, None, cx);
+    /// Save As into a folder that the reader picks, under a name that no other Save can still change.
+    pub(super) fn save_new_copy(
+        &mut self,
+        mut receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() {
+            return self.settle_close(false, cx);
+        }
+        let Some(shared) = self.shared().cloned() else {
+            return self.settle_close(false, cx);
+        };
+        self.disarm_save_retry(cx);
+        let name = {
+            let shared = shared.read(cx);
+            shared.save_as_name().or_else(|| {
+                let file = shared.destination();
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+        };
+        let name = name.unwrap_or_else(|| "document.pdf".into());
+        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.editor.busy = Some(BusyKind::Picker);
+        self.sync_loading_delays(cx);
+        cx.spawn(async move |this, cx| {
+            let folder = match folder.await {
+                Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
+                Ok(Err(error)) => Err(Error::new("dialog", error)),
+                Err(error) => Err(Error::new("dialog", error)),
+            };
+            if !this
+                .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
+                .unwrap_or(false)
+            {
+                if let Err(error) = folder {
+                    let receipt = receipt.take();
+                    Self::detached_choice_error(&shared, SaveKind::NewCopy, &error, receipt, cx);
+                }
+                return;
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
+                viewer.new_copy_folder_chosen(folder, name, receipt.take(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn new_copy_folder_chosen(
+        &mut self,
+        folder: Result<Option<std::path::PathBuf>, Error>,
+        name: String,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        match folder {
+            Ok(Some(folder)) => {
+                self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
+            }
+            // The refusal stays, with its way out.
+            Ok(None) => {
+                if let Some(receipt) = receipt {
+                    receipt.finish(Err("Save As cancelled.".into()));
+                }
+                self.settle_close(false, cx);
+            }
+            // Still a copy: Retry asks for its folder again and never writes the document's own file.
+            Err(error) => {
+                if let Some(receipt) = receipt {
+                    receipt.finish(Err(error.to_string()));
+                }
+                self.save_refused_intent(error, SaveKind::NewCopy, cx)
+            }
+        }
     }
 
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
@@ -2203,7 +2383,7 @@ impl Viewer {
             return;
         };
         let repair = matches!(intent, FailedSave::Repair);
-        let save_as = matches!(intent, FailedSave::SaveAs { .. });
+        let save_as = intent.chosen().is_some();
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
@@ -2236,10 +2416,7 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(match &intent {
-                FailedSave::SaveAs { path, .. } => Some(path.clone()),
-                _ => None,
-            });
+            self.editor.last_publish_target = Some(intent.chosen().map(std::path::Path::to_owned));
         }
         let ticket = shared.update(cx, |shared, cx| {
             shared.begin_save(intent.clone(), revision, pages, cx)
@@ -2271,18 +2448,30 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let work = cx.background_executor().spawn(async move { ticket.run() });
+        // Never behind other work on a drive that does not answer: Save As to another one is the way out.
+        let work = files::run_apart(cx.background_executor(), move || ticket.run());
+        let slow = shared.downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(crate::workspace::document::LONG_SAVE)
+                .await;
+            // Its views say so from now on (`notice_toasts`).
+            let _ = slow.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let done = work.await;
             // Settle once on the document. Only a live view of this document may
             // continue a request by asking the reader for another destination.
-            let (result, partial, later, own, attached, repick) =
+            let (result, partial, later, own, attached, repick, changed) =
                 shared.update(cx, |document, cx| {
                     let result = document.finish_save(done, cx);
                     let attached = this
                         .upgrade()
                         .filter(|view| view.read(cx).shared() == Some(&shared));
-                    let mut repick = None;
+                    let mut repick = false;
+                    // Asked only of a real conflict, once this Save is settled for everybody else.
+                    let mut changed = None;
                     if let Err(error) = &result {
                         if let Some(view) = &attached {
                             if let Some(failure) = &mut document.failed_save {
@@ -2294,17 +2483,17 @@ impl Viewer {
                             }
                             if error.code == "conflict"
                                 && let FailedSave::SaveAs { path, fact } = &intent
-                                && is_approved(path, fact.as_deref()).is_ok_and(|same| !same)
                             {
-                                repick = Some(Some(path.clone()));
+                                changed = Some((path.clone(), fact.clone()));
                             } else if error.code == "save-as" && !save_as {
                                 document.failed_save = None;
-                                repick = Some(None);
+                                repick = true;
                             }
                         } else {
                             Self::detached_save_error(error, document, cx);
                         }
-                        if repick.is_none()
+                        if !repick
+                            && changed.is_none()
                             && let Some(receipt) = receipt.take()
                         {
                             receipt.finish(Err(error.to_string()));
@@ -2317,6 +2506,7 @@ impl Viewer {
                         document.destination(),
                         attached,
                         repick,
+                        changed,
                     )
                 });
             if result.is_ok()
@@ -2331,7 +2521,7 @@ impl Viewer {
                 };
                 let place = match &intent {
                     FailedSave::SaveAs { path, .. } => path,
-                    FailedSave::Save | FailedSave::Repair => &own,
+                    FailedSave::Save | FailedSave::Repair | FailedSave::NewCopy(_) => &own,
                 };
                 let place = json!({"savedPath": place.to_string_lossy()});
                 receipt.finish(Ok(super::agent::completed(place, end)));
@@ -2396,13 +2586,14 @@ impl Viewer {
                         viewer.settle_close(true, cx);
                     }
                     Err(error) => {
-                        if let Some(changed) = repick {
-                            if changed.is_some() {
-                                viewer.show_save_failure(&error, cx);
-                            }
-                            viewer.pick_save_as(changed, receipt.take(), cx);
+                        let failed = shared.read(cx).failed_save;
+                        if repick {
+                            viewer.pick_save_as(None, receipt.take(), cx);
                         } else {
-                            viewer.show_save_failure(&error, cx);
+                            viewer.show_save_failure(&error, failed, cx);
+                        }
+                        if let Some((path, fact)) = changed {
+                            viewer.ask_name_if_taken(path, fact, error, receipt.take(), cx);
                         }
                     }
                 }
@@ -2414,9 +2605,62 @@ impl Viewer {
     }
 }
 
+impl Viewer {
+    /// After a Save As that met a conflict: when another file took the name since the reader chose it, asks for the
+    /// name again, unless the reader has gone on meanwhile. The refusal stays on view either way.
+    fn ask_name_if_taken(
+        &mut self,
+        path: std::path::PathBuf,
+        fact: Option<String>,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let told = self.told_failure();
+        let asked = path.clone();
+        let work = files::run_apart(cx.background_executor(), move || {
+            is_name_taken_since(asked, fact)
+        });
+        cx.spawn(async move |this, cx| {
+            let is_taken = work.await;
+            let mut receipt = receipt;
+            let _ = this.update(cx, |viewer, cx| {
+                let is_last = viewer.shared() == Some(&shared)
+                    && viewer.told_failure() == told
+                    && shared.read(cx).failed_save == told.1;
+                if is_taken && is_last && !viewer.editor.busy() {
+                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                }
+            });
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(error.to_string()));
+            }
+        })
+        .detach();
+    }
+}
+
+/// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:
+/// the conflict stays and offers Save As.
+fn is_name_taken_since(path: std::path::PathBuf, fact: Option<String>) -> bool {
+    use crate::store::reach;
+    #[cfg(test)]
+    crate::store::drill::point("save-as-compared").unwrap();
+    let asked = path.clone();
+    let is_taken = reach::within(&asked, reach::BRIEF, move || {
+        is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
+    });
+    is_taken.unwrap_or(false)
+}
+
 fn classify_save_as_choice_error(path: &std::path::Path, error: std::io::Error) -> Error {
     let code = match crate::pilot_edit::write_error_code(&error) {
-        "publication" if crate::application::online::is_online_only_failure(path, &error) => {
+        "publication" | "drive-silent"
+            if crate::application::online::is_online_only_failure(path, &error) =>
+        {
             "online-only"
         }
         "publication" => "io",

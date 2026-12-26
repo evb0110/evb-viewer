@@ -224,7 +224,10 @@ pub fn ensure(profile: &Path) -> io::Result<String> {
                     &generate()?[..24]
                 ));
                 let result = write_new(&temp, &token)
-                    .and_then(|()| crate::store::fsio::retry_windows(|| fs::rename(&temp, &file)));
+                    .and_then(|()| crate::store::gate::write())
+                    .and_then(|_write| {
+                        crate::store::fsio::retry_windows(|| fs::rename(&temp, &file))
+                    });
                 let _ = fs::remove_file(&temp);
                 result?;
                 token

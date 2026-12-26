@@ -10,7 +10,7 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::{self, PageBox},
     output::pdf_copy::Written,
     pilot_edit::{
@@ -33,7 +33,7 @@ use gpui::{
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -697,7 +697,8 @@ impl Viewer {
             return;
         }
         let id = self.document.as_ref().map(|doc| doc.id);
-        let work = cx.background_executor().spawn(async move {
+        let place = files.first().cloned().unwrap_or_default();
+        let work = files::run(place, cx.background_executor(), move || {
             files
                 .into_iter()
                 .partition::<Vec<_>, _>(|path| crate::pilot_edit::combine::combinable(path))
@@ -993,25 +994,34 @@ impl Viewer {
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
+        let strings = cx.global::<Settings>().active.strings.clone();
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
+            let closed = SystemTime::now();
+            let (choice, source) = match choice {
+                Ok(Ok(Some(path))) => {
+                    // The drive can take its time to tell what is there.
+                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
+                        (source.choose_copy(closed, path, &strings), source)
+                    });
+                    let (copy, source) = chosen.await;
+                    (Ok(Some(copy)), source)
+                }
+                Ok(Ok(None)) => (Ok(None), source),
+                _ => (Err(()), source),
+            };
             let _ = this.update(cx, |viewer, cx| {
-                // The reader approved the file as it is now, not as the worker finds it.
-                let strings = &cx.global::<Settings>().active.strings;
-                let choice = choice.map(|choice| {
-                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
-                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     return;
                 }
                 let copy = match choice {
-                    Ok(Ok(Some(copy))) => copy,
-                    Ok(Ok(None)) => {
+                    Ok(Some(copy)) => copy,
+                    Ok(None) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         return;
                     }
-                    _ => {
+                    Err(()) => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
                         return;
                     }
@@ -1211,7 +1221,11 @@ mod tests {
             cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
             let source = viewer.output_source(cx).expect("a source");
             let copy = source
-                .choose_copy(dir.join("pages.pdf"), &Default::default())
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    dir.join("pages.pdf"),
+                    &Default::default(),
+                )
                 .unwrap();
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, cx| {

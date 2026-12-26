@@ -97,6 +97,8 @@ pub enum UserReason {
     AppDiskFull(PathBuf),
     /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
     TemporaryDiskFull(PathBuf),
+    /// Another Save may still change this file, and the lock in this folder that would tell cannot be used.
+    SaveUnknown(PathBuf),
     /// Nobody can say whether the working copy took the change.
     ChangeUncertain,
     CapturePixels(usize),
@@ -235,6 +237,12 @@ pub fn file_revision(path: &Path) -> Result<String, Error> {
 /// `file_revision` of the file an open handle reads, wherever its name now is.
 pub fn handle_revision(file: &fs::File) -> Result<String, Error> {
     revision_of(&file.metadata()?)
+}
+
+/// `file_revision` of the file version that a store witness names.
+pub fn witness_revision(witness: &str) -> Option<String> {
+    let (size, modified) = crate::store::witness::size_and_mtime(witness)?;
+    Some(format!("{size}-{modified}"))
 }
 
 fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
