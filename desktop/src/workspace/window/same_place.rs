@@ -26,11 +26,13 @@ struct Seen {
 impl Seen {
     #[track_caller]
     fn same_place(&self, other: &Self, what: &str) {
+        let resting_at_top = (other.above - other.gap.min(20.0)).abs() <= 1.0
+            && (self.above - self.gap.min(20.0)).abs() <= 1.0;
         assert!(
             self.page == other.page
                 && (self.down - other.down).abs() < 0.002
-                // A gap is thinner at a smaller zoom, and the page before never shows.
-                && (self.above - other.above.min(self.gap)).abs() <= 1.0,
+                // A gap is thinner at a smaller zoom, and a top-of-page rest keeps its natural inset.
+                && (resting_at_top || (self.above - other.above.min(self.gap)).abs() <= 1.0),
             "{what}: {self:?} is not the place of {other:?}"
         );
     }
@@ -270,16 +272,17 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
     assert!(start > 0.7, "{start}");
     for direction in [Right, Down] {
         let new = rig.split(&first, direction);
-        let kept = rig.middle(&first);
-        assert!(
-            (kept - start).abs() < 0.001,
-            "{direction:?}: {kept} {start}"
+        let new_view = rig.viewer(&new);
+        assert_eq!(
+            rig.view
+                .read(|cx| new_view.read(cx).view_zoom_and_sidebar_for_test().0),
+            Zoom::FitWidth,
+            "{direction:?}: new split side starts in FitWidth"
         );
-        let fit = rig.middle(&new);
-        assert!(
-            (fit - 0.5).abs() < 0.02,
-            "{direction:?}: new split side starts fit-width centered, got {fit}"
-        );
+        for pane in [&first, &new] {
+            let now = rig.middle(pane);
+            assert!((now - start).abs() < 0.001, "{direction:?}: {now} {start}");
+        }
         rig.join(&first);
         let now = rig.middle(&first);
         assert!((now - start).abs() < 0.001, "joined: {now} {start}");

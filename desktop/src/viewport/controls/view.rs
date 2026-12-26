@@ -7432,10 +7432,11 @@ fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_an
             window.draw(cx).clear(cx);
         });
         let ids = [
+            "icon-button:first-page",
             "previous-page",
             "page-navigation",
             "next-page",
-            "last-page",
+            "icon-button:last-page",
             "page-zoom-separator",
             "zoom-out",
             "actual-size",
@@ -7458,7 +7459,7 @@ fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_an
     };
     let sep = find(&at_preface, "page-zoom-separator");
     assert!(
-        find(&at_preface, "last-page").right() <= sep.left() + px(0.5)
+        find(&at_preface, "icon-button:last-page").right() <= sep.left() + px(0.5)
             && sep.right() <= find(&at_preface, "zoom-out").left() + px(0.5),
         "thin vertical separator must sit between page group and zoom group"
     );

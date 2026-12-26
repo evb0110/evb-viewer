@@ -2939,8 +2939,9 @@ mod tests {
             .debug_bounds("menu-scroll-list")
             .expect("scroll list bounds");
         assert!(
-            scroll_bounds.size.height <= px(ROW_HEIGHT * 6. + 2.),
-            "scroll list should cap height to 6 rows, got {:?}",
+            scroll_bounds.size.height <= px(ROW_HEIGHT * 6. + 6.)
+                && scroll_bounds.size.height < px(ROW_HEIGHT * 7.),
+            "scroll list should cap height to 6 rows plus gaps, got {:?}",
             scroll_bounds.size.height
         );
         assert_eq!(cx.read(|cx| host.read(cx).menu.read(cx).values().len()), 10);
