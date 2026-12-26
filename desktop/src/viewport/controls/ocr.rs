@@ -1274,7 +1274,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = active.strings.clone();
         let scale = active.scale();
-        let pad = |v: f32| px(v * scale);
+        let pad = move |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
         let palette = crate::ui::contrast::palette(active.dark);
         let session = &document.ocr;
