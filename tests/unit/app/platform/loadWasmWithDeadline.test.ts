@@ -1,3 +1,4 @@
+import { NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES } from '@contracts/nativeWasmThreadHost';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
@@ -515,7 +516,7 @@ const THREADED_TEST_TOOL = {
     threads: {
         path: '/wasm/evb-test-threads.wasm',
         count: 3,
-        maximumMemoryPages: 128,
+        maximumMemoryPages: NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES,
     },
 };
 
