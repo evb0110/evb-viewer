@@ -276,10 +276,12 @@ pub fn load_info(source: &Source, stop: &Stop) -> Result<DjvuConvertInfo, Error>
         return Err(Error::new("djvu", "Not a DjVu document"));
     }
     let snap = source.snapshot(stop)?;
+    let display_name = source.display_name();
     let (_, doc_info_report) = process(
         source.owner,
         snap.inputs.clone(),
         djvu_read_job(json!({"op": "doc-info"}), &snap.components),
+        display_name.clone(),
         stop,
         &mut |_, _| {},
     )?;
@@ -291,6 +293,7 @@ pub fn load_info(source: &Source, stop: &Stop) -> Result<DjvuConvertInfo, Error>
             source.owner,
             snap.inputs.clone(),
             djvu_read_job(json!({"op": "outline"}), &snap.components),
+            display_name.clone(),
             stop,
             &mut |_, _| {},
         ) {
@@ -309,6 +312,7 @@ pub fn load_info(source: &Source, stop: &Stop) -> Result<DjvuConvertInfo, Error>
         source.owner,
         snap.inputs.clone(),
         djvu_read_job(json!({"op": "page-sizes"}), &snap.components),
+        display_name,
         stop,
         &mut |_, _| {},
     ) {
@@ -625,6 +629,7 @@ fn compute_estimates(
     let page_count = info.page_count.max(1);
     let sample_page = sample_page_number(page_count);
     let snap = source.snapshot(stop)?;
+    let display_name = source.display_name();
 
     let (sample_w, sample_h) = info
         .page_sizes
@@ -640,6 +645,7 @@ fn compute_estimates(
                     json!({"op": "page-info", "pageNumber": sample_page}),
                     &snap.components,
                 ),
+                display_name.clone(),
                 stop,
                 &mut |_, _| {},
             );
@@ -672,22 +678,28 @@ fn compute_estimates(
         if !snap.components.is_empty() {
             job["options"]["components"] = json!(snap.components);
         }
-        let (estimated_bytes, bytes_per_page) =
-            match run_job(source.owner, snap.inputs.clone(), job, stop, &mut |_, _| {}) {
-                Ok((output, _)) => match fs::metadata(&output.path) {
-                    Ok(meta) => scale_sample_estimate(
-                        meta.len(),
-                        page_count,
-                        sample_subsample,
-                        preset_subsample,
-                    ),
-                    Err(_) => (0, 0.0),
-                },
-                Err(error) if stop.stopped() || error.code == "cancelled" => {
-                    return Err(Error::new("cancelled", "DjVu estimate cancelled"));
-                }
+        let (estimated_bytes, bytes_per_page) = match run_job(
+            source.owner,
+            snap.inputs.clone(),
+            job,
+            display_name.clone(),
+            stop,
+            &mut |_, _| {},
+        ) {
+            Ok((output, _)) => match fs::metadata(&output.path) {
+                Ok(meta) => scale_sample_estimate(
+                    meta.len(),
+                    page_count,
+                    sample_subsample,
+                    preset_subsample,
+                ),
                 Err(_) => (0, 0.0),
-            };
+            },
+            Err(error) if stop.stopped() || error.code == "cancelled" => {
+                return Err(Error::new("cancelled", "DjVu estimate cancelled"));
+            }
+            Err(_) => (0, 0.0),
+        };
         estimates.push(SizeEstimate {
             subsample: preset_subsample,
             resulting_dpi: resulting_dpi(info.source_dpi, preset_subsample),

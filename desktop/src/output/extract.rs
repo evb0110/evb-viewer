@@ -1,7 +1,7 @@
 //! Extract only the selected pages from the same revision and edit plan as print.
 use super::{Source, pdf_copy::PdfCopy};
 use crate::{
-    engine::{self, Error},
+    engine::Error,
     jobs::{Output, Stop},
     shell::catalog::Strings,
 };
@@ -55,10 +55,9 @@ impl Source {
 
     /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
     fn selected(&self, pages: Vec<u32>, stop: &Stop) -> Result<Output, Error> {
-        let stopped = || stop.stopped();
         let snapshot = self.snapshot(stop)?;
         let input = &snapshot.inputs[0];
-        if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
+        if super::read_page_sizes(input, Some(stop))?.page_count != self.total {
             return Err(Error::new(
                 "revision",
                 "The document changed. Nothing was written.",
@@ -68,9 +67,15 @@ impl Source {
         let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
         let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-        let (output, _) =
-            super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
-        if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
+        let (output, _) = super::run_job(
+            self.owner,
+            vec![input.clone()],
+            job,
+            self.display_name(),
+            stop,
+            &mut |_, _| {},
+        )?;
+        if super::read_page_sizes(&output.path, Some(stop))?.page_count != count {
             return Err(Error::new(
                 "extract",
                 "The new PDF did not reopen as expected",

@@ -2,7 +2,7 @@
 //! pages onto A4 would change the user's original page boxes.
 use super::{Conversion, Export, Format, Source, process, run_job, snapshot, valid_pages};
 use crate::{
-    engine::{self, Error},
+    engine::Error,
     jobs::{Output, Stop},
     layout::ViewMode,
     print,
@@ -171,6 +171,7 @@ impl Print {
         let selected_pages = pages.clone();
         let count = pages.len() as u32;
         let snapshot = source.snapshot(stop)?;
+        let display_name = source.display_name();
         let pdf = if source.components.is_some() {
             let export = Export {
                 format: Format::Pdf,
@@ -179,14 +180,28 @@ impl Print {
                 bookmarks: false,
             };
             let job = export.job(Format::Pdf, true, &snapshot.components);
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let (output, report) = run_job(
+                source.owner,
+                snapshot.inputs,
+                job,
+                display_name.clone(),
+                stop,
+                progress,
+            )?;
             if report["pageCount"] != count {
                 return Err(Error::new("pages", "Incomplete DjVu print selection"));
             }
             Pdf::Generated(output)
         } else if count != source.total {
             let job = json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":pages}});
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let (output, report) = run_job(
+                source.owner,
+                snapshot.inputs,
+                job,
+                display_name.clone(),
+                stop,
+                progress,
+            )?;
             if report["pageCount"] != count {
                 return Err(Error::new("pages", "Incomplete PDF print selection"));
             }
@@ -200,6 +215,7 @@ impl Print {
             source.owner,
             vec![pdf.path().to_owned()],
             job,
+            display_name,
             stop,
             progress,
         )?;
@@ -220,7 +236,7 @@ impl Print {
             None if self == Self::default() && report["bytes"] == 0 => pdf,
             _ => return Err(invalid()),
         };
-        let sizes = engine::read_page_sizes(pdf.path())?;
+        let sizes = super::read_page_sizes(pdf.path(), None)?;
         if sizes.page_count != sheets
             || sizes.pages.len() != sheets as usize
             || sizes.pages.iter().enumerate().any(|(i, p)| {
@@ -247,6 +263,7 @@ impl Print {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine;
 
     #[test]
     fn every_selected_physical_page_has_one_slot_in_the_expected_spreads() {
