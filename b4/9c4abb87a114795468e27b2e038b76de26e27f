@@ -1,0 +1,9 @@
+desktop/ARCHITECTURE.md
+  ai_agent 60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b49c4abb87a114795468e27b2e038b76de26e27f",
+  "prompts": {}
+}
