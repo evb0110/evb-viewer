@@ -73,6 +73,9 @@ export function toNativeTextBox(
         text: entity.text,
         rect,
         rotation: entity.rotation,
+        // Turning left on a 90° page deliberately produces zero. Preserve the page frame
+        // so the writer can distinguish this from a client that lost the imported angle.
+        ...(parsedPdfRef && pageRotation !== 0 && entity.rotation !== pageRotation ? { pageRotation } : {}),
         fontSize: entity.fontSize,
         color: [Math.round(color.r), Math.round(color.g), Math.round(color.b)],
         author: entity.author,

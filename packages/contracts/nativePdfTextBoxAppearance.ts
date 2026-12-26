@@ -249,6 +249,9 @@ export function normalizeTextBoxes(value: unknown, label: string, options: IPdfN
         if (!isPdfRotation(editor.rotation)) {
             fail(`${label}[${index}].rotation must be 0, 90, 180, or 270`, options);
         }
+        if (editor.pageRotation !== undefined && !isPdfRotation(editor.pageRotation)) {
+            fail(`${label}[${index}].pageRotation must be 0, 90, 180, or 270`, options);
+        }
         if (typeof editor.fontSize !== 'number' || !isNativeF32(editor.fontSize) || editor.fontSize <= 0 || editor.fontSize > 512) {
             fail(`${label}[${index}].fontSize must be a finite number from 0 to 512`, options);
         }
@@ -269,6 +272,7 @@ export function normalizeTextBoxes(value: unknown, label: string, options: IPdfN
             text: editor.text,
             rect,
             rotation: editor.rotation,
+            ...(editor.pageRotation === undefined ? {} : { pageRotation: editor.pageRotation }),
             fontSize: editor.fontSize,
             color,
             ...(editor.author === undefined
