@@ -247,6 +247,8 @@ pub struct DocumentDirectory {
     kept_originals: Vec<KeptOriginal>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
+    /// The number under which a running Save writes that work.
+    running: Option<u64>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
     drafts_seen: Option<(String, [u8; 32])>,
     /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
@@ -289,6 +291,7 @@ impl DocumentDirectory {
             leases: Leases::default(),
             kept_originals: Vec::new(),
             meanwhile: None,
+            running: None,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -301,12 +304,14 @@ impl DocumentDirectory {
         let last = earlier.as_ref().map_or(0, |earlier| earlier.number);
         let ended = self.manifest.meanwhile_ended();
         let number = last.max(ended) + 1;
+        self.running = Some(number);
         (Meanwhile::new(&self.dir, number, ended), earlier)
     }
 
     /// The Save is over. The next drafts replace what it left.
     pub fn leave_meanwhile(&mut self, left: Meanwhile) {
         self.meanwhile = Some(left);
+        self.running = None;
     }
 
     pub fn has_meanwhile(&self) -> bool {
@@ -317,6 +322,17 @@ impl DocumentDirectory {
     fn replace_meanwhile(&self, next: &mut Manifest) {
         if let Some(left) = &self.meanwhile {
             next.end_meanwhile(left.number);
+        }
+    }
+
+    /// Notes in `next`, which a running Save commits with all unsaved work as its drafts, that this replaces
+    /// what earlier Saves left. A late write of one that failed can be over the same revision. What the
+    /// running Save writes is newer than its commit, so that stays.
+    fn replace_earlier_meanwhile(&self, next: &mut Manifest) {
+        if let Some(earlier) = self.running.map(|number| number - 1)
+            && earlier > next.meanwhile_ended()
+        {
+            next.end_meanwhile(earlier);
         }
     }
 
@@ -801,6 +817,8 @@ impl DocumentDirectory {
             self.manifest.current.clone()
         };
         // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
+        // A running Save gives all of it, or nothing.
+        let has_all_unsaved_work = matches!(mutation.drafts, DraftsAfter::Replace(_));
         let drafts = self.write_drafts(mutation.drafts)?;
         drill::point("s2-drafts-written")?;
         let manifest = self.manifest.clone();
@@ -907,6 +925,9 @@ impl DocumentDirectory {
             next.forget_opened();
         }
         self.replace_meanwhile(&mut next);
+        if has_all_unsaved_work {
+            self.replace_earlier_meanwhile(&mut next);
+        }
         self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
