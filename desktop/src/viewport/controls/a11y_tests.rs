@@ -226,7 +226,8 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
         ));
     }
     bad.extend(look("about", &view, cx, |viewer, _, cx| {
-        viewer.controls.settings_page.as_mut().unwrap().about_open = true;
+        viewer.controls.settings_page.as_mut().unwrap().about =
+            Some(super::settings_page::AboutFrom::Settings);
         cx.notify();
     }));
     bad.extend(look("combine", &view, cx, |viewer, window, cx| {

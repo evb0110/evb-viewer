@@ -46,6 +46,38 @@ ARM64; the macOS build targets Apple Silicon.
 right installer for the machine you are on, alongside the feature pages and the
 user guide. Every release ships `SHA256SUMS` and build provenance files.
 
+### Update channels (Stable and Nightly)
+
+Desktop builds ship on two tracks: **Stable** (recommended) and **Nightly**
+(earlier, less-tested builds). Nightly builds are currently available only for
+Apple silicon Macs. On the native desktop app, Stable and Nightly are separate
+installers rather than an in-app channel switch:
+
+- **Stable** builds check for newer Stable releases.
+- **Nightly** builds show a **Nightly** badge beside the version in
+  **Settings → About** and check both tracks, so a newer Stable release
+  overtakes Nightly automatically.
+- Direct-download builds on macOS (Apple Silicon), Windows 10 1803+ / 11
+  (x64 and ARM64), and supported Linux `.deb` installs update in-app via
+  **Settings → Updates** or **Check for Updates**. Microsoft Store builds
+  update through Microsoft Store.
+
+### Upgrading from 0.1.x
+
+Version 0.2.0 replaces the older desktop app with a native version. What you
+will notice:
+
+- Linux `.deb` installs can now update inside the app on supported systems,
+  falling back to a manual download otherwise.
+- Stable and Nightly are separate installers instead of a switch in Settings.
+- Pen tablet mode uses fixed stroke widths; there is no Pen pressure setting.
+- Clicking a direction icon in **Split view** immediately opens another view of
+  the current document in that direction.
+- If you use the assistant or external MCP, see
+  [the assistant](docs/user/assistant.md) and
+  [connecting an MCP client](docs/user/mcp-clients.md) for one-time setup
+  notes.
+
 ## System requirements
 
 | Platform | Minimum |

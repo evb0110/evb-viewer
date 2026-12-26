@@ -1507,3 +1507,461 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         assert_eq!(facts["isTagged"], true);
     }
 }
+
+fn parse_annotation_sidecar(pdf: &Path) -> (Value, Vec<Value>) {
+    let sidecar = temporary_path("unreadable-sidecar", "jsonl");
+    let _cleanup = RemoveOnDrop(vec![sidecar.clone()]);
+    let result = requests::run(
+        Op::ParseAnnotationsToSink,
+        &[pdf],
+        Some(sidecar.as_ref()),
+        0,
+        &[],
+        b"D:20260830130000Z",
+    );
+    assert!(
+        result.is_ok(),
+        "expected tolerant parse to succeed: {}",
+        String::from_utf8_lossy(&result.error)
+    );
+    let text = String::from_utf8(
+        read_file_bounded(&sidecar, 32 * 1024 * 1024, "annotation parse sidecar").unwrap(),
+    )
+    .unwrap();
+    let mut lines = text.lines();
+    let header: Value = serde_json::from_str(lines.next().expect("header")).unwrap();
+    let mut entries = Vec::new();
+    for line in lines {
+        let chunk: Value = serde_json::from_str(line).unwrap();
+        entries.extend(chunk["entries"].as_array().unwrap().iter().cloned());
+    }
+    (header, entries)
+}
+
+/// Builds a 3-page PDF where page 1 has a readable note ("good-page-note"),
+/// page 2 is mutated by `corrupt_page_two`, and page 3 is a plain readable page.
+fn build_three_page_pdf_with_bad_page_two(
+    label: &str,
+    corrupt_page_two: impl FnOnce(&mut Document, ObjectId, ObjectId, ObjectId),
+) -> PathBuf {
+    let path = temporary_path(label, "pdf");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let good_note = document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => vec![10.into(), 20.into(), 30.into(), 40.into()],
+        "NM" => Object::string_literal("good-page-note"),
+        "Contents" => Object::string_literal("Readable comment on page 1"),
+    });
+    let page1_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {},
+        "Annots" => vec![Object::Reference(good_note)],
+    });
+    let page2_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {},
+    });
+    let page3_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {},
+    });
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![
+                Object::Reference(page1_id),
+                Object::Reference(page2_id),
+                Object::Reference(page3_id),
+            ],
+            "Count" => 3,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        },
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    document.trailer.set("Root", catalog_id);
+    corrupt_page_two(&mut document, pages_id, page2_id, page3_id);
+    document.save(&path).unwrap();
+    path
+}
+
+fn build_one_page_insert_source(label: &str) -> PathBuf {
+    let path = temporary_path(label, "pdf");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {},
+    });
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    document.trailer.set("Root", catalog_id);
+    document.save(&path).unwrap();
+    path
+}
+
+/// Checks the safety rule for page operations on a PDF with an unreadable page 2:
+/// every page operation on another page either preserves the unreadable page
+/// (and its sentinel annotation/payload if any) intact OR refuses cleanly.
+fn assert_page_ops_preserve_or_refuse(
+    pdf: &Path,
+    insert_source: &Path,
+    must_succeed: bool,
+    check_preserved: impl Fn(&Path, usize),
+) {
+    let refused = |out: &Path, error: &[u8]| {
+        let reason = String::from_utf8_lossy(error).to_lowercase();
+        assert!(!must_succeed, "valid page data must survive: {reason}");
+        assert!(!out.exists(), "failed operation published {out:?}");
+        assert!(
+            [
+                "annots",
+                "page tree",
+                "pagetree",
+                "page-tree",
+                "missing object",
+                "not found",
+                "unresolved",
+                "dereference",
+                "reference",
+                "rotate",
+                "rotation",
+                "cyclic",
+                "cycle"
+            ]
+            .iter()
+            .any(|cause| reason.contains(cause)),
+            "unexpected refusal: {reason}"
+        );
+    };
+    // 1. Rotate page 1 (saveMutations with pageRotations)
+    let rot_out = temporary_path("unreadable-rotate", "pdf");
+    let _c1 = RemoveOnDrop(vec![rot_out.clone()]);
+    let rot_payload = br#"{"pageRotations":[{"pageIndex":0,"angle":90}]}"#;
+    let rot = requests::run(
+        Op::SaveMutations,
+        &[pdf],
+        Some(rot_out.as_ref()),
+        0,
+        &[],
+        rot_payload,
+    );
+    if rot.is_ok() {
+        check_preserved(&rot_out, 1);
+    } else {
+        refused(&rot_out, &rot.error);
+    }
+
+    // 2. Reorder pages: [3, 1, 2] -> old page 2 moves to 0-based index 2
+    let reorder_out = temporary_path("unreadable-reorder", "pdf");
+    let _c2 = RemoveOnDrop(vec![reorder_out.clone()]);
+    let reorder = requests::run(
+        Op::ReorderPages,
+        &[pdf],
+        Some(reorder_out.as_ref()),
+        0,
+        &[3, 1, 2],
+        b"",
+    );
+    if reorder.is_ok() {
+        check_preserved(&reorder_out, 2);
+    } else {
+        refused(&reorder_out, &reorder.error);
+    }
+
+    // 3. Insert a page after page 3 -> old page 2 stays at 0-based index 1
+    let insert_out = temporary_path("unreadable-insert", "pdf");
+    let _c3 = RemoveOnDrop(vec![insert_out.clone()]);
+    let insert = requests::run(
+        Op::InsertPages,
+        &[pdf, insert_source],
+        Some(insert_out.as_ref()),
+        3,
+        &[],
+        b"",
+    );
+    if insert.is_ok() {
+        check_preserved(&insert_out, 1);
+    } else {
+        refused(&insert_out, &insert.error);
+    }
+
+    // 4. Delete page 3 -> old page 2 stays at 0-based index 1
+    let delete_out = temporary_path("unreadable-delete", "pdf");
+    let _c4 = RemoveOnDrop(vec![delete_out.clone()]);
+    let delete = requests::run(
+        Op::DeletePages,
+        &[pdf],
+        Some(delete_out.as_ref()),
+        0,
+        &[3],
+        b"",
+    );
+    if delete.is_ok() {
+        check_preserved(&delete_out, 1);
+    } else {
+        refused(&delete_out, &delete.error);
+    }
+}
+
+#[test]
+fn unreadable_page_shared_annotation_descendant_marks_both_owners() {
+    let path =
+        build_three_page_pdf_with_bad_page_two("shared-bad-annotation", |doc, _, second, third| {
+            let missing = doc.new_object_id();
+            let shared = doc.add_object(dictionary! { "Private" => missing });
+            doc.catalog_mut().unwrap().set("AcroForm", shared);
+            for page in [second, third] {
+                let annotation = doc.add_object(dictionary! {
+                    "Subtype" => "Text", "Contents" => Object::string_literal("Still here"),
+                    "Rect" => vec![1.into(), 1.into(), 10.into(), 10.into()],
+                    "Private" => shared,
+                });
+                doc.get_dictionary_mut(page)
+                    .unwrap()
+                    .set("Annots", vec![Object::Reference(annotation)]);
+            }
+        });
+    let _cleanup = RemoveOnDrop(vec![path.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&path);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1, 2]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+}
+
+#[test]
+fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_it() {
+    let insert_src = build_one_page_insert_source("unreadable-insert-src");
+    let _clean_insert = RemoveOnDrop(vec![insert_src.clone()]);
+
+    // Cause 1a: unreadable page object (dangling leaf in /Pages /Kids).
+    let dangling_page_pdf = build_three_page_pdf_with_bad_page_two(
+        "unreadable-dangling-page",
+        |doc, pages_id, page2_id, _| {
+            doc.objects.remove(&page2_id);
+            let _ = pages_id;
+        },
+    );
+    let _c1a = RemoveOnDrop(vec![dangling_page_pdf.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&dangling_page_pdf);
+    assert_eq!(header["pageCount"], 3);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+    assert_page_ops_preserve_or_refuse(
+        &dangling_page_pdf,
+        &insert_src,
+        false,
+        |out, expected_idx| {
+            let (h, _) = parse_annotation_sidecar(out);
+            assert_eq!(h["unreadablePages"], serde_json::json!([expected_idx]));
+        },
+    );
+
+    // Cause 1b: unreadable /Annots on page 2 (non-array value).
+    let bad_annots_pdf =
+        build_three_page_pdf_with_bad_page_two("unreadable-bad-annots", |doc, _, page2_id, _| {
+            doc.get_dictionary_mut(page2_id)
+                .unwrap()
+                .set("Annots", Object::Integer(7));
+        });
+    let _c1b = RemoveOnDrop(vec![bad_annots_pdf.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&bad_annots_pdf);
+    assert_eq!(header["pageCount"], 3);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+    assert_page_ops_preserve_or_refuse(&bad_annots_pdf, &insert_src, false, |out, expected_idx| {
+        let reloaded = Document::load(out).unwrap();
+        let page_id = *reloaded
+            .get_pages()
+            .get(&(expected_idx as u32 + 1))
+            .unwrap();
+        assert_eq!(
+            reloaded
+                .get_dictionary(page_id)
+                .unwrap()
+                .get(b"Annots")
+                .unwrap(),
+            &Object::Integer(7)
+        );
+    });
+
+    // Cause 2: unresolvable page box / rotation on page 2 (cyclic /Rotate reference + annotation).
+    let bad_rotation_pdf =
+        build_three_page_pdf_with_bad_page_two("unreadable-bad-rotation", |doc, _, page2_id, _| {
+            let cyc_a = doc.new_object_id();
+            let cyc_b = doc.new_object_id();
+            doc.set_object(cyc_a, Object::Reference(cyc_b));
+            doc.set_object(cyc_b, Object::Reference(cyc_a));
+            let sentinel = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+                "NM" => Object::string_literal("sentinel-bad-rotate"),
+                "Contents" => Object::string_literal("Must not be lost"),
+            });
+            let p2 = doc.get_dictionary_mut(page2_id).unwrap();
+            p2.set("Rotate", Object::Reference(cyc_a));
+            p2.set("Annots", vec![Object::Reference(sentinel)]);
+        });
+    let _c2 = RemoveOnDrop(vec![bad_rotation_pdf.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&bad_rotation_pdf);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+    assert_page_ops_preserve_or_refuse(
+        &bad_rotation_pdf,
+        &insert_src,
+        false,
+        |out, expected_idx| {
+            let reloaded = Document::load(out).unwrap();
+            let page_id = *reloaded
+                .get_pages()
+                .get(&(expected_idx as u32 + 1))
+                .unwrap();
+            let annots = reloaded
+                .get_dictionary(page_id)
+                .unwrap()
+                .get(b"Annots")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let annot_id = annots[0].as_reference().unwrap();
+            let nm = reloaded
+                .get_dictionary(annot_id)
+                .unwrap()
+                .get(b"NM")
+                .unwrap()
+                .as_str()
+                .unwrap();
+            assert_eq!(nm, b"sentinel-bad-rotate");
+        },
+    );
+
+    // Cause 3: unreadable /IRT relationship on page 2 (cyclic /IRT reference chain),
+    // while a readable sibling note on page 2 AND page 1's note both survive.
+    let bad_irt_pdf =
+        build_three_page_pdf_with_bad_page_two("unreadable-bad-irt", |doc, _, page2_id, _| {
+            let cyc_a = doc.new_object_id();
+            let cyc_b = doc.new_object_id();
+            doc.set_object(cyc_a, Object::Reference(cyc_b));
+            doc.set_object(cyc_b, Object::Reference(cyc_a));
+            let bad_annot = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+                "NM" => Object::string_literal("sentinel-bad-irt"),
+                "IRT" => Object::Reference(cyc_a),
+            });
+            let sibling_annot = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => vec![40.into(), 10.into(), 60.into(), 30.into()],
+                "NM" => Object::string_literal("page2-good-sibling"),
+                "Contents" => Object::string_literal("Sibling on page 2"),
+            });
+            doc.get_dictionary_mut(page2_id).unwrap().set(
+                "Annots",
+                vec![
+                    Object::Reference(bad_annot),
+                    Object::Reference(sibling_annot),
+                ],
+            );
+        });
+    let _c3 = RemoveOnDrop(vec![bad_irt_pdf.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&bad_irt_pdf);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+    assert!(entries.iter().any(|e| e["name"] == "page2-good-sibling"));
+    assert_page_ops_preserve_or_refuse(&bad_irt_pdf, &insert_src, false, |out, expected_idx| {
+        let reloaded = Document::load(out).unwrap();
+        let page_id = *reloaded
+            .get_pages()
+            .get(&(expected_idx as u32 + 1))
+            .unwrap();
+        let annots = reloaded
+            .get_dictionary(page_id)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let has_sentinel = annots.iter().any(|item| {
+            item.as_reference()
+                .ok()
+                .and_then(|id| reloaded.get_dictionary(id).ok())
+                .and_then(|d| d.get(b"NM").ok())
+                .and_then(|v| v.as_str().ok())
+                == Some(b"sentinel-bad-irt".as_slice())
+        });
+        assert!(has_sentinel, "sentinel-bad-irt must remain untouched");
+    });
+
+    // Cause 5: page 2 exceeds MAX_PAGE_ANNOTATIONS (100_001 entries in /Annots).
+    let too_many_pdf = build_three_page_pdf_with_bad_page_two(
+        "unreadable-too-many-annots",
+        |doc, _, page2_id, _| {
+            let sentinel = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+                "NM" => Object::string_literal("sentinel-over-cap"),
+                "Contents" => Object::string_literal("Over-cap page annotation"),
+            });
+            let mut many = Vec::with_capacity(100_001);
+            many.push(Object::Reference(sentinel));
+            many.resize(100_001, Object::Null);
+            doc.get_dictionary_mut(page2_id)
+                .unwrap()
+                .set("Annots", many);
+        },
+    );
+    let _c5 = RemoveOnDrop(vec![too_many_pdf.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&too_many_pdf);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
+    assert_page_ops_preserve_or_refuse(&too_many_pdf, &insert_src, true, |out, expected_idx| {
+        let reloaded = Document::load(out).unwrap();
+        let page_id = *reloaded
+            .get_pages()
+            .get(&(expected_idx as u32 + 1))
+            .unwrap();
+        let annots = reloaded
+            .get_dictionary(page_id)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(annots.len(), 100_001);
+        let annot_id = annots[0].as_reference().unwrap();
+        let nm = reloaded
+            .get_dictionary(annot_id)
+            .unwrap()
+            .get(b"NM")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(nm, b"sentinel-over-cap");
+    });
+}

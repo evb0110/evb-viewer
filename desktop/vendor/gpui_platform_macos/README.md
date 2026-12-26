@@ -84,6 +84,11 @@ appearances (Aqua, DarkAqua, VibrantLight, VibrantDark) to their light/dark/vibr
 `WindowAppearance` variants instead of falling back to `Light` when macOS Increase Contrast is
 on. `window_appearance::tests::high_contrast_appearances_keep_light_or_dark_mode` covers it.
 
+**Scroll log (EVB Viewer).** With `--log`, `src/frame_log.rs` gives the metal layer a subclass
+that times `nextDrawable` and asks each drawable when it was shown. `src/window.rs` stamps
+wheel events, display link ticks and the moment a finished drawing goes to the renderer. Without the option none of it happens.
+Next's `a_frame_log_holds_the_travel_and_the_position_and_no_name` covers the layer.
+
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests window_appearance`.
 Remove each patch, and the local notice entry with the last one, when the
