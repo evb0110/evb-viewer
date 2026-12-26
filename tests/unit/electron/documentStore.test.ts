@@ -545,13 +545,59 @@ describe('desktop document store', () => {
         expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
         await restart();
         store.getDocumentStore().publication.settle = refuse;
+        expect.soft(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
         await store.collectStaleDocuments();
         expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
         expect(await readFile(displaced(pdf))).toEqual(Buffer.from(ORIGINAL));
+        await expect(store.reopenStoredDocument(entry.doc.id, { ownerWebContentsId: 8 })).rejects.toMatchObject({ code: 'ENOENT' });
         await restart();
+        expect.soft(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
         await store.collectStaleDocuments();
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
         expect(existsSync(displaced(pdf))).toBe(false);
+        await expect(store.reopenStoredDocument(entry.doc.id, { ownerWebContentsId: 8 })).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('retains the only displaced original when the destination folder disappears during Discard', async () => {
+        const folder = await mkdtemp(join(tempRoot, 'volume-'));
+        const elsewhere = join(tempRoot, 'disconnected');
+        const pdf = join(folder, 'report.pdf');
+        await copyFile(join(pdfFixtures, 'report.pdf'), pdf);
+        const entry = await store.openDocumentFromFile(pdf, {});
+        const staged = await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+        await rename(pdf, displaced(pdf));
+        await rename(folder, elsewhere);
+        await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+        await restart();
+        expect(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
+        await store.collectStaleDocuments();
+        expect(await readFile(join(elsewhere, basename(displaced(pdf))))).toEqual(Buffer.from(ORIGINAL));
+        await rename(elsewhere, folder);
+        await restart();
+        expect(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
+        await store.collectStaleDocuments();
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(pdf))).toBe(false);
+        expect(existsSync(staged)).toBe(false);
+        expect(existsSync(join(tempRoot, 'store', entry.doc.path('manifest.json')))).toBe(false);
+    });
+
+    it('does not acknowledge Discard if its disposition cannot be written', async () => {
+        const { pdf, entry } = await openPdf();
+        await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+        await rename(pdf, displaced(pdf));
+        const { port } = entry.doc.store;
+        entry.doc.store.port = {
+            ...port,
+            writeAtomic: (path, bytes) =>
+                path === entry.doc.path('manifest.json')
+                    ? Promise.reject(new Error('manifest unavailable'))
+                    : port.writeAtomic(path, bytes),
+        };
+        await expect(store.discardOpenDocument(entry)).rejects.toThrow('manifest unavailable');
+        await restart();
+        expect(await store.unheldUnsavedDocuments()).toContain(entry.doc.id);
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
     });
 
     it('puts the PDF back when a crash left it displaced and the new bytes not yet installed', async () => {

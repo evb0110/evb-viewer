@@ -86,6 +86,9 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
             if (manifest && isDirty(manifest) && !(unnamed && isOpenOnlyManifest(manifest))) {
                 unsaved.push(id);
                 surviving.add(id);
+            } else if (manifest?.unsettled !== undefined || manifest?.pendingPublish !== undefined) {
+                // The discarded work is not an offer, but its publication journal is still needed.
+                surviving.add(id);
             } else if (!manifest || unnamed) {
                 await port.remove(dir);
                 removed.push(id);

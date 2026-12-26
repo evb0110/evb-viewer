@@ -82,6 +82,8 @@ export interface IManifest {
     readonly pendingPublish?: IPendingPublish | undefined;
     /** Earlier publishes a later one followed before they could be settled, for example while their destination could not be read. */
     readonly unsettled?: readonly IPendingPublish[] | undefined;
+    /** Discard was accepted. The directory survives only to settle interrupted publications, never to recover edits. */
+    readonly discarded?: true | undefined;
     /** The immutable file holding the drafts that apply to `current`; absent when there are none. */
     readonly drafts?: string | undefined;
 }
@@ -143,6 +145,7 @@ function isManifest(value: unknown): value is IManifest {
         isOptionalString(value.baseline) &&
         isOptionalString(value.destinationTextIdentity) &&
         (value.drafts === undefined || (typeof value.drafts === 'string' && DRAFTS_FILE_PATTERN.test(value.drafts))) &&
+        (value.discarded === undefined || value.discarded === true) &&
         (value.pendingPublish === undefined || isPendingPublish(value.pendingPublish)) &&
         (value.unsettled === undefined || (Array.isArray(value.unsettled) && value.unsettled.every(isPendingPublish)))
     );
@@ -158,6 +161,9 @@ export function decodeManifest(bytes: Uint8Array): IManifest {
 
 /** Dirty: drafts exist, a publish is unresolved, or the current bytes are not known to equal the baseline. */
 export function isDirty(manifest: IManifest) {
+    if (manifest.discarded) {
+        return false;
+    }
     const { current } = manifest;
     return (
         manifest.drafts !== undefined ||
