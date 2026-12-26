@@ -602,8 +602,15 @@
                                             class="scan-inspector-select"
                                             content-class="scan-inspector-select-content"
                                             :aria-label="t('scanCleanup.advanced.binarization.label')"
+                                            :aria-describedby="binarizationDescriptionId"
                                             @update:model-value="updateDocument('binarization', $event)"
                                         />
+                                        <p
+                                            :id="binarizationDescriptionId"
+                                            class="app-inspector-note"
+                                            data-binarization-description
+                                            >{{ binarizationDescription }}</p
+                                        >
                                     </div>
                                     <div
                                         v-if="bwThresholdShown"
@@ -993,6 +1000,7 @@ const advancedOpen = ref(false);
 const placementOpen = ref(false);
 const hoveredAnchorLabel = ref('');
 const advancedBadgeId = useId();
+const binarizationDescriptionId = useId();
 const bwThresholdNoteId = useId();
 const placementLabelId = useId();
 const placementValueId = useId();
@@ -1142,6 +1150,7 @@ const marginSideFields = computed(() =>
     })),
 );
 const binarizationModelValue = computed(() => settings.binarization ?? 'auto');
+const binarizationDescription = computed(() => t(`scanCleanup.advanced.binarization.description.${binarizationModelValue.value}`));
 const despeckleLevelModelValue = computed(() => settings.despeckleLevel ?? ((settings.despeckle ?? true) ? 'normal' : 'off'));
 const normalizeIlluminationModelValue = computed(() => settings.normalizeIllumination ?? true);
 const autoDewarpModelValue = computed(() => settings.autoDewarp ?? false);

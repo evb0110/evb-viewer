@@ -1,7 +1,7 @@
 # Pen tablets
 
-EVB Viewer reads pen pressure from Wacom and other pen tablets on macOS,
-Windows and Linux. **Pen tablet mode** tunes annotation for a pen.
+**Pen tablet mode** tunes annotation for Wacom and other pen tablets on macOS,
+Windows and Linux.
 
 ## Pen tablet mode
 
@@ -21,27 +21,29 @@ on Windows and Linux). While it is on:
   touch them and are removed together when you lift, as one step that **Undo**
   restores. The side button erases while Draw or a shape tool is on.
 
-**Pen pressure** in Settings sets how much pressing harder widens a stroke:
-**Off**, **Normal** or **Strong**. A PDF ink annotation has one width, so a
-stroke takes the width of its average pressure.
+Ink strokes use the fixed width selected in the Annotations sidebar. Pen
+pressure sensitivity is not supported in the native desktop app, and there is
+no Pen pressure setting in Settings.
 
 ## Whiteboard
 
 **View → New Whiteboard** (Command-Shift-B on macOS, Ctrl+Shift+B on Windows
 and Linux), or **New Whiteboard** in the Annotations sidebar, opens a blank A4
 page in a new pane to the right of the document you are reading. With no
-document open, it opens in the current tab. To put the board on a different
-side, choose **Split view** on the tab row, pick a direction, then choose
-**New Whiteboard**. Double-click the board's tab to work on it alone and
-double-click again to bring the other panes back.
+document open, it opens in the current tab. To move the board to another side
+on desktop, drag its tab to the left, right, top or bottom edge of the pane (in
+the web app, you can also pick a direction under **Split view** first).
+Double-click the board's tab to work on it alone and double-click again to
+bring the other panes back.
 
 - The whiteboard opens with **Draw** selected, and every tool stays on after
   each mark, as in pen tablet mode. Open the sidebar for the other tools,
   colors and thickness.
 - **Add page** in the Annotations sidebar adds a blank page at the end and
   shows it.
-- **Maximize Pane** (Command-Shift-Return) shows the whiteboard alone; press it
-  again to see the document beside it.
+- **Maximize Pane** (Command-Shift-Return on macOS, Ctrl+Shift+Enter on Windows
+  and Linux) shows the whiteboard alone; press it again to see the document
+  beside it.
 - Closing the whiteboard saves it without asking. On the desktop app it is
   kept as `Whiteboard <date> <time>.pdf` in the `Whiteboards` folder of the
   app's data folder and appears under Recent files. In the web app it is kept
