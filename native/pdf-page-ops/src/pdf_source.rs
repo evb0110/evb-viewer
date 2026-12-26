@@ -274,10 +274,9 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     mutations: &NativeMutationsFile,
 ) -> Result<Option<LocatedPages>> {
-    // 1. Load catalog, full page tree, and inherited geometry keys without
-    //    touching page /Contents, /Resources, /Annots, /StructTreeRoot, or
-    //    /Outlines. Loading every page-tree node also ensures corrupt leaf
-    //    page objects are refused before writing and gives exact leaf counts.
+    // 1. Load the catalog, full page tree and inherited geometry. The reader
+    //    checks stream boundaries on every page before an append, without
+    //    retaining the content streams or following resources and annotations.
     target.load_page_tree_all(true)?;
 
     let plan = MutationLoadPlan::from_mutations(mutations);
