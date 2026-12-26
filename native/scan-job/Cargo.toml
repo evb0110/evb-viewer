@@ -16,7 +16,7 @@ evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
 evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops" }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
-evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "c5c53908365d908dfe9daf06a9e9567550b0f7b2" }
+evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "e820b34b00fc152c006350b1ef1c0cb5054e574e" }
 serde.workspace = true
 serde_json.workspace = true
 ts-rs = { version = "12.0.1", optional = true, features = ["serde-json-impl", "no-serde-warnings"] }
