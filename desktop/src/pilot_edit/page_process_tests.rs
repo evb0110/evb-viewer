@@ -5766,81 +5766,94 @@ fn mirrored_crop_writes_visually_mirrored_crop_boxes_on_rotated_pages() {
         ([x, y, x + w, y + h], rot)
     };
 
-    let cases: &[(&str, [u16; 4], Margins, [[f64; 4]; 4])] = &[
+    struct Case {
+        name: &'static str,
+        rotations: [u16; 4],
+        margins: Margins,
+        expected: [[f64; 4]; 4],
+    }
+
+    let cases = [
         // /Rotate 90 on [0 0 300 200]: visual left=60 (phys bottom), right=10 (phys top),
         // top=15 (phys left), bottom=25 (phys right). Opposite parity swaps phys top<->bottom.
-        (
-            "mirror-crop-rot90",
-            [90, 90, 90, 90],
-            Margins {
+        Case {
+            name: "mirror-crop-rot90",
+            rotations: [90, 90, 90, 90],
+            margins: Margins {
                 top: 10.,
                 bottom: 60.,
                 left: 15.,
                 right: 25.,
             },
-            [
+            expected: [
                 [15., 60., 275., 190.],
                 [15., 10., 275., 140.],
                 [15., 60., 275., 190.],
                 [15., 10., 275., 140.],
             ],
-        ),
+        },
         // /Rotate 270 on [0 0 300 200]: visual left=60 (phys top), right=10 (phys bottom),
         // top=15 (phys right), bottom=25 (phys left). Opposite parity swaps phys top<->bottom.
-        (
-            "mirror-crop-rot270",
-            [270, 270, 270, 270],
-            Margins {
+        Case {
+            name: "mirror-crop-rot270",
+            rotations: [270, 270, 270, 270],
+            margins: Margins {
                 top: 60.,
                 bottom: 10.,
                 left: 25.,
                 right: 15.,
             },
-            [
+            expected: [
                 [25., 10., 285., 140.],
                 [25., 60., 285., 190.],
                 [25., 10., 285., 140.],
                 [25., 60., 285., 190.],
             ],
-        ),
+        },
         // /Rotate 0 baseline on [0 0 300 200].
-        (
-            "mirror-crop-rot0",
-            [0, 0, 0, 0],
-            Margins {
+        Case {
+            name: "mirror-crop-rot0",
+            rotations: [0, 0, 0, 0],
+            margins: Margins {
                 top: 15.,
                 bottom: 25.,
                 left: 60.,
                 right: 10.,
             },
-            [
+            expected: [
                 [60., 25., 290., 185.],
                 [10., 25., 240., 185.],
                 [60., 25., 290., 185.],
                 [10., 25., 240., 185.],
             ],
-        ),
+        },
         // Mixed duplex [0, 180, 0, 180] on [0 0 300 200]: even 180° pages keep physical x=[60,290]
         // (visually left=10, right=60) and map visual top=15/bottom=25 to physical y=[15,175].
-        (
-            "mirror-crop-mixed-0-180",
-            [0, 180, 0, 180],
-            Margins {
+        Case {
+            name: "mirror-crop-mixed-0-180",
+            rotations: [0, 180, 0, 180],
+            margins: Margins {
                 top: 15.,
                 bottom: 25.,
                 left: 60.,
                 right: 10.,
             },
-            [
+            expected: [
                 [60., 25., 290., 185.],
                 [60., 15., 290., 175.],
                 [60., 25., 290., 185.],
                 [60., 15., 290., 175.],
             ],
-        ),
+        },
     ];
 
-    for (name, rots, margins, expected_boxes) in cases {
+    for Case {
+        name,
+        rotations: rots,
+        margins,
+        expected: expected_boxes,
+    } in &cases
+    {
         let mut doc = check_pdf(name, |path| write_rotated(path, rots));
         let initial_pages = boxes(&doc);
         run(
