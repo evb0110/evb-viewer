@@ -4,7 +4,7 @@ use super::{Dialog, Panel, protected::Saving, text};
 use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
-    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveAsReceipt},
+    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveReceipt},
     workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Window};
@@ -17,13 +17,14 @@ pub(in crate::viewport) enum AfterOcr {
     /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
+        shown: bool,
         ticket: Box<StepTicket>,
     },
     Equalize,
     Optimize,
-    Save(Saving, Option<SaveAsReceipt>),
+    Save(Saving, Option<SaveReceipt>),
     /// A save whose destination is chosen already.
-    Publish(FailedSave, Option<SaveAsReceipt>),
+    Publish(FailedSave, Option<SaveReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {
@@ -142,7 +143,7 @@ impl Viewer {
                 self.run_page_op_for(op, generation, agent, cx)
             }
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
-            AfterOcr::Step { redo, .. } => self.history_stopping_ocr(redo, question.run, cx),
+            AfterOcr::Step { redo, shown, .. } => self.step_history(redo, shown, question.run, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {

@@ -92,7 +92,7 @@ version = "1"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.ashpd]
-version = "0.13"
+version = "0.14"
 features = [
     "async-io",
     "inhibit",

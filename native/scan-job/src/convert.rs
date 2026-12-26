@@ -828,6 +828,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             }
         }
     }
+    if let Some(scale) = canvas_acc.cropped_margin_scale() {
+        for page in &mut pages {
+            page.options.cropped_margin_scale = Some(scale);
+        }
+    }
     let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     if canvas.is_none() && detection_open {
         // Open detection has classified no sheet yet. Pages keep their own

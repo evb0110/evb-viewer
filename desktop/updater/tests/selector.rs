@@ -27,6 +27,7 @@ use std::{
 };
 
 const LATEST: &str = "/landing/api/releases/latest";
+const NATIVE_MAC: &str = "/landing/api/releases/native-nightly?platform=mac";
 const NEXT: &str = "/landing/api/releases/next";
 const REST: &str = "/api/repos/evb0110/evb-viewer/releases/tags";
 const DOWNLOAD: &str = "/gh/evb0110/evb-viewer/releases/download";
@@ -138,10 +139,20 @@ struct Release {
 
 impl Release {
     fn new(target: Target, version_tag: &str) -> Self {
+        Self::for_product(target, version_tag, false)
+    }
+
+    fn for_product(target: Target, version_tag: &str, native_nightly: bool) -> Self {
         let server = Server::new();
         let version = &version_tag[1..];
         let nightly = tag(version_tag).channel() == Channel::Nightly;
-        let (feed_name, product, github) = if nightly {
+        let (feed_name, product, github) = if native_nightly {
+            (
+                "native-nightly",
+                "EVB-Viewer",
+                format!("native-{version_tag}"),
+            )
+        } else if nightly {
             ("next", "EVB-Viewer-Next", format!("next-{version_tag}"))
         } else {
             ("latest", "EVB-Viewer", version_tag.to_owned())
@@ -161,7 +172,15 @@ impl Release {
             "version: {version}\nfiles:\n  - url: {artifact}\n    sha512: {digest}\n    size: {}\npath: {artifact}\nsha512: {digest}\nreleaseDate: '2026-12-20T00:00:00.000Z'\n",
             BYTES.len()
         );
-        if nightly {
+        if native_nightly {
+            landing(&server, LATEST, "v0.2.0");
+            let endpoint = if target == MAC {
+                NATIVE_MAC
+            } else {
+                "/landing/api/releases/native-nightly?platform=all"
+            };
+            landing(&server, endpoint, &github);
+        } else if nightly {
             landing(&server, LATEST, "v9.0.0");
             landing(&server, NEXT, &github);
         }
@@ -1623,7 +1642,7 @@ fn a_successor_is_offered_only_from_a_release_marked_as_native() {
 }
 
 /// The way back. Electron's own feed lists its DMG and block map sizes, and
-/// names the oldest Windows it supports.
+/// names the oldest system it supports. Compare versions only within one OS.
 #[test]
 fn a_higher_electron_release_on_the_same_feed_is_accepted() {
     for (target, policy, signer) in [
@@ -1644,7 +1663,10 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
                 "path: ",
                 &format!("  - url: {dmg}\n    sha512: {digest}\n    size: 7\npath: "),
             );
-        } else {
+        }
+        if target == MAC && cfg!(target_os = "macos") {
+            feed.push_str("minimumSystemVersion: 23.0.0\n");
+        } else if target.os == Os::Windows && cfg!(windows) {
             feed.push_str("minimumSystemVersion: 10.0.17134\n");
         }
         release.replace_feed(feed);
@@ -1652,6 +1674,103 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
         let root = tempfile::tempdir().unwrap();
         staged(&updater, &stable(&tag(NATIVE)), root.path(), signer).unwrap();
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_release_for_a_newer_system_is_no_update_and_no_error() {
+    let (target, policy) = if cfg!(windows) {
+        (WIN, UNSIGNED)
+    } else {
+        (MAC, APPLE)
+    };
+    let mut release = Release::new(target, LATER);
+    let feed = format!("{}minimumSystemVersion: 999.0.0\n", release.feed);
+    release.replace_feed(feed);
+    let selection = release
+        .updater(target, policy)
+        .check(&stable(&tag(NATIVE)))
+        .unwrap();
+    assert!(matches!(
+        selection,
+        Selection::UpToDate { latest: None, .. }
+    ));
+}
+
+const VIEWER_APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
+    team_id: "TEST000001",
+    bundle_id: "com.evb.viewer",
+};
+
+#[test]
+fn native_nightly_can_return_to_a_newer_stable_when_its_route_is_missing() {
+    let release = Release::new(MAC, "v0.2.1");
+    release.server.set(NATIVE_MAC, Response::status(404));
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let stage = updater
+        .recheck(&request, dir.path(), &Signer("TEST000001"))
+        .unwrap();
+    assert_eq!(stage.tag(), &tag("v0.2.1"));
+}
+
+#[test]
+fn native_nightly_outage_keeps_the_staged_update_when_stable_is_older() {
+    let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
+    release.server.set(NATIVE_MAC, Response::status(502));
+    assert!(matches!(recheck(), Err(Refusal::Unavailable(_))));
+    landing(&release.server, NATIVE_MAC, &release.tag);
+    assert_eq!(recheck().unwrap().tag(), &tag("v0.2.1-nightly.20261226.10"));
+}
+
+#[test]
+fn native_nightly_rechecks_both_feeds_and_yields_to_stable() {
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let candidate = available(&updater, &request);
+    assert_eq!(
+        candidate.artifact_name(),
+        "EVB-Viewer-0.2.1-nightly.20261226.10-arm64.zip"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
+    assert_eq!(recheck().unwrap().tag(), &candidate.tag);
+    landing(&release.server, LATEST, "v0.2.1");
+    assert!(matches!(recheck(), Err(Refusal::Superseded { .. })));
+
+    let final_release = Release::new(MAC, "v0.2.1");
+    landing(&final_release.server, NATIVE_MAC, &release.tag);
+    let updater = final_release.updater(MAC, VIEWER_APPLE);
+    assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
+    final_release.server.set(NATIVE_MAC, none_eligible());
+    assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
+    landing(&final_release.server, LATEST, "v0.2.0");
+    assert!(matches!(
+        updater.check(&request),
+        Ok(Selection::UpToDate { .. })
+    ));
+    for foreign in [TAG, "next-v0.2.1-nightly.20261226.11", "native-v0.2.1"] {
+        landing(&final_release.server, NATIVE_MAC, foreign);
+        assert!(updater.check(&request).is_err(), "{foreign}");
+    }
+    // An ordinary Stable build never requests this endpoint.
+    assert!(matches!(
+        updater.check(&stable(&tag("v0.2.0"))),
+        Ok(Selection::UpToDate { .. })
+    ));
 }
 
 #[test]
