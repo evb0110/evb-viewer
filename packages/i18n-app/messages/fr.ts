@@ -3251,6 +3251,7 @@ export default {
             'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
         completeTitle: 'Votre travail dans EVB Viewer Next se trouve maintenant dans EVB Viewer.',
         completeDescription: 'Vous pouvez supprimer EVB Viewer Next.',
+        checkPersonalFiles: 'Avant de la supprimer, vérifiez si l’application contient des fichiers personnels.',
         checkFolder:
             'Le dossier {path} contient des éléments étrangers à l’application. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
         unreadable:

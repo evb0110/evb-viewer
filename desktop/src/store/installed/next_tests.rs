@@ -1945,81 +1945,142 @@ fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
     assert_eq!(fs::read(pair.board()).unwrap(), vec![b'n'; 300 * 1024]);
 }
 
-fn next_note(pair: &Pair) -> io::Result<Option<Notice>> {
-    completion_at(&pair.next, &pair.profile, &pair.root, || {
-        Some(NextApp::Missing)
-    })
+fn next_notes(pair: &Pair) -> io::Result<Vec<Notice>> {
+    let mut notes = Vec::new();
+    completion_at(
+        &pair.next,
+        &pair.profile,
+        &pair.root,
+        || Some(NextApp::Installed(pair.base.join("Next"))),
+        |notice| notes.push(notice),
+    )?;
+    Ok(notes)
 }
 
 fn complete(pair: &Pair) -> io::Result<bool> {
-    Ok(matches!(
-        next_note(pair)?,
-        Some(Notice::Complete {
-            advice: Some(_),
-            ..
-        })
-    ))
+    Ok(next_notes(pair)?.iter().any(|note| {
+        matches!(
+            note,
+            Notice::Complete {
+                advice: Some(_),
+                ..
+            }
+        )
+    }))
 }
 
 fn show_completion(pair: &Pair) {
-    let Some(Notice::Complete { marks, .. }) = next_note(pair).unwrap() else {
-        panic!("no notice to show")
-    };
-    completion_shown(&marks);
+    let notes = next_notes(pair).unwrap();
+    assert!(!notes.is_empty());
+    for note in notes {
+        let Notice::Complete { marks, .. } = note else {
+            panic!("unexpected notice")
+        };
+        completion_shown(&marks);
+    }
+}
+
+#[test]
+fn a_missing_installation_gets_only_the_move_notice() {
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    let mut notes = Vec::new();
+    completion_at(
+        &pair.next,
+        &pair.profile,
+        &pair.root,
+        || Some(NextApp::Missing),
+        |note| notes.push(note),
+    )
+    .unwrap();
+    assert!(matches!(
+        notes.as_slice(),
+        [Notice::Complete { advice: None, .. }]
+    ));
+}
+
+#[test]
+fn a_blocked_installation_check_does_not_hold_back_the_move() {
+    use std::sync::mpsc;
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    std::thread::scope(|scope| {
+        let (send, notices) = mpsc::channel();
+        let (checking, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let work = &pair;
+        scope.spawn(move || {
+            completion_at(
+                &work.next,
+                &work.profile,
+                &work.root,
+                || {
+                    // This drive gives no answer until the reader has seen the notice.
+                    checking.send(()).unwrap();
+                    let _ = wait.recv();
+                    None
+                },
+                |note| send.send(note).unwrap(),
+            )
+            .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Notice::Complete {
+            advice: None,
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("expected the move confirmation first")
+        };
+        completion_shown(&marks);
+        assert!(matches!(
+            next_notes(&pair).unwrap().as_slice(),
+            [Notice::Complete {
+                advice: Some(_),
+                ..
+            }]
+        ));
+        drop(release);
+    });
 }
 
 #[test]
 fn each_clean_import_is_reported_even_when_older_work_blocks_advice() {
     let pair = Pair::filled();
-    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
-    assert!(matches!(
-        next_note(&pair).unwrap(),
-        Some(Notice::Complete {
-            moved: true,
-            advice: Some(_),
-            ..
-        })
-    ));
-    show_completion(&pair);
-    assert_eq!(next_note(&pair).unwrap(), None);
     let saved = pair.base.join("saved.pdf");
-    for blocked in [false, true] {
-        let board = if blocked { "third.pdf" } else { "second.pdf" };
-        write(
-            &pair.next.join("Whiteboards").join(board),
-            b"%PDF-1.7 a new drawing",
-        );
+    for board in [None, Some("second.pdf"), Some("third.pdf")] {
+        if let Some(board) = board {
+            write(
+                &pair.next.join("Whiteboards").join(board),
+                b"%PDF-1.7 a new drawing",
+            );
+        }
+        let blocked = board == Some("third.pdf");
         if blocked {
             fs::rename(pair.board(), &saved).unwrap();
         }
         assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
-        let Some(Notice::Complete {
-            moved,
-            advice,
-            marks,
-        }) = next_note(&pair).unwrap()
-        else {
-            panic!("new work moved without a notice")
-        };
-        assert!(moved);
-        assert_eq!(advice.is_none(), blocked);
-        completion_shown(&marks);
-        assert_eq!(next_note(&pair).unwrap(), None);
+        let notes = next_notes(&pair).unwrap();
+        assert!(matches!(
+            notes.first(),
+            Some(Notice::Complete { advice: None, .. })
+        ));
+        assert_eq!(complete(&pair).unwrap(), !blocked);
+        show_completion(&pair);
+        assert!(next_notes(&pair).unwrap().is_empty());
     }
-    // Repairing the earlier loss enables the advice without repeating the factual message.
-    // The draft also needs the original board's modification time.
+    // Restore the original with its modification time so the draft opens again.
     fs::rename(saved, pair.board()).unwrap();
     assert!(pair.refused().is_empty());
     assert!(matches!(
-        next_note(&pair).unwrap(),
-        Some(Notice::Complete {
-            moved: false,
+        next_notes(&pair).unwrap().as_slice(),
+        [Notice::Complete {
             advice: Some(_),
             ..
-        })
+        }]
     ));
     show_completion(&pair);
-    assert_eq!(next_note(&pair).unwrap(), None);
+    assert!(next_notes(&pair).unwrap().is_empty());
 }
 
 #[gpui::test]

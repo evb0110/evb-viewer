@@ -91,7 +91,6 @@ pub(crate) enum Notice {
     Linked(PathBuf),
     /// A successful move and the stronger check for removal advice are independent.
     Complete {
-        moved: bool,
         advice: Option<NextApp>,
         marks: Vec<PathBuf>,
     },
@@ -1275,13 +1274,12 @@ fn installed_next(_profile: &Path) -> Option<NextApp> {
 
 /// After a usable start. A pending import or missing older work can veto
 /// advice about Next without silencing a newer successful move.
-pub(crate) fn completion(profile: &Path, root: &Path) -> Option<Notice> {
-    next_profile()
-        .and_then(|next| completion_at(&next, profile, root, || installed_next(profile)))
-        .unwrap_or_else(|error| {
-            log::warn!("cannot check what moved from EVB Viewer Next: {error}");
-            None
-        })
+pub(crate) fn completion(profile: &Path, root: &Path, tell: impl FnMut(Notice)) {
+    if let Err(error) = next_profile()
+        .and_then(|next| completion_at(&next, profile, root, || installed_next(profile), tell))
+    {
+        log::warn!("cannot check what moved from EVB Viewer Next: {error}");
+    }
 }
 
 pub(super) fn completion_at(
@@ -1289,7 +1287,8 @@ pub(super) fn completion_at(
     profile: &Path,
     root: &Path,
     discover: impl FnOnce() -> Option<NextApp>,
-) -> io::Result<Option<Notice>> {
+    mut tell: impl FnMut(Notice),
+) -> io::Result<()> {
     let records = receipts(profile)?;
     let mut marks = Vec::new();
     let mut pending = Vec::new();
@@ -1305,28 +1304,25 @@ pub(super) fn completion_at(
             pending.push(advised);
         }
     }
-    let moved = !marks.is_empty();
-    let advice = if pending.is_empty() {
-        None
-    } else {
-        match complete_at(next, profile, root, &records) {
-            Ok(true) => discover(),
-            Ok(false) => None,
-            Err(error) if moved => {
-                log::warn!("cannot confirm all previous imports: {error}");
-                None
-            }
-            Err(error) => return Err(error),
-        }
-    };
-    if advice.is_some() {
-        marks.extend(pending);
+    // A registered installation can be on a drive which never responds.
+    // Deliver the move before checking even the older imports.
+    if !marks.is_empty() {
+        tell(Notice::Complete {
+            advice: None,
+            marks,
+        });
     }
-    Ok((!marks.is_empty()).then_some(Notice::Complete {
-        moved,
-        advice,
-        marks,
-    }))
+    if !pending.is_empty()
+        && complete_at(next, profile, root, &records)?
+        && let Some(app) = discover()
+        && app != NextApp::Missing
+    {
+        tell(Notice::Complete {
+            advice: Some(app),
+            marks: pending,
+        });
+    }
+    Ok(())
 }
 
 fn complete_at(next: &Path, profile: &Path, root: &Path, records: &[Receipt]) -> io::Result<bool> {

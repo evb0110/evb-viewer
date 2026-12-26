@@ -971,16 +971,23 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             update::after_next_import(cx, move |cx| {
-                let completion = cx.background_executor().spawn(async move {
-                    crate::store::installed::next::remove_previews(&profile);
-                    crate::store::installed::next::take_models(&profile);
-                    if let Some(read) = folders_read {
-                        read.await.ok()?;
-                    }
-                    crate::store::installed::next::completion(&profile, &root)
-                });
+                let (send, mut notices) = mpsc::unbounded();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::store::installed::next::remove_previews(&profile);
+                        crate::store::installed::next::take_models(&profile);
+                        if let Some(read) = folders_read
+                            && read.await.is_err()
+                        {
+                            return;
+                        }
+                        crate::store::installed::next::completion(&profile, &root, |notice| {
+                            let _ = send.unbounded_send(notice);
+                        });
+                    })
+                    .detach();
                 cx.spawn(async move |cx| {
-                    if let Some(notice) = completion.await {
+                    while let Some(notice) = notices.next().await {
                         cx.update(|cx| session::tell_about_next_app(notice, cx));
                     }
                 })

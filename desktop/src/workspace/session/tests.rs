@@ -9310,8 +9310,7 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
     cx.update(|cx| {
         tell_about_next_app(
             Notice::Complete {
-                moved: true,
-                advice: Some(NextApp::Missing),
+                advice: None,
                 marks: vec![record.clone()],
             },
             cx,
@@ -9324,21 +9323,17 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
     cx.run_until_parked();
     assert!(record.exists());
     cx.read(|cx| {
-        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+        let item = toasts.read(cx).item_for_test("next-moved-notice").unwrap();
         assert_eq!(
             item.title.as_ref(),
             "Your work from EVB Viewer Next is now in EVB Viewer."
         );
-        assert_eq!(
-            item.description.as_deref(),
-            Some("You can delete EVB Viewer Next.")
-        );
+        assert!(item.description.is_none());
         assert!(item.actions.is_empty() && item.copy_text.is_none());
     });
     cx.update(|cx| {
         tell_about_next_app(
             Notice::Complete {
-                moved: true,
                 advice: Some(NextApp::Installed(dir.path().to_owned())),
                 marks: vec![],
             },
@@ -9353,7 +9348,15 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
             1
         );
         #[cfg(target_os = "macos")]
-        assert_eq!(item.actions[0].label.as_ref(), "Show in Finder");
+        {
+            assert_eq!(item.actions[0].label.as_ref(), "Show in Finder");
+            assert!(
+                item.description
+                    .as_deref()
+                    .unwrap()
+                    .contains("Check for your own files")
+            );
+        }
         #[cfg(windows)]
         assert_eq!(item.actions[0].label.as_ref(), "Installed apps");
         #[cfg(target_os = "linux")]
@@ -9382,7 +9385,6 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
         cx.update(|cx| {
             tell_about_next_app(
                 Notice::Complete {
-                    moved: false,
                     advice: Some(advice),
                     marks: vec![],
                 },
@@ -9401,23 +9403,9 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
             assert!(item.copy_text.is_none());
         });
     }
-    cx.update(|cx| {
-        tell_about_next_app(
-            Notice::Complete {
-                moved: true,
-                advice: None,
-                marks: vec![],
-            },
-            cx,
-        )
-    });
-    cx.run_until_parked();
+    // Advice has its own slot and cannot replace a queued move confirmation.
     cx.read(|cx| {
-        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
-        assert_eq!(
-            item.title.as_ref(),
-            "Your work from EVB Viewer Next is now in EVB Viewer."
-        );
+        let item = toasts.read(cx).item_for_test("next-moved-notice").unwrap();
         assert!(item.description.is_none() && item.actions.is_empty() && item.copy_text.is_none());
     });
 }

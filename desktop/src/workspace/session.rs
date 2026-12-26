@@ -2994,6 +2994,7 @@ pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &m
 
 fn tell_about_next(notice: NextNotice, cx: &mut App) {
     let id = match notice {
+        NextNotice::Complete { advice: None, .. } => "next-moved-notice",
         NextNotice::Complete { .. } => "next-app-notice",
         NextNotice::Moved(_) => "next-import-notice",
         _ => "next-postponed-notice",

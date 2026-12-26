@@ -3230,6 +3230,7 @@ export default {
             'La cartella dei dati di EVB Viewer Next, {path}, è un collegamento. Nulla è stato trasferito. Metti la cartella vera al posto del collegamento, poi riavvia EVB Viewer.',
         completeTitle: 'Il tuo lavoro in EVB Viewer Next è ora in EVB Viewer.',
         completeDescription: 'Puoi eliminare EVB Viewer Next.',
+        checkPersonalFiles: 'Prima di eliminarla, controlla se l’app contiene file personali.',
         checkFolder:
             'La cartella {path} contiene elementi estranei all’app. Sposta i tuoi file altrove prima di disinstallare EVB Viewer Next.',
         unreadable:

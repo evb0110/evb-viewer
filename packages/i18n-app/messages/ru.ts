@@ -3301,6 +3301,7 @@ export default {
             'Папка данных EVB Viewer Next, {path}, является ссылкой. Ничего не перенесено. Поместите на место ссылки саму папку и снова запустите EVB Viewer.',
         completeTitle: 'Ваша работа из EVB Viewer Next теперь в EVB Viewer.',
         completeDescription: 'Можно удалить EVB Viewer Next.',
+        checkPersonalFiles: 'Перед удалением проверьте, нет ли в приложении ваших файлов.',
         checkFolder:
             'В папке {path} есть файлы или папки, которые не входят в состав приложения. Перед удалением EVB Viewer Next перенесите свои файлы в другую папку.',
         unreadable:

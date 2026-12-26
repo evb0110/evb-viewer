@@ -3221,6 +3221,7 @@ export default {
             'A pasta de dados do EVB Viewer Next, {path}, é um link. Nada foi transferido. Coloque a pasta real no lugar do link e inicie o EVB Viewer novamente.',
         completeTitle: 'Seu trabalho do EVB Viewer Next agora está no EVB Viewer.',
         completeDescription: 'Você pode excluir o EVB Viewer Next.',
+        checkPersonalFiles: 'Antes de excluir o aplicativo, verifique se ele contém arquivos pessoais.',
         checkFolder:
             'A pasta {path} contém itens que não fazem parte do aplicativo. Mova seus arquivos para outra pasta antes de desinstalar o EVB Viewer Next.',
         unreadable:

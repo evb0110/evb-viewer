@@ -3220,6 +3220,7 @@ export default {
             'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Pon la carpeta real en lugar del enlace y vuelve a iniciar EVB Viewer.',
         completeTitle: 'Tu trabajo de EVB Viewer Next ya está en EVB Viewer.',
         completeDescription: 'Puedes eliminar EVB Viewer Next.',
+        checkPersonalFiles: 'Antes de eliminar la aplicación, comprueba si contiene archivos personales.',
         checkFolder:
             'La carpeta {path} contiene elementos ajenos a la aplicación. Mueve tus archivos a otra carpeta antes de desinstalar EVB Viewer Next.',
         unreadable: 'No se pudo revisar toda la carpeta {path}. Mueve tus archivos a otra carpeta antes de desinstalar EVB Viewer Next.',

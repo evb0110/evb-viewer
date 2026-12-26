@@ -2117,11 +2117,7 @@ impl WorkspaceWindow {
                     },
                 ))
             }
-            Notice::Complete {
-                moved,
-                advice,
-                marks,
-            } => {
+            Notice::Complete { advice, marks } => {
                 use evb_updater::successor::NextApp;
                 let path_text = |key, path: &Path| {
                     strings
@@ -2132,10 +2128,20 @@ impl WorkspaceWindow {
                     Some(NextApp::CheckFolder(path)) => path_text("nextImport.checkFolder", path),
                     Some(NextApp::Unreadable(path)) => path_text("nextImport.unreadable", path),
                     Some(NextApp::Hidden(path)) => path_text("nextImport.hiddenCopy", path),
-                    Some(_) => strings.text("nextImport.completeDescription").to_owned(),
-                    None => String::new(),
+                    Some(NextApp::Installed(_)) => {
+                        let message = strings.text("nextImport.completeDescription");
+                        if cfg!(target_os = "macos") {
+                            format!(
+                                "{message} {}",
+                                strings.text("nextImport.checkPersonalFiles")
+                            )
+                        } else {
+                            message.to_owned()
+                        }
+                    }
+                    None | Some(NextApp::Missing) => String::new(),
                 };
-                let title = if moved {
+                let title = if advice.is_none() {
                     strings.text("nextImport.completeTitle")
                 } else {
                     crate::version::NEXT_NAME

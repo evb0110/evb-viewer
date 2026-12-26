@@ -3234,6 +3234,7 @@ export default {
             'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
         completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
         completeDescription: 'U kunt EVB Viewer Next verwijderen.',
+        checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
         checkFolder:
             'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
         unreadable:
