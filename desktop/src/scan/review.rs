@@ -1725,6 +1725,7 @@ mod tests {
                 role: SizeReviewRole::FittedToCanvas,
                 width_points: target + 20.0,
                 height_points: target,
+                other_half_scale: None,
                 paper_fit: false,
                 scale_percent: None,
             }],
@@ -1822,6 +1823,7 @@ mod tests {
             role,
             width_points: w,
             height_points: h,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: None,
         };

@@ -1070,7 +1070,10 @@ pub(crate) fn canvas_fit_for(
     } else {
         let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
         let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-        let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
+        let scale = crate::engine::render::paper_fit(
+            (canvas.width_points, canvas.height_points),
+            (paper_w, paper_h),
+        );
         let undersized = paper_w / canvas.width_points * canvas.width_px as f64
             > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
             || paper_h / canvas.height_points * canvas.height_px as f64
@@ -1727,7 +1730,9 @@ pub(crate) fn canvas_placement_warning_events(
     content_box_detected: bool,
 ) -> Vec<CanvasWarning> {
     let mut events = Vec::new();
-    if placement.overflow {
+    let scale =
+        crate::engine::render::matched_output_scale(placement.paper_scale, placement.overflow_fit);
+    if placement.overflow && !placement.undersized_paper {
         let [margin_left, margin_top, margin_right, margin_bottom] = placement.requested_margins;
         let inner_width = canvas
             .width_px
@@ -1746,8 +1751,8 @@ pub(crate) fn canvas_placement_warning_events(
             inner_height: inner_height as f64,
             document_canvas_width: Some(canvas.width_px as f64),
             document_canvas_height: Some(canvas.height_px as f64),
-            scale_percent_tenths: (placement.overflow_fit < 1.0)
-                .then(|| crate::engine::render::fitted_percent_tenths(placement.overflow_fit)),
+            scale_percent_tenths: (scale < 1.0)
+                .then(|| crate::engine::render::fitted_percent_tenths(scale)),
         });
     }
     if placement.intrinsic_overflow_left > 0 || placement.intrinsic_overflow_right > 0 {
@@ -1778,7 +1783,7 @@ pub(crate) fn canvas_placement_warning_events(
     }
     if placement.undersized_paper {
         events.push(CanvasWarning::MatchedCanvasPaperDownscaled {
-            paper_scale: placement.paper_scale,
+            paper_scale: scale,
             document_canvas_width: canvas.width_px as f64,
             document_canvas_height: canvas.height_px as f64,
             paper_width: None,

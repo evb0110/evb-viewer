@@ -1220,23 +1220,25 @@ fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
     pgm
 }
 
-#[test]
-fn moderate_raster_fit_names_the_same_page_and_scale_in_review_and_summary(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn repeated_scan(
+    name: &str,
+    count: usize,
+    width: f64,
+    height: f64,
+    data: &[u8],
+) -> Result<Files, Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
-    use serde_json::json;
-    let data = make_lined_pgm(600, 800);
-    let sheets = (1..=10).map(|_| PageSpec::Image {
+    let sheets = (1..=count).map(|_| PageSpec::Image {
         page_size: Some(PdfPageSize {
-            width_points: 600.,
-            height_points: 800.,
+            width_points: width,
+            height_points: height,
         }),
         placement: None,
         rotation_degrees: 0,
         image: ImageSpec {
             source: InputSource::Bytes {
                 file_name: "sheet.pgm",
-                data: &data,
+                data,
             },
             compression: ImageCompression::Auto,
             processing: ImageProcessing::None,
@@ -1244,7 +1246,7 @@ fn moderate_raster_fit_names_the_same_page_and_scale_in_review_and_summary(
         },
         frames: FramePolicy::ExactlyOne,
     });
-    let dir = std::env::temp_dir().join(format!("scan-moderate-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scan-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let host = Files {
         src: dir.join("input.pdf"),
@@ -1254,6 +1256,99 @@ fn moderate_raster_fit_names_the_same_page_and_scale_in_review_and_summary(
         &host.src,
         write_pdf(Vec::new(), sheets, &PdfBuildOptions::default(), |_| {})?,
     )?;
+    Ok(host)
+}
+
+#[test]
+fn mixed_spread_review_and_completion_match_both_pdf_transforms(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let mut data = make_lined_pgm(1152, 864);
+    let start = data.len() - 1152 * 864;
+    for row in data[start..].chunks_exact_mut(1152) {
+        row[576..].fill(255);
+    }
+    let host = repeated_scan("mixed-spread", 6, 1152., 864., &data)?;
+    let mut evidence = json!({"layoutDetectionComplete":true});
+    let crop = |width: f64| {
+        json!({"contentBox":{
+            "xNormalized":0,"yNormalized":0,"widthNormalized":width/1152.,
+            "heightNormalized":648./864.,"rotationDegrees":0
+        }})
+    };
+    for n in 1..=6 {
+        let (left, right) = if n == 6 {
+            (crop(504.), json!({}))
+        } else {
+            (crop(432.), crop(432.))
+        };
+        evidence["layoutByPage"][n.to_string()] = json!("two-page-spread");
+        evidence["pagePlanEvidenceByPage"][n.to_string()] = json!({
+            "pageNumber":n,"rotationDegrees":0,"layoutClassification":"two-page-spread",
+            "automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},
+            "sourceCleanupGeometry":{
+                "schemaVersion":1,"rotationDegrees":0,"gridWidthPx":1152,"gridHeightPx":864,
+                "verticalOwnership":[],"leafBoundaries":{
+                    "leftEndXNormalized":0.5,"rightStartXNormalized":0.5,"certification":"kept"
+                }
+            },
+            "outputs":{"left":left,"right":right}
+        });
+    }
+    let options = ConvertOptions {
+        settings: json!({
+            "layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,"preserveOriginalQuality":true,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}
+        }),
+        review: Some(evidence),
+        pages: Some(vec![6]),
+        ..Default::default()
+    };
+    let review = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(6),
+            ..options.clone()
+        },
+    )?
+    .matched_size_review
+    .unwrap();
+    assert_eq!(review["targetWidthPoints"], 432.);
+    assert_eq!(review["totalCount"], 1);
+    let summary = convert(&host, &options)?.summary.unwrap();
+    assert_eq!(summary.output_pages, 2);
+    let bytes = fs::read(host.dir.join("output"))?;
+    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+    let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 2)?)?;
+    for (i, half, tenths) in [(0usize, "left", 857), (1, "right", 643)] {
+        let matrix = &info["pages"][i]["rasterUses"][0]["placement"];
+        let measured = matrix[0]
+            .as_f64()
+            .unwrap()
+            .hypot(matrix[1].as_f64().unwrap())
+            / 1152.;
+        assert_eq!((measured * 1000.).round() as i32, tenths, "{matrix}");
+        let entry = &review["entries"][i];
+        assert_eq!(entry["pageNumber"], 6);
+        assert_eq!(entry["half"], half);
+        assert_eq!(entry["scalePercent"], f64::from(tenths) / 10.);
+        let reported: Vec<_> = summary
+            .warning_events
+            .iter()
+            .filter(|row| row["pageNumber"] == 6 && row["half"] == half)
+            .filter_map(|row| row["event"]["scalePercentTenths"].as_i64())
+            .collect();
+        assert_eq!(reported, [i64::from(tenths)]);
+    }
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn moderate_raster_fit_names_the_same_page_and_scale_in_review_and_summary(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let host = repeated_scan("moderate", 10, 600., 800., &make_lined_pgm(600, 800))?;
     let mut evidence = json!({"layoutDetectionComplete":true});
     for n in 1..=10 {
         let width = if n == 10 { 540. } else { 480. };

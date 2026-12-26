@@ -1558,15 +1558,11 @@ fn summary_text(
     for notice in &summary.size_notices {
         use crate::scan::job::SizeNotice;
         lines.push(match *notice {
-            SizeNotice::Fitted(page, tenths) => fill(
-                strings.text("scanCleanup.preview.sizeReview.fittedBothPercent"),
-                &[
-                    ("page", page.to_string()),
-                    (
-                        "percent",
-                        strings.format_decimal(f64::from(tenths) / 10., 1),
-                    ),
-                ],
+            SizeNotice::Fitted(page, half, tenths) => crate::scan::findings::fitted_page_text(
+                page,
+                half,
+                f64::from(tenths) / 10.,
+                strings,
             ),
             SizeNotice::ReducedMargins(page) => fill(
                 strings.text("scanCleanup.reducedPageMargins"),
@@ -1715,12 +1711,15 @@ mod tests {
             "inputPages":4,"outputPages":4,"spreadsSplit":0,"offcutsDiscarded":0,
             "excludedPages":0,"blankPagesSkipped":0,
             "warningEvents":[
-                {"pageNumber":1,"event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
+                {"pageNumber":1,"half":"left","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
+                {"pageNumber":1,"half":"right","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
+                {"pageNumber":2,"half":"left","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":857}},
+                {"pageNumber":2,"half":"right","event":{"code":"matched-canvas-paper-downscaled","scalePercentTenths":643}},
                 {"pageNumber":4,"event":{"code":"matched-canvas-paper-downscaled","scalePercentTenths":667}},
                 {"pageNumber":3,"event":{"code":"matched-canvas-margins-reduced"}}
             ]
         })).unwrap();
-        assert_eq!(summary.size_notices.len(), 3);
+        assert_eq!(summary.size_notices.len(), 5);
         for language in 0..9 {
             let strings = crate::shell::catalog::Strings::new(language);
             let text = summary_text(&summary, false, &strings);
@@ -1730,6 +1729,12 @@ mod tests {
         }
         let text = summary_text(&summary, false, &crate::shell::catalog::Strings::new(0));
         assert!(text.contains("Page 4 was scaled to 66.7%"), "{text}");
+        assert!(text.contains("Page 2 (left) was scaled to 85.7%"), "{text}");
+        assert!(
+            text.contains("Page 2 (right) was scaled to 64.3%"),
+            "{text}"
+        );
+        assert_eq!(text.matches("88.9%").count(), 1);
     }
 
     #[test]
@@ -4671,6 +4676,7 @@ mod tests {
                                 axes: SizeReviewAxes::Both,
                                 width_points: 500.0,
                                 height_points: 750.0,
+                                other_half_scale: None,
                                 paper_fit: false,
                                 scale_percent: None,
                             }],

@@ -574,5 +574,16 @@ describe('scan-cleanup matched-size findings and scale notices', () => {
             { targetWidthPoints: 100, targetHeightPoints: 150 },
         );
         expect(principal?.half).toBe('right');
+        const mixed = selectScanCleanupPrincipalSizeEntry([
+            { ...nearFull, half: 'left' as const, scalePercent: 85.7 },
+            { ...nearFull, half: 'right' as const, scalePercent: 64.3, paperFit: true, widthPoints: 144 },
+        ]);
+        if (!mixed) {
+            throw new Error('Missing spread review');
+        }
+        const text = scanCleanupPageSizeSentence(mockT, mixed);
+        expect(text).toContain('page=12 (scanCleanup.pageSize.halfLeft),percent=85.7');
+        expect(text).toContain('page=12 (scanCleanup.pageSize.halfRight),percent=64.3');
+        expect(scanCleanupSizeReviewJumpText(mockT, { page: 12, entry: mixed, count: 1, uniqueDriver: false }).message).toBe(text);
     });
 });

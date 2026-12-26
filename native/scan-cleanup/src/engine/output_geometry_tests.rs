@@ -2043,6 +2043,56 @@ fn reduced_and_unavailable_margins_report_their_own_codes() {
 }
 
 #[test]
+fn mixed_spread_raster_reports_the_final_scale_of_each_half() {
+    let canvas = DocumentCanvas {
+        width_points: 432.,
+        height_points: 648.,
+        width_px: 432,
+        height_px: 648,
+    };
+    let leaf = |half, width, height| GeometryOutput {
+        options: CleanupOptions {
+            dpi: 72.,
+            crop_content: true,
+            match_page_size: true,
+            margins_pixels: Some([0.; 4]),
+            ..Default::default()
+        },
+        width,
+        paper_width: 576.,
+        paper_height: 864.,
+        content_detected: half == PageHalf::Left,
+        ..deferred_output(5, half, height, None)
+    };
+    let pair = [
+        leaf(PageHalf::Left, 504, 648),
+        leaf(PageHalf::Right, 576, 864),
+    ];
+    let placed = plan_canvas_placements(&pair, &canvas);
+    assert_eq!(placed[0].content_width, 432);
+    assert_eq!(placed[1].content_width, 370);
+    for (i, expected) in [(0usize, 857), (1, 643)] {
+        let notices = canvas_placement_warning_events(placed[i], &canvas, pair[i].content_detected);
+        let scales: Vec<_> = notices
+            .into_iter()
+            .map(canvas_warning_to_protocol)
+            .filter_map(|event| match event {
+                CleanupWarningEvent::MatchedCanvasContentFitted {
+                    scale_percent_tenths,
+                    ..
+                } => scale_percent_tenths,
+                CleanupWarningEvent::MatchedCanvasPaperDownscaled {
+                    scale_percent_tenths,
+                    ..
+                } => Some(scale_percent_tenths),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scales, [expected]);
+    }
+}
+
+#[test]
 fn undersized_paper_reports_the_scale_it_was_placed_at() {
     let placement = CanvasPlacement {
         undersized_paper: true,

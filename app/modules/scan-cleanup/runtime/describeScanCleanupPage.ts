@@ -281,11 +281,39 @@ const FITTED_PERCENT_SENTENCE_KEYS = {
     both: 'scanCleanup.pages.size.fittedBothPercent',
 } as const satisfies Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>;
 
-/** Why the page matters to the matched page size, in one sentence. */
+/** The other output of a spread, retained when selecting the principal finding. */
+interface ISpreadFit {
+    readonly otherHalfScale?: number;
+}
+
+export function scanCleanupFittedPageText(
+    t: TTranslateFn,
+    page: number,
+    half: 'whole' | 'full' | 'left' | 'right',
+    scale: number,
+    locale: string,
+    other?: number,
+) {
+    const line = (label: string | number, value: number) =>
+        t('scanCleanup.preview.sizeReview.fittedBothPercent', { page: label, percent: formatScalePercent(value, locale) });
+    if (half === 'full' || half === 'whole' || other === scale) {
+        return line(page, scale);
+    }
+    const left = half === 'left' ? scale : other;
+    const right = half === 'right' ? scale : other;
+    return [
+        left === undefined ? '' : line(`${page} (${t('scanCleanup.pageSize.halfLeft')})`, left),
+        right === undefined ? '' : line(`${page} (${t('scanCleanup.pageSize.halfRight')})`, right),
+    ]
+        .filter(Boolean)
+        .join(' ');
+}
+
 export function scanCleanupPageSizeSentence(
     t: TTranslateFn,
     entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'> &
-        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'scalePercent' | 'paperFit' | 'pageNumber'>>,
+        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'scalePercent' | 'paperFit' | 'pageNumber' | 'half'>> &
+        ISpreadFit,
     locale = 'en',
 ) {
     if (
@@ -295,8 +323,8 @@ export function scanCleanupPageSizeSentence(
         entry.scalePercent > 0
     ) {
         const percent = formatScalePercent(entry.scalePercent, locale);
-        if (entry.paperFit && entry.pageNumber !== undefined) {
-            return t('scanCleanup.preview.sizeReview.fittedBothPercent', { page: entry.pageNumber, percent });
+        if (entry.pageNumber !== undefined && (entry.paperFit || entry.half === 'left' || entry.half === 'right')) {
+            return scanCleanupFittedPageText(t, entry.pageNumber, entry.half ?? 'whole', entry.scalePercent, locale, entry.otherHalfScale);
         }
         return t(FITTED_PERCENT_SENTENCE_KEYS[entry.axes], { percent });
     }
@@ -397,8 +425,11 @@ const SIZE_ROLE_RANK = {
 /** The entry that says most about a page: what sets the size before what only exceeds or was fitted to it. */
 export function selectScanCleanupPrincipalSizeEntry<
     TEntry extends Pick<IScanCleanupMatchedSizeReviewEntry, 'role'> &
-        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'widthPoints' | 'heightPoints'>>,
->(entries: readonly TEntry[], target?: { readonly targetWidthPoints?: number; readonly targetHeightPoints?: number }): TEntry | undefined {
+        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'widthPoints' | 'heightPoints' | 'scalePercent' | 'half'>>,
+>(
+    entries: readonly TEntry[],
+    target?: { readonly targetWidthPoints?: number; readonly targetHeightPoints?: number },
+): (TEntry & ISpreadFit) | undefined {
     const severity = (entry: TEntry) => {
         if (
             target?.targetWidthPoints !== undefined &&
@@ -412,7 +443,7 @@ export function selectScanCleanupPrincipalSizeEntry<
         }
         return (entry.widthPoints ?? 0) * (entry.heightPoints ?? 0);
     };
-    return entries.reduce<TEntry | undefined>((best, entry) => {
+    const principal = entries.reduce<TEntry | undefined>((best, entry) => {
         if (best === undefined) {
             return entry;
         }
@@ -425,6 +456,13 @@ export function selectScanCleanupPrincipalSizeEntry<
         }
         return severity(entry) > severity(best) ? entry : best;
     }, undefined);
+    if (principal?.scalePercent !== undefined) {
+        const other = entries.find((entry) => entry.half !== principal.half)?.scalePercent;
+        if (other !== undefined) {
+            return { ...principal, otherHalfScale: other };
+        }
+    }
+    return principal;
 }
 
 /**
@@ -480,10 +518,12 @@ export function scanCleanupSizeReviewJumpText(t: TTranslateFn, jump: IScanCleanu
             jump.entry.scalePercent !== undefined &&
             Number.isFinite(jump.entry.scalePercent) &&
             jump.entry.scalePercent > 0
-          ? t(JUMP_FITTED_PERCENT_SENTENCE_KEYS[jump.entry.axes], {
-                page: jump.page,
-                percent: formatScalePercent(jump.entry.scalePercent, locale),
-            })
+          ? jump.entry.half !== 'whole'
+              ? scanCleanupPageSizeSentence(t, jump.entry, locale)
+              : t(JUMP_FITTED_PERCENT_SENTENCE_KEYS[jump.entry.axes], {
+                    page: jump.page,
+                    percent: formatScalePercent(jump.entry.scalePercent, locale),
+                })
           : role === undefined
             ? t('scanCleanup.preview.sizeReview.affects', { page: jump.page })
             : t(role[jump.entry.axes], { page: jump.page });

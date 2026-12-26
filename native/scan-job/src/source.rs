@@ -746,13 +746,23 @@ impl ReviewTracker {
         self.canvas.1 = self.canvas.1.max(size.1);
     }
 
-    fn entries(&self, canvas: DocumentCanvas, scale: Option<f64>, lossless: bool) -> Vec<V> {
+    fn entries(
+        &self,
+        canvas: DocumentCanvas,
+        scale: Option<f64>,
+        lossless: bool,
+        spread_fits: &mut std::collections::BTreeMap<u32, f64>,
+    ) -> Vec<V> {
         let mut entries = Vec::new();
         for sheet in self.outputs.chunk_by(|a, b| a.page_number == b.page_number) {
             let fit = sheet
                 .iter()
                 .map(|o| o.fit(canvas, scale, lossless))
                 .fold(1., f64::min);
+            // An absent crop on the other half still shares this fit.
+            if sheet.len() == 1 && sheet[0].half != CanvasHalf::Full && fit < 1. {
+                spread_fits.insert(sheet[0].page_number, fit);
+            }
             for o in sheet {
                 let size = (o.width_points, o.height_points);
                 let (role, axes) = if fit < 1. - 1e-9 {
@@ -1188,20 +1198,21 @@ impl CanvasAccumulator {
         if !emit_review {
             return (Some(canvas), None);
         }
+        let mut spread_fits = std::collections::BTreeMap::new();
         let mut named = self
             .review
-            .map(|tracker| tracker.entries(canvas, scale, lossless))
+            .map(|tracker| tracker.entries(canvas, scale, lossless, &mut spread_fits))
             .unwrap_or_default();
         // An uncropped output uses the oriented paper, even when detection
         // abstained on just one sheet of an otherwise cropped book.
         for (page, half, (w, h)) in self.papers {
-            let fit = (self.w / w).min(self.h / h);
+            use evb_scan_cleanup::engine::render::{matched_output_scale, paper_fit};
+            let paper = paper_fit((self.w, self.h), (w, h));
+            let fit = matched_output_scale(paper, spread_fits.get(&page).copied().unwrap_or(1.));
             if fit >= 1. - 1e-9 {
                 continue;
             }
-            let Some(axes) = axes_for(w > self.w, h > self.h) else {
-                continue;
-            };
+            let axes = axes_for(w > self.w, h > self.h).unwrap_or(ReviewAxes::Both);
             named.push(json!({
                 "pageNumber":page, "half":half.review_label(), "axes":axes.as_str(),
                 "role":"fitted-to-canvas", "paperFit":true,

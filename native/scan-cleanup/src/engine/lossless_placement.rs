@@ -719,7 +719,10 @@ pub(crate) fn plan_lossless_page(
             let paper_scale = if options.crop_content && output.content_box.is_some() {
                 1.0
             } else {
-                fit_scale(box_width, box_height, paper_width, paper_height)
+                crate::engine::render::paper_fit(
+                    (box_width.get(), box_height.get()),
+                    (paper_width.get(), paper_height.get()),
+                )
             };
             let leaf_fit = fit_scale(
                 fitted.inner_width,
@@ -753,11 +756,12 @@ pub(crate) fn plan_lossless_page(
             warning_events.push(CleanupWarningEvent::MatchedCanvasMarginsReduced);
         }
         let fit = shared_spread_fit.unwrap_or(leaf_fit);
-        let scale = paper_scale * fit;
-        if paper_scale < 1. - CONTENT_SCALE_EPSILON {
+        let scale = crate::engine::render::matched_output_scale(paper_scale, fit);
+        let paper_reduced = paper_scale < 1. - CONTENT_SCALE_EPSILON;
+        if paper_reduced {
             warning_events.push(CleanupWarningEvent::MatchedCanvasPaperDownscaled {
                 unit: WarningExtentUnit::Pt,
-                scale_percent_tenths: crate::engine::render::fitted_percent_tenths(paper_scale),
+                scale_percent_tenths: crate::engine::render::fitted_percent_tenths(scale),
                 document_canvas_width: phys_box_width.get(),
                 document_canvas_height: phys_box_height.get(),
                 paper_width: Some(paper_width.to_phys(unit).get()),
@@ -765,7 +769,7 @@ pub(crate) fn plan_lossless_page(
             });
         }
         let canvas_overflow = fit < 1.0 - 1e-9;
-        if canvas_overflow {
+        if canvas_overflow && !paper_reduced && scale < 1. - 1e-9 {
             warning_events.push(CleanupWarningEvent::MatchedCanvasContentFitted {
                 unit: WarningExtentUnit::Pt,
                 content_width: (UserPt(crop.width) * scale).to_phys(unit).get(),
@@ -774,7 +778,7 @@ pub(crate) fn plan_lossless_page(
                 inner_height: fitted.inner_height.to_phys(unit).get(),
                 document_canvas_width: None,
                 document_canvas_height: None,
-                scale_percent_tenths: Some(crate::engine::render::fitted_percent_tenths(fit)),
+                scale_percent_tenths: Some(crate::engine::render::fitted_percent_tenths(scale)),
             });
         }
         let alignment = options.placement_for(output.half);

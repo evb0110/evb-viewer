@@ -196,6 +196,17 @@ pub enum CleanupWarningEvent {
     },
 }
 
+/// The paper and canvas must be expressed in the same upright units.
+pub fn paper_fit(canvas: (f64, f64), paper: (f64, f64)) -> f64 {
+    (canvas.0 / paper.0).min(canvas.1 / paper.1)
+}
+
+/// A spread shares its overflow fit, but only an uncropped leaf has a
+/// paper factor. Compose before rounding, including when paper was enlarged.
+pub fn matched_output_scale(paper: f64, overflow: f64) -> f64 {
+    paper * overflow.min(1.)
+}
+
 /// A reduced output must never be labelled as unchanged after rounding.
 pub fn fitted_percent_tenths(fit: f64) -> i64 {
     quantize_decimal_half_up(fit * 100.0, 1).clamp(1, 999)

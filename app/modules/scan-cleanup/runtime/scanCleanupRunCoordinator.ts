@@ -16,6 +16,7 @@ import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { createFailureToastPresenter, FAILURE_TOAST_DURATION_MS, type IFailureToastTarget } from '@app/composables/useFailureToast';
 import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { scanCleanupFittedPageText } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import { formatScanCleanupProgress } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
@@ -734,7 +735,8 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, { count })),
             ];
             const sizeNotices = new Set<string>();
-            for (const { event, pageNumber } of summary.warningEvents ?? []) {
+            const fits = new Map<number, Map<number, 'left' | 'right' | 'full'>>();
+            for (const { event, pageNumber, half = 'full' } of summary.warningEvents ?? []) {
                 if (pageNumber === undefined) {
                     continue;
                 }
@@ -746,10 +748,15 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     event.scalePercentTenths > 0 &&
                     event.scalePercentTenths < 1000
                 ) {
-                    const percent = new Intl.NumberFormat(terminalDependencies.locale(), { maximumFractionDigits: 1 }).format(
-                        event.scalePercentTenths / 10,
-                    );
-                    sizeNotices.add(t('scanCleanup.preview.sizeReview.fittedBothPercent', { page: pageNumber, percent }));
+                    const scales = fits.get(pageNumber) ?? new Map<number, 'left' | 'right' | 'full'>();
+                    const previous = scales.get(event.scalePercentTenths);
+                    scales.set(event.scalePercentTenths, previous !== undefined && previous !== half ? 'full' : half);
+                    fits.set(pageNumber, scales);
+                }
+            }
+            for (const [page, scales] of fits) {
+                for (const [tenths, half] of scales) {
+                    sizeNotices.add(scanCleanupFittedPageText(t, page, half, tenths / 10, terminalDependencies.locale()));
                 }
             }
             notices.push(...sizeNotices);

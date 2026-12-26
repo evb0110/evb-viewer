@@ -144,15 +144,23 @@ impl SizeWarnings {
             {
                 continue;
             }
-            match by_page.get(&entry.page) {
-                Some(existing)
-                    if existing.role.rank() < entry.role.rank()
-                        || (existing.role.rank() == entry.role.rank()
-                            && entry_overflow_severity(existing, review)
-                                >= entry_overflow_severity(entry, review)) => {}
-                _ => {
-                    by_page.insert(entry.page, entry.clone());
-                }
+            let Some(existing) = by_page.get_mut(&entry.page) else {
+                by_page.insert(entry.page, entry.clone());
+                continue;
+            };
+            // Preserve the other final scale while selecting the half to inspect.
+            if existing.role.rank() < entry.role.rank()
+                || (existing.role.rank() == entry.role.rank()
+                    && entry_overflow_severity(existing, review)
+                        >= entry_overflow_severity(entry, review))
+            {
+                existing.other_half_scale = entry.scale_percent;
+            } else {
+                let other_half_scale = existing.scale_percent;
+                *existing = MatchedSizeEntry {
+                    other_half_scale,
+                    ..entry.clone()
+                };
             }
         }
         Self {
@@ -307,18 +315,44 @@ fn size_sentence_key(entry: &MatchedSizeEntry) -> &'static str {
     }
 }
 
+pub fn fitted_page_text(page: u32, half: Half, scale: f64, strings: &Strings) -> String {
+    let label = match half {
+        Half::Full => page.to_string(),
+        Half::Left => format!("{page} ({})", strings.text("scanCleanup.pageSize.halfLeft")),
+        Half::Right => format!(
+            "{page} ({})",
+            strings.text("scanCleanup.pageSize.halfRight")
+        ),
+    };
+    fill(
+        strings.text("scanCleanup.preview.sizeReview.fittedBothPercent"),
+        &[
+            ("page", label),
+            ("percent", strings.format_decimal(scale, 1)),
+        ],
+    )
+}
+
+fn spread_fit_text(entry: &MatchedSizeEntry, scale: f64, strings: &Strings) -> String {
+    let line = |half, value| fitted_page_text(entry.page, half, value, strings);
+    match (entry.half, entry.other_half_scale) {
+        (_, Some(other)) if other == scale => line(Half::Full, scale),
+        (Half::Left, Some(right)) => {
+            format!("{} {}", line(Half::Left, scale), line(Half::Right, right))
+        }
+        (Half::Right, Some(left)) => {
+            format!("{} {}", line(Half::Left, left), line(Half::Right, scale))
+        }
+        _ => line(entry.half, scale),
+    }
+}
+
 fn size_sentence(entry: &MatchedSizeEntry, strings: &Strings) -> String {
     if entry.role == SizeReviewRole::FittedToCanvas
         && let Some(scale) = entry.scale_percent.filter(|v| v.is_finite() && *v > 0.0)
     {
-        if entry.paper_fit {
-            return fill(
-                strings.text("scanCleanup.preview.sizeReview.fittedBothPercent"),
-                &[
-                    ("page", entry.page.to_string()),
-                    ("percent", strings.format_decimal(scale, 1)),
-                ],
-            );
+        if entry.paper_fit || entry.half != Half::Full {
+            return spread_fit_text(entry, scale, strings);
         }
         let key = match entry.axes {
             SizeReviewAxes::Width => "scanCleanup.pages.size.fittedWidthPercent",
@@ -556,6 +590,8 @@ pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (Strin
         jump.count == 1 || (jump.unique_driver && jump.entry.role == SizeReviewRole::SetsSize);
     let message = if !named {
         strings.count("scanCleanup.preview.sizeReview.multiple", jump.count)
+    } else if jump.entry.half != Half::Full && jump.entry.role == SizeReviewRole::FittedToCanvas {
+        size_sentence(&jump.entry, strings)
     } else if jump.entry.role == SizeReviewRole::FittedToCanvas
         && let Some(scale) = jump
             .entry
@@ -685,6 +721,7 @@ mod tests {
             role: SizeReviewRole::SetsSize,
             width_points: 700.0,
             height_points: 800.0,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: None,
         };
@@ -799,6 +836,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 205.4,
             height_points: 108.0,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: Some(54.4),
         };
@@ -856,6 +894,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 116.0,
             height_points: 150.0,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: Some(86.2),
         };
@@ -882,6 +921,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 100.0,
             height_points: 250.0,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: Some(60.0),
         };
@@ -898,6 +938,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 200.0,
             height_points: 150.0,
+            other_half_scale: None,
             paper_fit: false,
             scale_percent: Some(50.0),
         };
@@ -948,6 +989,7 @@ mod tests {
                     role: SizeReviewRole::FittedToCanvas,
                     width_points: 100.0,
                     height_points: 150.0,
+                    other_half_scale: None,
                     paper_fit: false,
                     scale_percent: Some(71.4),
                 },
@@ -958,6 +1000,7 @@ mod tests {
                     role: SizeReviewRole::FittedToCanvas,
                     width_points: 140.0,
                     height_points: 100.0,
+                    other_half_scale: None,
                     paper_fit: false,
                     scale_percent: Some(71.4),
                 },
@@ -966,5 +1009,21 @@ mod tests {
         };
         let warnings = SizeWarnings::build(Some(&review), &Options::default(), &BTreeSet::new());
         assert_eq!(warnings.entry_for(4).map(|e| e.half), Some(Half::Right));
+        let mut mixed = review;
+        mixed.entries[0].scale_percent = Some(85.7);
+        mixed.entries[1].scale_percent = Some(64.3);
+        mixed.entries[1].paper_fit = true;
+        let warnings = SizeWarnings::build(Some(&mixed), &Options::default(), &BTreeSet::new());
+        let strings = Strings::new(0);
+        let text = size_sentence(warnings.entry_for(4).unwrap(), &strings);
+        assert!(text.contains("Page 4 (left) was scaled to 85.7%"), "{text}");
+        assert!(
+            text.contains("Page 4 (right) was scaled to 64.3%"),
+            "{text}"
+        );
+        assert_eq!(
+            size_review_jump_text(&warnings.jump().unwrap(), &strings).0,
+            text
+        );
     }
 }
