@@ -14,6 +14,7 @@ use super::{
     tab::TabEvent,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::{
     shell::{
@@ -478,7 +479,7 @@ impl Viewer {
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .text_color(theme.text)
-                    .hover(|s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
             })
             .when(disabled, |el| {
                 el.opacity(0.5)
@@ -543,7 +544,7 @@ impl Viewer {
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .text_color(theme.text)
-                    .hover(|s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
             })
             .when(disabled, |el| {
                 el.opacity(0.45)
@@ -717,7 +718,6 @@ impl Viewer {
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
-        let step_hover_bg: Hsla = gpui::rgba(palette.control_active_hover_bg).into();
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -794,7 +794,7 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(step_hover_bg))
+                    .hover(|s| s.bg(theme.bar.pressed))
                     .child("…"),
             };
             let custom_el = custom_el
@@ -880,9 +880,6 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
                 .disabled(live_value <= stepper.min + 1e-6)
                 .on_click(move |_, _, cx| {
                     less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
@@ -895,9 +892,6 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
                 .disabled(live_value >= stepper.max - 1e-6)
                 .on_click(move |_, _, cx| {
                     more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
@@ -1153,12 +1147,9 @@ impl Viewer {
                 .rounded(step_radius)
                 .border_1()
                 .border_color(if none { theme.primary } else { theme.border })
-                .when(none, |el| el.bg(theme.selected).text_color(theme.primary))
-                .when(!none, |el| {
-                    el.bg(theme.elevated)
-                        .text_color(theme.text)
-                        .hover(|s| s.bg(theme.hover))
-                })
+                .bg(theme.elevated)
+                .text_color(theme.text)
+                .control_states(theme.raised, none)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1226,9 +1217,6 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .bg(step_bg)
-            .hover_bg(step_hover_bg)
-            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
@@ -1241,9 +1229,6 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .bg(step_bg)
-            .hover_bg(step_hover_bg)
-            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
@@ -2168,7 +2153,7 @@ mod tests {
         cx.update(|_, cx| {
             let mut edits = PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
@@ -2218,7 +2203,7 @@ mod tests {
             a.update(cx, |viewer, cx| {
                 let mut edits = PilotEdit::new(board.clone(), None);
                 edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
                 viewer.add_whiteboard_page(cx); // immediate second press is a no-op

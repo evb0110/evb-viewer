@@ -58,6 +58,8 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    #[cfg(test)]
+    start_gates: Arc<Mutex<VecDeque<OpenGate>>>,
     /// What the next open of a just written file gets instead of an engine.
     #[cfg(test)]
     written: Arc<Mutex<Option<Arc<Reader>>>>,
@@ -161,6 +163,19 @@ impl Readers {
         let (tx, rx) = futures::channel::oneshot::channel();
         self.open_gates.lock().unwrap().push_back(rx);
         tx
+    }
+
+    /// As `push_open_gate` for the next first open of a tab, which goes on when the sender goes.
+    #[cfg(test)]
+    pub(crate) fn push_start_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.start_gates.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_start_gate(&self) -> Option<OpenGate> {
+        self.start_gates.lock().unwrap().pop_front()
     }
 
     #[cfg(test)]
@@ -1583,7 +1598,7 @@ mod tests {
             crate::viewport::Opened::open(path.clone(), None, Readers::default(), None).unwrap();
         let reader = opened.reader.clone();
         let (client, replies) = reader.subscribe();
-        let draw = |generation| {
+        let request = |generation| {
             let mut key = key(1);
             (key.page, key.rect) = (1, [0, 0, 612, 792]);
             let Work::Pdf(tile, _) = demand().work else {
@@ -1597,11 +1612,11 @@ mod tests {
                 ..tile
             };
             client.render(key, tile, Vec::new()).unwrap();
-            let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
-            let Reply::Tile(tile) = message.reply.unwrap() else {
-                panic!("expected the page")
-            };
-            tile.pixels
+            replies.recv_timeout(Duration::from_secs(30)).unwrap()
+        };
+        let draw = |generation| match request(generation).reply.unwrap() {
+            Reply::Tile(tile) => tile.pixels,
+            other => panic!("expected the page, got {other:?}"),
         };
         let before = draw(1);
         let first = reader.pid();
@@ -1619,7 +1634,18 @@ mod tests {
             .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
             .unwrap();
         reader.restart();
-        thread::sleep(Duration::from_millis(500));
+        // Round-trip a non-rendering Release so the worker handles the refused
+        // restart before we check the kept engine PID.
+        client.release().unwrap();
+        let Ok(Reply::Released) = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        else {
+            panic!("expected Released after refused restart");
+        };
+        assert_eq!(reader.pid(), second);
+        let Ok(Reply::Failed { error, .. }) = request(3).reply else {
+            panic!("expected stale-revision on a fresh render of a changed file");
+        };
+        assert_eq!(error.code, "stale-revision");
         assert_eq!(reader.pid(), second);
     }
 
@@ -1886,9 +1912,11 @@ mod tests {
         }]);
         queue.withdraw(&sender, Some(&[]));
         let mut session = Session::from_replies(Vec::new());
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
         let engine = session.replies_for_test();
         let decode = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
             let Ok(Reply::Tile(mut tile)) = raster() else {
                 unreachable!()
             };

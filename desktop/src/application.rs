@@ -11,6 +11,7 @@ pub mod grant;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod graphics;
 mod instance;
+pub(crate) mod online;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod update;
@@ -19,6 +20,7 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
+    jobs::files,
     output::pdf_copy::Written,
     shell::settings::Settings,
     store::witness,
@@ -26,7 +28,7 @@ use crate::{
     workspace::session,
 };
 use futures::{
-    StreamExt,
+    FutureExt as _, StreamExt,
     channel::{mpsc, oneshot},
 };
 use gpui::{App, Global};
@@ -43,6 +45,10 @@ use std::{
 const MAX_FILES: usize = 256;
 const MAX_PROBES: usize = 16;
 const PARALLEL: usize = 4;
+/// An open that takes longer than this lets the next one begin beside it, so a drive that does not answer
+/// holds no other file up. So many can take long at once.
+const LONG_OPEN: Duration = Duration::from_secs(2);
+const MAX_LONG: usize = 16;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Only the process that claimed this Next profile can leave a crash marker.
@@ -141,9 +147,13 @@ struct Request<G, T> {
 struct Queue<G, T> {
     next: u64,
     // Cancellation retires delivery immediately. Count any still-running
-    // probes and reader jobs until their worker actually returns.
+    // probes until they take long, and reader jobs until their worker actually returns.
     probing: usize,
+    /// The probes that take long and count no more: their drive may never answer.
+    long_probes: Vec<u64>,
     active: usize,
+    /// Those of `active` that take long.
+    long: Vec<u64>,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -152,7 +162,9 @@ impl<G, T> Default for Queue<G, T> {
         Self {
             next: 0,
             probing: 0,
+            long_probes: Vec::new(),
             active: 0,
+            long: Vec::new(),
             items: VecDeque::new(),
         }
     }
@@ -225,8 +237,17 @@ impl<G, T> Queue<G, T> {
         self.items.iter().find(|r| r.id == id)?.written.clone()
     }
 
-    fn probed(&mut self, id: u64, grant: G) {
+    /// The probe `id` still runs after `LONG_OPEN`.
+    fn probe_takes_long(&mut self, id: u64) {
         self.probing -= 1;
+        self.long_probes.push(id);
+    }
+
+    fn probed(&mut self, id: u64, grant: G) {
+        match self.long_probes.iter().position(|long| *long == id) {
+            Some(place) => drop(self.long_probes.swap_remove(place)),
+            None => self.probing -= 1,
+        }
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.grant = Some(grant);
         }
@@ -234,12 +255,13 @@ impl<G, T> Queue<G, T> {
 
     fn start(&mut self) -> Vec<(u64, G)> {
         // An opened document awaiting ordered delivery still owns a reader.
-        let occupied = self.active + self.items.iter().filter(|r| r.result.is_some()).count();
+        let held = self.items.iter().filter(|r| r.result.is_some()).count();
+        let occupied = self.active - self.long.len().min(MAX_LONG) + held;
         let jobs: Vec<_> = self
             .items
             .iter_mut()
             .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
-            .take(PARALLEL - occupied)
+            .take(PARALLEL.saturating_sub(occupied))
             .collect();
         self.active += jobs.len();
         jobs
@@ -264,16 +286,47 @@ impl<G, T> Queue<G, T> {
         }
     }
 
+    /// The open `id` still runs after `LONG_OPEN`.
+    fn takes_long(&mut self, id: u64) {
+        self.long.push(id);
+    }
+
     fn complete(&mut self, id: u64, result: T) {
         self.active -= 1;
+        self.long.retain(|long| *long != id);
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
     }
 }
 
+/// Why a file did not open, with its grant where it can open through a working copy: that finds its open tab
+/// without another question to the drive.
+pub(crate) struct Refused {
+    pub(crate) error: Error,
+    /// Boxed, as it goes with every open.
+    pub(crate) grant: Option<Box<Grant>>,
+}
+
+impl Refused {
+    fn new(error: Error, grant: Grant) -> Self {
+        let grant = crate::pilot_edit::opens_prepared(&error.code).then(|| Box::new(grant));
+        Self { error, grant }
+    }
+}
+
+/// `open_granted` for the queue. Whatever asks the drive is done here, in the time and place of this file alone.
+fn open_queued(
+    grant: Result<Grant, Error>,
+    readers: Readers,
+    recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
+) -> Result<Opened, Refused> {
+    let grant = grant.map_err(|error| Refused { error, grant: None })?;
+    open_granted(grant.clone(), readers, recent).map_err(|error| Refused::new(error, grant))
+}
+
 struct Workspace {
-    queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
+    queue: Queue<Result<Grant, Error>, Result<Opened, Refused>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
@@ -357,6 +410,22 @@ pub(crate) fn present_for_test(cx: &mut App) {
     workspace.queue.probing = 0;
     workspace.presenting = false;
     pump(cx);
+}
+
+/// The opens of `files` end with these errors, in this order.
+#[cfg(test)]
+pub(crate) fn refuse_for_test(files: &[(PathBuf, &str)], cx: &mut App) {
+    let queue = &mut cx.global_mut::<Workspace>().queue;
+    queue.probing = 0;
+    let paths = files.iter().map(|(path, _)| path.clone()).collect();
+    queue.enqueue(paths).unwrap();
+    for (id, path) in queue.start_probes() {
+        queue.probed(id, Grant::acquire(path));
+    }
+    for ((id, grant), (_, code)) in queue.start().into_iter().zip(files) {
+        let refused = Refused::new(Error::new(code, "refused"), grant.unwrap());
+        queue.complete(id, Err(refused));
+    }
 }
 
 #[cfg(test)]
@@ -586,9 +655,26 @@ fn open_granted(
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
     let opened = Opened::from_grant(grant.clone(), None, readers, None)
-        .map_err(|error| refused(&grant, error))?;
+        .map_err(|error| classify_open_error(&grant.path, refused(&grant, error)))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
+}
+
+fn classify_open_error(path: &Path, mut error: Error) -> Error {
+    if matches!(
+        error.code.as_str(),
+        "replaced" | "unverified" | "app-disk-full" | "temporary-disk-full" | "disk-full"
+    ) {
+        return error;
+    }
+    if crate::pilot_edit::is_full_disk(&error.message) {
+        error.code = "disk-full".into();
+        return error;
+    }
+    if online::is_online_only_engine_error(path, &error.code, &error.message) {
+        error.code = "online-only".into();
+    }
+    error
 }
 
 /// The file name and Retry travel with the key. Never translate engine prose.
@@ -596,6 +682,10 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
+        "online-only" => "errors.file.onlineOnly",
+        "app-disk-full" => "errors.disk.appFull",
+        "temporary-disk-full" => "errors.disk.temporaryFull",
+        "disk-full" => "errors.disk.full",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
         "unverified" => "errors.file.extractedUnchecked",
@@ -643,7 +733,6 @@ fn pump(cx: &mut App) {
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
         let written = cx.global::<Workspace>().queue.written(id);
-        let (tx, rx) = oneshot::channel();
         #[cfg(test)]
         let probe_guard = {
             let tracker = cx.global::<Workspace>().probe_tracker.clone();
@@ -654,22 +743,25 @@ fn pump(cx: &mut App) {
                 .in_flight += 1;
             ProbeGuard(tracker)
         };
-        let worker = std::thread::Builder::new()
-            .name("evb-open-probe".into())
-            .spawn(move || {
-                let _ = tx.send(match written {
-                    Some(written) => probe_written(path, &written),
-                    None => probe(path),
-                });
-                #[cfg(test)]
-                drop(probe_guard);
-            });
+        let task = files::run(path.clone(), cx.background_executor(), move || {
+            #[cfg(test)]
+            let _probe_guard = probe_guard;
+            match written {
+                Some(written) => probe_written(path, &written),
+                None => probe(path),
+            }
+        });
         cx.spawn(async move |cx| {
-            let result = match worker {
-                Ok(_) => rx
-                    .await
-                    .unwrap_or_else(|error| Err(Error::new("io", error))),
-                Err(error) => Err(error.into()),
+            let mut task = task.fuse();
+            let mut long = cx.background_executor().timer(LONG_OPEN).fuse();
+            let result = loop {
+                futures::select_biased! {
+                    result = task => break result,
+                    () = long => cx.update(|cx| {
+                        cx.global_mut::<Workspace>().queue.probe_takes_long(id);
+                        pump(cx);
+                    }),
+                }
             };
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.probed(id, result);
@@ -682,11 +774,23 @@ fn pump(cx: &mut App) {
     let readers = cx.global::<session::Session>().readers.clone();
     for (id, grant) in tasks {
         let (readers, recent) = (readers.clone(), session::reading_views(cx));
-        let task = cx
-            .background_executor()
-            .spawn(async move { open_granted(grant?, readers, recent) });
+        let place = grant.as_ref().map(|grant| grant.path.clone());
+        let place = place.unwrap_or_default();
+        let task = files::run(place, cx.background_executor(), move || {
+            open_queued(grant, readers, recent)
+        });
         cx.spawn(async move |cx| {
-            let result = task.await;
+            let mut task = task.fuse();
+            let mut long = cx.background_executor().timer(LONG_OPEN).fuse();
+            let result = loop {
+                futures::select_biased! {
+                    result = task => break result,
+                    () = long => cx.update(|cx| {
+                        cx.global_mut::<Workspace>().queue.takes_long(id);
+                        pump(cx);
+                    }),
+                }
+            };
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.complete(id, result);
                 pump(cx);
@@ -712,14 +816,17 @@ fn pump(cx: &mut App) {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
+            // Nothing is awaited here: every other file waits for this one now.
             cx.update(|cx| match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
-                Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, new_tab, target, cx)
+                Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
+                    session::open_prepared_in(path, grant.as_deref(), new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => {
+                Err(Refused { error, .. }) if error.code == "image" => {
+                    session::open_image_in(path, target, cx)
+                }
+                Err(Refused { error, .. }) => {
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
                         path.display(),
@@ -862,6 +969,10 @@ pub fn run(
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
+    // Before the first step on a file of the user, which is one of the takeover below.
+    if matches!(chosen, Some(Ok(_))) {
+        crate::store::Store::begin_name_locks()?;
+    }
     let (next_import, next_exports) = match (installed_profile, &mut chosen) {
         (Some(profile), Some(Ok(chosen))) if takes_over_next => {
             crate::store::installed::next::run(profile, chosen)
@@ -1028,8 +1139,12 @@ pub fn run(
         let initial = options.file.clone().map(|path| {
             let edits = options.edits.clone();
             let readers = cx.global::<session::Session>().readers.clone();
-            cx.background_executor()
-                .spawn(async move { Opened::open(path, edits, readers, None) })
+            files::run(path.clone(), cx.background_executor(), move || {
+                Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
+                    grant: Grant::acquire(path).ok().map(Box::new),
+                    error,
+                })
+            })
         });
         cx.spawn(async move |cx| {
             let initial = if wait {
@@ -1390,6 +1505,37 @@ mod tests {
         assert_eq!(queue.start(), [(latest, "new")]);
     }
 
+    /// Sixteen files on a drive that never answers, or the same cancelled: another file still opens.
+    #[test]
+    fn a_probe_that_takes_long_leaves_its_place() {
+        for cancelled in [false, true] {
+            let mut queue = Queue::<_, ()>::default();
+            let far = (0..MAX_PROBES).map(|i| format!("far-{i}.pdf").into());
+            queue.enqueue(far.collect()).unwrap();
+            let hung = queue.start_probes();
+            if cancelled {
+                queue.items.clear();
+            }
+            let near = queue.enqueue(vec!["near.pdf".into()]).unwrap();
+            assert!(queue.start_probes().is_empty());
+            for (id, _) in &hung {
+                queue.probe_takes_long(*id);
+            }
+            assert_eq!(
+                queue.start_probes(),
+                [(near, PathBuf::from("near.pdf"))],
+                "{cancelled}"
+            );
+            queue.probed(near, "near");
+            // A late answer gives no place back twice.
+            queue.probed(hung[0].0, "far");
+            assert_eq!(
+                (queue.probing, queue.long_probes.len()),
+                (0, MAX_PROBES - 1)
+            );
+        }
+    }
+
     #[test]
     fn queue_accepts_256_files_while_bounding_concurrent_probes() {
         let mut queue = Queue::<(), ()>::default();
@@ -1503,5 +1649,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn open_error_classifies_online_only_and_disk_full_without_blaming_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+
+        let local = classify_open_error(&path, Error::new("permission-denied", "denied"));
+        assert_eq!(local.code, "permission-denied");
+        assert_eq!(
+            open_error_key(&local.code, Some(&path)),
+            "errors.file.openPermissionDenied"
+        );
+
+        let _fake = online::FakeOnline::mark(&path);
+        #[cfg(target_os = "macos")]
+        let recall = std::io::Error::from_raw_os_error(60);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let recall = std::io::Error::from_raw_os_error(110);
+        #[cfg(windows)]
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let online_err =
+            classify_open_error(&path, Error::new("io", format!("read failed: {recall}")));
+        assert_eq!(online_err.code, "online-only");
+        assert_eq!(
+            open_error_key(&online_err.code, Some(&path)),
+            "errors.file.onlineOnly"
+        );
+        // Format/password errors on an online-only file stay format/password errors.
+        let password = classify_open_error(&path, Error::new("needs-password", "encrypted"));
+        assert_eq!(password.code, "needs-password");
+
+        assert_eq!(open_error_key("app-disk-full", None), "errors.disk.appFull");
+        assert_eq!(
+            open_error_key("temporary-disk-full", None),
+            "errors.disk.temporaryFull"
+        );
+        assert_eq!(open_error_key("disk-full", None), "errors.disk.full");
+    }
+
+    #[test]
+    fn open_error_does_not_misclassify_disk_full_or_native_failure_as_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _fake = online::FakeOnline::mark(&path);
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let full = classify_open_error(
+            &path,
+            Error::new("io", format!("hydration failed: {enospc}")),
+        );
+        assert_eq!(full.code, "disk-full");
+
+        let scratch_err = classify_open_error(
+            &path,
+            Error::new("native-failure", "failed to create scratch directory"),
+        );
+        assert_eq!(scratch_err.code, "native-failure");
     }
 }

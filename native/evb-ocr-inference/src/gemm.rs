@@ -179,12 +179,30 @@ pub struct PackedI8 {
 impl PackedI8 {
     /// `src` is row-major, row length is `stride`, the columns used are [c0, c0+k)
     pub fn new(src: &[i8], m: usize, stride: usize, c0: usize, k: usize) -> Self {
-        Self::with_isa(src, m, stride, c0, k, isa())
+        Self::with_isa_blocks(&[(src, m)], stride, c0, k, isa())
+    }
+
+    /// Pack vertically concatenated row-major weight blocks without first copying them into a
+    /// temporary buffer. Each `(src, rows)` entry has row length `stride` and uses columns `[c0, c0+k)`.
+    pub fn from_blocks(blocks: &[(&[i8], usize)], stride: usize, c0: usize, k: usize) -> Self {
+        Self::with_isa_blocks(blocks, stride, c0, k, isa())
     }
 
     /// Pack for a specific kernel (tests/measurement). An ISA the CPU lacks falls back to scalar.
     pub fn with_isa(src: &[i8], m: usize, stride: usize, c0: usize, k: usize, isa: Isa) -> Self {
+        Self::with_isa_blocks(&[(src, m)], stride, c0, k, isa)
+    }
+
+    /// Pack vertically concatenated row-major weight blocks for a specific kernel.
+    pub fn with_isa_blocks(
+        blocks: &[(&[i8], usize)],
+        stride: usize,
+        c0: usize,
+        k: usize,
+        isa: Isa,
+    ) -> Self {
         let isa = if isa.available() { isa } else { Isa::Scalar };
+        let m: usize = blocks.iter().map(|&(_, rows)| rows).sum();
         let mp = m.div_ceil(16) * 16;
         let kg = k.div_ceil(4);
         let kp2 = k.div_ceil(2);
@@ -195,29 +213,44 @@ impl PackedI8 {
             Aligned::default(),
             Aligned::default(),
         );
-        let at = |r: usize, c: usize| src[r * stride + c0 + c];
         match isa {
             Isa::Vnni512 | Isa::AvxVnni => {
                 w8 = Aligned::zeroed(kg * mp * 4);
                 corr = Aligned::zeroed(mp);
-                for r in 0..m {
-                    for c in 0..k {
-                        w8[((c / 4) * mp + r) * 4 + c % 4] = at(r, c);
-                        corr[r] += 128 * at(r, c) as i32;
+                let mut r = 0;
+                for &(src, rows) in blocks {
+                    for lr in 0..rows {
+                        let row = &src[lr * stride + c0..lr * stride + c0 + k];
+                        let mut sum = 0i32;
+                        for (c, &v) in row.iter().enumerate() {
+                            w8[((c / 4) * mp + r) * 4 + c % 4] = v;
+                            sum += 128 * v as i32;
+                        }
+                        corr[r] = sum;
+                        r += 1;
                     }
                 }
             }
             #[cfg(target_arch = "aarch64")]
-            Isa::I8mm => wa = Aligned::from_slice(&gemm_neon::pack_mmla(m, mp, k, kq, at)),
+            Isa::I8mm => {
+                wa = Aligned::zeroed(mp * kq);
+                gemm_neon::pack_mmla_blocks_into(&mut wa, blocks, stride, c0, k, kq);
+            }
             #[cfg(target_arch = "aarch64")]
             Isa::Neon | Isa::NeonDot => {
-                wa = Aligned::from_slice(&gemm_neon::pack_panel(m, mp, k, kq, at))
+                wa = Aligned::zeroed(mp * kq);
+                gemm_neon::pack_panel_blocks_into(&mut wa, blocks, stride, c0, k, kq);
             }
             _ => {
                 w16 = Aligned::zeroed(kp2 * mp * 2);
-                for r in 0..m {
-                    for c in 0..k {
-                        w16[((c / 2) * mp + r) * 2 + c % 2] = at(r, c) as i16;
+                let mut r = 0;
+                for &(src, rows) in blocks {
+                    for lr in 0..rows {
+                        let row = &src[lr * stride + c0..lr * stride + c0 + k];
+                        for (c, &v) in row.iter().enumerate() {
+                            w16[((c / 2) * mp + r) * 2 + c % 2] = v as i16;
+                        }
+                        r += 1;
                     }
                 }
             }
@@ -593,26 +626,40 @@ pub struct PackedF32 {
 }
 impl PackedF32 {
     pub fn new(src: &[f32], m: usize, stride: usize, c0: usize, k: usize) -> Self {
+        Self::from_blocks(&[(src, m)], stride, c0, k)
+    }
+
+    /// Pack vertically concatenated row-major f32 weight blocks without first copying them into a
+    /// temporary buffer. Each `(src, rows)` entry has row length `stride` and uses columns `[c0, c0+k)`.
+    pub fn from_blocks(blocks: &[(&[f32], usize)], stride: usize, c0: usize, k: usize) -> Self {
+        let m: usize = blocks.iter().map(|&(_, rows)| rows).sum();
         let mp = m.next_multiple_of(8);
         let kp = k.div_ceil(8) * 8;
         let mut w = Aligned::zeroed(mp * k);
+        let mut r = 0;
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         {
-            for r in 0..m {
-                let base = (r / 4) * 4 * k + (r % 4);
-                let srow = &src[r * stride + c0..r * stride + c0 + k];
-                for (c, &val) in srow.iter().enumerate() {
-                    w[base + c * 4] = val;
+            for &(src, rows) in blocks {
+                for lr in 0..rows {
+                    let base = (r / 4) * 4 * k + (r % 4);
+                    let srow = &src[lr * stride + c0..lr * stride + c0 + k];
+                    for (c, &val) in srow.iter().enumerate() {
+                        w[base + c * 4] = val;
+                    }
+                    r += 1;
                 }
             }
         }
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         {
-            for r in 0..m {
-                let base = (r / 8) * 8 * k + (r % 8);
-                let srow = &src[r * stride + c0..r * stride + c0 + k];
-                for (c, &val) in srow.iter().enumerate() {
-                    w[base + c * 8] = val;
+            for &(src, rows) in blocks {
+                for lr in 0..rows {
+                    let base = (r / 8) * 8 * k + (r % 8);
+                    let srow = &src[lr * stride + c0..lr * stride + c0 + k];
+                    for (c, &val) in srow.iter().enumerate() {
+                        w[base + c * 8] = val;
+                    }
+                    r += 1;
                 }
             }
         }
@@ -2614,6 +2661,208 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_i8_and_f32_from_blocks_match_concatenated_exact() {
+        let stride = 37;
+        let c0 = 5;
+        let k = 23;
+        let block_rows = [13usize, 7, 19, 11];
+        let total_m: usize = block_rows.iter().sum();
+
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next_u64 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed
+        };
+
+        let i8_vecs: Vec<Vec<i8>> = block_rows
+            .iter()
+            .map(|&rows| {
+                (0..rows * stride)
+                    .map(|_| ((next_u64() >> 56) as i8).clamp(-127, 127))
+                    .collect()
+            })
+            .collect();
+        let mut i8_all = Vec::with_capacity(total_m * stride);
+        for v in &i8_vecs {
+            i8_all.extend_from_slice(v);
+        }
+        let i8_blocks: Vec<(&[i8], usize)> = i8_vecs
+            .iter()
+            .zip(block_rows)
+            .map(|(v, r)| (v.as_slice(), r))
+            .collect();
+
+        let xs = k + 3;
+        let max_n = 5usize;
+        let x_i8: Vec<i8> = (0..max_n * xs)
+            .map(|_| ((next_u64() >> 56) as i8).clamp(-127, 127))
+            .collect();
+        let raw_i8_row = |r: usize| -> &[i8] {
+            let mut rem = r;
+            for &(blk, rows) in &i8_blocks {
+                if rem < rows {
+                    return &blk[rem * stride + c0..rem * stride + c0 + k];
+                }
+                rem -= rows;
+            }
+            unreachable!()
+        };
+        let mut ref_i32 = vec![0i32; max_n * total_m];
+        for j in 0..max_n {
+            let xj = &x_i8[j * xs..j * xs + k];
+            for r in 0..total_m {
+                let wrow = raw_i8_row(r);
+                ref_i32[j * total_m + r] = wrow
+                    .iter()
+                    .zip(xj)
+                    .map(|(&w, &x)| w as i32 * x as i32)
+                    .sum();
+            }
+        }
+
+        let mut selected_available = Vec::new();
+        for isa in [
+            Isa::Scalar,
+            Isa::Avx2,
+            Isa::Vnni512,
+            Isa::AvxVnni,
+            Isa::Neon,
+            Isa::NeonDot,
+            Isa::I8mm,
+        ] {
+            let want = PackedI8::with_isa(&i8_all, total_m, stride, c0, k, isa);
+            let got = PackedI8::with_isa_blocks(&i8_blocks, stride, c0, k, isa);
+            let expected_isa = if isa.available() { isa } else { Isa::Scalar };
+            assert_eq!(got.isa(), expected_isa);
+            assert_eq!(want.isa(), expected_isa);
+            assert_eq!(got.m, want.m);
+            assert_eq!(got.mp, want.mp);
+            assert_eq!(got.k, want.k);
+            assert_eq!(&*got.w8, &*want.w8);
+            assert_eq!(&*got.corr, &*want.corr);
+            assert_eq!(&*got.w16, &*want.w16);
+            assert_eq!(&*got.wa, &*want.wa);
+
+            if isa.available() {
+                selected_available.push(got.isa());
+                for n in [1usize, max_n] {
+                    let mut out = vec![i32::MIN; n * got.mp];
+                    gemm_i8(&got, &x_i8, xs, n, &mut out);
+                    for j in 0..n {
+                        for r in 0..total_m {
+                            assert_eq!(
+                                out[j * got.mp + r],
+                                ref_i32[j * total_m + r],
+                                "i8 product mismatch isa={isa:?} n={n} j={j} r={r}",
+                            );
+                        }
+                        for r in total_m..got.mp {
+                            assert_eq!(
+                                out[j * got.mp + r],
+                                0,
+                                "i8 padded row non-zero isa={isa:?} n={n} j={j} r={r}",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(selected_available.contains(&Isa::Scalar));
+        assert!(selected_available.contains(&Isa::detect()));
+        #[cfg(target_arch = "aarch64")]
+        assert!(selected_available.contains(&Isa::Neon));
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            assert!(selected_available.contains(&Isa::Avx2));
+        }
+
+        let f32_vecs: Vec<Vec<f32>> = block_rows
+            .iter()
+            .map(|&rows| {
+                (0..rows * stride)
+                    .map(|_| ((next_u64() >> 40) as f32 / (1u64 << 24) as f32) - 0.5)
+                    .collect()
+            })
+            .collect();
+        let mut f32_all = Vec::with_capacity(total_m * stride);
+        for v in &f32_vecs {
+            f32_all.extend_from_slice(v);
+        }
+        let f32_blocks: Vec<(&[f32], usize)> = f32_vecs
+            .iter()
+            .zip(block_rows)
+            .map(|(v, r)| (v.as_slice(), r))
+            .collect();
+        let want_f = PackedF32::new(&f32_all, total_m, stride, c0, k);
+        let got_f = PackedF32::from_blocks(&f32_blocks, stride, c0, k);
+        assert_eq!(got_f.m, want_f.m);
+        assert_eq!(got_f.mp, want_f.mp);
+        assert_eq!(got_f.k, want_f.k);
+        assert_eq!(got_f.kp, want_f.kp);
+        for (a, b) in got_f.w.iter().zip(want_f.w.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        let use_fma = {
+            #[cfg(target_arch = "aarch64")]
+            {
+                true
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
+            }
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                false
+            }
+        };
+        let mut x_f32 = vec![0.0f32; max_n * got_f.kp];
+        for j in 0..max_n {
+            for c in 0..k {
+                x_f32[j * got_f.kp + c] = ((next_u64() >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
+            }
+        }
+        let raw_f32_row = |r: usize| -> &[f32] {
+            let mut rem = r;
+            for &(blk, rows) in &f32_blocks {
+                if rem < rows {
+                    return &blk[rem * stride + c0..rem * stride + c0 + k];
+                }
+                rem -= rows;
+            }
+            unreachable!()
+        };
+        for n in [1usize, max_n] {
+            let mut out_f = vec![f32::NAN; n * total_m];
+            gemm_f32(&got_f, &x_f32, n, &mut out_f);
+            for j in 0..n {
+                let xj = &x_f32[j * got_f.kp..j * got_f.kp + k];
+                for r in 0..total_m {
+                    let wrow = raw_f32_row(r);
+                    let mut ref_acc = 0.0f32;
+                    for c in 0..k {
+                        ref_acc = if use_fma {
+                            wrow[c].mul_add(xj[c], ref_acc)
+                        } else {
+                            ref_acc + wrow[c] * xj[c]
+                        };
+                    }
+                    assert_eq!(
+                        out_f[j * total_m + r].to_bits(),
+                        ref_acc.to_bits(),
+                        "f32 product mismatch n={n} j={j} r={r}: got={} want={}",
+                        out_f[j * total_m + r],
+                        ref_acc,
+                    );
                 }
             }
         }

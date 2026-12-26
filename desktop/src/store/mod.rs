@@ -7,15 +7,21 @@
 //! - `directory`: one document directory, its recovery and its Save transaction (section 10.2, S0 to S6).
 //! - `publication` and `replace`: publication to a user's file, kept originals, the replacement journal.
 //! - `lease`: destination locks and read leases on revision files.
+//! - `name_locks` and `place`: the same locks for every other process, and which one stands for a file.
+//! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
+//! - `gate`: the end of this process's right to write into its store.
+//! - `held`: the user's files that stay open with their document.
 
 mod access;
 mod attributes;
 pub mod directory;
 pub mod drill;
 pub mod fsio;
+pub(crate) mod gate;
 pub mod guard;
+pub(crate) mod held;
 pub(crate) mod installed;
 #[cfg(test)]
 pub use installed::space::ROOM;
@@ -24,7 +30,10 @@ pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod meanwhile;
+pub(crate) mod name_locks;
+mod place;
 pub mod publication;
+pub(crate) mod reach;
 pub mod replace;
 pub mod signed;
 pub mod witness;
@@ -36,6 +45,7 @@ use manifest::PendingPublish;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -135,17 +145,66 @@ impl From<serde_json::Error> for StoreError {
 pub struct Store {
     root: PathBuf,
     /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
-    refused: std::sync::Arc<std::collections::BTreeSet<String>>,
+    refused: Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
-    owner: Option<std::sync::Arc<Ownership>>,
+    owner: Option<Arc<Ownership>>,
 }
 
 struct Ownership {
     // Released before the profile, so the next start finds both free.
-    _store: Option<installed::lock::StoreLock>,
-    _instance: crate::application::Instance,
+    store: Option<installed::lock::StoreLock>,
+    instance: crate::application::Instance,
     activation: Option<installed::Activation>,
     unrecorded: installed::left_out::Untold,
+}
+
+static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
+
+/// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
+/// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
+/// the next start must not wait for that. No thread writes into the store any more by then (`gate`). A write
+/// that does not end in time keeps everything: the system gives it back when the process is gone. A Save that
+/// still waits for its drive keeps the locks of its names (`name_locks`).
+/// Waits at most two seconds for this computer's own disk.
+pub(crate) fn release_owned() {
+    let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(owned) = owned.upgrade() else {
+        return;
+    };
+    gate::close();
+    if !gate::has_drained(std::time::Duration::from_secs(1)) {
+        return;
+    }
+    let (done, released) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("evb-release".into())
+        .spawn(move || {
+            if let Some(store) = &owned.store {
+                store.release();
+            }
+            owned.instance.release();
+            let _ = done.send(());
+        });
+    let _ = released.recv_timeout(std::time::Duration::from_secs(1));
+}
+
+/// AppKit ends the process inside its run loop, and other exits have their own ways: this is after all.
+#[cfg(unix)]
+extern "C" fn release_at_exit() {
+    release_owned();
+}
+
+impl Ownership {
+    fn until_exit(self) -> Arc<Self> {
+        let owned = Arc::new(self);
+        *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&owned);
+        #[cfg(unix)]
+        // SAFETY: the function takes nothing, does not unwind and ends within two seconds.
+        unsafe {
+            libc::atexit(release_at_exit);
+        }
+        owned
+    }
 }
 
 impl Store {
@@ -162,7 +221,18 @@ impl Store {
         })
     }
 
+    /// Before the first step on a file of the user, in every app of this user and in the takeover between them:
+    /// they meet only in one folder. On Windows that is the local application data, which does not roam.
+    pub(crate) fn begin_name_locks() -> io::Result<()> {
+        let state = guard::installed_state(&guard::Environment::current())
+            .ok_or_else(|| fsio::invalid("no local application state folder"))?;
+        name_locks::begin(&state);
+        Ok(())
+    }
+
     fn diagnostic(named: Option<PathBuf>) -> io::Result<Self> {
+        // Its store is its own, but the files it opens are those of the user.
+        Self::begin_name_locks()?;
         if let Some(root) = named {
             return Self::open(&root).map_err(io::Error::other);
         }
@@ -212,16 +282,18 @@ impl Store {
                     None => crate::application::profile_root()?.join("document-store"),
                 };
                 let store = Self::open(&root).map_err(io::Error::other)?;
+                Self::begin_name_locks()?;
                 (store, None, None, Default::default())
             } else {
                 return Ok(None);
             };
-        store.owner = Some(std::sync::Arc::new(Ownership {
-            _store: lock,
-            _instance: owner,
+        let owned = Ownership {
+            store: lock,
+            instance: owner,
             activation,
             unrecorded,
-        }));
+        };
+        store.owner = Some(owned.until_exit());
         Ok(Some(store))
     }
 
@@ -248,6 +320,50 @@ impl Store {
         let owner = self.owner.clone()?;
         owner.activation.as_ref()?;
         Some(move || owner.activation.as_ref().unwrap().ready(documents))
+    }
+
+    /// Whether this session leaves the document alone. Even its file must not be touched.
+    pub(crate) fn leaves_alone(&self, id: &str) -> bool {
+        self.refused.contains(id)
+            || self
+                .files_of(id)
+                .iter()
+                .any(|file| reach::is_known_silent(file))
+    }
+
+    /// Whether this start does not open the document at all.
+    pub(crate) fn stays_closed(&self, id: &str) -> bool {
+        self.refused.contains(id) || self.waits_for_drive(id)
+    }
+
+    /// Whether the document cannot be shown before the drive of its file answers. One whose bytes are all
+    /// here opens without it.
+    pub(crate) fn waits_for_drive(&self, id: &str) -> bool {
+        installed::waits_for_drive(&self.directory(id))
+    }
+
+    fn directory(&self, id: &str) -> PathBuf {
+        self.root.join(manifest::DOCUMENTS_DIR).join(id)
+    }
+
+    /// The user's files that the document belongs to.
+    pub(crate) fn files_of(&self, id: &str) -> Vec<PathBuf> {
+        installed::files_of(&self.directory(id))
+    }
+
+    /// What `work` finds with the document `id`, which goes on without the drives of its files that do not
+    /// answer. The store that `work` gets does not keep the profile, so the next start need not wait for
+    /// a thread that stayed behind.
+    pub(crate) fn on_drive<T: Send + 'static>(
+        &self,
+        id: &str,
+        work: impl Fn(&Self) -> T + Clone + Send + 'static,
+    ) -> T {
+        let store = Self {
+            owner: None,
+            ..self.clone()
+        };
+        reach::without_silent(&self.files_of(id), move || work(&store))
     }
 
     pub fn root(&self) -> &Path {
@@ -279,6 +395,17 @@ pub mod testing {
             std::env::temp_dir().join(format!("evb-store-{label}-{}", super::fsio::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The child processes started from now on keep `file` open.
+    #[cfg(unix)]
+    pub fn share_with_children(file: &std::fs::File) {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor is open.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
+            0
+        );
     }
 
     /// Runs `/usr/bin/hdiutil`, retrying a few times only when it exits with code 16

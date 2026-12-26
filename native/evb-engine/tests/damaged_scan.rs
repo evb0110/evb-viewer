@@ -300,6 +300,14 @@ fn a_print_tile_refuses_a_partial_scan() {
         let cut = Scan::new(&format!("tile-{label}-shown"), kind, kind.side / 10 * 9);
         let event = cut.run(tile(json!({"intent": "display"})));
         assert_eq!(event["type"], "result", "{label}: {event}");
+        assert_eq!(
+            event["result"]["report"]["data"]["partial"], true,
+            "{event}"
+        );
+        let whole = Scan::new(&format!("tile-{label}-whole-preview"), kind, kind.side);
+        let event = whole.run(tile(json!({"intent": "none"})));
+        assert_eq!(event["type"], "result", "{label}: {event}");
+        assert!(event["result"]["report"]["data"].is_null(), "{event}");
     }
 }
 

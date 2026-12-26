@@ -111,6 +111,7 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     let inset_x = (image.width() as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
     let inset_y = (image.height() as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
     let min_horizontal_rule = (image.width() / 12).max(24);
+    let min_short_rule = (image.width() / 36).max(24);
     let min_vertical_rule = (image.height() / 12).max(24);
     let component_is_faint = |component: &Component| {
         let mut luminance_sum = 0usize;
@@ -140,9 +141,16 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
         }
         let horizontal_rule = component.top >= inset_y
             && component.bottom < image.height().saturating_sub(inset_y)
-            && width >= min_horizontal_rule
             && width >= height.saturating_mul(4)
-            && component.area >= width;
+            && component.area >= width
+            // Short separators need ink across the box, away from both
+            // side margins. Keep the existing allowance for long rules.
+            && (width >= min_horizontal_rule
+                || (width >= min_short_rule
+                    && width >= height.saturating_mul(8)
+                    && component.left >= inset_x
+                    && component.right < image.width().saturating_sub(inset_x)
+                    && !is_faint(component)));
         let vertical_rule = component.left >= inset_x
             && component.right < image.width().saturating_sub(inset_x)
             && height >= min_vertical_rule
@@ -369,6 +377,25 @@ mod tests {
             dark_auto_pixels >= 200,
             "single horizontal printed rule disappeared in Auto output: {dark_auto_pixels} dark pixels"
         );
+
+        // A 7 mm separator is the only ink on an A4 sheet at 200 dpi.
+        let mut a4 = GrayImage::new(1654, 2339, 255);
+        fill(&mut a4, 300, 900, 355, 902, 20);
+        let result = clean_page(&a4, &auto_options, 0).unwrap();
+        let ink = result.outputs[0]
+            .image
+            .to_gray()
+            .data()
+            .iter()
+            .filter(|&&value| value < 200)
+            .count();
+        assert!(ink >= 40, "short separator disappeared: {ink} dark pixels");
+
+        for (left, top, value) in [(4, 900, 20), (300, 5, 20), (300, 900, 220)] {
+            let mut control = GrayImage::new(1654, 2339, 255);
+            fill(&mut control, left, top, left + 55, top + 2, value);
+            assert!(is_blank_scan_candidate(&control, None));
+        }
 
         // Negative controls: top/bottom scanner edge bar and faint horizontal crease stay blank.
         let mut top_bar = GrayImage::new(600, 800, 255);

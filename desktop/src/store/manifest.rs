@@ -260,6 +260,11 @@ impl Manifest {
         self.drafts.is_some() || self.needs_publication()
     }
 
+    /// Whether every publish of the document has a known outcome.
+    pub fn is_settled(&self) -> bool {
+        self.pending_publish.is_none() && self.unsettled.is_none()
+    }
+
     /// Recovery may have consumed the drafts into working bytes before
     /// publication. Those bytes still need Save even with an empty history.
     pub fn needs_publication(&self) -> bool {

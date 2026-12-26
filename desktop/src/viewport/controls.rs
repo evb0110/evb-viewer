@@ -11,6 +11,7 @@ use super::{
 use crate::{
     application::{self, update},
     field::Field,
+    jobs::files,
     shell::{
         self,
         catalog::{Command, NoticeText},
@@ -50,6 +51,7 @@ mod stop_ocr;
 mod task_manager_page;
 mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
+pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -134,6 +136,24 @@ pub(crate) struct ChoiceRow {
     pub section: u8,
 }
 
+/// Keep the choices stable while a close question is on screen.
+enum CloseSave {
+    Current,
+    Copy { original: Option<PathBuf> },
+}
+
+impl CloseSave {
+    fn discard_row(&self, changes: &Changes) -> usize {
+        if changes.without_save() {
+            1
+        } else if matches!(self, Self::Copy { original: Some(_) }) {
+            3
+        } else {
+            2
+        }
+    }
+}
+
 enum Panel {
     ClearRecent,
     Updates {
@@ -142,6 +162,7 @@ enum Panel {
         selected: Option<update::DialogAction>,
     },
     ConfirmClose {
+        save: CloseSave,
         target: u64,
         scope: Scope,
         changes: Changes,
@@ -599,6 +620,7 @@ impl Viewer {
         self.document.is_none()
             && !self.is_cold()
             && self.shared().is_none()
+            && self.silent().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && !self.is_tool_page()
@@ -631,6 +653,8 @@ impl Viewer {
     ) {
         match page.0 {
             Tool::Combine(page) => {
+                // Reads already in flight answer the old viewer.
+                self.read_combine_sizes(page.pending_sizes(), 0, cx);
                 self.controls.combine_page = Some(*page);
                 self.open_combine_page(window, cx);
             }
@@ -752,12 +776,13 @@ impl Viewer {
                     return;
                 };
                 let document_id = document.id;
+                let place = document.grant.path.clone();
                 let generation = self.shown_generation();
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
-                        .await;
+                    let result = files::run(place, cx.background_executor(), move || {
+                        copy_file(source, &request, collapse_paragraphs)
+                    })
+                    .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
                         if viewer.document.as_ref().map(|document| document.id) != Some(document_id)
@@ -899,8 +924,7 @@ impl Viewer {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
-            focus.busy =
-                matches!(self.status, Status::Opening) && !self.keeping_start_while_opening(cx);
+            focus.busy = false;
         }
         focus.modal = false;
         focus
@@ -944,9 +968,8 @@ impl Viewer {
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
-            busy: self.editor.busy_non_save()
-                || self.controls.picker
-                || (!kept && matches!(self.status, Status::Opening)),
+            busy: self.editor.busy_non_save() || self.controls.picker,
+            loading: !kept && matches!(self.status, Status::Opening),
             modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
@@ -1036,7 +1059,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Decision {
         self.commit_inline_editors(window, cx);
-        if self
+        let leaves_save = scope == Scope::Quit && self.save_hangs(cx);
+        if leaves_save {
+            // An earlier close waits for this Save.
+            self.controls.closing = None;
+        } else if self
             .controls
             .closing
             .as_ref()
@@ -1048,7 +1075,11 @@ impl Viewer {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || self.editor.busy()
+                || (if leaves_save {
+                    self.editor.busy_non_save()
+                } else {
+                    self.editor.busy()
+                })
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
@@ -1056,7 +1087,11 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving && !leaves_save
+                            || doc.paging
+                            || doc.correcting
+                            || doc.ocr.applying())
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1067,6 +1102,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1079,11 +1120,12 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 // The next start brings back what was read back from the disk, still unsaved.
                 let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
-                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
+                (!survives && !kept && !leaves_save && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
+                .filter(|_| !leaves_save)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
                 .running_jobs(survives, cx)
@@ -1100,8 +1142,13 @@ impl Viewer {
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_managed_board(cx)
+        let unresolved = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).unresolved_copy);
+        if !unresolved
+            && self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1119,6 +1166,13 @@ impl Viewer {
         }
         self.show_panel(
             Panel::ConfirmClose {
+                save: if unresolved {
+                    CloseSave::Copy {
+                        original: self.file(cx),
+                    }
+                } else {
+                    CloseSave::Current
+                },
                 target: self.next_document,
                 scope,
                 changes,
@@ -1127,6 +1181,12 @@ impl Viewer {
             cx,
         );
         Decision::Prompted
+    }
+
+    /// Whether the document's Save has waited so long for its drive that a Quit leaves it behind.
+    pub(crate) fn save_hangs(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).save_hangs())
     }
 
     /// The long jobs that closing this view would stop, and the pages each has done of how many
@@ -1170,10 +1230,6 @@ impl Viewer {
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
-    }
-
-    pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_guarded(protected::Saving::Save, window, cx);
     }
 
     pub(super) fn confirm_print(
@@ -1584,10 +1640,9 @@ impl Viewer {
                 target,
                 pages,
             } => {
-                // Return focus to the reading surface before running the command so
-                // tool/view choices immediately restore reading keys, while commands
-                // that open a dialog, field, or workspace view override focus cleanly.
-                if self.document.is_some() {
+                // Find needs to know if the query field had focus before the menu.
+                // Other document commands return to the reading surface first.
+                if self.document.is_some() && action != Action::Find {
                     window.focus(&self.focus, cx);
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -2455,6 +2510,10 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
+        // Capture the clicked attempt before any note or picture can defer this command.
+        let retry = (source == Origin::StatusBar)
+            .then(|| self.shared()?.read(cx).failed_save)
+            .flatten();
         let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
             self.editor.pending_agent_save.take()
         } else {
@@ -2626,7 +2685,8 @@ impl Viewer {
                     self.input("select-all", json!({}));
                 }
             }
-            Find => self.focus_search(window, cx),
+            Find if source == Origin::Agent => self.focus_search(window, cx),
+            Find => self.find(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -2671,17 +2731,24 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
             }
-            Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Save, window, cx);
-            }),
-            Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
-                viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
-            }),
-            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
-                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
-            }),
+            Reader(Save | SaveAs) | RepairAndSave => {
+                use protected::Saving;
+                let saving = if action == Reader(SaveAs) {
+                    self.disarm_save_retry(cx);
+                    Saving::another_copy(retry)
+                } else if let Some(failure) = retry {
+                    Saving::Retry(failure)
+                } else if action == RepairAndSave {
+                    Saving::Repair
+                } else {
+                    Saving::Save
+                };
+                self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                    viewer.save_guarded_with_receipt(saving, receipt, window, cx);
+                });
+            }
             Edit => {
                 if !focus.sidebar {
                     self.toggle_sidebar(window, cx);
@@ -2865,6 +2932,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let failed = (self.shared()).and_then(|shared| shared.read(cx).failed_save);
         let Some(dialog) = &mut self.controls.dialog else {
             return;
         };
@@ -2901,17 +2969,25 @@ impl Viewer {
                 target,
                 scope,
                 changes,
+                save,
             } => {
                 let current = self.next_document == *target;
-                // When there is nothing to save, the second button closes the tab.
-                let close = if changes.without_save() { 1 } else { 2 };
-                if index == 1 && close != 1 && current {
-                    // Save, then close: commit any open note draft first, then save before closing.
-                    let (scope, changes) = (*scope, changes.clone());
+                let close = save.discard_row(changes);
+                if (1..close).contains(&index) && current {
+                    let saving = match save {
+                        CloseSave::Current => protected::Saving::Save,
+                        CloseSave::Copy {
+                            original: Some(path),
+                        } if index == 2 => protected::Saving::Original(path.clone()),
+                        CloseSave::Copy { .. } => protected::Saving::another_copy(failed),
+                    };
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    self.save_and_close(scope, changes, window, cx);
+                    self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
@@ -2966,8 +3042,7 @@ impl Viewer {
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
-                Panel::ConfirmClose { .. } => 3,
+                Panel::ConfirmClose { save, changes, .. } => save.discard_row(changes) + 1,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
                     if key == "escape" && !m.modified() && !event.is_held {
@@ -3415,7 +3490,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });

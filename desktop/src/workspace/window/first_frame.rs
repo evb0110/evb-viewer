@@ -831,9 +831,7 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
     let root = crate::store::testing::scratch("opened-behind");
     let (wake, _requests) = std::sync::mpsc::sync_channel(1);
     cx.update(|cx| {
-        let mut options = session::tests::test_session(cx);
-        // Enough for a tab kept warm and for read-ahead, whatever this machine has.
-        options.memory = Some(16 << 30);
+        let options = session::tests::test_session(cx);
         let seeds = ["behind.pdf", "front.pdf"].map(|name| {
             let path = root.join(name);
             std::fs::write(&path, format!("%PDF-1.4\n%{name}\n")).unwrap();

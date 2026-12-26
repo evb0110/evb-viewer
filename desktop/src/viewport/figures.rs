@@ -7,6 +7,7 @@ use crate::{
     djvu::answer,
     engine::{Error, Reply},
     history::annotations::{Entity, Kind},
+    jobs::files,
     pilot_edit::geometry::marker_point,
     session::{Session, TileRequest},
     shell::commands::Action,
@@ -107,6 +108,8 @@ struct Preview {
 pub(super) struct Rasters {
     turns: HashMap<String, Orientations>,
     previews: HashMap<String, Preview>,
+    /// Saved rasters the reader could draw only in part, across all their turns.
+    partial: HashSet<String>,
     /// Saved pictures asked for, those that cannot be read too: each is read once.
     asked: HashSet<String>,
     /// Outstanding requests, including ones draining from a previous reader.
@@ -222,6 +225,7 @@ impl Rasters {
         self.retired
             .extend(turns.flat_map(|(_, images)| images.into_iter().flatten()));
         self.asked.retain(|key| keys.contains(key));
+        self.partial.retain(|key| keys.contains(key));
         self.retired.drain(..)
     }
 
@@ -298,6 +302,8 @@ const MAX_PAINTED_PIXELS: f64 = 128_000_000.;
 const MAX_READ_EDGE: f64 = 8192.;
 /// Each read runs an engine process of its own.
 const MAX_READS: usize = 3;
+/// Pictures on pages out of sight are read only while no other read runs.
+const MAX_READS_AHEAD: usize = 1;
 
 /// The size at which a picture is read, within `pixels`.
 fn read_size(width: f64, height: f64, pixels: f64) -> (f64, f64) {
@@ -316,7 +322,7 @@ pub(crate) fn read_saved(
     page: u32,
     object: (u64, u64),
     pixels: f64,
-) -> Result<RenderImage, Error> {
+) -> Result<(RenderImage, bool), Error> {
     let mut session = Session::open(path, revision)?;
     let pixels = saved_pixels(&mut session, page, object, pixels);
     let _ = session.close();
@@ -328,7 +334,7 @@ fn saved_pixels(
     page: u32,
     (number, generation): (u64, u64),
     pixels: f64,
-) -> Result<RenderImage, Error> {
+) -> Result<(RenderImage, bool), Error> {
     let unexpected = || Error::new("protocol", "unexpected reply for a saved picture");
     let object = json!({"num": number, "gen": generation});
     let Reply::Opened = answer(session, READ_TIMEOUT)? else {
@@ -360,18 +366,49 @@ fn saved_pixels(
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;
-    // The page behind the picture carries the notice when rows are missing.
-    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
-    else {
-        return Err(unexpected());
+    picture_pixels(answer(session, READ_TIMEOUT)?)
+}
+
+fn picture_pixels(reply: Reply) -> Result<(RenderImage, bool), Error> {
+    let unexpected = || Error::new("protocol", "unexpected raster for a saved picture");
+    let (mut tile, partial) = match reply {
+        Reply::Tile(tile) => (tile, false),
+        Reply::PartialTile(tile) => (tile, true),
+        _ => return Err(unexpected()),
     };
     super::rgba_to_bgra(&mut tile.pixels);
     let pixels =
         image::RgbaImage::from_raw(tile.width, tile.height, tile.pixels).ok_or_else(unexpected)?;
-    Ok(RenderImage::new([image::Frame::new(pixels)]))
+    Ok((RenderImage::new([image::Frame::new(pixels)]), partial))
 }
 
 impl Viewer {
+    // A moved picture is omitted from its page tile. Use the current placements,
+    // since the same damaged raster can be on several pages or leave one on Undo.
+    pub(super) fn damaged_picture_pages(&self) -> HashSet<u32> {
+        let Some(doc) = &self.document else {
+            return HashSet::new();
+        };
+        let pictures = doc.pictures.borrow();
+        if pictures.partial.is_empty() {
+            return HashSet::new();
+        }
+        let selected = self
+            .editor
+            .selected
+            .iter()
+            .filter_map(|id| doc.edits.as_ref()?.get(id));
+        doc.painted_pictures()
+            .chain(selected)
+            .filter(|entity| {
+                entity.kind == Kind::PlacedImage
+                    && raster_key(&entity.fields["image"])
+                        .is_some_and(|key| pictures.partial.contains(&key))
+            })
+            .map(|entity| entity.page_index + 1)
+            .collect()
+    }
+
     /// Reads the saved pictures the view is about to paint itself, those selected on the shown pages
     /// too: a drag then starts with the picture. Lets go of the pixels nothing paints any more.
     pub(super) fn load_pictures(&mut self, cx: &mut Context<Self>) {
@@ -382,7 +419,7 @@ impl Viewer {
             return;
         };
         let painted = || {
-            doc.painted_annotations()
+            doc.painted_pictures()
                 .chain(
                     self.editor
                         .selected
@@ -390,20 +427,30 @@ impl Viewer {
                         .filter_map(|id| edits.get(id))
                         .filter(|entity| {
                             let page = entity.page_index as usize + 1;
-                            doc.text.placement(page).is_some()
+                            entity.kind == Kind::PlacedImage && doc.text.placement(page).is_some()
                         }),
                 )
                 .chain(&self.editor.image)
-                .filter(|entity| entity.kind == Kind::PlacedImage)
         };
         let mut pictures = doc.pictures.borrow_mut();
         self.retired_stand_ins.extend(pictures.retain(painted()));
         if doc.stale() {
             return;
         }
-        let pixels = (MAX_PAINTED_PIXELS / painted().count().max(1) as f64).min(MAX_READ_PIXELS);
-        for picture in painted() {
-            if pictures.pending.len() >= MAX_READS {
+        let shown = |picture: &Entity| {
+            let page = picture.page_index as usize + 1;
+            doc.text.placement(page).is_some()
+        };
+        let mut waiting: Vec<&Entity> = painted().collect();
+        waiting.sort_by_key(|picture| !shown(picture));
+        let pixels = (MAX_PAINTED_PIXELS / waiting.len().max(1) as f64).min(MAX_READ_PIXELS);
+        for picture in waiting {
+            let reads = if shown(picture) {
+                MAX_READS
+            } else {
+                MAX_READS_AHEAD
+            };
+            if pictures.pending.len() >= reads {
                 break;
             }
             let image = &picture.fields["image"];
@@ -420,10 +467,10 @@ impl Viewer {
             pictures.pending.insert((id, key.clone()));
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_saved(path, revision, page, object, pixels) })
-                    .await;
+                let read = files::run(path.clone(), cx.background_executor(), move || {
+                    read_saved(path, revision, page, object, pixels)
+                })
+                .await;
                 let _ = this.update(cx, |viewer, cx| viewer.picture_read(id, key, read, cx));
             })
             .detach();
@@ -434,7 +481,7 @@ impl Viewer {
         &mut self,
         id: u64,
         key: String,
-        read: Result<RenderImage, Error>,
+        read: Result<(RenderImage, bool), Error>,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = &mut self.document else {
@@ -451,7 +498,10 @@ impl Viewer {
             return;
         }
         match read {
-            Ok(image) => {
+            Ok((image, partial)) => {
+                if partial {
+                    pictures.partial.insert(key.clone());
+                }
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
                 doc.update_slices();
             }
@@ -768,9 +818,10 @@ impl Viewer {
                             return;
                         }
                         Some(
-                            cx.background_executor()
-                                .spawn(async move { crate::pilot_edit::read_image(&path) })
-                                .await,
+                            files::run(path.clone(), cx.background_executor(), move || {
+                                crate::pilot_edit::read_image(&path)
+                            })
+                            .await,
                         )
                     }
                     None => None,
@@ -1210,8 +1261,14 @@ mod tests {
             let id = doc.id;
             let key = raster_key(&picture.fields["image"]).unwrap();
             doc.pictures.get_mut().pending.insert((id, key.clone()));
-            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
-            viewer.picture_read(id, key, Ok(pixels()), cx);
+            let reply = Reply::PartialTile(crate::engine::Tile {
+                generation: 0,
+                width: 4,
+                height: 2,
+                reused: false,
+                pixels: vec![200; 4 * 2 * 4],
+            });
+            viewer.picture_read(id, key, picture_pixels(reply), cx);
             let doc = viewer.document.as_ref().unwrap();
             assert_eq!(
                 doc.changed_pages[&1].0["edits"]["entries"],
@@ -1223,6 +1280,11 @@ mod tests {
                 .unwrap();
             assert_eq!((turned.size(0).width.0, turned.size(0).height.0), (2, 4));
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("page-notice").is_some(),
+            "the overlay must report its missing rows"
+        );
         // Nothing paints it after the Undo: the renderer gets both turns back.
         view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
@@ -1233,6 +1295,61 @@ mod tests {
             assert_eq!(viewer.retired_stand_ins.len(), 2);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.changed_pages.is_empty());
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_picture_in_sight_is_read_before_those_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("pictures-in-sight", cx);
+        // The one in sight comes last in the history.
+        let picture = |n: u32| -> Entity {
+            serde_json::from_value(json!({
+                "kind": "placed-image",
+                "identity": {"id": format!("p{n}"), "pdfRef": format!("{} 0 R", 100 + n)},
+                "pageIndex": if n == 4 { 0 } else { 3 },
+                "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+                "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                "image": {"objectNumber": 200 + n, "generationNumber": 0, "byteLength": 8,
+                    "sha256": "ab"}
+            }))
+            .unwrap()
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .import((0..5).map(picture).collect(), "rev-1")
+                .unwrap();
+            for n in 0..5 {
+                assert!(edits.move_by(&format!("p{n}"), 0.3, 0.).unwrap());
+            }
+            viewer.commit_edits(edits, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.text.placement(1).is_some() && doc.text.placement(4).is_none());
+            let id = doc.id;
+            let pending = |viewer: &Viewer| {
+                let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+                let mut keys: Vec<_> = pictures
+                    .pending
+                    .iter()
+                    .map(|(_, key)| key.clone())
+                    .collect();
+                keys.sort();
+                keys
+            };
+            viewer.load_pictures(cx);
+            assert_eq!(pending(viewer), ["204 0 ab"]);
+            for next in ["200 0 ab", "201 0 ab"] {
+                let read = pending(viewer).remove(0);
+                let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
+                viewer.picture_read(id, read, Ok((RenderImage::new([pixels]), false)), cx);
+                viewer.load_pictures(cx);
+                viewer.load_pictures(cx);
+                assert_eq!(pending(viewer), [next], "one at a time");
+            }
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1270,7 +1387,7 @@ mod tests {
             rasters.pending.insert((id, key.clone()));
             rasters.asked.insert(key.clone());
             let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
-            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok(pixels()), cx);
+            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok((pixels(), false)), cx);
             assert_eq!(
                 viewer
                     .document
@@ -1282,19 +1399,24 @@ mod tests {
                     .len(),
                 2
             );
-            viewer.picture_read(previous_id, key.clone(), Ok(pixels()), cx);
+            viewer.picture_read(previous_id, key.clone(), Ok((pixels(), true)), cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(
                 doc.changed_pages.is_empty(),
                 "unrelated receipt must not hide the current original"
             );
             assert_eq!(doc.pictures.borrow().pending.len(), 1);
-            viewer.picture_read(id, key, Ok(pixels()), cx);
+            viewer.picture_read(id, key, Ok((pixels(), false)), cx);
             assert_eq!(
                 viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"],
                 json!([{"action": "delete", "id": "15R"}])
             );
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("page-notice").is_none(),
+            "ignore damage from the previous reader"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1341,7 +1463,12 @@ mod tests {
                 }
                 for key in next {
                     let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
-                    viewer.picture_read(id, key.clone(), Ok(RenderImage::new([pixels])), cx);
+                    viewer.picture_read(
+                        id,
+                        key.clone(),
+                        Ok((RenderImage::new([pixels]), false)),
+                        cx,
+                    );
                     read.insert(key);
                 }
             }

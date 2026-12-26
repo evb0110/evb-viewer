@@ -1,6 +1,7 @@
 //! The history file has one writer. Preserve request order across opens, settled
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
+use crate::jobs::files;
 use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, is_missing};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{
@@ -72,18 +73,18 @@ impl History {
                         .map(|entry| entry.original_path.clone())
                         .collect();
                     *pending = paths.iter().cloned().collect();
-                    executor
-                        .spawn(async move {
-                            paths
-                                .into_iter()
-                                .map(|path| {
-                                    let found = look_up(Path::new(&path));
-                                    (path, found)
-                                })
-                                .filter(|(_, found)| *found != Availability::Present)
-                                .collect::<Vec<_>>()
-                        })
-                        .fuse()
+                    let first = paths.first().map(PathBuf::from).unwrap_or_default();
+                    files::run(first, &executor, move || {
+                        paths
+                            .into_iter()
+                            .map(|path| {
+                                let found = look_up(Path::new(&path));
+                                (path, found)
+                            })
+                            .filter(|(_, found)| *found != Availability::Present)
+                            .collect::<Vec<_>>()
+                    })
+                    .fuse()
                 };
                 let mut pending = HashSet::new();
                 let mut availability = scan(&recent, &mut pending);
@@ -103,6 +104,12 @@ impl History {
                         }
                     };
                     let Some(job) = job else { break };
+                    // The list needs the size and time of these files, and its other changes wait here.
+                    if let Request::Opened(path) | Request::Position(path, ..) = &job
+                        && !files::answers(path, CHECK_LIMIT, &executor).await
+                    {
+                        continue;
+                    }
                     match job {
                         Request::Opened(path) => match recent.opened(&path) {
                             Ok(true) => {
@@ -423,8 +430,9 @@ pub fn recent_load_failed(cx: &App) -> bool {
         .is_some_and(|session| session.recent.load_failed)
 }
 
-pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
-    Recent::view(&reading_views(cx)?, path)
+/// `now` is the fact of the file at `path`.
+pub fn reading_view(path: &Path, now: &str, cx: &App) -> Option<ReadingView> {
+    Recent::view_at(&reading_views(cx)?, path, now)
 }
 
 /// The entries whose reading positions an open returns to, if the user wants that.

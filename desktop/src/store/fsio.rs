@@ -1,8 +1,9 @@
 //! File-system steps of `nodeStorePort.ts` and `atomicReplace.ts`: durable writes, exclusive copies,
 //! moves into absent paths, and the bounded retry Windows needs while another reader holds a file.
 
+use super::witness;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ fn is_windows_transient(error: &io::Error) -> bool {
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
+        super::reach::still_wanted()?;
         match operation() {
             Err(error) if is_windows_transient(&error) => match delays.next() {
                 Some(delay) => std::thread::sleep(Duration::from_millis(*delay)),
@@ -93,6 +95,7 @@ pub fn sync_parent(path: &Path) {
 
 /// Creates `dir` and its missing parents, each durably entered in its own parent.
 pub fn ensure_dir(dir: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
@@ -149,7 +152,7 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-/// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
+/// `writeAtomic`: replaces `target`, one of our own files, with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
@@ -159,7 +162,18 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
 }
 
+/// As `write_atomic`, in a folder of the user, which can be on a drive that never answers.
+pub fn write_atomic_on_drive(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    replace_file(target, bytes, &mut OpenOptions::new())
+}
+
 fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
+    let _write = super::gate::write()?;
+    replace_file(target, bytes, options)
+}
+
+fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
     ensure_dir(parent)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
@@ -182,8 +196,27 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     sync_dir(parent)
 }
 
+/// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
+/// file, and the app or the next start can have a file of that name by then. So it copies under a name of its
+/// own, and the copy gets its place only while somebody waits for it and the store is still ours.
+fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", random_uuid()));
+    let temp = target.with_file_name(name);
+    let placed = copy(&temp).and_then(|()| {
+        let _write = super::gate::write()?;
+        rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
+    });
+    if placed.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    placed
+}
+
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -194,17 +227,63 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         Err(error) if is_missing(&error) => {}
         Err(error) => return Err(error),
     }
-    if let Err(error) = fs::copy(source, target) {
+    #[cfg(test)]
+    super::reach::drills::copy(source);
+    if let Err(error) = copy_bytes(source, target) {
         let _ = fs::remove_file(target);
         return Err(error);
     }
     Ok(())
 }
 
+/// A larger file is copied in pieces, so that others see that its Save goes on (`lease::beat`).
+const LARGE: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
+const PIECE: u64 = if cfg!(test) { 16 << 10 } else { 1 << 20 };
+/// So much is brought to the disk at once, or the last flush would show no progress.
+const FLUSHED: u64 = 32 << 20;
+
+fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+    let from = File::open(source)?;
+    let found = from.metadata()?;
+    if found.len() <= LARGE {
+        return fs::copy(source, target).map(drop);
+    }
+    if reflink_copy::reflink(source, target).is_ok() {
+        return fs::set_permissions(target, found.permissions());
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(found.permissions().mode());
+    }
+    let to = options.open(target)?;
+    let mut unflushed = 0;
+    loop {
+        super::reach::still_wanted()?;
+        let copied = io::copy(&mut (&from).take(PIECE), &mut &to)?;
+        if copied == 0 {
+            break;
+        }
+        super::drill::point("piece-copied")?;
+        unflushed += copied;
+        if unflushed >= FLUSHED {
+            // The flush that counts comes with the last step.
+            let _ = to.sync_data();
+            unflushed = 0;
+        }
+        super::lease::beat();
+    }
+    to.set_permissions(found.permissions())
+}
+
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
-    copy_new(source, target)?;
-    own(target)
+    place_copy(target, |target| {
+        copy_new(source, target)?;
+        own(target)
+    })
 }
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
@@ -213,8 +292,10 @@ pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    reflink_copy::reflink(source, target)?;
-    own(target)
+    place_copy(target, |target| {
+        reflink_copy::reflink(source, target)?;
+        own(target)
+    })
 }
 
 #[cfg(test)]
@@ -278,6 +359,9 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
 // to stand in for a change time. Pre-existing names still need both proofs.
 fn compare_names(left: &Path, right: &Path, just_linked: bool) -> io::Result<bool> {
     use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
+    if [left, right].into_iter().any(super::reach::is_known_silent) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     let read = |path| -> io::Result<_> {
         match entry(path) {
             Ok(found) if found.is_file() => path_stat(path),
@@ -326,6 +410,9 @@ fn compare_names(left: &Path, right: &Path, just_linked: bool) -> io::Result<boo
 /// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
 /// overwrite `is_proved_same_file` is asked too.
 pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
+    if [left, right].into_iter().any(super::reach::is_known_silent) {
+        return left == right;
+    }
     let id = |path| {
         let stat = super::witness::path_stat(path).ok()??;
         Some((stat.dev, stat.told_ino()))
@@ -367,6 +454,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -410,15 +498,85 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    match move_entry(source, target)? {
+    match move_entry(source, target, plain)? {
         Some(error) if !keep_source_on_error => Err(error),
         _ => Ok(()),
     }
 }
 
+/// Export requires both installation and removal. Save verifies the installed
+/// bytes independently and records a staging name left after promotion.
+pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
+    match move_entry(source, target, reserve_new)? {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn promote_to_new(source: &Path, target: &Path) -> io::Result<()> {
+    move_entry(source, target, reserve_new).map(|_| ())
+}
+
+pub(super) enum Keep {
+    New,
+    Restore,
+}
+
 /// A kept version is in place even if its old name cannot be removed.
-pub fn move_for_keep(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
-    Ok(move_entry(source, target)?.map(|_| source.to_owned()))
+pub(super) fn move_for_keep(
+    source: &Path,
+    target: &Path,
+    kind: Keep,
+) -> io::Result<Option<PathBuf>> {
+    let last = match kind {
+        Keep::New => reserve_new,
+        Keep::Restore => plain,
+    };
+    Ok(move_entry(source, target, last)?.map(|_| source.to_owned()))
+}
+
+fn plain(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    fs::rename(source, target)
+}
+
+/// Only under the new name's lock. Never leave an empty placeholder at a
+/// missing original during restoration. An outside write after the last
+/// check and before rename remains possible on these volumes.
+fn reserve_new(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let made = witness::stat(
+        &OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?,
+    )?;
+    super::drill::point("move-reserved")?;
+    let ours = || -> io::Result<bool> {
+        Ok(regular_file(target)?
+            && witness::path_stat(target)?.is_some_and(|now| {
+                now.size == 0 && (now.dev, now.told_ino()) == (made.dev, made.told_ino())
+            }))
+    };
+    if !ours()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    plain(source, target).inspect_err(|_| {
+        // A server may report a failure after it moved the file.
+        if made.told_ino() != 0 && regular_file(source).unwrap_or(false) {
+            let _ = unlink(
+                target,
+                || {
+                    if ours()? {
+                        Ok(())
+                    } else {
+                        Err(super::replace::changed())
+                    }
+                },
+                "before-file-unlink",
+            );
+        }
+    })
 }
 
 pub(super) fn lacks_identity(path: &Path) -> bool {
@@ -450,7 +608,11 @@ fn links_unsupported(error: &io::Error) -> bool {
 }
 
 /// An unlink error after a successful link is separate from a failed installation.
-fn move_entry(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+fn move_entry(
+    source: &Path,
+    target: &Path,
+    last_way: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Option<io::Error>> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
@@ -493,7 +655,7 @@ fn move_entry(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         super::drill::point("move-plain-rename")?;
-                        fs::rename(source, target)
+                        last_way(source, target)
                     }
                     Err(error) => Err(error),
                 }
@@ -610,6 +772,7 @@ fn unlink(path: &Path, check: impl Fn() -> io::Result<()>, point: &str) -> io::R
         attempted = true;
         check()?;
         super::drill::point(point)?;
+        super::reach::still_wanted()?;
         match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && !regular_file(path)? => Ok(()),
             result => result,
@@ -617,8 +780,10 @@ fn unlink(path: &Path, check: impl Fn() -> io::Result<()>, point: &str) -> io::R
     })
 }
 
-/// Removes a file or a directory tree; a missing path is not an error.
+/// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
+    let _write = super::gate::write()?;
+    super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => retry_windows(|| fs::remove_file(path)),
@@ -746,12 +911,20 @@ pub(crate) fn resolve_linked_directory(path: PathBuf) -> io::Result<PathBuf> {
 
 /// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
 /// through a symbolic link saves where the link pointed when the document was opened or saved as. The file
-/// name stays as given: a destination that is itself a link is refused at publication, as the old app does.
+/// name stays as given: a destination that is itself a link is refused at publication, as the old app does. Only the
+/// second, short name that Windows can have for a file gives way to the long one, which a Save would lose.
 pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Ok(absolute);
     };
+    #[cfg(windows)]
+    let long = super::place::long_name(&absolute).ok().flatten();
+    #[cfg(windows)]
+    let name = long
+        .as_deref()
+        .filter(|long| long.to_lowercase() != name.to_string_lossy().to_lowercase())
+        .map_or(name, std::ffi::OsStr::new);
     Ok(match fs::canonicalize(parent) {
         Ok(parent) => plain(parent).join(name),
         Err(_) => absolute,

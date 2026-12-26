@@ -33,6 +33,7 @@ impl Meanwhile {
 
     /// The whole unsaved state over each of these revisions; `null` where nothing is unsaved.
     pub fn write(&self, states: &[(u64, Value)]) -> io::Result<()> {
+        super::drill::point("meanwhile")?;
         let name = format!("{PREFIX}{}{SUFFIX}", self.number);
         fsio::write_atomic(&self.dir.join(name), &encode(states)?)
     }

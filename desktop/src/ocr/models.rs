@@ -793,6 +793,18 @@ impl Shared {
         if matches!(self.verify(code, &Cancel::default()), Ok(true)) {
             return Ok(());
         }
+        // Advisory only: APFS purgeable space, compressed NTFS/ZFS/Btrfs volumes,
+        // and virtual filesystems reporting total == 0 can still accept the write.
+        // The OS's own StorageFull/QuotaExceeded refusal during write is authoritative.
+        if let Ok(free) = crate::store::installed::available_space(&self.dir)
+            && free > 0
+            && free < pin.bytes
+        {
+            crate::app_log::warn(&format!(
+                "OCR model {code} needs {} bytes, reported available space is {free} bytes",
+                pin.bytes
+            ));
+        }
         self.precheck(code, pin, abort)?;
         let publish = |progress: Progress| {
             let mut task = lock(task);
@@ -935,12 +947,18 @@ impl Shared {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
-                replace::atomic_replace(&temp, &target, replace::Target::Cache, &mut || Ok(()))
+                crate::store::gate::write()
+                    .and_then(|_write| {
+                        let target = &target;
+                        replace::atomic_replace(&temp, target, replace::Target::Cache, &mut || {
+                            Ok(())
+                        })
+                    })
                     .map_err(|error| {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"
                         ));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {
@@ -1041,7 +1059,7 @@ impl Shared {
                 "OCR model {code} directory {} unavailable: {error}",
                 self.dir.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -1055,7 +1073,7 @@ impl Shared {
                 "OCR model {code} temp file {} create failed: {error}",
                 temp.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
@@ -1077,7 +1095,7 @@ impl Shared {
                     // A disk that is full fails the attempt; the installed model, if any, stays.
                     file.write_all(&bytes).map_err(|error| {
                         crate::app_log::error(&format!("OCR model {code} write failed: {error}"));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                     hasher.update(&bytes);
                     total += bytes.len() as u64;
@@ -1114,13 +1132,24 @@ impl Shared {
         }
         file.flush().map_err(|error| {
             crate::app_log::error(&format!("OCR model {code} flush failed: {error}"));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         drop(file);
         if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
             return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));
         }
         Ok(())
+    }
+}
+
+fn disk_error(code: &'static str, error: &io::Error) -> ModelError {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        ModelError::new(code, "DISK_FULL", false)
+    } else {
+        ModelError::new(code, "DOWNLOAD_FAILED", true)
     }
 }
 

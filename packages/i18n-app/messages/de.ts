@@ -2053,7 +2053,11 @@ export default {
             other: '{count} Ergebnisse',
         }),
         forQuery: 'für „{query}“',
-        showingRange: 'Treffer {start}–{end}. Mit Weiter oder Zurück fortsetzen.',
+        showingRange: 'Treffer {start}–{end}. Mit „Nächster Treffer“ oder „Vorheriger Treffer“ fortsetzen.',
+        position: '{current} von {total}',
+        positionPartial: '{current} von {total}+',
+        wrappedToFirst: 'Weiter beim ersten Ergebnis',
+        wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
@@ -2112,6 +2116,7 @@ export default {
         citedPage: '(S. {page})',
         citedPages: '(S. {first}–{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
+        searchInDocument: 'Im Dokument suchen',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
@@ -2236,6 +2241,8 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2626,6 +2633,12 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull:
+                'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+        },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
             smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
@@ -2678,6 +2691,10 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            onlineOnly:
+                'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',
@@ -2766,12 +2783,18 @@ export default {
                 'EVB Viewer kann nicht in den Ordner dieses PDFs schreiben, daher wurde es nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
+            takesLong:
+                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+            driveSilent:
+                'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             appDiskFull:
                 'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            otherUnknown:
+                'Nicht gespeichert: Die App kann nicht prüfen, ob ein anderer Speichervorgang diese Datei noch ändern kann. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Danach kann das Dokument trotzdem noch als nicht gespeichert gelten. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
             temporaryDiskFull:
                 'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
@@ -3006,6 +3029,15 @@ export default {
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
             earlierVersionShownDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
+            driveSilentDescription:
+                '{fileName} liegt auf einem Laufwerk, das nicht antwortet. Ihre ungespeicherten Änderungen daran bleiben erhalten.',
+            driveSilentFileDescription: '{fileName} liegt auf einem Laufwerk, das nicht antwortet.',
+            fileArrivesDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist. Ihre nicht gespeicherten Änderungen bleiben erhalten.',
+            fileArrivesFileDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist.',
+            driveSilentCopyShownDescription:
+                'Das Laufwerk von {fileName} antwortet nicht. Sie sehen die Kopie auf diesem Computer mit Ihren ungespeicherten Änderungen. Um sie jetzt zu speichern, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
                 '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
@@ -3034,7 +3066,7 @@ export default {
             startupFailed:
                 'Die App konnte nicht gestartet werden. Starten Sie sie erneut. Wenn das nicht hilft, starten Sie den Computer neu. Ihre Dokumente und Ihre nicht gespeicherte Arbeit bleiben auf diesem Computer.',
             startupInUse:
-                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, starten Sie den Computer neu.',
+                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, wartet sie vielleicht noch auf das Laufwerk einer Datei, die sie gespeichert hat. Verbinden Sie dieses Laufwerk wieder oder starten Sie den Computer neu.',
             startupDiskFull:
                 'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
             startupNoAccess:
