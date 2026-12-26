@@ -2420,6 +2420,91 @@ fn two_failed_index_writes_leave_only_one_copy_beside_a_taken_name() {
     assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), [kept]);
 }
 
+fn recovery_copy() -> (Copy, PathBuf, PathBuf) {
+    let copy = Copy::new();
+    let source = copy.document("book").join("drafts-1.json");
+    fs::write(&source, b"earlier text").unwrap();
+    let kept = left_out::keep_changes(&copy.root, "book", "drafts-1.json", &source).unwrap();
+    (copy, source, kept)
+}
+
+#[test]
+fn recovery_copy_sync_failure_does_not_make_a_second_copy() {
+    let (copy, source, kept) = recovery_copy();
+    hooks::on("full-sync", denied(1));
+    let result = left_out::keep_changes(&copy.root, "book", "drafts-1.json", &source);
+    hooks::clear();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(left_out::untold(&copy.root).take_copies(&copy.root), [kept]);
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_copy_needs_a_durable_folder_even_after_a_restart() {
+    let copy = Copy::new();
+    let source = copy.document("book").join("drafts-1.json");
+    fs::write(&source, b"earlier text").unwrap();
+    let keep = || left_out::keep_changes(&copy.root, "book", "drafts-1.json", &source);
+    hooks::on("full-sync", denied(1));
+    let result = keep();
+    hooks::clear();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    let kept = keep().unwrap();
+    let due = || left_out::untold(&copy.root).take_copies(&copy.root);
+    hooks::on("full-sync", denied(usize::MAX));
+    let promised = due();
+    hooks::clear();
+    assert!(promised.is_empty());
+    assert_eq!(due(), std::slice::from_ref(&kept));
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    assert!(due().is_empty());
+}
+
+#[test]
+fn recovery_copy_unreadable_at_save_is_still_owed() {
+    let (copy, source, kept) = recovery_copy();
+    fs::write(&source, b"later text").unwrap();
+    let other = left_out::keep_changes(&copy.root, "book", "drafts-1.json", &source).unwrap();
+    left_out::seen(&kept).unwrap();
+    left_out::seen(&other).unwrap();
+    let save = || left_out::name_again(&copy.root, "book").unwrap();
+    hooks::hide_entry(&kept, io::ErrorKind::PermissionDenied);
+    let first = save();
+    hooks::clear();
+    assert_eq!(first, [other]);
+    assert_eq!(save(), [kept]);
+    assert!(save().is_empty());
+}
+
+#[test]
+fn recovery_copy_is_named_even_when_save_cannot_record_the_notice() {
+    let (copy, _, kept) = recovery_copy();
+    left_out::seen(&kept).unwrap();
+    hooks::on("manifest-temp-written", denied(1));
+    let names = left_out::name_again(&copy.root, "book");
+    hooks::clear();
+    assert_eq!(names.unwrap(), std::slice::from_ref(&kept));
+    assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), [kept]);
+}
+
+#[test]
+fn recovery_copy_from_a_restored_index_must_belong_to_the_document() {
+    let (copy, _, kept) = recovery_copy();
+    let folder = copy.root.join("left-out");
+    let wrong = "other.drafts-1.json";
+    let outside = "../book.drafts-2.json";
+    for name in [wrong, outside, "book.other.json"] {
+        fs::write(folder.join(name), b"other work").unwrap();
+    }
+    let index = json!({
+        "unsaved": {"book": wrong},
+        "additionalUnsaved": {"book": [outside, "book.other.json", "book.drafts-1.json"]}
+    });
+    fs::write(folder.join("left-out.json"), index.to_string()).unwrap();
+    assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), [kept]);
+}
+
 /// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.
 #[cfg(unix)]
 #[test]
