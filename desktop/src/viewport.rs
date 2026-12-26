@@ -1488,12 +1488,20 @@ impl Viewer {
         let keep_scan_detail = keeps_visible;
         freed = freed.saturating_add(self.scan.clear_caches_for_scope(keep_scan_detail));
 
+        // Pass 1: deduplicate by pointer first so duplicate clones inside
+        // `retired` (e.g. a tile also referenced by `last_complete_frame` or
+        // `stretched`) are dropped before checking sole ownership.
         let mut seen_ptrs = std::collections::HashSet::with_capacity(retired.len());
-        let mut gpu_to_drop = Vec::new();
+        let mut unique = Vec::with_capacity(retired.len());
         for image in retired {
-            if !seen_ptrs.insert(Arc::as_ptr(&image) as usize) {
-                continue;
+            if seen_ptrs.insert(Arc::as_ptr(&image) as usize) {
+                unique.push(image);
             }
+        }
+        // Pass 2: only sole owners (`strong_count == 1`) are retired to GPU
+        // drop; anything still retained by the visible viewport stays untouched.
+        let mut gpu_to_drop = Vec::new();
+        for image in unique {
             if Arc::strong_count(&image) == 1 {
                 if immediate_gpu_drop {
                     gpu_to_drop.push(image);
@@ -6522,12 +6530,6 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.upload_planned_tiles_for_test(cx);
-        let image = page_picture(image::RgbaImage::from_pixel(
-            4,
-            4,
-            image::Rgba([240, 240, 240, 255]),
-        ))
-        .unwrap();
         let ledger = &mut self.ledger;
         let doc = self.document.as_mut().expect("document");
         let visible: Vec<TileKey> = doc.tiles.viewport_plan().to_vec();
@@ -6537,6 +6539,12 @@ impl Viewer {
         let extra: Vec<(TileKey, Arc<RenderImage>)> = extra_pages
             .iter()
             .map(|&page| {
+                let image = page_picture(image::RgbaImage::from_pixel(
+                    4,
+                    4,
+                    image::Rgba([240, 240, 240, 255]),
+                ))
+                .unwrap();
                 (
                     TileKey {
                         document: doc.id,
@@ -6548,7 +6556,7 @@ impl Viewer {
                         raster: (512, 512),
                         rect: [0, 0, 512, 512],
                     },
-                    Arc::clone(&image),
+                    image,
                 )
             })
             .collect();
