@@ -30,6 +30,21 @@ band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 scrolls the window's height or width; Control-wheel keeps three lines so that zoom is unchanged.
 `wheel_tests` covers it.
 
+**Contrast themes.** In `src/events.rs`, `WM_SYSCOLORCHANGE` and a changed `SPI_SETHIGHCONTRAST` call the window's
+appearance observers. Upstream calls them only when the system goes from light to dark or back.
+
+**Clipboard.** `src/clipboard.rs` tries ten times within 50 ms to open a clipboard that another
+program holds. `src/clipboard_data.rs` finds the pixels of a picture whose header holds its own
+colour masks, 12 bytes earlier than before, and refuses a header that points past the data. The
+viewer's own tests include that file.
+
+**Show in Explorer.** `src/platform.rs` opens the folder when Explorer answers "file not found" for
+a file that exists. GPUI compared that answer with the wrong number.
+
+**Smallest window.** `handle_get_min_max_info_msg` in `src/events.rs` limits the smallest size to the
+work area of the window's monitor. On a small screen with a high scale it was larger than the screen, so
+the lower part of the window was out of reach.
+
 **Grab cursors.** `src/util.rs` shows the hand for `OpenHand` and `ClosedHand`, which fell back to
 the arrow. Windows has no stock grab cursor.
 
@@ -68,6 +83,9 @@ window that came back at another size, as with Maximize in the taskbar menu.
 **Save As in a network folder.** `src/platform.rs` gave the shell a `\\?\UNC\` folder it cannot parse and
 then showed no dialog at all. It now keeps the plain spelling, and a folder that cannot be found only loses
 the start folder. `the_save_dialog_can_start_in_a_network_folder` covers it. Not fixed upstream.
+
+**Ending in the Save dialog.** `src/platform.rs` sets the ending of the suggested name as the default one, so
+a name typed without an ending gets it. The viewer refused such a name.
 
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.

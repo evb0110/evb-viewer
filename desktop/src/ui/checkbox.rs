@@ -8,10 +8,9 @@
 //! Clicking or pressing Space on `Indeterminate` emits `true`, matching Stable.
 
 use super::tokens::{
-    self, CONTROL_ICON_2XS, CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS,
-    DROP_INDICATOR_HEIGHT, FOCUS_RING_WIDTH, FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_XS,
-    LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_2XL, RADIUS_XS, SPACE_3XL, SPACE_3XS,
-    SPACE_10XL,
+    CONTROL_ICON_2XS, CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, DROP_INDICATOR_HEIGHT,
+    FOCUS_RING_WIDTH, FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS,
+    OPACITY_DISABLED, RADIUS_2XL, RADIUS_XS, SPACE_3XL, SPACE_3XS, SPACE_10XL,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use accesskit::Toggled;
@@ -205,7 +204,7 @@ impl RenderOnce for Checkbox {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let handle: FocusHandle = window
@@ -280,7 +279,6 @@ impl RenderOnce for Checkbox {
             .or_else(|| self.label.clone())
             .unwrap_or_default();
         let on_click = self.on_change.clone();
-        let on_key = self.on_change.clone();
         let click_focus = handle.clone();
         let is_card = self.variant == CheckboxVariant::Card;
         let card_hover_bg = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
@@ -346,15 +344,13 @@ impl RenderOnce for Checkbox {
                     handler(state.next_checked(), window, cx);
                 }
             })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if disabled {
                     return;
                 }
+                // GPUI makes the click itself when the key is released.
                 if event.keystroke.key.as_str() == "space" {
                     cx.stop_propagation();
-                    if let Some(handler) = &on_key {
-                        handler(state.next_checked(), window, cx);
-                    }
                 }
             })
             .child(
@@ -476,7 +472,7 @@ mod tests {
         assert_eq!(cx.debug_bounds("cb-card").unwrap(), card_before);
 
         // Space toggles the focused checkbox to unchecked without shifting layout.
-        cx.simulate_keystrokes("space");
+        crate::ui::switch::tests::activate_key(&mut cx, "space");
         cx.run_until_parked();
         assert_eq!(
             view.read_with(&cx, |h, _| h.state),

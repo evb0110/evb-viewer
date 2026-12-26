@@ -16,7 +16,8 @@ const read = (...parts) =>
         .replaceAll('\r\n', '\n')
         .trim();
 const key = (pkg) => `${pkg.name} ${pkg.version}`;
-const vendoredGpui = new Map([
+const vendored = new Map([
+    ['accesskit_atspi_common 0.19.1', 'AccessKit #788 and heading levels'],
     ['gpui_platform_linux 0.3.0', 'GPUI #848, XI2 and Wayland tablet input, X11 HiDPI min-size hints'],
     ['gpui_platform_macos 0.3.0', 'GPUI #959, applicationShouldTerminate:, native menu helpers, scroll momentum and tablet input'],
     ['gpui_platform_windows 0.3.0', 'GPUI #4598 and tablet input'],
@@ -53,8 +54,8 @@ function inventory() {
         } else if (
             pkg.source === 'registry+https://github.com/rust-lang/crates.io-index' ||
             (pkg.source === null &&
-                vendoredGpui.has(key(pkg)) &&
-                pkg.license === 'Apache-2.0' &&
+                vendored.has(key(pkg)) &&
+                ['Apache-2.0', 'MIT OR Apache-2.0'].includes(pkg.license) &&
                 pkg.manifest_path === path.join(desktop, 'vendor', pkg.name, 'Cargo.toml'))
         ) {
             packages.set(key(pkg), pkg);
@@ -212,7 +213,7 @@ function crateNotices(pkg, packages, register) {
     const upstream = `https://static.crates.io/crates/${pkg.name}/${pkg.name}-${pkg.version}.crate`;
     let source = upstream;
     if (pkg.source === null) {
-        const patch = vendoredGpui.get(key(pkg));
+        const patch = vendored.get(key(pkg));
         const dir = `desktop/vendor/${pkg.name}`;
         source += patch ? ` (modified in ${dir}: ${patch})` : ` (unmodified in ${dir})`;
     }

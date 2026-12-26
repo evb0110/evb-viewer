@@ -248,11 +248,7 @@ impl Viewer {
         }
         let settings = &cx.global::<Settings>().active;
         let scale = settings.scale();
-        let primary_fg = if settings.dark {
-            tokens::DARK.primary_fg
-        } else {
-            tokens::LIGHT.primary_fg
-        };
+        let primary_fg = crate::ui::contrast::palette(settings.dark).primary_fg;
         let strings = &settings.strings;
         let cancel = strings.text("common.cancel").to_owned();
         let confirm = strings.text("toolbar.captureConfirm").to_owned();
@@ -370,7 +366,7 @@ impl Viewer {
             return;
         };
         let area = area.intersect(&pane);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let dim = rgba(palette.bg).opacity(if dark { 0.55 } else { 0.62 });
         for (left, top, right, bottom) in [
             (pane.left(), pane.top(), pane.right(), area.top()),

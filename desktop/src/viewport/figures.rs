@@ -79,7 +79,7 @@ impl Sketch {
         fields
     }
 
-    fn large_enough(&self) -> bool {
+    pub(super) fn large_enough(&self) -> bool {
         let (w, h) = (
             (self.end[0] - self.start[0]).abs(),
             (self.end[1] - self.start[1]).abs(),
@@ -482,8 +482,8 @@ impl Viewer {
         let Some(Tool::Shape(figure)) = self.editor.tool else {
             return false;
         };
-        let Some(doc) = &self.document else {
-            return false;
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let at = marker_point(doc.pages[number - 1], pdf);
@@ -614,14 +614,25 @@ impl Viewer {
         }
         self.editor.image = None;
         self.editor.picture_left = false;
-        let released = self.editor.picture_lease.take().is_some();
-        if released && let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |_, cx| cx.notify());
-        }
-        if released {
+        if let Some(lease) = self.editor.picture_lease.take() {
+            if let Some(shared) = self.shared().cloned() {
+                shared.update(cx, |doc, cx| doc.set_picture(&lease, None, cx));
+            }
             self.sync_loading_delays(cx);
         }
         cx.notify();
+    }
+
+    /// The document's recovery record follows the picture being placed.
+    pub(super) fn sync_picture(&self, cx: &mut Context<Self>) {
+        if let (Some(shared), Some(lease), Some(image)) = (
+            self.shared(),
+            self.editor.picture_lease.as_ref(),
+            self.editor.image.as_ref(),
+        ) {
+            let placed = Some(image.clone());
+            shared.update(cx, |doc, cx| doc.set_picture(lease, placed, cx));
+        }
     }
 
     fn complete_picture(
@@ -669,6 +680,7 @@ impl Viewer {
         self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.sync_picture(cx);
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));
         if self.editor.picture_left {
@@ -787,7 +799,8 @@ impl Viewer {
         if self.editor.busy() || !self.can_annotate() {
             return false;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        let wanted = evb_pointer::clipboard::Wanted::Picture;
+        let Some(item) = wanted.read(|| cx.read_from_clipboard()) else {
             return false;
         };
         let image = item.entries().iter().find_map(|entry| match entry {
@@ -820,8 +833,13 @@ impl Viewer {
     }
 }
 
+/// Runs that file's tests with ours, on every system: a dependency's own are not run.
+#[cfg(test)]
+#[path = "../../vendor/gpui_platform_windows/src/clipboard_data.rs"]
+mod windows_clipboard_data;
+
 /// The picture formats Paste Image accepts, best first.
-const PASTED: [gpui::ImageFormat; 7] = [
+const PASTED: [gpui::ImageFormat; 8] = [
     gpui::ImageFormat::Png,
     gpui::ImageFormat::Jpeg,
     gpui::ImageFormat::Webp,
@@ -829,6 +847,7 @@ const PASTED: [gpui::ImageFormat; 7] = [
     gpui::ImageFormat::Gif,
     gpui::ImageFormat::Bmp,
     gpui::ImageFormat::Svg,
+    gpui::ImageFormat::Ico,
 ];
 
 /// GPUI reads only the text when a picture was copied with its address or caption, as
