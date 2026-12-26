@@ -5243,32 +5243,85 @@ fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
     lease::lock_destination(&book).unwrap();
 }
 
-/// A large file can take longer than others wait for a drive that does not answer.
+/// Another step in this app and a Save of another one wait for a slow copy as long as it gets on: here 64 KiB each
+/// 150 ms, so a whole MiB takes longer than either waits for a silent drive.
 #[test]
 fn a_second_step_waits_for_a_copy_that_gets_on() {
-    use super::{lease, reach::drills};
+    use super::{lease, name_locks, place, reach::drills};
     let fixture = Fixture::new("slow-copy");
-    let book = fixture.file("Book.pdf", &vec![b'x'; 128 << 10]);
+    let book = fixture.file("Book.pdf", &vec![b'x'; 2 << 20]);
+    let state = fixture.base.join("locks");
+    fs::create_dir(&state).unwrap();
+    name_locks::begin(&state);
     let first = lease::lock_destination(&book).unwrap();
-    let (done, second) = std::sync::mpsc::channel();
-    let asked = book.clone();
+    let (done, others) = std::sync::mpsc::channel();
+    let (asked, locks, here) = (book.clone(), state.clone(), done.clone());
     std::thread::spawn(move || {
+        name_locks::begin(&locks);
         // Only for its short limit.
         let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
         let refused = lease::lock_destination(&asked).err();
-        let _ = done.send(refused.map(|error| error.kind()));
+        let _ = here.send(("here", refused.map(|error| error.kind())));
     });
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        name_locks::begin(&state);
+        // Only the lock files, as another process has them.
+        let slots = place::slots(&[&asked]);
+        let refused = name_locks::take(slots.as_ref(), Duration::from_secs(2)).err();
+        let _ = done.send(("elsewhere", refused.map(|error| error.kind())));
+    });
+    fsio::NO_CLONE.set(true);
     hooks::on("piece-copied", || {
-        // chance-ok: this is the slow drive, eight pieces of it take twice the limit
-        std::thread::sleep(Duration::from_millis(400));
+        // chance-ok: this is the slow drive
+        std::thread::sleep(Duration::from_millis(150));
         Ok(())
     });
     fsio::copy_new(&book, &fixture.files.join("Copy.pdf")).unwrap();
     hooks::clear();
+    fsio::NO_CLONE.set(false);
     drop(first);
-    assert_eq!(second.recv_timeout(Duration::from_secs(20)).unwrap(), None);
+    for _ in 0..2 {
+        let (who, refused) = others.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(refused, None, "{who}");
+    }
     let copy = fs::read(fixture.files.join("Copy.pdf")).unwrap();
     assert_eq!(copy, fs::read(&book).unwrap());
+}
+
+/// The system can tell only once that written bytes are lost. The last flush then succeeds, and the copy is not good.
+#[test]
+fn a_failed_flush_within_a_copy_is_never_a_good_save() {
+    let fixture = Fixture::new("lost-writeback");
+    let original = vec![b'x'; 512 << 10];
+    let book = fixture.file("Book.pdf", &original);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let is_copying = std::rc::Rc::new(std::cell::Cell::new(false));
+    let copies = is_copying.clone();
+    fsio::NO_CLONE.set(true);
+    hooks::on("piece-copied", move || {
+        copies.set(true);
+        Ok(())
+    });
+    let fails = is_copying.clone();
+    let failed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = failed.clone();
+    hooks::on("full-sync", move || {
+        if fails.get() && counts.get() == 0 {
+            counts.set(1);
+            return Err(io::Error::other("bytes lost"));
+        }
+        Ok(())
+    });
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    fsio::NO_CLONE.set(false);
+    assert_eq!(failed.get(), 1);
+    assert!(doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), original);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    assert_saved(&save(&mut doc));
 }
 
 /// The record of a replacement is a file. A folder that takes its name belongs to somebody else.

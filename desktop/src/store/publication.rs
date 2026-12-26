@@ -15,7 +15,7 @@ use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
@@ -998,15 +998,9 @@ pub fn publish(
         drill::point("s3-reserved")?;
         let mut input = fs::File::open(source.path)?.take(source.length);
         let mut hash = witness::ContentHasher::default();
-        let mut buffer = vec![0; 4 * witness::BLOCK_BYTES];
-        while input.limit() > 0 {
-            let n = input.read(&mut buffer)?;
-            if n == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            reach::still_wanted()?;
-            file.write_all(&buffer[..n])?;
-            hash.update(&buffer[..n]);
+        fsio::copy_pieces(&mut input, &mut file, |bytes| hash.update(bytes))?;
+        if input.limit() != 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
         let content = hash.finish();
         #[cfg(windows)]
