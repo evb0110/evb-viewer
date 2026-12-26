@@ -867,8 +867,10 @@ fn synthesize_widget_appearance(
             }
             let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
             let checked = resolve_button_checked_state(document, annotation, field)?;
+            // An unchecked button without a picture shows nothing of its own:
+            // official forms print the box as part of the page.
             let (mut content, border_width) =
-                synthesize_widget_frame(document, annotation, rect, is_radio, true);
+                synthesize_widget_frame(document, annotation, rect, is_radio, checked);
             if checked {
                 let mut temp = annotation.clone();
                 temp.set("Rect", rect_object(rect));

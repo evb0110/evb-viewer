@@ -2120,7 +2120,6 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
         "/Front Do 42",
         "/Fr#ZZ Do /Front Do",
         "(unterminated /Front Do",
-        "/G gs /Front Do",
         "/S sh /Front Do",
         "10 0 d0 /Front Do",
         "/Pattern cs /Front Do",
@@ -2135,6 +2134,26 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
             .set("Contents", stream);
         keep(&mut doc);
     }
+    // A simple graphics state cannot draw another picture. A soft mask can.
+    let mut doc = original.clone();
+    let stream = doc.add_object(Stream::new(Dictionary::new(), b"/G gs /Front Do".to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "ca" => 0.5, "SMask" => "None" } },
+    );
+    let data = save_pdf(&mut doc);
+    let result = read_viewer_page_slice(data.as_slice(), data.len() as u64, 1, 150 * 1024).unwrap();
+    assert!(find_subslice(&result, b"FrontFront").is_some());
+    assert!(find_subslice(&result, b"BackBack").is_none());
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "SMask" => dictionary! { "S" => "Alpha" } } },
+    );
+    keep(&mut doc);
+
     let mut doc = original.clone();
     let a = doc.add_object(Stream::new(Dictionary::new(), b"q 612 0 0 792 0".to_vec()));
     let b = doc.add_object(Stream::new(Dictionary::new(), b"0 cm /Front Do Q".to_vec()));
@@ -2556,6 +2575,96 @@ fn shared_page_images_are_pruned_around_annotation_appearances() {
         vec![stamp(doc, normal)]
     });
     assert_eq!(kept(&slice).len(), 16);
+}
+
+/// Adobe forms store no picture for an unchecked box and no border colour,
+/// because the page itself prints the box.
+#[test]
+fn an_unchecked_button_without_a_picture_adds_no_frame() {
+    use crate::print_layout::{print_layout_bytes, PrintOrientation, PrintViewMode};
+    use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+    let dark_pixels = |pdf: &[u8], width: u32, height: u32| {
+        let slice =
+            appearances::read_viewer_slice(pdf, pdf.len() as u64, 1, br#"{"intent":"display"}"#)
+                .unwrap();
+        SinglePageSlice::open(slice)
+            .unwrap()
+            .render_tile(
+                width,
+                height,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(height)],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)
+            .unwrap()
+            .chunks_exact(4)
+            .filter(|pixel| pixel[..3].iter().all(|&channel| channel < 128))
+            .count()
+    };
+    // Dark pixels on screen, then in the composed print.
+    let button = |state: &str, colours: Dictionary, radio: bool| {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let content = doc.add_object(Stream::new(Dictionary::new(), Vec::new()));
+        let checked = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 40.into(), 40.into()],
+            },
+            b"0 g 0 0 40 40 re f".to_vec(),
+        ));
+        let widget = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn",
+            "Ff" => if radio { 1_i64 << 15 } else { 0 },
+            "T" => Object::string_literal("box"), "F" => 4_i64,
+            "Rect" => vec![20.into(), 20.into(), 60.into(), 60.into()],
+            "AS" => state, "MK" => colours,
+            "AP" => dictionary! { "N" => dictionary! { "1" => checked } },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! {}, "Annots" => vec![widget.into()],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1_i64 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let pdf = save_pdf(&mut doc);
+        let printed = print_layout_bytes(
+            &pdf,
+            None,
+            PrintViewMode::Single,
+            PrintOrientation::Portrait,
+        )
+        .unwrap();
+        [
+            dark_pixels(&pdf, 100, 100),
+            dark_pixels(&printed.data, 595, 842),
+        ]
+    };
+
+    for radio in [false, true] {
+        let empty = button("Off", dictionary! {}, radio);
+        assert_eq!(empty, [0, 0], "radio {radio}: an empty box draws nothing");
+        let framed = button("Off", dictionary! { "BC" => vec![0.into()] }, radio);
+        assert!(
+            framed.iter().all(|&count| count > 0),
+            "radio {radio}: a requested border stays, got {framed:?}"
+        );
+        // "2" has no picture here, so the mark and its frame are drawn for it.
+        let ticked = button("2", dictionary! {}, radio);
+        assert!(
+            ticked
+                .iter()
+                .zip(framed)
+                .all(|(&count, frame)| count > frame),
+            "radio {radio}: a ticked box keeps frame and mark, got {ticked:?}"
+        );
+    }
 }
 
 /// Flattened viewer/print annotations must always paint in clean page space,

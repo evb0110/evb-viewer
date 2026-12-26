@@ -1,9 +1,9 @@
 //! The app's half against real pipes and processes. `/bin/sh` stands in for
 //! pkexec and for the user's half of the helper.
 use super::*;
-use crate::updates::linux::{Handoff, Linux, packaged};
+use crate::updates::linux::{Handoff, Linux, packaged, send};
 use evb_updater::Identity;
-use evb_updater::linux::Request;
+use evb_updater::linux::{Request, Work};
 use std::time::{Duration, Instant};
 
 /// What the helper does first: the request line, then exactly the bytes.
@@ -47,7 +47,11 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
         handoff: Some(Handoff {
             install: sh("install.sh", script),
             relaunch: sh("relaunch.sh", relaunch),
+            notices: Notices::default(),
         }),
+        work: || Work::Ended,
+        complete: || None,
+        steps: probe.dir.join("steps"),
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -92,6 +96,13 @@ fn every_refusal_keeps_the_running_version_and_its_reason() {
             pkexec("No authentication agent found.", 127),
             Some(Problem::NoPasswordDialog),
         ),
+        (
+            // Something it left behind holds its pipe.
+            format!("sleep 60 >&- &\n{}", pkexec("Not authorized", 127)),
+            Some(Problem::NotAuthorized),
+        ),
+        // It says no more, but does not end.
+        ("exec >&-\nexec sleep 60\n".into(), None),
         (helper("busy"), Some(Problem::Busy)),
         (helper("dependencies"), Some(Problem::Dependencies)),
         (helper("no-space"), Some(Problem::NoSpace)),
@@ -104,7 +115,9 @@ fn every_refusal_keeps_the_running_version_and_its_reason() {
         let mut app = start(&probe, &server, &script);
         let ticket = app.begin_install().unwrap();
         let job = preserved(&mut app, ticket);
+        let asked = Instant::now();
         let event = app.finish(job.run());
+        assert!(asked.elapsed() < Duration::from_secs(30), "{script}");
         match expected {
             Some(expected) => {
                 assert!(
@@ -308,6 +321,251 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
     probe.uncharged();
 }
 
+/// Root's half cannot be killed. While it is busy with dpkg it reads nothing,
+/// and the closed pipe is all that tells it.
+#[test]
+fn cancelling_lets_go_of_an_installer_that_does_not_read() {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut installer = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = installer.stdin.take().unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let asked = cancelled.clone();
+    let more_than_fits = std::io::repeat(0).take(4 * 1024 * 1024);
+    let sending =
+        std::thread::spawn(move || send(pipe, more_than_fits, || asked.load(Ordering::Relaxed)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!sending.is_finished());
+    cancelled.store(true, Ordering::Relaxed);
+    eventually("the pipe stayed open", || sending.is_finished());
+    assert!(sending.join().unwrap().is_err());
+    installer.kill().unwrap();
+    installer.wait().unwrap();
+}
+
+/// Whether dpkg has finished with the package.
+type Complete = fn() -> Option<bool>;
+
+/// One user's app, with what the system says about the package.
+struct Desk {
+    probe: Arc<Probe>,
+    server: Server,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let probe = Probe::new();
+        fs::create_dir_all(&probe.dir).unwrap();
+        fs::create_dir(probe.root.path().join("steps")).unwrap();
+        Self {
+            probe,
+            server: feed(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.probe.dir.join(name)
+    }
+
+    /// What a waiter leaves that never heard an answer.
+    fn unanswered(&self) {
+        let text = format!("{{\"tag\":\"v{VERSION}\"}}\n\n");
+        fs::write(self.path("handoff-result.json"), text).unwrap();
+    }
+
+    /// dpkg last did something, and a waiter last wrote, so many minutes ago.
+    fn quiet_for(&self, minutes: u64) {
+        let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+        for path in [
+            self.probe.root.path().join("steps"),
+            self.path("handoff-result.json"),
+            self.path("handoff-result.json.partial"),
+        ] {
+            if let Ok(file) = File::open(path) {
+                file.set_modified(at).unwrap();
+            }
+        }
+    }
+
+    fn start(&self, version: &str, work: fn() -> Work, complete: Complete) -> Launch {
+        Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version(version)),
+            self.probe.settings(),
+            || updater(&self.server),
+            || {
+                Ok(Arc::new(Linux {
+                    dir: self.probe.dir.clone(),
+                    handoff: None,
+                    work,
+                    complete,
+                    steps: self.probe.root.path().join("steps"),
+                }))
+            },
+        )
+    }
+
+    fn waits(&self, work: fn() -> Work) -> bool {
+        matches!(
+            self.start(OLD, work, || Some(true)),
+            Launch::StillInstalling
+        )
+    }
+}
+
+const OLD: &str = "0.1.630";
+
+/// What the app that starts says about the last installation. `None` when it
+/// says nothing against the version that runs.
+fn says(launch: Launch) -> Option<Problem> {
+    let Launch::Run(app) = launch else {
+        panic!("the app stays closed");
+    };
+    let report = app.startup_report().unwrap();
+    report.previous_handoff.as_ref()?.problem()
+}
+
+/// The package is one for the whole system. The other user has neither the lock
+/// nor a trace of the update.
+#[test]
+fn nobody_starts_into_a_package_that_is_being_replaced() {
+    let (one, other) = (Desk::new(), Desk::new());
+    one.unanswered();
+    let _commit = one.probe.store().commit_install(VERSION).unwrap();
+    // However often it is tried, and however long ago dpkg recorded a step.
+    for minutes in [0, 50, 300] {
+        one.quiet_for(minutes);
+        other.quiet_for(minutes);
+        assert!(one.waits(|| Work::Running), "{minutes}");
+        assert!(other.waits(|| Work::Running), "{minutes}");
+    }
+    let marker = one.probe.store().legacy_marker().unwrap();
+    assert_eq!(marker.startup_attempts, 0.0);
+    assert!(one.path("handoff-result.json").exists());
+
+    let ended = |desk: &Desk| says(desk.start(OLD, || Work::Ended, || Some(true)));
+    assert_eq!(ended(&other), None);
+    assert_eq!(ended(&one), Some(Problem::Other));
+    assert_eq!(ended(&one), None);
+}
+
+/// Neither a systemd that never answers nor a waiter that hangs keeps the app
+/// closed for good.
+#[test]
+fn work_of_which_nothing_is_known_holds_its_own_user_for_a_while() {
+    let unknown = || Work::Unknown;
+    let other = Desk::new();
+    assert_eq!(says(other.start(OLD, unknown, || None)), None);
+
+    let one = Desk::new();
+    one.unanswered();
+    assert!(one.waits(unknown));
+    one.quiet_for(50);
+    assert!(one.waits(unknown));
+    one.quiet_for(70);
+    let _commit = one.probe.store().commit_install(VERSION).unwrap();
+    // Not even the version that was asked for makes it an installed one.
+    let problem = says(one.start(VERSION, unknown, || Some(true)));
+    assert_eq!(problem, Some(Problem::RestartComputer));
+    assert!(!one.probe.store().legacy_marker_path().exists());
+    assert!(!one.waits(unknown));
+
+    // The end of the session can end the waiter before it keeps a result.
+    let partial = one.path("handoff-result.json.partial");
+    fs::write(&partial, "\n").unwrap();
+    assert!(one.waits(unknown));
+    assert!(!one.waits(|| Work::Ended));
+    assert!(!partial.exists());
+
+    // Only the lock says that the waiter still works.
+    fs::write(&partial, "\n").unwrap();
+    let held = File::create(one.path("handoff.lock")).unwrap();
+    held.try_lock().unwrap();
+    assert!(one.waits(|| Work::Ended));
+    one.quiet_for(70);
+    let problem = says(one.start(OLD, || Work::Ended, || Some(true)));
+    assert_eq!(problem, Some(Problem::RestartComputer));
+    assert!(partial.exists());
+}
+
+/// dpkg puts the new app in place before it has set up the package.
+#[test]
+fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
+    let ended = || Work::Ended;
+    let cases: [(Complete, Option<Problem>); 3] = [
+        (|| Some(true), None),
+        (|| Some(false), Some(Problem::Incomplete)),
+        (|| None, Some(Problem::Other)),
+    ];
+    for (complete, problem) in cases {
+        let desk = Desk::new();
+        desk.unanswered();
+        let _commit = desk.probe.store().commit_install(VERSION).unwrap();
+        let Launch::Run(app) = desk.start(VERSION, ended, complete) else {
+            panic!("the app stays closed");
+        };
+        let report = app.startup_report().unwrap();
+        let previous = report.previous_handoff.as_ref().unwrap();
+        assert_eq!(previous.problem(), problem);
+        // The marker says nothing else.
+        let applied = report
+            .legacy
+            .as_ref()
+            .is_some_and(|legacy| legacy.installation_applied);
+        assert_eq!(applied, problem.is_none(), "{problem:?}");
+    }
+
+    // Another user, who has no trace of the update, starts too.
+    let started = Desk::new().start(VERSION, ended, || Some(false));
+    assert!(matches!(started, Launch::Run(_)));
+
+    // A session that ended took the waiter and its result with it.
+    let desk = Desk::new();
+    let cut_off = |complete| {
+        fs::write(desk.path("handoff-result.json.partial"), "\n").unwrap();
+        says(desk.start(VERSION, ended, complete))
+    };
+    assert_eq!(cut_off(|| Some(false)), Some(Problem::Incomplete));
+    assert_eq!(cut_off(|| Some(true)), None);
+}
+
+#[test]
+fn only_somebody_elses_lock_counts_as_held() {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::PermissionsExt as _;
+    for refused in [libc::EBADF, libc::EACCES, libc::ENOLCK, libc::ENOTSUP] {
+        let error = std::io::Error::from_raw_os_error(refused);
+        assert!(!is_held(&TryLockError::Error(error)), "{refused}");
+    }
+    assert!(is_held(&TryLockError::WouldBlock));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("handoff.lock");
+    assert!(!lock_held(&path));
+    fs::create_dir(&path).unwrap();
+    assert!(!lock_held(&path));
+    fs::remove_dir(&path).unwrap();
+
+    let holder = File::create(&path).unwrap();
+    let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    assert!(!lock_held(&path));
+    // On a local disk, whoever may only read the file still sees that it is held.
+    mode(0o400);
+    assert!(!lock_held(&path));
+    holder.try_lock().unwrap();
+    assert!(lock_held(&path));
+    mode(0o600);
+    assert!(lock_held(&path));
+    holder.unlock().unwrap();
+    drop(holder);
+    assert!(!lock_held(&path));
+}
+
 #[test]
 fn only_the_installed_package_updates_itself() {
     let root = tempfile::tempdir().unwrap();
@@ -326,6 +584,8 @@ fn only_the_installed_package_updates_itself() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
     }
+    assert!(!packaged(identity, &exe, root), "without systemd");
+    fs::create_dir_all(root.join("run/systemd/system")).unwrap();
     assert!(packaged(identity, &exe, root));
     assert!(!packaged(Identity::Next, &exe, root));
     assert!(!packaged(identity, &root.join("copy/evb-viewer"), root));

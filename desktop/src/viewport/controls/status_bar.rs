@@ -303,7 +303,7 @@ impl Viewer {
             visual_pending,
             focus.saving,
             focus.save_failed,
-            focus.dirty,
+            self.shows_unsaved(cx),
         );
         if save_state != SaveDotState::Idle {
             if has_metric {
@@ -428,7 +428,7 @@ impl Viewer {
                                 window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
                             }
                             update::StatusAction::Download => {
-                                update::perform(update::offer(cx).0, cx);
+                                update::perform(update::offer(cx), cx);
                             }
                             update::StatusAction::OpenReady => {
                                 viewer.open_updates_dialog(window, cx);
@@ -490,6 +490,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pilot_edit::PilotEdit;
 
     #[test]
     fn save_dot_precedence_matches_stable_saving_failed_dirty_clean() {
@@ -526,6 +527,47 @@ mod tests {
             resolve_save_dot_state(true, false, false, false, false),
             SaveDotState::Clean
         );
+    }
+
+    /// The change can be on the disk or not: "Saved" would be a guess.
+    #[gpui::test]
+    fn a_change_the_disk_did_not_confirm_is_not_called_saved(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("status-uncertain", cx);
+        cx.simulate_accessibility_activation();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let nodes = crate::ui::a11y_nodes(window);
+                ["status.allSaved", "status.saveChanges"].map(|key| {
+                    let label = strings.text(key);
+                    nodes.values().any(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                    })
+                })
+            })
+        };
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let path = dir.join("sample.pdf");
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store));
+        edits.import(vec![], &revision).unwrap();
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.edits = Some(edits.clone()));
+        });
+        assert_eq!(shown(cx), [true, false]);
+
+        let access = edits.lose_change_for_test(b"\n% changed\n%%EOF\n", &revision, true);
+        assert_eq!(shown(cx), [false, true]);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.shows_unsaved(cx));
+            assert!(!viewer.unsaved(cx), "a close asks no question about it");
+        });
+        access();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -698,6 +740,7 @@ mod tests {
                 (
                     StateSummary::Held {
                         version: "0.1.638".into(),
+                        refusal: false,
                     },
                     Origin::Manual,
                     false,

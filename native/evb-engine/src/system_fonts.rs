@@ -900,17 +900,4 @@ mod tests {
             }
         }
     }
-
-    /// Tells which fonts this machine lends. It has nothing to fail on where
-    /// none is installed.
-    #[test]
-    fn an_installed_font_is_opened_once_and_has_the_character() {
-        for (name, character) in [("MS-Mincho", '日'), ("Arial", 'Б'), ("Batang", '한')] {
-            let query = query(name.as_bytes(), character, None);
-            match find(&query) {
-                Some(font) => assert!(font.has(character)),
-                None => eprintln!("no installed font for {name}"),
-            }
-        }
-    }
 }

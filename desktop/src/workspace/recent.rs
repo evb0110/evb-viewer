@@ -10,8 +10,12 @@
 //! The precedence at open (section 7.1): an explicit target, then a restored
 //! session, then this position, then the document's own opening. A personal reading
 //! position is never written into the PDF.
-use crate::{layout::Anchor, store::fsio};
-use serde::{Deserialize, Serialize};
+use crate::{
+    bounded_json,
+    layout::Anchor,
+    store::{fsio, witness},
+};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -57,12 +61,33 @@ struct StoredView {
     view: ReadingView,
     source_size: u64,
     source_modified_at_ms: f64,
-    /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
+    /// The file version itself: another file can have the same size and time. Absent in entries of
+    /// Electron and of older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_witness: Option<String>,
+    /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     beside_page: Option<Anchor>,
 }
 
 impl StoredView {
+    /// Without a position Electron would refuse too, which costs the entry its position only.
+    fn usable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        let stored: Option<Self> = bounded_json::usable(deserializer)?;
+        Ok(stored.filter(|stored| {
+            let view = &stored.view;
+            let on_page = |page| (1..=view.page_count).contains(&page);
+            on_page(view.current_page)
+                && view.anchor.is_none_or(|anchor| on_page(anchor.page))
+                && view.zoom > 0.0
+                && matches!(view.view_rotation, 0 | 90 | 180 | 270)
+        }))
+    }
+
     fn new(mut view: ReadingView, (source_size, source_modified_at_ms): (u64, f64)) -> Self {
         let live = view.anchor;
         if let Some(anchor) = &mut view.anchor {
@@ -80,6 +105,7 @@ impl StoredView {
             view,
             source_size,
             source_modified_at_ms,
+            source_witness: None,
         }
     }
 }
@@ -105,11 +131,21 @@ pub struct Entry {
     #[serde(default = "backend")]
     backend: String,
     pub file_name: String,
+    #[serde(deserialize_with = "whole")]
     timestamp: i64,
+    #[serde(deserialize_with = "size")]
     file_size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     modified_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "StoredView::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     reading_view: Option<StoredView>,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
@@ -128,6 +164,9 @@ impl Entry {
     /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
         let path = Path::new(&self.original_path);
+        let text = |path: &Path| {
+            bounded_json::shown(&path.to_string_lossy()).replace(std::path::MAIN_SEPARATOR, "/")
+        };
         let parent = path.parent().unwrap_or(path);
         for ancestor in parent.ancestors().skip(2) {
             let suffix = parent.strip_prefix(ancestor).unwrap();
@@ -138,15 +177,25 @@ impl Entry {
                         .parent()
                         .is_some_and(|p| p.ends_with(suffix))
             }) {
-                return suffix
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
+                return text(suffix);
             }
         }
-        parent
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
+        text(parent)
     }
+}
+
+/// JavaScript does not tell `1.0` from `1`.
+fn whole<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.fract() != 0.0 {
+        return Err(serde::de::Error::custom("not a whole number"));
+    }
+    Ok(number as i64)
+}
+
+/// Electron takes any number, and nothing here depends on it.
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    f64::deserialize(deserializer).map(|size| size as u64)
 }
 
 fn backend() -> String {
@@ -161,7 +210,15 @@ fn now_ms() -> i64 {
 }
 
 /// The source version a view belongs to: size, and modification time in fractional milliseconds.
-fn version(path: &Path) -> Option<(u64, f64)> {
+type Version = (u64, f64);
+
+/// The version a store witness names.
+fn version_of(witness: &str) -> Option<Version> {
+    let (size, modified) = witness::size_and_mtime(witness)?;
+    Some((size, modified as f64 / 1e6))
+}
+
+fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((meta.len(), modified.as_nanos() as f64 / 1e6))
@@ -172,7 +229,7 @@ fn read(path: &Path) -> io::Result<Value> {
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return Err(fsio::invalid("invalid recent file list"));
     }
-    serde_json::from_slice(&fs::read(path)?)
+    bounded_json::from_slice::<Value>(&fs::read(path)?)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| fsio::invalid("unsupported recent file list"))
@@ -192,9 +249,8 @@ fn decode_entries(data: &Value) -> Vec<Entry> {
 /// one counts as missing once it is moved aside, which only `set_aside` allows; any other one that cannot be
 /// read stays, and nothing is saved over it (W09/W10).
 fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
-    let error = match read(path) {
-        Ok(list) => return (Some(list), true),
-        Err(error) if fsio::is_missing(&error) => return (None, true),
+    let error = match crate::store::replace::read_recovered(path, || read(path)) {
+        Ok(list) => return (list, true),
         Err(error) => error,
     };
     stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
@@ -546,9 +602,11 @@ impl Recent {
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
-    pub fn remember(&mut self, path: &Path, view: ReadingView) -> io::Result<bool> {
+    /// `left` is the store witness of the version the reader saw: a position in bytes another
+    /// program has replaced since says nothing about the file now.
+    pub fn remember(&mut self, path: &Path, left: &str, view: ReadingView) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let Some((size, modified)) = version(path) else {
+        let Some(version) = version_of(left) else {
             return Ok(false);
         };
         let Some(entry) = self
@@ -558,11 +616,28 @@ impl Recent {
         else {
             return Ok(false);
         };
-        let stored = StoredView::new(view, (size, modified));
-        if entry.reading_view.as_ref() == Some(&stored) {
+        let now = witness::path_fact(path).ok().flatten();
+        let stored = if witness::same(now.as_deref(), Some(left)) {
+            Some(StoredView {
+                source_witness: now,
+                ..StoredView::new(view, version)
+            })
+        } else if now.as_deref().and_then(version_of) == Some(version)
+            && entry
+                .reading_view
+                .as_ref()
+                .is_some_and(|stored| stored.source_witness.is_none())
+        {
+            // Another file with the same size and time, which `view` cannot tell from the one an
+            // entry without a witness was left on.
+            None
+        } else {
+            return Ok(false);
+        };
+        if entry.reading_view == stored {
             return Ok(false);
         }
-        entry.reading_view = Some(stored);
+        entry.reading_view = stored;
         self.save().map(|()| true)
     }
 
@@ -578,7 +653,19 @@ impl Recent {
         let read = stored.source_modified_at_ms;
         // The predecessor cuts the time of a DjVu to whole milliseconds.
         let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
-        (stored.source_size == size && (read == modified || cut)).then(|| ReadingView {
+        if stored.source_size != size || !(read == modified || cut) {
+            return None;
+        }
+        // Another file id: another file was put here, or another disk is mounted here. A device number
+        // may change when its drive is attached again, so that alone says nothing.
+        let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
+        if let Some(left) = &stored.source_witness
+            && let Ok(Some(now)) = witness::path_fact(path)
+            && id(left) != id(&now)
+        {
+            return None;
+        }
+        Some(ReadingView {
             anchor: stored.beside_page.or(stored.view.anchor),
             ..stored.view.clone()
         })
@@ -767,6 +854,120 @@ pub(super) mod tests {
         }
     }
 
+    fn left(path: &Path) -> String {
+        witness::path_fact(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_position_is_not_written_onto_another_file_of_the_same_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let time = fs::metadata(&file).unwrap().modified().unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        assert!(recent.remember(&file, &opened, view(3)).unwrap());
+
+        let other = dir.path().join("other.pdf");
+        fs::write(&other, "other book").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::rename(&other, &file).unwrap();
+        assert_eq!(version(&file), version_of(&opened));
+
+        // The earlier position is not the new file's, before the old view closes and after.
+        assert!(Recent::view(recent.entries(), &file).is_none());
+        recent.remember(&file, &opened, view(9)).unwrap();
+        assert!(Recent::view(recent.entries(), &file).is_none());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(reloaded.entries().len(), 1);
+        assert!(Recent::view(reloaded.entries(), &file).is_none());
+
+        // A reader of the new file is remembered, and the old view closing late takes nothing away.
+        assert!(recent.remember(&file, &left(&file), view(5)).unwrap());
+        assert!(!recent.remember(&file, &opened, view(9)).unwrap());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        for recent in [&recent, &reloaded] {
+            assert_eq!(
+                Recent::view(recent.entries(), &file).unwrap().current_page,
+                5
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_does_not_pass_to_a_file_of_the_same_size_and_time_on_another_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let (device, id) = witness::file_id(&opened).unwrap();
+        let head = opened.strip_suffix(&format!(":{device}:{id}")).unwrap();
+        // The device and file id the position was left on, and whether it is still this file's.
+        for (device, id, kept) in [
+            (device, id, true),
+            (device + 1, id, true),
+            (device, id + 1, false),
+            (device + 1, id + 1, false),
+            (device + 1, 0, false),
+        ] {
+            let stored = recent.entries[0].reading_view.as_mut().unwrap();
+            stored.source_witness = Some(format!("{head}:{device}:{id}"));
+            assert_eq!(
+                Recent::view(recent.entries(), &file).is_some(),
+                kept,
+                "{device}:{id}"
+            );
+        }
+    }
+
+    /// Electron and older versions store no witness: size and time decide, as they did.
+    #[test]
+    fn a_position_without_a_witness_goes_by_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let list = dir.path().join(FILE);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        fn strip(value: &mut Value) -> usize {
+            match value {
+                Value::Object(map) => {
+                    let own = usize::from(map.remove("sourceWitness").is_some());
+                    own + map.values_mut().map(strip).sum::<usize>()
+                }
+                Value::Array(items) => items.iter_mut().map(strip).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(strip(&mut stored), 1);
+        fs::write(&list, stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(
+            Recent::view(recent.entries(), &file).unwrap().current_page,
+            3
+        );
+        // Told of another file there, it is dropped, as it may be about either.
+        let (rest, _) = opened.rsplit_once(':').unwrap();
+        assert!(
+            recent
+                .remember(&file, &format!("{rest}:1"), view(9))
+                .unwrap()
+        );
+        assert!(Recent::view(recent.entries(), &file).is_none());
+    }
+
     #[test]
     fn missing_history_entries_are_removed_by_exact_path_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -790,7 +991,7 @@ pub(super) mod tests {
             recent.entries()[1].location(recent.entries()),
             "first/Fixtures/Synthetic PDFs"
         );
-        assert!(recent.remember(&second, view(7)).unwrap());
+        assert!(recent.remember(&second, &left(&second), view(7)).unwrap());
         assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
         assert!(recent.mark(&first.to_string_lossy(), Availability::Unreachable));
@@ -954,15 +1155,27 @@ pub(super) mod tests {
         assert_eq!(recent.entries().len(), 12);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
         // Reading position is still remembered past the 10-item visible Recent Files cap.
-        assert!(recent.remember(&files[0], view(3)).unwrap());
+        assert!(
+            recent
+                .remember(&files[0], &left(&files[0]), view(3))
+                .unwrap()
+        );
         assert_eq!(
             Recent::view(recent.entries(), &files[0])
                 .unwrap()
                 .current_page,
             3
         );
-        assert!(recent.remember(&files[5], view(17)).unwrap());
-        assert!(!recent.remember(&files[5], view(17)).unwrap());
+        assert!(
+            recent
+                .remember(&files[5], &left(&files[5]), view(17))
+                .unwrap()
+        );
+        assert!(
+            !recent
+                .remember(&files[5], &left(&files[5]), view(17))
+                .unwrap()
+        );
         recent.opened(&files[5]).unwrap();
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
@@ -1209,7 +1422,7 @@ pub(super) mod tests {
                 let book = dir.path().join(&name);
                 fs::write(&book, b"bytes").unwrap();
                 let mut recent = stored(dir.path(), 20);
-                assert!(recent.remember(&book, view(index)).unwrap());
+                assert!(recent.remember(&book, &left(&book), view(index)).unwrap());
                 let file = dir.path().join(blocked);
                 let away = dir.path().join("away.json");
                 fs::rename(&file, &away).unwrap();
@@ -1303,18 +1516,20 @@ pub(super) mod tests {
         let dir = crate::store::testing::scratch("recent-beside");
         let book = dir.join("book.pdf");
         fs::write(&book, b"bytes").unwrap();
-        let mut left = view(3);
-        left.anchor.as_mut().unwrap().page_x_fraction = -0.25;
-        left.anchor.as_mut().unwrap().page_y_fraction = 1.125;
+        let mut beside = view(3);
+        beside.anchor.as_mut().unwrap().page_x_fraction = -0.25;
+        beside.anchor.as_mut().unwrap().page_y_fraction = 1.125;
         let mut recent = Recent::load(Some(&dir), true).unwrap();
         recent.opened(&book).unwrap();
-        recent.remember(&book, left.clone()).unwrap();
+        recent
+            .remember(&book, &left(&book), beside.clone())
+            .unwrap();
         let data: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
         let anchor = &data["files"][0]["readingView"]["anchor"];
         assert_eq!(anchor["pageXFraction"], 0.);
         assert_eq!(anchor["pageYFraction"], 1.);
         let recent = Recent::load(Some(&dir), true).unwrap();
-        assert_eq!(Recent::view(recent.entries(), &book), Some(left));
+        assert_eq!(Recent::view(recent.entries(), &book), Some(beside));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1334,7 +1549,7 @@ pub(super) mod tests {
                 .unwrap();
             let mut recent = Recent::load(Some(&dir), false).unwrap();
             recent.opened(&book).unwrap();
-            assert!(recent.remember(&book, view(1)).unwrap());
+            assert!(recent.remember(&book, &left(&book), view(1)).unwrap());
             let mut entries = recent.entries().to_vec();
             let entry = entries
                 .iter_mut()
@@ -1486,5 +1701,236 @@ pub(super) mod tests {
             "4 days ago"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The list 0.1.637 wrote for three books, moved to `dir`, with `odd` in place of the second entry's fields.
+    fn stable_list(dir: &Path, odd: &Value) -> Vec<String> {
+        let mut data: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stable-0.1.637/recentFiles.json.fixture"
+        ))
+        .unwrap();
+        let files = data["files"].as_array_mut().unwrap();
+        for file in files.iter_mut() {
+            let path = dir.join(file["fileName"].as_str().unwrap());
+            file["originalPath"] = path.to_str().unwrap().into();
+        }
+        for (key, value) in odd.as_object().unwrap() {
+            files[1][key] = value.clone();
+        }
+        let names = files.iter().map(|file| file["fileName"].as_str().unwrap());
+        let names = names.map(str::to_owned).collect();
+        fs::write(dir.join(FILE), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        names
+    }
+
+    fn file_names(recent: &Recent) -> Vec<String> {
+        let names = recent.entries().iter().map(|entry| entry.file_name.clone());
+        names.collect()
+    }
+
+    /// `v.fallback(v.optional(STORED_RECENT_READING_VIEW_SCHEMA), undefined)` in `electron/recentFiles.ts`.
+    #[test]
+    fn an_unusable_position_costs_a_stable_entry_its_position_only() {
+        let dir = crate::store::testing::scratch("recent-odd-view");
+        let new = dir.join("new.pdf");
+        fs::write(&new, b"bytes").unwrap();
+        let listed = stable_list(&dir, &serde_json::json!({}));
+        let good = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&good), listed);
+        assert!(good.entries().iter().all(|e| e.reading_view.is_some()));
+        let sound = serde_json::to_value(good.entries()[1].reading_view.as_ref()).unwrap();
+        let with = |key: &str, value: Value| {
+            let mut view = sound.clone();
+            view[key] = value;
+            view
+        };
+        let mut past = sound["anchor"].clone();
+        past["page"] = 81.into();
+        for odd in [
+            Value::Null,
+            "text".into(),
+            serde_json::json!({}),
+            with("currentPage", 0.into()),
+            with("currentPage", 81.into()),
+            with("pageCount", Value::Null),
+            with("zoom", (-1).into()),
+            with("zoomMode", 7.into()),
+            with("viewRotation", 45.into()),
+            with("anchor", serde_json::json!({"page": 12})),
+            with("anchor", past),
+            with("sourceSize", "9".into()),
+        ] {
+            let listed = stable_list(&dir, &serde_json::json!({"readingView": odd}));
+            let mut recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+            let kept = recent.entries().iter().map(|e| e.reading_view.is_some());
+            assert_eq!(kept.collect::<Vec<_>>(), [true, false, true], "{odd}");
+            // The next open writes the list anew.
+            assert!(recent.opened(&new).unwrap());
+            let mut listed = listed;
+            listed.insert(0, "new.pdf".into());
+            assert_eq!(file_names(&Recent::load(Some(&dir), true).unwrap()), listed);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Page Up to the end of a tall page leaves `affinity: "end"` in 0.1.637 (`pdfNavigationRequestResolver.ts`).
+    #[test]
+    fn the_end_of_a_page_is_a_position_of_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-end");
+        let end = serde_json::json!({"page": 12, "pageXFraction": 0.5, "pageYFraction": 1,
+            "viewportXFraction": 0.5, "viewportYFraction": 1, "affinity": "end"});
+        stable_list(&dir, &serde_json::json!({}));
+        let mut view = serde_json::to_value(
+            &Recent::load(Some(&dir), true).unwrap().entries()[1].reading_view,
+        )
+        .unwrap();
+        view["anchor"] = end;
+        let listed = stable_list(&dir, &serde_json::json!({"readingView": view}));
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&recent), listed);
+        let stored = serde_json::to_value(recent.entries()[1].reading_view.as_ref()).unwrap();
+        assert_eq!(stored["anchor"]["affinity"], "end");
+        assert_eq!(stored["anchor"]["pageYFraction"], 1.0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn odd_numbers_and_names_do_not_cost_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-odd-fields");
+        for odd in [
+            serde_json::json!({"fileSize": -1}),
+            serde_json::json!({"fileSize": 1.5}),
+            serde_json::json!({"timestamp": 1.0e12}),
+            serde_json::json!({"modifiedAt": 1.5}),
+            serde_json::json!({"modifiedAt": "today"}),
+        ] {
+            let listed = stable_list(&dir, &odd);
+            let recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+        }
+        // Windows allows half of a surrogate pair in a file name, and Electron writes it as it is.
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        fs::write(
+            dir.join(FILE),
+            text.replace("second.pdf", r"half \ud83d.pdf"),
+        )
+        .unwrap();
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert!(!recent.load_failed());
+        assert_eq!(
+            file_names(&recent),
+            ["third.pdf", "half \u{fffd}.pdf", "first.pdf"]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows allows half of a surrogate pair in a file name. Such an entry is not the file that has U+FFFD there.
+    #[test]
+    fn half_a_character_in_a_path_does_not_name_its_neighbour() {
+        let dir = crate::store::testing::scratch("recent-half-path");
+        let neighbour = dir.join("half \u{fffd}.pdf");
+        fs::write(&neighbour, b"bytes").unwrap();
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        let text = text.replace("second.pdf", r"half \ud83d.pdf");
+        fs::write(dir.join(FILE), text).unwrap();
+        let half = |recent: &Recent| {
+            let mut entries = recent.entries().iter();
+            entries
+                .find(|e| e.file_name == "half \u{fffd}.pdf")
+                .cloned()
+        };
+        let mut recent = Recent::load(Some(&dir), true).unwrap();
+        let stored = half(&recent).unwrap();
+        // It is not listed as gone, which "Remove unavailable" takes off the list.
+        let found = availability(Path::new(&stored.original_path));
+        assert_eq!(found, Availability::Unreachable);
+        assert!(!stored.location(recent.entries()).contains('\0'));
+
+        assert!(recent.opened(&neighbour).unwrap());
+        assert_eq!(recent.entries().len(), 4);
+        assert!(recent.entries()[0].reading_view.is_none());
+        assert!(recent.remove(&neighbour).unwrap());
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(half(&recent), Some(stored));
+        assert_eq!(recent.entries().len(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_recent_list_and_refuses_unsettleable_journal() {
+        // 1. No journal and no file -> empty list, writable.
+        let empty = tempfile::tempdir().unwrap();
+        let fresh = Recent::load(Some(empty.path()), true).unwrap();
+        assert!(fresh.entries().is_empty());
+        assert!(!fresh.load_failed());
+
+        // 2. Cut 0.1.637 replace -> old recent list restored and journal gone.
+        let recovered_dir = tempfile::tempdir().unwrap();
+        let pdf = recovered_dir.path().join("recovered.pdf");
+        fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let file = recovered_dir.path().join(FILE);
+        let old = serde_json::json!({
+            "version": 1,
+            "files": [{
+                "originalPath": pdf.to_string_lossy(),
+                "fileName": "recovered.pdf",
+                "timestamp": 123,
+                "fileSize": 9,
+            }]
+        })
+        .to_string();
+        let staged = r#"{"version":1,"files":[]}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(
+            &file,
+            old.as_bytes(),
+            staged.as_bytes(),
+        );
+        assert!(!file.exists());
+        let recent = Recent::load(Some(recovered_dir.path()), true).unwrap();
+        assert!(!recent.load_failed());
+        assert_eq!(file_names(&recent), ["recovered.pdf"]);
+        assert_eq!(fs::read(&file).unwrap(), old.as_bytes());
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journals -> load_failed, writes refused, files untouched.
+        for case in ["missing-backup", "tampered-backup", "malformed-journal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(FILE);
+            let (backup, journal) = crate::store::replace::write_cut_01637_replace(
+                &file,
+                old.as_bytes(),
+                staged.as_bytes(),
+            );
+            match case {
+                "missing-backup" => fs::remove_file(&backup).unwrap(),
+                "tampered-backup" => fs::write(&backup, b"tampered").unwrap(),
+                "malformed-journal" => fs::write(&journal, b"{broken").unwrap(),
+                _ => unreachable!(),
+            }
+            let journal_before = fs::read(&journal).unwrap();
+            let backup_before = fs::read(&backup).ok();
+            let mut blocked = Recent::load(Some(dir.path()), true).unwrap();
+            assert!(blocked.load_failed(), "{case}");
+            assert!(blocked.entries().is_empty(), "{case}");
+            assert!(blocked.opened(&pdf).is_err(), "{case}");
+            assert!(!file.exists(), "{case}");
+            assert_eq!(fs::read(&journal).unwrap(), journal_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+        }
+
+        // 4. Non-missing recentFiles.json with stray journal -> read as-is, journal untouched.
+        let present_dir = tempfile::tempdir().unwrap();
+        let present_file = present_dir.path().join(FILE);
+        let stray_journal = crate::store::replace::journal_path(&present_file);
+        fs::write(&present_file, old.as_bytes()).unwrap();
+        fs::write(&stray_journal, b"{stray").unwrap();
+        let present = Recent::load(Some(present_dir.path()), true).unwrap();
+        assert!(!present.load_failed());
+        assert_eq!(file_names(&present), ["recovered.pdf"]);
+        assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
     }
 }

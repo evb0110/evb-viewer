@@ -815,7 +815,9 @@ impl<I> Tiles<I> {
                 .saturating_add(2 << 20)
                 .clamp(16 << 20, 64 << 20)
         } else {
-            headroom_cpu.clamp(16 << 20, 48 << 20)
+            headroom_cpu
+                .saturating_mul(ledger.policy().read_ahead_views() as u64)
+                .clamp(16 << 20, 48 << 20)
         };
         let mut ahead_bytes: u64 = self
             .entries
@@ -4062,6 +4064,27 @@ mod tests {
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn missing_text_follows_the_picture_and_never_hides_damage() {
+        let mut tiles = Tiles::<()>::default();
+        let tile = key(1, 2, 1.0, 0);
+        let zoomed = key(1, 2, 2.0, 512);
+        tiles.note_flaw(&tile, Flaw::MissingText);
+        assert_eq!(tiles.flaw(&zoomed), Some(Flaw::MissingText));
+        assert_eq!(tiles.flaw(&key(2, 2, 1.0, 0)), None);
+        assert_eq!(tiles.flaw(&key(1, 3, 1.0, 0)), None);
+        tiles.note_flaw(&zoomed, Flaw::Damaged);
+        tiles.note_flaw(&tile, Flaw::MissingText);
+        assert_eq!(tiles.flaw(&tile), Some(Flaw::Damaged));
+        assert_eq!(
+            tiles.flaw(&TileKey {
+                revision: "r2".into(),
+                ..tile
+            }),
+            None
+        );
     }
 
     #[test]
