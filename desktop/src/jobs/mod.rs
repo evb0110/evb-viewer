@@ -390,6 +390,21 @@ impl Supervisor {
         }
     }
 
+    /// A completed job restored from the document owns scratch just like a fresh result.
+    pub fn restore_output(&self, bytes: &[u8]) -> io::Result<Output> {
+        let holder = OwnedScratch::create(&self.shared.config.root)?;
+        let path = holder.path().join("output");
+        fs::write(&path, bytes)?;
+        Ok(Output {
+            path,
+            _holder: holder,
+        })
+    }
+
+    pub fn engine(&self) -> &Path {
+        &self.shared.config.engine
+    }
+
     /// Startup cleanup: removes job scratch whose owner ended and
     /// checkpoints untouched for a day. Returns both counts.
     pub fn sweep(&self) -> (usize, usize) {
