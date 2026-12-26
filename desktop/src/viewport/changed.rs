@@ -88,7 +88,7 @@ impl Viewer {
         if !self.continuous && !(first..=last).contains(&page) {
             return None;
         }
-        let sheet = *geometry.page_rects.get(self.geometry_page(page) - 1)?;
+        let sheet = geometry.page_rect(self.geometry_page(page) - 1)?;
         let sheet = Rect {
             top: sheet.top - geometry.physical_scroll_origin,
             ..sheet

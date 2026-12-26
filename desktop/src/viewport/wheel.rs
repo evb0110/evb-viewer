@@ -428,7 +428,7 @@ mod tests {
         let corner = |cx: &mut gpui::VisualTestContext| {
             cx.read(|cx| {
                 let viewer = view.read(cx);
-                let page = viewer.geometry.as_ref().unwrap().page_rects[0];
+                let page = viewer.geometry.as_ref().unwrap().page_rect(0).unwrap();
                 (
                     f64::from(viewer.origin.0) + page.left + page.width * 0.95 - viewer.scroll.left,
                     f64::from(viewer.origin.1) + page.top + page.height * 0.1 - viewer.scroll.top,

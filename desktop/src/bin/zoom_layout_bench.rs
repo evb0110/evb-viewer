@@ -1,6 +1,6 @@
 //! Times one continuous zoom packet and one scroll packet across short and
-//! long books (1, 200, 2,000, and 10,000 pages; equal and mixed page sizes;
-//! single and facing view modes):
+//! long books (1, 200, 1,000, 2,000, 5,000, and 10,000 pages; equal and mixed
+//! page sizes; single and facing view modes):
 //! `cargo run --locked --release -p evb-desktop --bin zoom-layout-bench [rounds]`.
 
 use std::hint::black_box;
@@ -10,7 +10,7 @@ use evb_desktop::layout::{Anchor, LayoutCache, PageBox, ViewMode};
 
 const VIEWPORT: (f64, f64) = (1440.0, 900.0);
 const SCALE_FACTOR: f32 = 2.0;
-const PAGE_COUNTS: [usize; 4] = [1, 200, 2_000, 10_000];
+const PAGE_COUNTS: [usize; 6] = [1, 200, 1_000, 2_000, 5_000, 10_000];
 
 #[derive(Clone, Copy)]
 enum SizeKind {
@@ -79,21 +79,21 @@ fn make_pages(count: usize, kind: SizeKind) -> Vec<PageBox> {
 }
 
 struct Stats {
+    min_us: f64,
     median_us: f64,
     p95_us: f64,
-    worst_us: f64,
 }
 
 fn summarize(mut samples: Vec<f64>) -> Stats {
     samples.sort_by(f64::total_cmp);
     let len = samples.len();
+    let min_us = samples[0];
     let median_us = samples[len / 2];
     let p95_us = samples[(len * 95) / 100];
-    let worst_us = samples[len - 1];
     Stats {
+        min_us,
         median_us,
         p95_us,
-        worst_us,
     }
 }
 
@@ -121,7 +121,11 @@ fn bench_zoom_packet(pages: &[PageBox], mode: ViewMode, rounds: usize) -> Stats 
     let mut current_page = mid_page;
 
     let mut step_once = |i: usize| {
-        let factor = if (i / 16) % 2 == 0 { 1.03 } else { 1.0 / 1.03 };
+        let factor = if (i / 16).is_multiple_of(2) {
+            1.03
+        } else {
+            1.0 / 1.03
+        };
         let anchor = geometry.anchor_from_scroll(
             scroll,
             (
@@ -153,7 +157,7 @@ fn bench_zoom_packet(pages: &[PageBox], mode: ViewMode, rounds: usize) -> Stats 
         let mut rect_sum = 0.0_f64;
         if let Some((first, last)) = vis.range {
             for index in (first - 1)..last {
-                let r = next.page_rects[index];
+                let r = next.page_rect(index).unwrap();
                 rect_sum += r.left + r.top + r.width + r.height;
             }
         }
@@ -197,7 +201,11 @@ fn bench_scroll_packet(pages: &[PageBox], mode: ViewMode, rounds: usize) -> Stat
     let mut current_page = mid_page;
 
     let mut step_once = |i: usize| {
-        let dy = if (i / 16) % 2 == 0 { 48.0 } else { -48.0 };
+        let dy = if (i / 16).is_multiple_of(2) {
+            48.0
+        } else {
+            -48.0
+        };
         let geom = cache.geometry(
             1,
             1,
@@ -219,7 +227,7 @@ fn bench_scroll_packet(pages: &[PageBox], mode: ViewMode, rounds: usize) -> Stat
         let mut rect_sum = 0.0_f64;
         if let Some((first, last)) = vis.range {
             for index in (first - 1)..last {
-                let r = geom.page_rects[index];
+                let r = geom.page_rect(index).unwrap();
                 rect_sum += r.left + r.top + r.width + r.height;
             }
         }
@@ -250,7 +258,7 @@ fn main() {
     );
     println!(
         "{:<22} {:>10} {:>10} {:>10} | {:>10} {:>10} {:>10}",
-        "case", "zoom med", "zoom p95", "zoom max", "scr med", "scr p95", "scr max"
+        "case", "zoom min", "zoom med", "zoom p95", "scr min", "scr med", "scr p95"
     );
     println!("{}", "-".repeat(90));
     for &count in &PAGE_COUNTS {
@@ -262,12 +270,12 @@ fn main() {
                 let label = format!("{count}p {} {}", kind.label(), mode_label(mode));
                 println!(
                     "{label:<22} {:>7.2} us {:>7.2} us {:>7.2} us | {:>7.2} us {:>7.2} us {:>7.2} us",
+                    zoom.min_us,
                     zoom.median_us,
                     zoom.p95_us,
-                    zoom.worst_us,
+                    scroll.min_us,
                     scroll.median_us,
-                    scroll.p95_us,
-                    scroll.worst_us
+                    scroll.p95_us
                 );
             }
         }

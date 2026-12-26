@@ -1928,7 +1928,7 @@ impl Viewer {
                 if self.page_of(geom_page.saturating_sub(1)) != page_one_based {
                     return None;
                 }
-                let rect = geometry.page_rects.get(geom_page.checked_sub(1)?)?;
+                let rect = geometry.page_rect(geom_page.checked_sub(1)?)?;
                 let top = self.scroll.top + geometry.physical_scroll_origin;
                 (rect.height > 0.0 && top > rect.top && top < rect.bottom())
                     .then(|| ((top - rect.top) / rect.height).clamp(0.0, 1.0))
@@ -6639,7 +6639,7 @@ mod tests {
                 viewer.zoom = crate::viewport::Zoom::Manual(1.5);
                 viewer.jump(2);
                 let geometry = viewer.geometry.as_ref().expect("geometry");
-                let rect = geometry.page_rects[1];
+                let rect = geometry.page_rect(1).unwrap();
                 viewer.scroll.top = rect.top + rect.height * 0.45;
                 let ratio = viewer.live_anchor().page_y_fraction;
                 assert!(
@@ -7463,7 +7463,7 @@ mod tests {
                 viewer.jump(3);
                 let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
                 let geom_page = viewer.geometry_page(3);
-                let rect = geometry.page_rects[geom_page - 1];
+                let rect = geometry.page_rect(geom_page - 1).unwrap();
                 viewer.scroll.top = rect.top + rect.height * expected_ratio;
                 viewer.geometry = Some(geometry);
                 // Sanity check: live_anchor() breaks equal-height spread ties in favor of left

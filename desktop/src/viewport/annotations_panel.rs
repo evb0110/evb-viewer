@@ -2210,7 +2210,12 @@ mod tests {
                         viewer.set_owner(shared.clone());
                         viewer.prepare(area, 1., false, cx);
                         let geometry = viewer.geometry.as_ref().unwrap().clone();
-                        assert_eq!(before.page_rects, geometry.page_rects);
+                        let rects = |g: &crate::layout::Geometry| {
+                            (0..g.page_count())
+                                .map(|i| g.page_rect(i))
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(rects(&before), rects(&geometry));
                         assert!(geometry.physical_scroll_height > before.physical_scroll_height);
                         viewer.scroll.top =
                             (geometry.content_height - geometry.viewport_height).max(0.);

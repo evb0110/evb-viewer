@@ -1497,7 +1497,7 @@ mod link_tests {
             assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
             viewer.activate_link(hit.link.unwrap(), "pointer", cx);
             let geometry = viewer.geometry.as_ref().unwrap();
-            let rect = geometry.page_rects[2];
+            let rect = geometry.page_rect(2).unwrap();
             assert!((viewer.scroll.top - (rect.top + rect.height * 0.25)).abs() < 0.01);
             let landing = viewer.scroll;
             viewer.on_wheel(&packet, cx);

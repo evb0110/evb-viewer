@@ -763,8 +763,8 @@ impl Viewer {
             return None;
         }
         let geometry = self.geometry.as_ref()?;
-        let page = geometry.page_rects.last()?;
-        let row = geometry.rows.last()?;
+        let page = geometry.last_page_rect()?;
+        let row = geometry.last_row()?;
         let left = area.origin.x + px((page.left - self.scroll.left) as f32);
         let right = left + px(page.width as f32);
         let top = area.origin.y

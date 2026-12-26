@@ -2267,8 +2267,7 @@ impl Viewer {
                 ),
             );
             let hold = geometry
-                .page_rects
-                .get(anchor.page.saturating_sub(1))
+                .page_rect(anchor.page.saturating_sub(1))
                 .and_then(|rect| {
                     read_edge_hold(
                         rect.top - self.scroll.top,
@@ -2615,8 +2614,7 @@ impl Viewer {
     fn row_height(&self) -> f64 {
         let geometry = self.layout(self.viewport, self.scale_factor);
         geometry
-            .rows
-            .first()
+            .first_row()
             .map_or(1.0, |row| row.rect.height.max(1.0))
     }
 
@@ -2634,9 +2632,7 @@ impl Viewer {
             .places
             .iter()
             .find(|place| place.bounds.contains(&centre))?;
-        let rect = geometry
-            .page_rects
-            .get(self.geometry_page(shown.number).checked_sub(1)?)?;
+        let rect = geometry.page_rect(self.geometry_page(shown.number).checked_sub(1)?)?;
         let map = |p: gpui::Point<Pixels>| {
             let from = p - shown.bounds.origin;
             (
@@ -2715,7 +2711,7 @@ impl Viewer {
         let height = self.viewport.1;
         let page = self.geometry_page(self.page);
         let whole = self.geometry.as_ref().is_some_and(|geometry| {
-            let row = geometry.rows.iter().find(|row| row.end_page >= page);
+            let row = geometry.row_for_page(page);
             row.is_some_and(|row| {
                 let shown = row.rect.height <= height + 1.0;
                 // Rows several to a screen go by the screen too.
@@ -3535,13 +3531,10 @@ impl Viewer {
         );
         let cache = self.layout_cache.borrow();
         let mut placed = Vec::new();
-        for (index, rect) in geometry
-            .page_rects
-            .iter()
-            .enumerate()
-            .take(last)
-            .skip(first - 1)
-        {
+        for index in (first - 1)..last.min(geometry.page_count()) {
+            let Some(rect) = geometry.page_rect(index) else {
+                continue;
+            };
             let page = self.page_of(index);
             let Some(page_box) = pages.get(page - 1) else {
                 continue;
@@ -3771,7 +3764,10 @@ impl Viewer {
                 let target_scroll = target_geom
                     .settled(target_geom.scroll_for_anchor(&Anchor::page_start(1), None));
                 let cache = self.layout_cache.borrow();
-                for (index, rect) in target_geom.page_rects.iter().enumerate() {
+                for index in 0..target_geom.page_count() {
+                    let Some(rect) = target_geom.page_rect(index) else {
+                        continue;
+                    };
                     let page = first + index;
                     if page > last {
                         break;
@@ -3910,7 +3906,7 @@ impl Viewer {
             };
             for page in targets {
                 let (Some(rect), Some(page_box)) =
-                    (geometry.page_rects.get(page - 1), pages.get(page - 1))
+                    (geometry.page_rect(page - 1), pages.get(page - 1))
                 else {
                     continue;
                 };
@@ -5942,12 +5938,14 @@ impl Viewer {
     pub(crate) fn place_for_test(&self) -> ([f64; 6], usize) {
         let geometry = self.geometry.as_ref().unwrap();
         let top = self.scroll.top;
-        let index = geometry
-            .page_rects
-            .iter()
-            .position(|rect| rect.bottom() > top)
+        let index = (0..geometry.page_count())
+            .find(|&index| {
+                geometry
+                    .page_rect(index)
+                    .is_some_and(|rect| rect.bottom() > top)
+            })
             .unwrap();
-        let rect = geometry.page_rects[index];
+        let rect = geometry.page_rect(index).unwrap();
         let down = ((top - rect.top) / rect.height).max(0.0);
         let zoom = geometry.scale_for_page(index + 1, self.scale(self.viewport));
         let above = (rect.top - top).max(0.0);
@@ -5966,7 +5964,7 @@ impl Viewer {
     /// The share of `page` left of the middle of the view.
     #[cfg(test)]
     pub(crate) fn middle_across_for_test(&self, page: usize) -> f64 {
-        let rect = self.geometry.as_ref().unwrap().page_rects[page - 1];
+        let rect = self.geometry.as_ref().unwrap().page_rect(page - 1).unwrap();
         (self.scroll.left + self.viewport.0 / 2.0 - rect.left) / rect.width
     }
 
@@ -6469,15 +6467,17 @@ mod tests {
             let geom_before = viewer.geometry.clone().unwrap();
             // Available height = 790 - 40 = 750 px. Both 650 pt page 2275 and
             // 1200 pt page 2276 must fit 750 px independently (Stable c83d153aeb).
+            let r2274 = geom_before.page_rect(2274).unwrap();
+            let r2275 = geom_before.page_rect(2275).unwrap();
             assert!(
-                (geom_before.page_rects[2274].height - 750.0).abs() < 1.0,
+                (r2274.height - 750.0).abs() < 1.0,
                 "page 2275 height should fit 750 px, got {}",
-                geom_before.page_rects[2274].height
+                r2274.height
             );
             assert!(
-                (geom_before.page_rects[2275].height - 750.0).abs() < 1.0,
+                (r2275.height - 750.0).abs() < 1.0,
                 "tall page 2276 must also fit 750 px in continuous Fit Height, got {}",
-                geom_before.page_rects[2275].height
+                r2275.height
             );
 
             // Scroll smoothly onto page 2276: page indicator advances to 2276
@@ -6511,8 +6511,8 @@ mod tests {
             viewer.set_equalize_widths(true);
             viewer.prepare(bounds, 1.0, false, cx);
             let geom_eq = viewer.geometry.clone().unwrap();
-            assert!((geom_eq.page_rects[2274].height - 750.0).abs() < 1.0);
-            assert!((geom_eq.page_rects[2275].height - 750.0).abs() < 1.0);
+            assert!((geom_eq.page_rect(2274).unwrap().height - 750.0).abs() < 1.0);
+            assert!((geom_eq.page_rect(2275).unwrap().height - 750.0).abs() < 1.0);
         });
     }
 
@@ -6576,9 +6576,10 @@ mod tests {
             assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
             let centered_left = viewer.scroll.left;
             let geom = viewer.geometry.as_ref().unwrap();
-            let p1_screen_left = geom.page_rects[0].left - centered_left;
+            let p0 = geom.page_rect(0).unwrap();
+            let p1_screen_left = p0.left - centered_left;
             assert!(
-                (p1_screen_left - (1432.0 - geom.page_rects[0].width) / 2.0).abs() <= 1.0,
+                (p1_screen_left - (1432.0 - p0.width) / 2.0).abs() <= 1.0,
                 "ordinary page 1 must be centered on open, got left={p1_screen_left}"
             );
 
@@ -6679,13 +6680,16 @@ mod tests {
             let book_fw = (1432.0 - 40.0) / 559.0;
             assert!((viewer.scale(viewer.viewport) - book_fw).abs() < 1e-6);
             let geom_fw = viewer.geometry.as_ref().unwrap();
-            assert!((geom_fw.page_rects[4].width - geom_fw.page_rects[0].width).abs() <= 1.0);
+            assert!(
+                (geom_fw.page_rect(4).unwrap().width - geom_fw.page_rect(0).unwrap().width).abs()
+                    <= 1.0
+            );
 
             // Stepping away from Fit Width to manual zoom keeps the downscale (no 9x jump).
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             viewer.prepare(bounds, 1.0, false, cx);
             let geom_man = viewer.geometry.as_ref().unwrap();
-            assert!((geom_man.page_rects[4].width - 559.0 * 2.0).abs() <= 1.0);
+            assert!((geom_man.page_rect(4).unwrap().width - 559.0 * 2.0).abs() <= 1.0);
 
             // Selection/annotation coordinate mapping on the scaled outlier uses real PDF
             // coordinates [0..4956, 0..7040] in both directions (screen -> PDF and PDF -> screen).
@@ -9295,7 +9299,7 @@ mod tests {
             viewer.scroll.top = 200.0;
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1, "indicator must stay on page 1");
-            let p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let p2_before = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             assert!((p2_before.height - 600.0).abs() < 1.0, "{p2_before:?}");
             let pointer_on_p2 = point(
                 px((p2_before.left + p2_before.width / 2.0 - viewer.scroll.left) as f32),
@@ -9303,7 +9307,7 @@ mod tests {
             );
 
             viewer.zoom_by(1.1, pointer_on_p2, Duration::ZERO, cx);
-            let p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let p2_after = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             assert!(
                 (p2_after.height - 660.0).abs() < 1.0,
                 "a +10% gesture over the 500x300 page must grow it from 600 to 660 logical px, got {}",
@@ -9320,13 +9324,13 @@ mod tests {
             };
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1);
-            let p2_gutter_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let p2_gutter_before = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             let pointer_in_gutter = point(
                 px(8.0),
                 px((p2_gutter_before.top + 80.0 - viewer.scroll.top) as f32),
             );
             viewer.zoom_by(1.1, pointer_in_gutter, Duration::ZERO, cx);
-            let p2_gutter_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let p2_gutter_after = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             assert!(
                 (p2_gutter_after.height - 660.0).abs() < 1.0,
                 "gutter beside page 2 must use page 2's scale (660 px), got {}",
@@ -9347,13 +9351,13 @@ mod tests {
                 ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
-            let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             let pointer_eq = point(
                 px((eq_p2_before.left + eq_p2_before.width / 2.0 - viewer.scroll.left) as f32),
                 px((eq_p2_before.top + 80.0 - viewer.scroll.top) as f32),
             );
             viewer.zoom_by(1.1, pointer_eq, Duration::ZERO, cx);
-            let eq_p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let eq_p2_after = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
             assert!(
                 (eq_p2_after.height - 660.0).abs() < 1.0,
                 "equal heights must grow from 600 to 660 px, got {}",

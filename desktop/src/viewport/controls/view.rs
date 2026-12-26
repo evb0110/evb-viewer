@@ -4883,7 +4883,7 @@ mod tests {
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     // Leave just the bottom of page two above the visible part of page three.
-                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                    let rect = viewer.geometry.as_ref().unwrap().page_rect(1).unwrap();
                     viewer.scroll.top = rect.top + rect.height - 8.;
                     cx.notify();
                 })
@@ -6472,7 +6472,7 @@ mod tests {
                     viewer.jump(3);
                     // Scroll partway down page 3 when manual zoom makes the page taller than viewport.
                     if let Some(geom) = viewer.geometry.clone() {
-                        let page_rect = geom.page_rects[2];
+                        let page_rect = geom.page_rect(2).unwrap();
                         let extra = (page_rect.height - geom.viewport_height * 0.5).max(0.0);
                         let max_top = (geom.content_height - geom.viewport_height).max(0.0);
                         viewer.scroll.top = (page_rect.top + extra * 0.3).min(max_top);

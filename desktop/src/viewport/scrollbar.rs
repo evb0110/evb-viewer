@@ -456,7 +456,7 @@ mod tests {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(700.)));
             viewer.zoom = Manual(0.3);
             viewer.prepare(bounds, 1.0, false, cx);
-            let page = viewer.geometry.as_ref().unwrap().page_rects[0];
+            let page = viewer.geometry.as_ref().unwrap().page_rect(0).unwrap();
             let edge = page.left + page.width - viewer.scroll.left;
             viewer.zoom_to(Manual(1.2), (edge, 40.0));
             viewer.prepare(bounds, 1.0, false, cx);
@@ -498,7 +498,7 @@ mod tests {
                 cx.run_until_parked();
                 // Zooming in at the last corner leaves slack on both axes.
                 view.update(cx, |viewer, cx| {
-                    let page = *viewer.geometry.as_ref().unwrap().page_rects.last().unwrap();
+                    let page = viewer.geometry.as_ref().unwrap().last_page_rect().unwrap();
                     let corner = (
                         page.left + page.width - viewer.scroll.left,
                         page.bottom() - viewer.scroll.top,
@@ -695,7 +695,7 @@ mod tests {
                     viewer.zoom = super::super::Zoom::Manual(0.5);
                     viewer.jump(3);
                     let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
-                    let page = geometry.rows[0].rect;
+                    let page = geometry.first_row().unwrap().rect;
                     let at = (viewer.viewport.0 / 2., page.bottom() - 5.);
                     viewer.zoom_to(super::super::Zoom::Manual(0.8), at);
                     cx.notify();
