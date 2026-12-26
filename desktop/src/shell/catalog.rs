@@ -193,6 +193,7 @@ impl NoticeText {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
+            UserReason::OutputNameTaken => Self::Key("errors.export.nameTaken"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
             UserReason::AppDiskFull(folder) => {
                 Self::Path("errors.save.appDiskFull", folder.clone())
@@ -722,6 +723,7 @@ mod tests {
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
+            UserReason::OutputNameTaken,
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),

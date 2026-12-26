@@ -2821,7 +2821,7 @@ export default {
             createSearchablePdf: 'Impossible de créer le PDF interrogeable',
             documentChanged: 'Le document a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Relancez l’OCR.',
             fileChanged:
-                'Le fichier sur le disque a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Si vous avez des modifications non enregistrées, conservez-les avec « Enregistrer sous ». Rechargez ensuite le fichier et relancez l’OCR.',
+                'EVB Viewer n’a pas pu vérifier que le fichier sur le disque est toujours le même. Les résultats de l’OCR n’ont donc pas été appliqués. Si vous avez des modifications non enregistrées, conservez-les avec « Enregistrer sous ». Rechargez ensuite le fichier et relancez l’OCR.',
             noText: 'Aucun texte OCR trouvé. Lancez d’abord l’OCR.',
             exportDocx: 'Impossible d’exporter le DOCX',
             cancel: 'Impossible d’annuler l’OCR',

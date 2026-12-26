@@ -47,10 +47,10 @@ impl PdfCopy {
             .map_err(|error| Error::new("destination", Failure::from(error).notice(strings)))?;
         // Appending a suffix cannot grant permission to overwrite the resulting name.
         if !chosen && destination.existed() {
-            return Err(Error::new(
-                "destination",
-                strings.text("errors.export.nameTaken"),
-            ));
+            return Err(
+                Error::new("destination", strings.text("errors.export.nameTaken"))
+                    .with_reason(UserReason::OutputNameTaken),
+            );
         }
         Ok(Self {
             destination,

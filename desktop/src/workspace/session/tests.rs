@@ -1297,6 +1297,40 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn a_completed_log_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let taken = root.join("log.txt");
+    std::fs::write(&taken, b"original").unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(save_log);
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(root.join("log")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(taken).unwrap(), b"original");
+    cx.read(|cx| {
+        let toasts = workspaces(cx)[0].read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("errors.export.nameTaken");
+        assert!(
+            host.ids()
+                .iter()
+                .any(|id| host.item_for_test(id).unwrap().title.as_ref() == expected)
+        );
+    });
+}
+
+#[gpui::test]
 fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     cx: &mut gpui::TestAppContext,
 ) {

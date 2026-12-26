@@ -89,6 +89,7 @@ pub enum UserReason {
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
+    OutputNameTaken,
     PublicationUncertain,
     /// The disk with the app's own data has no room. Another place for the file does not help.
     AppDiskFull(PathBuf),

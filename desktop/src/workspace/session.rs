@@ -989,7 +989,7 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
 pub(crate) fn save_log(cx: &mut App) {
     use crate::{
         app_log,
-        output::log_file::LogFile,
+        output::{OutputNotice, log_file::LogFile},
         shell::{catalog, settings::Settings},
         ui,
     };
@@ -1020,11 +1020,14 @@ pub(crate) fn save_log(cx: &mut App) {
         };
         let words = strings.clone();
         cx.spawn(async move |cx| {
-            let result: Result<Option<PathBuf>, String> = async {
+            let result: Result<Option<PathBuf>, OutputNotice> = async {
+                let dialog_error = |detail| {
+                    OutputNotice::diagnostic(words.text("errors.file.save").to_owned(), detail)
+                };
                 let Some(path) = choice
                     .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| dialog_error(e.to_string()))?
+                    .map_err(|e| dialog_error(e.to_string()))?
                 else {
                     return Ok(None);
                 };
@@ -1056,8 +1059,8 @@ pub(crate) fn save_log(cx: &mut App) {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    app_log::error(&format!("cannot save log: {error}"));
-                    add_error_notice(strings.text("errors.file.save").to_owned(), Some(error), cx);
+                    app_log::error(&format!("cannot save log: {}", error.diagnostic_text()));
+                    add_error_notice(error.line, error.detail, cx);
                 }
             });
         })

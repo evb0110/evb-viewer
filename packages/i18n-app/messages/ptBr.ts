@@ -2795,7 +2795,7 @@ export default {
             createSearchablePdf: 'Não foi possível criar o PDF pesquisável',
             documentChanged: 'O documento mudou durante o OCR, por isso os resultados não foram aplicados. Execute o OCR novamente.',
             fileChanged:
-                'O arquivo no disco mudou durante o OCR, por isso os resultados não foram aplicados. Se tiver alterações não salvas, mantenha-as com “Salvar como”. Depois recarregue o arquivo e execute o OCR novamente.',
+                'O EVB Viewer não conseguiu confirmar se o arquivo no disco ainda é o mesmo, por isso os resultados do OCR não foram aplicados. Se tiver alterações não salvas, mantenha-as com “Salvar como”. Depois recarregue o arquivo e execute o OCR novamente.',
             noText: 'Nenhum texto OCR encontrado. Execute o OCR primeiro.',
             exportDocx: 'Não foi possível exportar o DOCX',
             cancel: 'Não foi possível cancelar o OCR',

@@ -25,7 +25,7 @@ pub enum Outcome {
     },
     /// The bytes the run read are no longer the document's: nothing was applied.
     Changed,
-    /// As `Changed`, but another program changed the file.
+    /// The file on disk could not be confirmed as the one we opened and read.
     FileChanged,
     Failed {
         code: String,
@@ -395,12 +395,13 @@ pub fn states(models: &Models) -> std::collections::HashMap<&'static str, State>
 }
 
 #[test]
-fn only_a_changed_file_suggests_reloading_and_first_protects_edits() {
+fn an_unconfirmed_file_suggests_reloading_and_first_protects_edits() {
     let strings = Strings::default();
     let (local, warning, _) = outcome(&Outcome::Changed, &strings);
     assert!(warning && local.contains("Run OCR again"));
     assert!(!local.to_lowercase().contains("reload"));
     let (external, warning, _) = outcome(&Outcome::FileChanged, &strings);
-    assert!(warning && external.contains("on disk"));
+    assert!(warning && external.contains("could not confirm") && external.contains("on disk"));
+    assert!(!external.contains("during OCR"));
     assert!(external.find("Save As").unwrap() < external.find("reload").unwrap());
 }

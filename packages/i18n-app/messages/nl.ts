@@ -2810,7 +2810,7 @@ export default {
             createSearchablePdf: 'Kan doorzoekbare PDF niet maken',
             documentChanged: 'Het document is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Voer OCR opnieuw uit.',
             fileChanged:
-                'Het bestand op schijf is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Hebt u niet-opgeslagen wijzigingen, bewaar die dan met ‘Opslaan als’. Laad daarna het bestand opnieuw en voer OCR opnieuw uit.',
+                'EVB Viewer kon niet bevestigen dat het bestand op schijf nog hetzelfde is. Daarom zijn de OCR-resultaten niet toegepast. Hebt u niet-opgeslagen wijzigingen, bewaar die dan met ‘Opslaan als’. Laad daarna het bestand opnieuw en voer OCR opnieuw uit.',
             noText: 'Geen OCR-tekst gevonden. Voer eerst OCR uit.',
             exportDocx: 'Kan DOCX niet exporteren',
             cancel: 'Kan OCR niet annuleren',

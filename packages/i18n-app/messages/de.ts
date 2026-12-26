@@ -2841,7 +2841,7 @@ export default {
             documentChanged:
                 'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',
             fileChanged:
-                'Die Datei auf dem Datenträger wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Sichern Sie nicht gespeicherte Änderungen mit „Speichern unter“. Laden Sie die Datei dann neu und führen Sie OCR erneut aus.',
+                'EVB Viewer konnte nicht bestätigen, dass die Datei auf dem Datenträger noch dieselbe ist. Daher wurden die OCR-Ergebnisse nicht angewendet. Sichern Sie nicht gespeicherte Änderungen mit „Speichern unter“. Laden Sie die Datei dann neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
             exportDocx: 'DOCX konnte nicht exportiert werden',
             cancel: 'OCR konnte nicht abgebrochen werden',

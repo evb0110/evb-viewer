@@ -3327,6 +3327,42 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
 }
 
 #[test]
+fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
+    for replaced_before_run in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let edits = PilotEdit::new(
+            path.clone(),
+            Some(Store::open(&dir.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        if replaced_before_run {
+            std::fs::write(&path, b"%PDF-1.7\n% another edition\n%%EOF\n").unwrap();
+        }
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::copy(&basis.input, &candidate).unwrap();
+        if !replaced_before_run {
+            std::fs::rename(&path, dir.path().join("moved.pdf")).unwrap();
+        }
+        let error = edits
+            .adopt_ocr(
+                &basis,
+                &revision,
+                &candidate,
+                &NoteDrafts::default(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "file-changed");
+        assert!(error.message.contains("Could not confirm"));
+        assert!(!edits.dirty());
+    }
+}
+
+#[test]
 fn ocr_p10_mutable_source_requires_unchanged_revision() {
     for (changed, touched, should_apply) in [
         (false, false, true),
