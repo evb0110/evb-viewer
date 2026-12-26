@@ -113,7 +113,13 @@ impl EngineVersion {
             if let Some(engine) = engine() {
                 let told = answer.clone();
                 std::thread::spawn(move || {
-                    let _ = told.set(probe_engine_version_within(&engine, limit));
+                    let version = probe_engine_version_within(&engine, limit)
+                        .inspect_err(|error| {
+                            crate::app_log::warn(&format!("engine version: {error}"))
+                        })
+                        .ok()
+                        .flatten();
+                    let _ = told.set(version);
                 });
             }
             answer
@@ -130,27 +136,21 @@ impl EngineVersion {
     }
 }
 
-#[cfg(test)]
-fn probe_engine_version(engine: &Path) -> Option<String> {
-    probe_engine_version_within(engine, VERSION_LIMIT)
-}
-
-fn probe_engine_version_within(engine: &Path, limit: Duration) -> Option<String> {
+fn probe_engine_version_within(engine: &Path, limit: Duration) -> Result<Option<String>, String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let output = bounded_command::output(command.arg("--version"), limit)
-        .inspect_err(|error| crate::app_log::warn(&format!("engine version: {error}")))
-        .ok()?;
+    let output = bounded_command::output(command.arg("--version"), limit)?;
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Ok(String::from_utf8(output.stdout).ok().and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }))
 }
 
 /// Reads the active graphics adapter and driver strings when reported by the platform window.
@@ -745,7 +745,7 @@ mod tests {
                     .engine_version
                     .answer
                     .as_ref()
-                    .is_none_or(|a| a.get().is_none()),
+                    .is_none_or(|a| !matches!(a.get(), Some(None))),
                 "released engine fixture exited without reporting its version"
             );
             assert!(
@@ -757,11 +757,21 @@ mod tests {
 
         let engine = dir.path().join("engine");
         // Its child keeps the output open after the engine itself is stopped.
-        std::fs::write(&engine, "#!/bin/sh\nsleep 60 &\nsleep 61\n").unwrap();
+        let receipt = engine.with_extension("started");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\nsleep 60 &\n: > \"$0.started\"\nexec sleep 61\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let started = Instant::now();
-        assert_eq!(probe_engine_version(&engine), None);
+        let error = probe_engine_version_within(&engine, VERSION_LIMIT).unwrap_err();
+        assert!(receipt.exists(), "timeout fixture never started: {error}");
+        assert_eq!(
+            error,
+            format!("{engine:?} timed out after {} s", VERSION_LIMIT.as_secs())
+        );
         // chance-ok: stuck engine and its pipe-holding child sleep 60 s so returning under VERSION_LIMIT + 30 s proves bounded_command stops the engine and returns without waiting on orphaned pipe readers
         assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(30));
     }
