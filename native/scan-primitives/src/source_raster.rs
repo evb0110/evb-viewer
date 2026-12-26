@@ -413,7 +413,71 @@ impl<'p> Raster<'p> {
             alpha: Vec::with_capacity(band_rows * self.width),
         };
         let (mut values, mut coverage) = (Vec::new(), Vec::new());
-        for top in (0..self.height).step_by(band_rows) {
+        let num_bands = self.height.div_ceil(band_rows);
+        // Bucket layers by band when there are many small layers (such as text
+        // stencils) so each band only visits layers that intersect it, while
+        // keeping index memory strictly bounded to <= 4 * layers.len().
+        let band_buckets: Option<(Vec<usize>, Vec<usize>)> = if self.layers.len() > 32
+            && num_bands > 1
+        {
+            let max_entries = self.layers.len().saturating_mul(4);
+            let mut counts = vec![0usize; num_bands];
+            let mut total_entries = 0usize;
+            let mut overflow = false;
+            for layer in &self.layers {
+                let first_row = (layer.target.top + layer.target.visible_y.start as i64)
+                    .clamp(0, self.height as i64) as usize;
+                let last_row_excl = (layer.target.top + layer.target.visible_y.end as i64)
+                    .clamp(0, self.height as i64) as usize;
+                if first_row >= last_row_excl {
+                    continue;
+                }
+                let first_band = first_row / band_rows;
+                let last_band = (last_row_excl - 1) / band_rows;
+                let span = last_band - first_band + 1;
+                total_entries = total_entries.saturating_add(span);
+                if total_entries > max_entries {
+                    overflow = true;
+                    break;
+                }
+                for count in &mut counts[first_band..=last_band] {
+                    *count += 1;
+                }
+            }
+            if overflow {
+                None
+            } else {
+                let mut offsets = Vec::with_capacity(num_bands + 1);
+                let mut sum = 0usize;
+                offsets.push(0);
+                for count in counts {
+                    sum += count;
+                    offsets.push(sum);
+                }
+                let mut cursor = offsets[..num_bands].to_vec();
+                let mut indices = vec![0usize; total_entries];
+                for (layer_idx, layer) in self.layers.iter().enumerate() {
+                    let first_row = (layer.target.top + layer.target.visible_y.start as i64)
+                        .clamp(0, self.height as i64) as usize;
+                    let last_row_excl = (layer.target.top + layer.target.visible_y.end as i64)
+                        .clamp(0, self.height as i64)
+                        as usize;
+                    if first_row >= last_row_excl {
+                        continue;
+                    }
+                    let first_band = first_row / band_rows;
+                    let last_band = (last_row_excl - 1) / band_rows;
+                    for slot in &mut cursor[first_band..=last_band] {
+                        indices[*slot] = layer_idx;
+                        *slot += 1;
+                    }
+                }
+                Some((offsets, indices))
+            }
+        } else {
+            None
+        };
+        for (band_idx, top) in (0..self.height).step_by(band_rows).enumerate() {
             let rows = band_rows.min(self.height - top);
             band.top = top;
             band.color.clear();
@@ -421,10 +485,10 @@ impl<'p> Raster<'p> {
             band.alpha.clear();
             band.alpha.resize(rows * self.width, 0);
             let mut has_partial = false;
-            for layer in &self.layers {
+            let mut paint_layer = |layer: &Layer<'p>| -> Result<()> {
                 let visible_rows = layer.target.rows_within(top..top + rows);
                 if visible_rows.is_empty() {
-                    continue;
+                    return Ok(());
                 }
                 match &layer.paint {
                     LayerPaint::Opaque { color } => {
@@ -453,6 +517,16 @@ impl<'p> Raster<'p> {
                         }
                     }
                 }
+                Ok(())
+            };
+            if let Some((offsets, indices)) = band_buckets.as_ref() {
+                for &layer_idx in &indices[offsets[band_idx]..offsets[band_idx + 1]] {
+                    paint_layer(&self.layers[layer_idx])?;
+                }
+            } else {
+                for layer in &self.layers {
+                    paint_layer(layer)?;
+                }
             }
             if has_partial {
                 band.flatten();
@@ -465,24 +539,67 @@ impl<'p> Raster<'p> {
     /// Whether two partial paints may land on the same untouched pixel. An
     /// opaque paint over the whole page leaves no untouched pixel after it.
     fn partial_paints_may_overlap(&self) -> bool {
-        let mut partial: Vec<&Target> = Vec::new();
+        let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
         for layer in &self.layers {
             match layer.paint {
                 LayerPaint::Opaque { .. } => {
                     if layer.target.covers(self.width, self.height) {
-                        return false;
+                        break;
                     }
                 }
                 LayerPaint::Partial { .. } => {
-                    if partial
-                        .iter()
-                        .any(|earlier| earlier.intersects(&layer.target))
-                    {
-                        return true;
-                    }
-                    partial.push(&layer.target);
+                    let (x, y) = layer.target.page_rect();
+                    rects.push((x.start, x.end, y.start, y.end));
                 }
             }
+        }
+        if rects.len() <= 1 {
+            return false;
+        }
+        if rects.len() <= 32 {
+            for i in 1..rects.len() {
+                let (x0, x1, y0, y1) = rects[i];
+                for &(ox0, ox1, oy0, oy1) in &rects[..i] {
+                    if x0 < ox1 && ox0 < x1 && y0 < oy1 && oy0 < y1 {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        // Sweep line over strictly positive axis-aligned rectangles. Because
+        // we return immediately on the first overlap, active y-intervals are
+        // pairwise disjoint and only the immediate predecessor and successor
+        // in y can intersect the incoming rectangle.
+        rects.sort_unstable_by_key(|&(x0, x1, y0, y1)| (x0, y0, x1, y1));
+        let mut active: std::collections::BTreeSet<(i64, i64, usize)> =
+            std::collections::BTreeSet::new();
+        let mut expire: std::collections::BinaryHeap<std::cmp::Reverse<(i64, i64, i64, usize)>> =
+            std::collections::BinaryHeap::new();
+        for (idx, &(x0, x1, y0, y1)) in rects.iter().enumerate() {
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            while let Some(&std::cmp::Reverse((ex1, ey0, ey1, eidx))) = expire.peek() {
+                if ex1 <= x0 {
+                    expire.pop();
+                    active.remove(&(ey0, ey1, eidx));
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, py1, _)) = active.range(..(y0, i64::MIN, 0)).next_back() {
+                if py1 > y0 {
+                    return true;
+                }
+            }
+            if let Some(&(sy0, _, _)) = active.range((y0, i64::MIN, 0)..).next() {
+                if sy0 < y1 {
+                    return true;
+                }
+            }
+            active.insert((y0, y1, idx));
+            expire.push(std::cmp::Reverse((x1, y0, y1, idx)));
         }
         false
     }
@@ -714,14 +831,6 @@ impl Target {
 
     fn covers(&self, width: usize, height: usize) -> bool {
         self.visible_x.len() == width && self.visible_y.len() == height
-    }
-
-    fn intersects(&self, other: &Self) -> bool {
-        let ((x, y), (other_x, other_y)) = (self.page_rect(), other.page_rect());
-        x.start < other_x.end
-            && other_x.start < x.end
-            && y.start < other_y.end
-            && other_y.start < y.end
     }
 }
 
@@ -2938,5 +3047,115 @@ mod tests {
         };
         let out = rasterize(&grid, &[stencil], 1 << 20).unwrap();
         assert_eq!(out.len(), 33 * 17 * 3);
+    }
+
+    #[test]
+    fn partial_overlap_sweep_and_band_bucketing_match_reference() {
+        let grid = page_grid(
+            PageBox {
+                rect: [0.0, 0.0, 512.0, 512.0],
+                rotation: 0,
+            },
+            Resolution::Dpi(72.0),
+            None,
+        )
+        .unwrap();
+        let coverage = Plane {
+            width: 8,
+            height: 8,
+            channels: 1,
+            samples: vec![1u8; 64],
+            interpolate: false,
+        };
+        let mut disjoint = Vec::new();
+        // 16 x 16 = 256 edge-touching (disjoint) 9x9-pixel stencils (Target::new
+        // adds +1 to right/bottom, so scale=8 spans 9 integer pixels); exercises
+        // both sweep-line (> 32) on exact touching boundaries and CSR band bucketing.
+        for row in 0..16 {
+            for col in 0..16 {
+                let x = (col * 9) as f64;
+                let y = (row * 18) as f64;
+                disjoint.push(Paint::Stencil {
+                    coverage: coverage.clone(),
+                    fill: [(row * 13) as u8, (col * 15) as u8, 40],
+                    placement: [8.0, 0.0, 0.0, 8.0, x, y],
+                });
+            }
+        }
+        let raster = Raster::prepare(&grid, &disjoint, 2_000_000).unwrap();
+        assert!(!raster.partial_paints_may_overlap());
+
+        // Compare small-band (band_rows = 16, CSR active) vs single-band (band_rows = 512,
+        // fallback path) to verify identical RGB bytes.
+        let mut bucketed = Vec::new();
+        raster
+            .write_bands(16, |rows| {
+                bucketed.extend_from_slice(rows);
+                Ok::<(), SourceRasterError>(())
+            })
+            .unwrap();
+        let mut unbucketed = Vec::new();
+        raster
+            .write_bands(512, |rows| {
+                unbucketed.extend_from_slice(rows);
+                Ok::<(), SourceRasterError>(())
+            })
+            .unwrap();
+        assert_eq!(bucketed, unbucketed);
+
+        // Two overlapping stencils BEFORE a covering opaque paint still overlap.
+        let full_opaque = Paint::Image {
+            image: Plane {
+                width: 1,
+                height: 1,
+                channels: 3,
+                samples: vec![200, 210, 220],
+                interpolate: false,
+            },
+            soft_mask: None,
+            placement: [512.0, 0.0, 0.0, 512.0, 0.0, 0.0],
+        };
+        let mut overlap_before_opaque = disjoint.clone();
+        overlap_before_opaque.push(Paint::Stencil {
+            coverage: coverage.clone(),
+            fill: [1, 2, 3],
+            placement: [8.0, 0.0, 0.0, 8.0, 4.0, 4.0],
+        });
+        overlap_before_opaque.push(full_opaque.clone());
+        let layers_before: Vec<Layer<'_>> = overlap_before_opaque
+            .iter()
+            .filter_map(|p| Layer::new(&grid, p).unwrap())
+            .collect();
+        let r_before = Raster {
+            width: grid.width,
+            height: grid.height,
+            layers: layers_before,
+        };
+        assert!(r_before.partial_paints_may_overlap());
+
+        // Disjoint stencils BEFORE a covering opaque paint, followed by overlapping
+        // stencils AFTER the covering opaque paint -> false (no untouched pixels left).
+        let mut overlap_after_opaque = disjoint;
+        overlap_after_opaque.push(full_opaque);
+        overlap_after_opaque.push(Paint::Stencil {
+            coverage: coverage.clone(),
+            fill: [1, 2, 3],
+            placement: [8.0, 0.0, 0.0, 8.0, 4.0, 4.0],
+        });
+        overlap_after_opaque.push(Paint::Stencil {
+            coverage,
+            fill: [4, 5, 6],
+            placement: [8.0, 0.0, 0.0, 8.0, 4.0, 4.0],
+        });
+        let layers_after: Vec<Layer<'_>> = overlap_after_opaque
+            .iter()
+            .filter_map(|p| Layer::new(&grid, p).unwrap())
+            .collect();
+        let r_after = Raster {
+            width: grid.width,
+            height: grid.height,
+            layers: layers_after,
+        };
+        assert!(!r_after.partial_paints_may_overlap());
     }
 }
