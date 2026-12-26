@@ -316,9 +316,13 @@ fn engine_run(
     supervisor: &Supervisor,
     handle: &Handle,
     spec: Spec,
+    user_job: Option<jobs::UserJobKind>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    supervisor.run(spec, &handle.job, progress)
+    match user_job {
+        Some(kind) => supervisor.run_user(spec, kind, &handle.job, progress),
+        None => supervisor.run(spec, &handle.job, progress),
+    }
 }
 
 fn recognize(
@@ -352,6 +356,7 @@ fn recognize(
                 inputs: vec![input.to_owned()],
                 resumable: false,
             },
+            None,
             &mut |_, _| {},
         )
     }) {
@@ -452,6 +457,7 @@ fn recognize(
             inputs,
             resumable: true,
         },
+        Some(jobs::UserJobKind::Ocr),
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
