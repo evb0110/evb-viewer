@@ -618,6 +618,16 @@ impl Viewer {
             let document = shared.read(cx);
             (document.generation, document.view_path())
         };
+        // The first draft gives the document a directory that names its file by the resolved path, as
+        // for a linked folder or a network drive. The bytes and so the text on screen stay the same.
+        let path = match self.review.content.shown_entry() {
+            Some(((page, shown, read_from), Content::Ready { .. } | Content::Empty))
+                if (*page, *shown) == (self.page, generation) =>
+            {
+                read_from.clone()
+            }
+            _ => path,
+        };
         let key = (self.page, generation, path.clone());
         let number = self.page as u32;
         let started = self.review.content.load(
