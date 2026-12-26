@@ -937,11 +937,15 @@ mod tests {
         let (tx, answers) = mpsc::channel();
         let (from, to) = (file.clone(), aside.clone());
         let (left, work, arrives) = watched(&[other, file.clone()], SHORT, move || {
+            hooks::on("move-write-through", || {
+                Err(io::Error::other("no such way"))
+            });
             hooks::on("move-linked", move || {
                 let _ = never.recv();
                 Ok(())
             });
             let moved = fsio::move_to_missing(&from, &to, false);
+            hooks::clear();
             let _ = tx.send((moved.is_err(), still_wanted().is_err()));
         })
         .unwrap_err();
