@@ -154,6 +154,10 @@ fn classify_engine_disk_full(error: Error) -> Error {
 }
 
 pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
+    // Already classified by conversion. The message can now be a filename.
+    if matches!(error.code.as_str(), "online-only" | "online-only-part") {
+        return error;
+    }
     let error = classify_engine_disk_full(error);
     if inputs.iter().any(|input| {
         crate::application::online::is_online_only_engine_error(input, &error.code, &error.message)
