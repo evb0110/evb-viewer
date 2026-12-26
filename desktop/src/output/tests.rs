@@ -317,27 +317,6 @@ fn conversion_keeps_the_text_and_requires_the_granted_component_versions() {
 }
 
 #[test]
-fn a_stopped_extraction_writes_nothing() {
-    let root = crate::store::testing::scratch("extract-stopped");
-    let source = root.join("book.pdf");
-    let chosen = root.join("chosen.pdf");
-    fs::write(&source, b"%PDF-1.7\n%%EOF\n").unwrap();
-    fs::write(&chosen, b"older copy").unwrap();
-    let stop = Stop::default();
-    stop.stop();
-    let source = local_source(&root, source);
-    let copy = source
-        .choose_copy(chosen.clone(), &Default::default())
-        .unwrap();
-    let error = source
-        .extract(vec![0], copy, &Default::default(), &stop)
-        .unwrap_err();
-    assert_eq!(error.code, "cancelled");
-    assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
 fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
     use crate::store::drill::testing;
     let temp = tempfile::tempdir().unwrap();
@@ -366,4 +345,25 @@ fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
         assert_eq!(chosen.err().unwrap().line, strings.text(key));
     }
     assert_eq!(fs::read(&destination).unwrap(), b"original");
+}
+
+#[test]
+fn a_stopped_extraction_writes_nothing() {
+    let root = crate::store::testing::scratch("extract-stopped");
+    let source = root.join("book.pdf");
+    let chosen = root.join("chosen.pdf");
+    fs::write(&source, b"%PDF-1.7\n%%EOF\n").unwrap();
+    fs::write(&chosen, b"older copy").unwrap();
+    let stop = Stop::default();
+    stop.stop();
+    let source = local_source(&root, source);
+    let copy = source
+        .choose_copy(chosen.clone(), &Default::default())
+        .unwrap();
+    let error = source
+        .extract(vec![0], copy, &Default::default(), &stop)
+        .unwrap_err();
+    assert_eq!(error.code, "cancelled");
+    assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
+    let _ = fs::remove_dir_all(root);
 }
