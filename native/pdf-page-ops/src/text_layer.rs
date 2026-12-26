@@ -1874,10 +1874,11 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
         crate::annotation_threads::page_listed_annotation_ids(source, source_page_id)?
     };
     for (slot, annotation) in annotations.iter().enumerate() {
-        if matches!(annotation, Object::Null) {
+        // The list itself must be readable. A dangling or non-dictionary slot
+        // contains no annotation to copy. Keep the original indices for replies.
+        let Some(original) = resolved_dictionary(source, annotation) else {
             continue;
-        }
-        let original = source.resolved(annotation)?.as_dict()?;
+        };
         let owner =
             crate::annotation_threads::thread_owner(source, original, source_page_id, &listed)?;
         let subtype = resolved_name(source, owner.get(b"Subtype").unwrap_or(&Object::Null));

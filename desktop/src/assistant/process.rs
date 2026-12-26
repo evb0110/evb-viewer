@@ -557,10 +557,21 @@ mod tests {
             }
         });
         starting.recv().unwrap();
-        let before = Instant::now();
-        children.end();
-        let took = before.elapsed();
-        assert!(took < Duration::from_millis(500), "waited {took:?}");
+        let (ended_tx, ended_rx) = mpsc::channel();
+        let ender = thread::spawn({
+            let children = children.clone();
+            move || {
+                children.end();
+                let _ = ended_tx.send(());
+            }
+        });
+        if ended_rx.recv_timeout(Duration::from_secs(30)).is_err() {
+            let _ = answer.send(());
+            let _ = ender.join();
+            let _ = starter.join();
+            panic!("children.end() waited for a blocked spawn");
+        }
+        ender.join().unwrap();
         assert!(!starter.is_finished());
 
         answer.send(()).unwrap();

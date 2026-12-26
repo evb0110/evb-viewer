@@ -616,6 +616,7 @@ mod tests {
                 viewer.wheel = Default::default();
             });
             let mut pages = Vec::new();
+            let mut saw_strip = false;
             for dy in [0.0, 300.0, 900.0, 1500.0, 1500.0, 900.0] {
                 cx.executor().advance_clock(TICK);
                 cx.update(|window, cx| {
@@ -625,16 +626,21 @@ mod tests {
                     });
                     window.draw(cx).clear(cx);
                 });
-                let (shown, page) = cx.read(|cx| {
+                let (shown, page, quiet) = cx.read(|cx| {
                     let viewer = view.read(cx);
-                    (viewer.drawn_place().0, viewer.page)
+                    (viewer.drawn_place().0, viewer.page, viewer.quiet.on)
                 });
+                saw_strip |= quiet;
                 assert!(
                     shown.ends_with(&format!(" page {page}")),
                     "{mode:?} {rotation}: the toolbar shows {shown}, the pages are at {page}"
                 );
                 pages.push(page);
             }
+            assert!(
+                saw_strip,
+                "{mode:?} {rotation}: fling never showed the strip"
+            );
             assert!(pages.last().unwrap() > &(pages[0] + 4), "{pages:?}");
         }
         let _ = std::fs::remove_dir_all(dir);

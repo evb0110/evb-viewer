@@ -14,8 +14,8 @@ use std::{ops::RangeInclusive, rc::Rc};
 const ACTIVE_LINE: f32 = 3.0;
 const REACH_PANEL: f32 = 8.0;
 const REACH_SCROLLBAR: f32 = 3.0;
-const REACH_PAGE: f32 = 7.0;
-const REACH_TABS: f32 = 3.0;
+const REACH_PAGE: f32 = 10.0;
+const REACH_TABS: f32 = 0.0;
 const KEY_STEP: f32 = 16.0;
 const KEY_STEP_SHIFT: f32 = 32.0;
 const DRAG_OVERLAY_PRIORITY: usize = 200;
@@ -36,10 +36,9 @@ pub enum SashAdjacent {
     Panel,
     /// A panel whose scrollbar sits along this edge (3 px reach).
     Scrollbar,
-    /// The foot of a page without a scrollbar along this edge (7 px reach).
+    /// The foot of a page without a scrollbar along this edge (10 px reach).
     Page,
-    /// A tab strip starting right at this edge (3 px reach): a press on the top of a tab still
-    /// chooses the tab.
+    /// The entire tab strip belongs to the lower pane, including its top edge.
     Tabs,
 }
 
@@ -662,6 +661,7 @@ mod tests {
     struct Stacked {
         height: f32,
         above: SashAdjacent,
+        tab_presses: usize,
     }
 
     impl Render for Stacked {
@@ -674,7 +674,19 @@ mod tests {
                 .flex_col()
                 .child(div().id("page").w_full().h(px(self.height)).occlude())
                 .child(Sash::placeholder(Axis::Vertical))
-                .child(div().id("tabs").w_full().h(px(36.0)).occlude())
+                .child(
+                    div()
+                        .id("tabs")
+                        .w_full()
+                        .h(px(36.0))
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|panes, _, _, _| {
+                                panes.tab_presses += 1;
+                            }),
+                        ),
+                )
                 .child(Sash::new(
                     "stacked-sash",
                     "Resize panes",
@@ -697,7 +709,7 @@ mod tests {
 
     /// Every kind of edge offers at least 10 px to catch, unless a scrollbar lies along it above
     /// tabs. None reaches the thumb of a scrollbar, which starts 3 px or more from the edge, and
-    /// the tabs below lose 3 px at most.
+    /// the tabs below keep their full height.
     #[gpui::test]
     fn an_edge_between_stacked_panes_is_as_easy_to_catch(cx: &mut TestAppContext) {
         for pair in [
@@ -708,7 +720,7 @@ mod tests {
             assert!(reach_for(pair[0]) + Sash::GAP + reach_for(pair[1]) >= 10.0);
         }
         assert!(reach_for(SashAdjacent::Scrollbar) <= 3.0);
-        assert!(reach_for(SashAdjacent::Tabs) <= 3.0);
+        assert_eq!(reach_for(SashAdjacent::Tabs), 0.0);
 
         cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
@@ -717,15 +729,16 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| Stacked {
             height: 300.0,
             above: SashAdjacent::Page,
+            tab_presses: 0,
         });
         cx.simulate_resize(size(px(800.0), px(600.0)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         for (above, y, caught) in [
-            (SashAdjacent::Page, 292.5, false),
-            (SashAdjacent::Page, 293.5, true),
+            (SashAdjacent::Page, 289.5, false),
+            (SashAdjacent::Page, 290.5, true),
             (SashAdjacent::Page, 300.5, true),
-            (SashAdjacent::Page, 303.5, true),
-            (SashAdjacent::Page, 304.5, false),
+            (SashAdjacent::Page, 301.5, false),
+            (SashAdjacent::Page, 303.5, false),
             (SashAdjacent::Scrollbar, 296.5, false),
             (SashAdjacent::Scrollbar, 297.5, true),
         ] {
@@ -745,13 +758,14 @@ mod tests {
             assert_eq!(held, caught, "grip at y={y}");
             cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         }
+        assert_eq!(cx.read(|cx| view.read(cx).tab_presses), 2);
         cx.simulate_mouse_down(
-            point(px(400.0), px(302.0)),
+            point(px(400.0), px(299.0)),
             MouseButton::Left,
             Modifiers::none(),
         );
         cx.simulate_mouse_move(
-            point(px(400.0), px(342.0)),
+            point(px(400.0), px(339.0)),
             Some(MouseButton::Left),
             Modifiers::none(),
         );

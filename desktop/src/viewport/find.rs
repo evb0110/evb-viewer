@@ -2151,6 +2151,7 @@ impl Viewer {
     pub(super) fn results_element(
         &mut self,
         ring: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sidebar = self.tab.sidebar.as_ref()?;
@@ -2301,7 +2302,7 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(controls)
-                .children(self.search_results(ring, cx))
+                .children(self.search_results(ring, window, cx))
                 .into_any_element(),
         )
     }
