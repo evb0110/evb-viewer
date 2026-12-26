@@ -54,7 +54,19 @@ pub enum FailedSave {
         path: PathBuf,
         fact: Option<String>,
     },
+    /// Under a name made from this one, which the store makes up (`publication::Expected::Fresh`).
+    NewCopy(PathBuf),
     Repair,
+}
+
+impl FailedSave {
+    /// The file the reader chose, or the one whose name and folder a new copy gets.
+    pub fn chosen(&self) -> Option<&Path> {
+        match self {
+            Self::SaveAs { path, .. } | Self::NewCopy(path) => Some(path),
+            Self::Save | Self::Repair => None,
+        }
+    }
 }
 
 pub struct SharedDocument {
@@ -1263,6 +1275,7 @@ impl SharedDocument {
         // A Save As that picked the protected file itself is no copy.
         let copy = match &intent {
             FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::NewCopy(_) => true,
             FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
@@ -1309,6 +1322,7 @@ impl SharedDocument {
                 Some(path.as_path()),
                 fact.clone().map_or(Expected::Missing, Expected::Version),
             ),
+            FailedSave::NewCopy(path) => (Some(path.as_path()), Expected::Fresh(None)),
             FailedSave::Save | FailedSave::Repair => (None, Expected::Any),
         };
         let optimize_lossless = save_as.is_some()
@@ -1359,7 +1373,7 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
+        let save_as = intent.as_ref().is_some_and(|it| it.chosen().is_some());
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
         let left_out = done.left_out.take();

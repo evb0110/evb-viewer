@@ -91,13 +91,16 @@ pub enum Expected {
     /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
     /// answers with a conflict.
     New,
+    /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
+    /// know it, so nothing of an earlier Save is looked for there.
+    Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing | Self::New => None,
+            Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -105,7 +108,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing | Self::New => found.is_none(),
+            Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -415,29 +418,31 @@ fn keep_beside(
         }
         let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if let Some(cause) = cause {
-                let listed = kept_notices::expect(target, source, &kept, cause);
-                if listed.is_err() && listed_first {
-                    kept_notices::left_at(source, &kept);
-                    listed?;
-                }
-                drill::point("kept-listed")?;
-            }
-            if taken {
-                fsio::remove_on_drive(source)?;
-            } else {
-                let moved = fsio::move_to_missing(source, &kept, false);
-                if moved
-                    .as_ref()
-                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
-                {
-                    kept_notices::take_back(target, &kept);
-                }
-                moved?;
-            }
-            return Ok(kept);
+        if taken && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            continue;
         }
+        if let Some(cause) = cause {
+            let listed = kept_notices::expect(target, source, &kept, cause);
+            if listed.is_err() && listed_first {
+                kept_notices::left_at(source, &kept);
+                listed?;
+            }
+            drill::point("kept-listed")?;
+        }
+        if !taken {
+            // This Save has no lock for the name, so another one can take it until the last moment.
+            match fsio::move_to_new(source, &kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                moved => return moved.map(|()| kept),
+            }
+            // A share can say so of the file that it has just moved.
+            if !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+                kept_notices::take_back(target, &kept);
+                continue;
+            }
+        }
+        fsio::remove_on_drive(source)?;
+        return Ok(kept);
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -711,7 +716,10 @@ pub fn publish(
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
-    let _lock = lease::lock_destination(destination)?;
+    let is_fresh = matches!(expected, Expected::Fresh(_));
+    let _lock = (!is_fresh)
+        .then(|| lease::lock_destination(destination))
+        .transpose()?;
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
@@ -727,7 +735,9 @@ pub fn publish(
             Some(KeptCause::FailedSave),
         )?);
     }
-    kept_originals.extend(keep_displaced(destination, false)?);
+    if !is_fresh {
+        kept_originals.extend(keep_displaced(destination, false)?);
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -756,7 +766,7 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
-            Expected::New => Target::New,
+            Expected::New | Expected::Fresh(_) => Target::New,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -816,7 +826,7 @@ pub fn publish(
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
-    if result.is_err() {
+    if result.is_err() && !is_fresh {
         match keep_displaced(destination, false) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {

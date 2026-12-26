@@ -2657,8 +2657,6 @@ export default {
                 'Este PDF es de solo lectura o está bloqueado, así que EVB Viewer no pudo guardarlo. Quita al archivo la opción de solo lectura o de bloqueo y vuelve a guardar, o elige «Guardar como» para guardar los cambios en un archivo nuevo.',
             takesLong:
                 'Guardar {fileName} está tardando mucho. Puede que su unidad no responda. Hasta entonces, esta pestaña no puede guardar, ni siquiera con otro nombre. Para continuar, cierra la aplicación y vuelve a abrirla: tus cambios están guardados en este ordenador y volverán.',
-            takesLongAndHoldsApp:
-                'Guardar {fileName} está tardando mucho. Puede que su unidad no responda. Hasta entonces, esta pestaña no puede guardar, ni siquiera con otro nombre, y si cierras la aplicación, no podrá volver a abrirse. Guarda antes tus otros documentos. Si la unidad no vuelve, reinicia el equipo: tus cambios están guardados en él y volverán.',
             driveSilent:
                 'La unidad de este archivo no responde, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo cuando responda o usa «Guardar como» en otro disco.',
             fileBusy:
@@ -2667,7 +2665,7 @@ export default {
             appDiskFull:
                 'El disco con los datos de la aplicación está lleno, así que no se pueden guardar ni proteger tus cambios. Deja abierto el documento, libera espacio en el disco donde está esta carpeta y vuelve a intentarlo: {path}',
             otherUnknown:
-                'No se ha guardado: hay otro guardado sin terminar que no se puede identificar y que aún podría cambiar este archivo. Tus cambios siguen abiertos. Inténtalo de nuevo, reinicia la aplicación o guarda una copia con un nombre nuevo en la carpeta que elijas. Después, el documento puede seguir apareciendo como no guardado. Si esto no cambia, comprueba tus permisos de acceso a esta carpeta: {path}',
+                'No se ha guardado: la aplicación no puede comprobar si otro guardado aún puede cambiar este archivo. Tus cambios siguen abiertos. Inténtalo de nuevo o guarda una copia con un nombre nuevo en la carpeta que elijas. Después, el documento puede seguir apareciendo como no guardado. Si esto no cambia, comprueba tus permisos de acceso a esta carpeta: {path}',
             temporaryDiskFull:
                 'El disco con los archivos temporales de la aplicación está lleno, así que no se pudo terminar de guardar. Tu archivo no ha cambiado y tus cambios siguen abiertos. Libera espacio en el disco donde está esta carpeta y vuelve a guardar: {path}',
             writeFailed:

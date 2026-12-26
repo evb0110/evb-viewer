@@ -1,216 +1,257 @@
-//! What tells whether two paths can be one entry of a drive.
+//! Which lock of `name_locks` stands for a file.
 //!
-//! One share can be connected twice, and one folder can be mounted in two places. Then no resolved path tells
-//! that two names are the same. So a place also has the identity of its folder. A drive of another computer can
-//! have other identities under each of its mounts, so two of them only differ for sure within one device.
-use super::{lease, reach};
-use crate::jobs::files::volume;
+//! No path tells that two names are the same file: one share can be mounted twice, and a drive can have a second,
+//! short name for an entry. So only the names in the folder count, and a name that can be a second one of an entry
+//! counts as unknown until its folder says what the entry is called.
+//!
+//! A Save also moves, replaces and removes files that it names after its document. They have the slot of the
+//! document, so whoever holds that holds everything the Save can change, before its first step. Two kinds of names
+//! do not tell their document: the random ones, which nobody else can mean, and the one with a digest. A file that
+//! somebody saves under such a name counts as unknown. An earlier version that stays beside the document gets its
+//! name later, by a step that replaces nothing (`publication::keep_original_beside`).
+use super::{fsio, reach};
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io,
     path::Path,
 };
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) struct Place {
-    /// As it was asked for and with its folder resolved. A silent drive resolves nothing any more.
-    spellings: BTreeSet<String>,
-    /// One for all names that some file system takes for the same: the one asked for, and on Windows the long
-    /// one that the folder has for it.
-    names: BTreeSet<String>,
-    /// It looks like the short name that a Windows drive gives a file, and nothing tells the long one.
-    is_alias: bool,
-    /// The device and the file id. None where the system tells none.
-    folder: Option<(u64, u64)>,
-    /// Whether it is on a disk of this computer, which has one device however often it is mounted.
-    is_local: bool,
+pub(super) type Slots = BTreeSet<u16>;
+
+/// The slots of all `files`: of the name each was asked for by, and of the one its folder has for it. None when
+/// that one is not known for sure. Asks the drives, unless they are known to be silent.
+pub(super) fn slots(files: &[&Path]) -> Option<Slots> {
+    let mut listed = BTreeMap::new();
+    let mut slots = Slots::new();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(entry) = entry_name(file, &mut listed).ok()? {
+            slots.insert(slot(&entry)?);
+        }
+        slots.insert(slot(&name)?);
+    }
+    Some(slots)
 }
 
-/// `Place::folder` and `Place::is_local`.
-type Folder = (Option<(u64, u64)>, bool);
-
-impl Place {
-    /// Asks the drive, unless it is known to be silent.
-    pub(super) fn of(path: &Path) -> Self {
-        Self::within(&mut BTreeMap::new(), path)
+/// One of 4096. None for a name that does not tell its document.
+///
+/// This is a contract between all versions that can run beside each other. The folding, the names that lead to a
+/// document, the digest of the UTF-8 bytes and the number of slots never change: a build that finds another slot
+/// would write beside this one. A change needs both slots for as long as a version with the old one is in use.
+fn slot(name: &str) -> Option<u16> {
+    let mut name = folded(name);
+    loop {
+        let hidden = name.strip_prefix('.').and_then(|name| {
+            name.strip_suffix(".tmp")
+                .or_else(|| name.strip_suffix(DISPLACED))
+        });
+        if hidden.is_some_and(is_id) {
+            return None;
+        }
+        let document = subject(&name);
+        if document.len() == name.len() {
+            break;
+        }
+        name = folded(document);
     }
+    let digest = Sha256::digest(name);
+    Some(u16::from_be_bytes([digest[0], digest[1]]) >> 4)
+}
 
-    /// `of` each. An export can have many files in one folder, which is asked once.
-    pub(super) fn all<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<Self> {
-        let mut folders = BTreeMap::new();
-        paths
-            .into_iter()
-            .map(|path| Self::within(&mut folders, path))
-            .collect()
+pub(super) const JOURNAL: &str = ".evb-atomic-replace.json";
+const DISPLACED: &str = ".evb-replaced";
+
+/// The file whose Save made one named `name`, or `name` itself.
+pub(super) fn subject(name: &str) -> &str {
+    if let Some(name) = name.strip_suffix(JOURNAL) {
+        return name;
     }
-
-    fn within<'a>(folders: &mut BTreeMap<&'a Path, Folder>, path: &'a Path) -> Self {
-        let parent = path.parent().unwrap_or(path);
-        let (folder, is_local) = if reach::is_known_silent(path) {
-            (None, volume::is_local(parent))
-        } else {
-            *folders
-                .entry(parent)
-                .or_insert_with(|| (identity(parent), volume::is_local(parent)))
-        };
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let long = if looks_short(&name) && !reach::is_known_silent(path) {
-            long_name(path)
-        } else {
-            None
-        };
-        Self {
-            spellings: lease::spellings(path),
-            is_alias: looks_short(&name) && long.is_none(),
-            names: (long.iter().map(String::as_str).chain([&*name]))
-                .map(any_case)
-                .collect(),
-            folder,
-            is_local,
-        }
+    if let Some(name) = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(DISPLACED))
+    {
+        return name;
     }
-
-    /// Whether both can be the same entry. No only where that is sure.
-    pub(super) fn may_be(&self, other: &Self) -> bool {
-        if !self.spellings.is_disjoint(&other.spellings) {
-            return true;
-        }
-        if !self.is_alias && !other.is_alias && self.names.is_disjoint(&other.names) {
-            return false;
-        }
-        match (self.folder, other.folder) {
-            (Some(ours), Some(theirs)) if ours.0 == theirs.0 => ours.1 == theirs.1,
-            _ => !self.is_local && !other.is_local,
-        }
+    match name.rsplit_once(".bak-") {
+        Some((name, id)) if is_id(id) => name,
+        _ => name,
     }
 }
 
-/// Whether `name` has the form of the second name that a Windows drive gives a file with a long one, such as
-/// "REPORT~1.PDF". A server can show those to every system.
-fn looks_short(name: &str) -> bool {
-    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
-    let number = stem.rsplit_once('~').map(|(_, number)| number);
-    stem.chars().count() <= 8
-        && extension.chars().count() <= 3
-        && number.is_some_and(|it| !it.is_empty() && it.bytes().all(|byte| byte.is_ascii_digit()))
+fn is_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The name that the folder has for the entry at `path`, which is not followed if it is a link.
+/// What a drive can take for equal is equal here. NTFS, APFS and exFAT each fold names in their own way, and
+/// Windows drops dots and spaces at the end.
+fn folded(name: &str) -> String {
+    let normal = DecomposingNormalizerBorrowed::new_nfd();
+    let folded = normal
+        .normalize(name.trim_end_matches(['.', ' ']))
+        .to_uppercase()
+        .to_lowercase();
+    normal.normalize(&folded).into_owned()
+}
+
+/// The names in each folder that was asked, folded.
+type Listed<'a> = BTreeMap<&'a Path, BTreeSet<String>>;
+
+/// The name that the folder has for the entry at `path`, which is not followed if it is a link. None where nothing is.
 #[cfg(windows)]
-fn long_name(path: &Path) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt as _;
+fn entry_name<'a>(path: &'a Path, _: &mut Listed<'a>) -> io::Result<Option<String>> {
+    if reach::is_known_silent(path) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    long_name(path)
+}
+
+/// `entry_name`, asked of the drive.
+#[cfg(windows)]
+pub(super) fn long_name(path: &Path) -> io::Result<Option<String>> {
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW},
     };
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let path = fsio::wide(path)?;
     // SAFETY: the path ends with a zero, `found` is valid for the call to fill, and the handle is closed once.
     let found = unsafe {
         let mut found: WIN32_FIND_DATAW = std::mem::zeroed();
         let handle = FindFirstFileW(path.as_ptr(), &mut found);
         if handle == INVALID_HANDLE_VALUE {
-            return None;
+            let error = io::Error::last_os_error();
+            return if fsio::is_missing(&error) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
         }
         FindClose(handle);
         found
     };
-    let end = found.cFileName.iter().position(|unit| *unit == 0)?;
-    String::from_utf16(&found.cFileName[..end]).ok()
+    let end = found.cFileName.iter().position(|unit| *unit == 0);
+    let name = &found.cFileName[..end.unwrap_or(found.cFileName.len())];
+    let name = String::from_utf16(name).map_err(|_| fsio::invalid("a name is no text"))?;
+    Ok(Some(name))
 }
 
+/// Here only the list of the folder tells whether it is a second name, which a server or a drive of Windows can have.
+/// Then nothing says what the entry is called. A name that is too long for a second one is not asked for. None also
+/// for a name that the folder lists, which is the one asked for.
 #[cfg(not(windows))]
-fn long_name(_: &Path) -> Option<String> {
-    None
+fn entry_name<'a>(path: &'a Path, listed: &mut Listed<'a>) -> io::Result<Option<String>> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if !may_be_short(&name) {
+        return Ok(None);
+    }
+    if reach::is_known_silent(path) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(error) if fsio::is_missing(&error) => return Ok(None),
+        found => found?,
+    };
+    let folder = path.parent().unwrap_or(path);
+    if !listed.contains_key(folder) {
+        // One entry that cannot be read can be the one.
+        let names = std::fs::read_dir(folder)?
+            .map(|entry| Ok(folded(&entry?.file_name().to_string_lossy())))
+            .collect::<io::Result<_>>()?;
+        listed.insert(folder, names);
+    }
+    if listed[folder].contains(&folded(&name)) {
+        Ok(None)
+    } else {
+        Err(fsio::invalid("the folder has another name for this entry"))
+    }
 }
 
-/// NTFS, APFS and exFAT each fold names in their own way. Whatever one of them takes for equal is equal here.
-fn any_case(name: &str) -> String {
-    let normal = DecomposingNormalizerBorrowed::new_nfd();
-    let folded = normal.normalize(name).to_uppercase().to_lowercase();
-    normal.normalize(&folded).into_owned()
-}
-
-/// A folder that this user may enter but not list has an identity too.
-#[cfg(unix)]
-fn identity(folder: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(folder).ok()?;
-    (meta.ino() != 0).then(|| (meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn identity(folder: &Path) -> Option<(u64, u64)> {
-    let stat = super::witness::path_stat(folder).ok()??;
-    (stat.ino != 0).then_some((stat.dev, stat.ino))
+/// Every second name has at most eight characters, a dot and three more. Not all have a tilde.
+#[cfg(not(windows))]
+fn may_be_short(name: &str) -> bool {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    stem.chars().count() <= 8 && extension.chars().count() <= 3
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn place(spelling: &str, folder: Option<(u64, u64)>, is_local: bool) -> Place {
-        let name = spelling.rsplit('/').next().unwrap();
-        Place {
-            spellings: [spelling.to_owned()].into(),
-            names: [any_case(name)].into(),
-            is_alias: looks_short(name),
-            folder,
-            is_local,
+    /// Two builds that find different ones would both write. So these numbers never change.
+    #[test]
+    fn every_build_finds_the_same_slot() {
+        for (names, known) in [
+            (&["Report.pdf", "REPORT.PDF", "report.pdf. "][..], 0x646),
+            (&["E\u{301}t\u{e9}.PDF", "\u{e9}T\u{c9}.pdf"], 0x9ee),
+            (&["\u{3a3}\u{391}\u{3a3}", "\u{3c3}\u{3b1}\u{3c2}"], 0x15d),
+            (&["stra\u{df}e.pdf", "STRASSE.pdf"], 0xb03),
+            (&["BOOK~1.PDF"], 0xca4),
+        ] {
+            for name in names {
+                assert_eq!(slot(name), Some(known), "{name}");
+            }
+        }
+    }
+
+    /// Whoever holds the document holds what its Save names after it, also after what an earlier Save left.
+    #[test]
+    fn a_helper_has_the_slot_of_its_document_or_none() {
+        const ID: &str = "0123456789abcdef";
+        // The last one ends differently alone than before a suffix.
+        for document in ["Book.pdf", ".hidden", "\u{3a3}\u{391}\u{3a3}"] {
+            for helper in [
+                format!(".{document}.evb-replaced"),
+                format!("{document}.evb-atomic-replace.json"),
+                format!("{document}.bak-{ID}"),
+                format!("..{document}.evb-replaced.evb-replaced"),
+                format!(".{document}.EVB-REPLACED"),
+            ] {
+                assert!(slot(document).is_some());
+                assert_eq!(slot(&helper), slot(document), "{helper}");
+            }
+        }
+        for random in [
+            format!(".{ID}.tmp"),
+            format!(".{ID}.evb-replaced"),
+            format!(".{ID}.evb-replaced.evb-atomic-replace.json"),
+        ] {
+            assert_eq!(slots(&[Path::new(&random)]), None, "{random}");
+        }
+        let others = [".notes.tmp", "Book.pdf.bak-1", "Book.pdf.evb-replaced"];
+        for other in others {
+            assert_ne!(slot(other), slot("Book.pdf"), "{other}");
         }
     }
 
     #[test]
-    fn only_what_is_surely_another_file_is_another_place() {
-        let far = |name, folder| place(name, folder, false);
-        let near = |name, folder| place(name, folder, true);
-        let report = far("/a/Report.pdf", Some((50, 7)));
-        for (other, may_be) in [
-            // The same folder under another mount of the same device.
-            (far("/b/Report.pdf", Some((50, 7))), true),
-            (far("/b/REPORT.pdf", Some((50, 7))), true),
-            (far("/b/Other.pdf", Some((50, 7))), false),
-            (far("/b/Report.pdf", Some((50, 8))), false),
-            // Another connection to maybe the same share, or a drive that says nothing.
-            (far("/b/Report.pdf", Some((51, 7))), true),
-            (far("/b/Report.pdf", Some((51, 9))), true),
-            (far("/b/Report.pdf", None), true),
-            (far("/b/Other.pdf", None), false),
-            (far("/a/Report.pdf", None), true),
-            // A short name can be that of any file in the folder.
-            (far("/b/REPORT~1.PDF", Some((50, 7))), true),
-            (far("/b/REPORT~1.PDF", Some((50, 8))), false),
-            (far("/b/REPORT~12.PDF", Some((50, 7))), false),
-            (far("/b/Notes~1.text", Some((50, 7))), false),
-            // A disk of this computer is the way out.
-            (near("/disk/Report.pdf", Some((1, 7))), false),
-        ] {
-            assert_eq!(report.may_be(&other), may_be, "{other:?}");
-            assert_eq!(other.may_be(&report), may_be, "{other:?}");
-        }
-        let near_report = near("/a/Report.pdf", Some((1, 7)));
-        assert!(!near_report.may_be(&near("/b/Report.pdf", Some((2, 7)))));
-        assert!(near_report.may_be(&near("/b/Report.pdf", Some((1, 7)))));
-        assert_eq!(
-            any_case("E\u{301}t\u{e9}.PDF"),
-            any_case("\u{e9}T\u{c9}.pdf")
-        );
-        assert_eq!(
-            any_case("\u{3a3}\u{391}\u{3a3}"),
-            any_case("\u{3c3}\u{3b1}\u{3c2}")
-        );
+    fn a_folder_does_not_count_and_an_export_has_the_slots_of_all() {
+        let of = |files: &[&str]| slots(&files.iter().map(Path::new).collect::<Vec<_>>());
+        assert_eq!(of(&["/a/Report 2026.pdf"]), of(&["/b/REPORT 2026.pdf"]));
+        let both = of(&["/a/Report 2026.pdf", "/a/Another one.pdf"]).unwrap();
+        assert_eq!(both.len(), 2);
     }
 
+    /// A name that is there and that its folder does not list is a second one of an entry.
     #[cfg(unix)]
     #[test]
-    fn a_folder_tells_its_identity_under_every_name() {
+    fn a_name_whose_entry_nobody_can_name_is_unknown() {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("a");
-        std::fs::create_dir(&folder).unwrap();
-        std::os::unix::fs::symlink(&folder, dir.path().join("b")).unwrap();
-        let [a, b] = ["a", "b"].map(|name| Place::of(&dir.path().join(name).join("x.pdf")));
-        assert!(a.folder.is_some() && a.folder == b.folder);
-        assert!(a.is_local);
-        assert!(!a.may_be(&Place::of(&dir.path().join("x.pdf"))));
+        let [short, long] = ["Book.pdf", "A long name.pdf"].map(|name| dir.path().join(name));
+        for file in [&short, &long] {
+            std::fs::write(file, b"").unwrap();
+        }
+        assert_eq!(slots(&[&short]), Some([slot("Book.pdf").unwrap()].into()));
+        let entry = &mut Listed::from([(dir.path(), [folded("Another.pdf")].into())]);
+        assert!(entry_name(&short, entry).is_err());
+        // The folder does not say.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let is_hidden = std::fs::read_dir(&dir).is_err();
+        let [short, long] = [slots(&[&short]), slots(&[&long])];
+        let missing = slots(&[&dir.path().join("None.pdf")]);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(short.is_none(), is_hidden);
+        assert!(long.is_some() && missing.is_some());
     }
 }

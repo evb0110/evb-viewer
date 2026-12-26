@@ -1992,15 +1992,25 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }
 
+/// Without the locks of the names it takes the common one. Without that nobody can tell who else writes.
 #[test]
-fn an_export_goes_on_where_its_claim_cannot_be_written() {
-    use crate::store::claims;
+fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
+    use crate::store::name_locks::{self, COMMON, FOLDER};
     let b = Batch::new();
-    claims::begin(b.dir.path());
-    let folder = b.dir.path().join(claims::FOLDER);
-    fs::write(&folder, b"in the way").unwrap();
+    let state = b.dir.path().join("state");
+    fs::create_dir(&state).unwrap();
+    name_locks::begin(&state);
+    fs::create_dir(state.join(COMMON)).unwrap();
+    let Err(Failure::Failed(refused)) = b.publish(&|| Ok(())) else {
+        panic!("an export went on without a lock");
+    };
+    assert_eq!(name_locks::unknown(&refused), Some(&*state));
+    assert!(!b.path("out-001.png").exists() && !b.path("out-002.png").exists());
+    fs::remove_dir(state.join(COMMON)).unwrap();
+
+    fs::write(state.join(FOLDER), b"in the way").unwrap();
     let outputs = b.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
-    assert_eq!(fs::read(&folder).unwrap(), b"in the way");
+    assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");
 }

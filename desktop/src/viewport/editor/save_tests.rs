@@ -3054,47 +3054,139 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Another process has a claim that cannot be read, so the file is not written. The notice names the folder, and
-/// its first button saves everything under a name of its own.
+/// No lock can be used, so no known name is written, neither the document's own nor the one that was picked. The
+/// notice offers a copy under a name of its own, and Retry asks for the picked name again: it never writes the
+/// document's own file.
 #[gpui::test]
-fn a_save_that_may_meet_an_unknown_one_offers_a_copy(cx: &mut gpui::TestAppContext) {
-    use crate::store::claims;
-    let (dir, view, cx) = editable_tab("save-unknown", cx);
-    cx.update(|_, cx| view.update(cx, leave_open_edit));
-    let folder = dir.join("state").join(claims::FOLDER);
-    let key = cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let reason = crate::engine::UserReason::SaveUnknown(folder.clone());
-            let error = crate::engine::Error::new("save-unknown", "").with_reason(reason);
-            viewer.save_refused(error, cx);
-            viewer.editor.notice.as_ref().unwrap().key()
-        })
+fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::{
+        directory::{Change, DocumentDirectory, Init, Mutation, Name},
+        name_locks,
+    };
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document, session::Session};
+    use gpui::AppContext as _;
+
+    const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
+    let dir = crate::store::testing::scratch("save-without-a-lock");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let original = crate::whiteboard::build_blank_pdf(4);
+    let edited = [original.as_slice(), EDIT].concat();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
     });
-    assert_eq!(key, "errors.save.otherUnknown");
-    let copies = dir.join("copies");
-    fs::create_dir(&copies).unwrap();
-    for chosen in [None, Some(copies.clone())] {
-        cx.update(|window, cx| {
-            let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
-            let toast = toasts.into_iter();
-            let toast = { toast }.find(|toast| toast.id.as_ref() == "viewer-editor-tab-1");
-            let toast = toast.expect("the refusal stays until there is a copy");
-            let ids: Vec<_> = toast.actions.iter().map(|it| it.id.to_string()).collect();
-            assert_eq!(ids, ["save-new-copy", "save-again"]);
-            (toast.actions[0].on_click)(window, cx);
+    for takes_a_copy in [false, true] {
+        let case = if takes_a_copy { "copy" } else { "again" };
+        let state = dir.join(format!("state-{case}"));
+        let common = state.join(name_locks::COMMON);
+        let source = dir.join(format!("{case}.pdf"));
+        fs::write(&source, &original).unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("sample.pdf"),
+            Some(case.into()),
+            Init::Destination(&source),
+        )
+        .unwrap();
+        directory
+            .mutate(None, Mutation::new(Change::Append(EDIT)))
+            .unwrap();
+        drop(directory);
+        let directory = DocumentDirectory::open(&store, case).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        edits.import(vec![], "").unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared = document::recovered(source.clone(), edits, notes, cx);
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab(case, shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = "".into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
         });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
         cx.run_until_parked();
-        assert!(cx.did_prompt_for_paths());
-        cx.simulate_path_prompt_response(move |options| {
-            assert!(options.directories && !options.files);
-            chosen.map(|folder| vec![folder])
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+        let click = |action: usize, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = { toasts }
+                    .into_iter()
+                    .find(|toast| toast.id.as_ref() == "viewer-editor-tab-1")
+                    .expect("the refusal stays");
+                let ids: Vec<_> = toast.actions.iter().map(|it| it.id.to_string()).collect();
+                assert_eq!(ids, ["save-new-copy", "save-again"]);
+                (toast.actions[action].on_click)(window, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        fs::create_dir_all(&common).unwrap();
+        name_locks::begin(&state);
+        let picked = dir.join(format!("{case}-picked.pdf"));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(picked.clone()));
+        cx.run_until_parked();
+        assert!(!picked.exists());
+
+        let written = if takes_a_copy {
+            let copies = dir.join("copies");
+            fs::create_dir(&copies).unwrap();
+            for chosen in [None, Some(copies.clone())] {
+                click(0, cx);
+                assert!(cx.did_prompt_for_paths());
+                cx.simulate_path_prompt_response(move |options| {
+                    assert!(options.directories && !options.files);
+                    chosen.map(|folder| vec![folder])
+                });
+                cx.run_until_parked();
+            }
+            let copy = fs::read_dir(&copies)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.ends_with(").pdf"), "{name}");
+            copy
+        } else {
+            // Given up, asked again, and now the lock can be used.
+            click(1, cx);
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+            assert_eq!(fs::read(&source).unwrap(), original);
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(|_| Some(picked.clone()));
+            cx.run_until_parked();
+            fs::remove_dir(&common).unwrap();
+            click(1, cx);
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| Some(picked.clone()));
+            cx.run_until_parked();
+            picked
+        };
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&written).unwrap(), edited);
+        cx.read(|cx| {
+            let shared = view.read(cx).shared().unwrap().read(cx);
+            assert_eq!(shared.destination(), written);
+            assert!(!shared.save_failed() && !shared.dirty());
         });
+        // Opening the saved file would start a real reader, whose thread this test's scheduler does not allow.
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
         cx.run_until_parked();
     }
-    let target = cx.read(|cx| view.read(cx).editor.last_publish_target.clone());
-    let target = target.flatten().expect("a Save As runs");
-    assert_eq!(target.parent(), Some(&*copies));
-    let name = target.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.ends_with(").pdf"), "{name}");
     let _ = fs::remove_dir_all(dir);
 }

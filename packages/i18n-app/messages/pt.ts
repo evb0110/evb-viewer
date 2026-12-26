@@ -2675,8 +2675,6 @@ export default {
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
             takesLong:
                 'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
-            takesLongAndHoldsApp:
-                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome, e se sair da aplicação, ela não poderá voltar a iniciar. Guarde primeiro os seus outros documentos. Se a unidade não voltar, reinicie o computador: as suas alterações estão guardadas nele e voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
             fileBusy:
@@ -2685,7 +2683,7 @@ export default {
             appDiskFull:
                 'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
             otherUnknown:
-                'Não guardado: não é possível identificar outra gravação por terminar, que ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente, reinicie a aplicação ou guarde uma cópia com um novo nome numa pasta à sua escolha. Depois disso, o documento pode continuar a aparecer como não guardado. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
+                'Não guardado: a aplicação não consegue verificar se outra gravação ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente ou guarde uma cópia com um novo nome numa pasta à sua escolha. Depois disso, o documento pode continuar a aparecer como não guardado. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:

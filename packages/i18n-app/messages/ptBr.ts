@@ -2671,8 +2671,6 @@ export default {
                 'Este PDF é somente leitura ou está bloqueado, por isso o EVB Viewer não conseguiu salvá-lo. Desative a opção somente leitura ou o bloqueio do arquivo e salve novamente, ou escolha “Salvar como” para salvar as alterações em um novo arquivo.',
             takesLong:
                 'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome. Para continuar, saia do aplicativo e inicie-o novamente: suas alterações estão guardadas neste computador e voltarão.',
-            takesLongAndHoldsApp:
-                'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome, e se você sair do aplicativo, ele não poderá iniciar de novo. Salve antes seus outros documentos. Se a unidade não voltar, reinicie o computador: suas alterações estão guardadas nele e voltarão.',
             driveSilent:
                 'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
             fileBusy:
@@ -2681,7 +2679,7 @@ export default {
             appDiskFull:
                 'O disco com os dados do aplicativo está cheio, por isso não é possível salvar nem proteger suas alterações. Mantenha o documento aberto, libere espaço no disco em que está esta pasta e tente novamente: {path}',
             otherUnknown:
-                'Não salvo: não é possível identificar outro salvamento ainda não concluído, que pode alterar este arquivo. Suas alterações continuam abertas. Tente novamente, reinicie o aplicativo ou salve uma cópia com um novo nome em uma pasta à sua escolha. Depois disso, o documento ainda pode aparecer como não salvo. Se isso continuar, verifique seus direitos de acesso a esta pasta: {path}',
+                'Não salvo: o aplicativo não consegue verificar se outro salvamento ainda pode alterar este arquivo. Suas alterações continuam abertas. Tente novamente ou salve uma cópia com um novo nome em uma pasta à sua escolha. Depois disso, o documento ainda pode aparecer como não salvo. Se isso continuar, verifique seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os arquivos temporários do aplicativo está cheio, por isso não foi possível concluir o salvamento. Seu arquivo não foi alterado e suas alterações continuam abertas. Libere espaço no disco em que está esta pasta e salve novamente: {path}',
             writeFailed:

@@ -767,8 +767,8 @@ pub fn run(
         crate::store::kept_notices::begin(profile);
     }
     // Before the first step on a file of the user, which is one of the takeover below.
-    if let Some(Ok(chosen)) = &chosen {
-        crate::store::claims::begin(chosen.state());
+    if matches!(chosen, Some(Ok(_))) {
+        crate::store::Store::begin_name_locks()?;
     }
     let (next_import, next_exports) = match (installed_profile, &mut chosen) {
         (Some(profile), Some(Ok(chosen))) if takes_over_next => {
