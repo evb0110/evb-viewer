@@ -6,11 +6,7 @@
 //! is reported as unavailable instead of raising one.
 use super::{Credentials, Failure, limited::LIMIT};
 use std::{collections::HashMap, time::Duration};
-use zbus::{
-    Connection,
-    connection::Builder,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, connection::Builder};
 
 pub struct SecretService;
 
@@ -27,6 +23,9 @@ fn failed(error: zbus::Error) -> Failure {
         zbus::Error::MethodError(name, ..) if name.as_str().ends_with("AccessDenied") => {
             Failure::Denied
         }
+        zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)) => {
+            Failure::Denied
+        }
         zbus::Error::MethodError(name, ..)
             if name.as_str().ends_with("Cancelled") || name.as_str().ends_with("Dismissed") =>
         {
@@ -35,7 +34,12 @@ fn failed(error: zbus::Error) -> Failure {
         zbus::Error::MethodError(name, ..) if name.as_str().ends_with("ServiceUnknown") => {
             Failure::Unavailable("no Secret Service is running".into())
         }
-        zbus::Error::InputOutput(_) | zbus::Error::Address(_) => {
+        zbus::Error::FDO(inner)
+            if matches!(inner.as_ref(), zbus::fdo::Error::ServiceUnknown(_)) =>
+        {
+            Failure::Unavailable("no Secret Service is running".into())
+        }
+        zbus::Error::InputOutput(_) | zbus::Error::Address(_) | zbus::Error::Connection(..) => {
             Failure::Unavailable("no session D-Bus".into())
         }
         _ => Failure::Failed(error.to_string()),
@@ -68,11 +72,11 @@ impl Session {
                 "/org/freedesktop/secrets",
                 Some(SERVICE),
                 "OpenSession",
-                &("plain", Value::from("")),
+                &("plain", Variant::from("")),
             )
             .await
             .map_err(failed)?;
-        let (_, path): (OwnedValue, OwnedObjectPath) =
+        let (_, path): (OwnedVariant, OwnedObjectPath) =
             reply.body().deserialize().map_err(failed)?;
         Ok(Self { connection, path })
     }
@@ -123,7 +127,7 @@ impl Session {
         }
         let properties = HashMap::from([(
             "org.freedesktop.Secret.Collection.Label",
-            Value::from("Login"),
+            Variant::from("Login"),
         )]);
         let reply = self
             .connection
@@ -154,7 +158,7 @@ fn prompted(prompt: &OwnedObjectPath) -> Result<(), Failure> {
 impl Credentials for SecretService {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
         within(LIMIT, async {
-            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let session = Session::open(Builder::session()).await?;
             let Some(item) = session.find(service, account).await? else {
                 return Ok(None);
             };
@@ -182,17 +186,17 @@ impl Credentials for SecretService {
 
     fn set(&self, service: &str, account: &str, label: &str, secret: &str) -> Result<(), Failure> {
         within(LIMIT, async {
-            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let session = Session::open(Builder::session()).await?;
             let attributes = HashMap::from([
                 ("service", service),
                 ("account", account),
                 ("application", "evb-viewer"),
             ]);
             let properties = HashMap::from([
-                ("org.freedesktop.Secret.Item.Label", Value::from(label)),
+                ("org.freedesktop.Secret.Item.Label", Variant::from(label)),
                 (
                     "org.freedesktop.Secret.Item.Attributes",
-                    Value::from(attributes),
+                    Variant::from(attributes),
                 ),
             ]);
             let value = (
@@ -221,7 +225,7 @@ impl Credentials for SecretService {
 
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
         within(LIMIT, async {
-            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let session = Session::open(Builder::session()).await?;
             let Some(item) = session.find(service, account).await? else {
                 return Ok(());
             };
@@ -255,7 +259,7 @@ mod tests {
         let _bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let address = format!("unix:path={}", socket.display());
         let opened = within(Duration::from_millis(50), async {
-            Session::open(Builder::address(address.as_str()).map_err(failed)?).await
+            Session::open(Builder::address(address.as_str())).await
         });
         assert_eq!(opened.err(), Some(super::super::limited::unanswered()));
     }
