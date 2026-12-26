@@ -374,30 +374,37 @@ pub(crate) fn recognize_page_cpu(
         )?;
 
         if attempt == 0 && pass_idx == 0 {
-            let first = raster::readability(&recognized);
-            if rotated.is_some() && !first.clearly_readable() {
-                let upright = read(&rendered_raster)?;
-                if !first.beats(&raster::readability(&upright)) {
-                    rotated = None;
-                    recognized = upright;
+            if rotated.is_some() {
+                let first = raster::readability(&recognized);
+                if !first.clearly_readable() {
+                    let upright = read(&rendered_raster)?;
+                    if !first.beats(&raster::readability(&upright)) {
+                        rotated = None;
+                        recognized = upright;
+                    }
                 }
-            } else if rotated.is_none() && plan.passes.len() == 1 && first.may_be_upside_down() {
-                // Sparse print can fall outside both orientation crops. Only
-                // retry a single script, as the first may be a minority here.
-                if models.is_cancelled() {
-                    return Err("the job was cancelled".into());
-                }
-                if let Some(turned) = rendered_raster.turned(180) {
-                    match read(&turned) {
-                        Ok(other) => {
-                            let score = raster::readability(&other);
-                            if score.clearly_readable() && score.beats(&first) {
-                                rotated = Some((180, turned));
-                                recognized = other;
+            } else if plan.passes.len() == 1 {
+                let first = raster::horizontal_readability(&recognized);
+                if first.may_be_upside_down() {
+                    // Sparse print can fall outside both orientation crops. Only
+                    // retry a single script, as the first may be a minority here,
+                    // and score only horizontal lines so sideways blocks go to
+                    // `sideways::doubtful` without turning the whole page.
+                    if models.is_cancelled() {
+                        return Err("the job was cancelled".into());
+                    }
+                    if let Some(turned) = rendered_raster.turned(180) {
+                        match read(&turned) {
+                            Ok(other) => {
+                                let score = raster::horizontal_readability(&other);
+                                if score.clearly_readable() && score.beats(&first) {
+                                    rotated = Some((180, turned));
+                                    recognized = other;
+                                }
                             }
+                            Err(error) if models.is_cancelled() => return Err(error),
+                            Err(_) => {}
                         }
-                        Err(error) if models.is_cancelled() => return Err(error),
-                        Err(_) => {}
                     }
                 }
             }
