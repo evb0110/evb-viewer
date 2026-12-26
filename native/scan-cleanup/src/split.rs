@@ -534,7 +534,10 @@ impl SplitResult {
             };
         }
         if let Some(physical) = &mut self.physical_fold {
-            if physical.fold_band.needs_raw_remeasurement(physical.cutter_x) {
+            if physical
+                .fold_band
+                .needs_raw_remeasurement(physical.cutter_x)
+            {
                 if let Some((left, right)) = gutter_shadow_band(gray, physical.cutter_x) {
                     physical.fold_band = FoldBand::measured(left, right);
                 }
@@ -953,8 +956,7 @@ fn detect_split_impl(
                     | LayoutMode::TwoPage
                     | LayoutMode::KeepLeft
                     | LayoutMode::KeepRight
-            )
-        {
+            ) {
             let observed = detect_split_impl(
                 gray,
                 raw_gray,

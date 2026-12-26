@@ -19,7 +19,7 @@ use crate::edge_artifacts::vertical_tracks::{
 };
 use crate::split::cutter_safety::{
     own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
-    LOCAL_REPAIR_REACH_FRACTION,
+    LOCAL_REPAIR_REACH_FRACTION, MIN_FOLD_PAPER,
 };
 use crate::split::{LayoutDecisionBasis, SplitResult};
 use crate::LayoutMode;
@@ -47,6 +47,7 @@ pub(super) struct Input<'a> {
 pub(super) struct Output {
     /// Owned vertical acquisition support on the analysis grid.
     pub ownership_mask: Option<Arc<BinaryImage>>,
+    pub fold_print: Option<Arc<BinaryImage>>,
     pub geometry: Option<SourceCleanupGeometry>,
 }
 
@@ -87,6 +88,7 @@ pub(super) fn resolve(
     let Some(threshold) = threshold.filter(|_| !options.ocr_mode && width > 0 && height > 0) else {
         return Output {
             ownership_mask: None,
+            fold_print: None,
             geometry: None,
         };
     };
@@ -103,6 +105,44 @@ pub(super) fn resolve(
                     ..
                 }
             );
+    let fold_print = options.manual_split_x.and_then(|_| {
+        let fold = split.physical_fold?;
+        let cut = split.cutter_x? * scale_x;
+        let axis = fold.cutter_x * scale_x;
+        // A crossing word can displace the observed cut to either side
+        // of the gutter. Use the same reach as cutter repair on both sides.
+        let reach = LOCAL_REPAIR_REACH_FRACTION * width as f64;
+        let left = (cut.min(axis) - reach).max(0.0) as usize;
+        let right = ((cut.max(axis) + reach).ceil() as usize).min(width);
+        // Detached notes on the newly exposed margin can be too far from
+        // the body for ordinary crop detection. Keep rows of compact ink,
+        // excluding isolated binding dashes and continuous shadow.
+        let dark = threshold_global(rotated, MIN_FOLD_PAPER);
+        let map = scan_primitives::ComponentMap::from_binary(&dark);
+        let glyph = |c: &scan_primitives::Component| {
+            c.left >= left
+                && c.right < right
+                && crate::content::is_glyph_sized(c, calibration.small_mark_text_height())
+        };
+        let mut counts = vec![0usize; height];
+        for c in map.components().iter().filter(|c| glyph(c)) {
+            for count in &mut counts[c.top..=c.bottom] {
+                *count += 1;
+            }
+        }
+        counts.iter().any(|&n| n >= 3).then(|| {
+            Arc::new(map.retain(|c| glyph(c) && counts[c.top..=c.bottom].iter().any(|&n| n >= 3)))
+        })
+    });
+    // Protect this ink before tracing the binding. Otherwise the ribbon
+    // can claim a word that crosses the dark trough as part of the spine.
+    let combined = manual_protected
+        .zip(fold_print.as_deref())
+        .map(|(manual, print)| manual.or(print));
+    let manual_protected = combined
+        .as_ref()
+        .or(manual_protected)
+        .or(fold_print.as_deref());
     let ownership = match options
         .source_cleanup_geometry
         .as_ref()
@@ -144,6 +184,14 @@ pub(super) fn resolve(
                 .filter(|fold| fold.fold_band.has_suppression(fold.cutter_x))
         })
         .flatten();
+    // An offset shadow can be measured all the way back to the divider.
+    // Only inset a manual leaf when the cut actually runs through the fold.
+    if let (Some(fold), Some(cut)) = (manual_physical_fold, split.cutter_x) {
+        let (left, right) = fold.fold_band.edges(fold.cutter_x, full_width);
+        if !(left..=right).contains(&cut) {
+            split.collapse_fold_band(full_width, full_height);
+        }
+    }
     let mut ownership_mask =
         (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
@@ -300,6 +348,7 @@ pub(super) fn resolve(
         None
     };
     Output {
+        fold_print,
         ownership_mask,
         geometry: Some(SourceCleanupGeometry {
             schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,

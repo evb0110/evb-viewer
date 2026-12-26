@@ -817,7 +817,10 @@ fn moving_the_divider_by_hand_keeps_off_centre_binding_spine_owned_and_boxes_tig
     let mut keep_left_opts = options(None, Some(820.0));
     keep_left_opts.layout = LayoutMode::KeepLeft;
     let keep_left = analyze_page(&image, &keep_left_opts).unwrap();
-    assert_eq!(keep_left.classification, LayoutClassification::PageWithOffcut);
+    assert_eq!(
+        keep_left.classification,
+        LayoutClassification::PageWithOffcut
+    );
     assert!((keep_left.outputs[0].source_region.width - 820.0).abs() < 1e-6);
     assert!(
         keep_left.outputs[0].content_box.unwrap().right() < (spine_x - 30) as f64,

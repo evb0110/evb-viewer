@@ -2035,10 +2035,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let can_promote = is_landscape
                 && physical_scanned_paper
                 && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
-            if p.is_spread_prob >= 0.85
-                && gutter_peak >= 0.80
-                && can_promote
-                && center_tone < 0.30
+            if p.is_spread_prob >= 0.85 && gutter_peak >= 0.80 && can_promote && center_tone < 0.30
             {
                 let threshold = analysis_threshold?;
                 let gx = crate::perception::refine_gutter_from_profile(
@@ -2156,6 +2153,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         (full_width, full_height),
     );
     let source_cleanup::Output {
+        fold_print,
         ownership_mask,
         geometry: source_cleanup_geometry,
     } = source_cleanup::resolve(
@@ -2267,6 +2265,14 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         acquisition_edge_mask.as_ref(),
         perception_outside_unprotected.as_ref(),
     );
+    // Replayed ribbons and leaf-local edge detections must respect the
+    // same print, including the one-pixel expansion used by crop detection.
+    let acquisition_edge_mask = match (acquisition_edge_mask, fold_print.as_deref()) {
+        (Some(mask), Some(print)) => Some(Arc::new(
+            mask.subtract(&scan_primitives::morphology::dilate(print, 1, 1)),
+        )),
+        (mask, _) => mask,
+    };
     let perception_tone_mask = perception
         .as_ref()
         .filter(|p| p.tone_mask.count_black() > 0)
@@ -2543,6 +2549,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let [printed_faint_strokes, rejected_strokes] = faint_stroke_masks;
     let kept_strokes = paste_domains(&domains, size, &modes, |mode| mode.light_writing.as_ref())
         .or(printed_faint_strokes);
+    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), fold_print.as_ref());
     let faint_stroke_masks = [kept_strokes, rejected_strokes];
     let artifact = Arc::new(AnalysisArtifact {
         normalized,

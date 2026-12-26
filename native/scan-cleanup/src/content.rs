@@ -1357,7 +1357,7 @@ enum BlockMarks {
     RasterEnd,
 }
 
-fn is_glyph_sized(component: &Component, nominal_height: f64) -> bool {
+pub(crate) fn is_glyph_sized(component: &Component, nominal_height: f64) -> bool {
     let width = (component.right - component.left + 1) as f64;
     let height = (component.bottom - component.top + 1) as f64;
     height >= 0.6 * nominal_height && height <= 4.0 * nominal_height && width <= 4.0 * height
