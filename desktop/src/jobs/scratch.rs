@@ -416,6 +416,11 @@ mod tests {
         assert!(!path.exists() && child_may_live.is_dir());
     }
 
+    /// A positive `i32` multiple of 4 well above Linux (`pid_max <= 4_194_304`),
+    /// macOS (`PID_MAX = 99_999`), and Windows PID limits, so no concurrent test
+    /// process can reuse it while `has_ended` queries the OS.
+    const UNUSED_PID: u32 = 100_000_000;
+
     #[test]
     fn scratch_without_an_owner_file_goes_when_its_process_has_ended() {
         let root = root("ownerless");
@@ -425,26 +430,16 @@ mod tests {
             fs::write(path.join("export.pdf"), b"pages").unwrap();
             path
         };
-        let (left, being_made) = (folder(ended_process()), folder(process::id()));
+        let (left, being_made) = (folder(UNUSED_PID), folder(process::id()));
         assert_eq!(sweep(&root), 1);
         assert!(!left.exists() && being_made.is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn ended_process() -> u32 {
-        let mut child = process::Command::new(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(process::Stdio::null())
-            .spawn()
-            .unwrap();
-        child.wait().unwrap();
-        child.id()
-    }
-
     #[test]
     fn unlocked_scratch_goes_only_when_its_process_has_ended() {
         let temp = root("unlocked");
-        let ended = ended_process();
+        let ended = UNUSED_PID;
         let folder = |name: String| {
             let path = temp.join(name);
             fs::create_dir_all(&path).unwrap();
