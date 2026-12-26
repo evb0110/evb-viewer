@@ -12,7 +12,7 @@ use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
 use super::pages::PageMap;
 use super::plan::{self, Plan};
-use crate::layout::PageBox;
+use crate::{layout::PageBox, ocr::session::Rest};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -60,6 +60,7 @@ pub enum Command {
 #[derive(Clone)]
 struct Side {
     revision: u64,
+    ocr_rest: Option<Arc<Rest>>,
     annotations: PageState,
     metadata: MetadataSide,
     /// The estimate of `annotations` in memory.
@@ -70,6 +71,7 @@ impl Side {
     fn new(revision: u64, annotations: PageState, metadata: MetadataSide) -> Self {
         Self {
             revision,
+            ocr_rest: None,
             memory: annotations.memory(),
             annotations,
             metadata,
@@ -81,6 +83,7 @@ impl Side {
 pub struct DocumentHistory {
     /// The store revision of the bytes the live state is over; 1 is the document as opened.
     revision: u64,
+    ocr_rest: Option<Arc<Rest>>,
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
     next_file: u64,
@@ -93,6 +96,7 @@ impl Default for DocumentHistory {
     fn default() -> Self {
         Self {
             revision: 1,
+            ocr_rest: None,
             ledger: Ledger::default(),
             annotations: AnnotationStore::default(),
             next_file: 0,
@@ -103,6 +107,7 @@ impl Default for DocumentHistory {
 }
 
 /// A Save in progress: what it writes, frozen when it started.
+#[derive(Clone)]
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,
@@ -135,6 +140,14 @@ impl DocumentHistory {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn ocr_rest(&self) -> Option<&Rest> {
+        self.ocr_rest.as_deref()
+    }
+
+    pub fn leave_ocr_rest(&mut self, rest: Rest) {
+        self.ocr_rest = Some(Arc::new(rest));
     }
 
     /// The live state is now over `revision`: a Save wrote it, or a recovery opened it.
@@ -297,6 +310,25 @@ impl DocumentHistory {
         Ok(self.ledger.last_applied_key())
     }
 
+    pub fn step_key(&self) -> Option<u64> {
+        self.ledger.last_applied_key()
+    }
+
+    /// Makes one Undo step of the annotation edits recorded after the step `key`.
+    pub fn join_steps(&mut self, key: Option<u64>) {
+        let mut shared = Vec::new();
+        self.ledger.join_applied(key, |first, next| {
+            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
+                unreachable!("only annotation edits are made as one step");
+            };
+            shared.push(first.join(next));
+            first.bytes
+        });
+        for ids in shared {
+            self.annotations.release(&ids);
+        }
+    }
+
     pub fn batch(
         &mut self,
         edits: Vec<(String, Map<String, Value>, bool)>,
@@ -338,9 +370,15 @@ impl DocumentHistory {
         Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
 
-    fn record_checkpoint(&mut self, after: u64, pages: Option<Arc<PageMap>>, side: Side) -> u64 {
+    fn record_checkpoint(
+        &mut self,
+        after: u64,
+        pages: Option<Arc<PageMap>>,
+        mut side: Side,
+    ) -> u64 {
         self.next_file += 1;
         let key = self.next_file;
+        side.ocr_rest = self.ocr_rest.take();
         self.revision = after;
         self.sides.insert(key, Arc::new(side));
         let checkpoint = FileCheckpoint { pages, key };
@@ -455,6 +493,7 @@ impl DocumentHistory {
                     .expect("a file entry has its other side");
                 let side = Arc::make_mut(side);
                 std::mem::swap(&mut self.revision, &mut side.revision);
+                std::mem::swap(&mut self.ocr_rest, &mut side.ocr_rest);
                 self.annotations.exchange(&mut side.annotations);
                 side.memory = side.annotations.memory();
                 self.metadata.exchange(&mut side.metadata);
@@ -478,6 +517,7 @@ impl DocumentHistory {
 
     /// Drops the whole timeline, as reopening the document does.
     pub fn reset(&mut self) {
+        self.ocr_rest = None;
         let discarded = self.ledger.reset();
         self.release(discarded);
     }

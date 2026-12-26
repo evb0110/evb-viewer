@@ -122,7 +122,7 @@ export default {
             mixedNote: 'Les zones d’image s’appliquent avec le mode de sortie « Texte + images ».',
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
-            resizeHandle: 'Redimensionner la zone depuis {direction}',
+            resizeHandle: 'Redimensionner la zone depuis le {direction}',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -389,8 +389,8 @@ export default {
             cutterHint:
                 'Faites glisser pour la déplacer ; double-cliquez pour la réinitialiser. Utilisez les touches fléchées pour l’ajuster.',
             contentBoxFor: 'Zone de contenu modifiable pour {half}',
-            placement: 'Placement de {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
-            resizeContent: 'Redimensionnez la zone de contenu de {half} depuis le {direction}',
+            placement: 'Placement de la {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
+            resizeContent: 'Redimensionnez la zone de contenu de la {half} depuis le {direction}',
             resizeDirections: {
                 n: 'bord supérieur',
                 ne: 'coin supérieur droit',
@@ -475,7 +475,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
-        openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
+        openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
         saveAs: 'Enregistrer sous…',
@@ -1091,10 +1091,10 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer la zone de texte',
-        moveImage: "Déplacer l'image",
-        resizeImageHandle: "Redimensionner l'image depuis {direction}",
-        rotateImage: "Faire pivoter l'image",
-        readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
+        moveImage: 'Déplacer l’image',
+        resizeImageHandle: 'Redimensionner l’image depuis {direction}',
+        rotateImage: 'Faire pivoter l’image',
+        readOnlyBorderStyle: 'Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d’origine.',
         textResizeHint:
             'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
@@ -1587,12 +1587,12 @@ export default {
         taskManager: 'Gestionnaire de tâches',
         showLog: 'Afficher le journal',
         saveLog: 'Enregistrer le journal…',
-        logFileName: 'Journal EVB Viewer Next',
+        logFileName: 'Journal {app}',
         guide: 'Guide d’EVB Viewer',
         reportProblem: 'Signaler un problème…',
         troubleshooting: 'Dépannage',
         services: 'Services',
-        hideApp: 'Masquer EVB Viewer Next',
+        hideApp: 'Masquer {app}',
         hideOthers: 'Masquer les autres',
         showAll: 'Tout afficher',
         zoomWindow: 'Réduire/agrandir',
@@ -1620,11 +1620,11 @@ export default {
         defaultViewer: {
             title: 'Visionneuse par défaut',
             message: 'Souhaitez-vous définir EVB Viewer comme application par défaut pour les fichiers PDF et DjVu ?',
-            messageNext: 'Souhaitez-vous définir EVB Viewer Next comme application par défaut pour les fichiers PDF et DjVu ?',
+            messageNext: 'Souhaitez-vous définir {app} comme application par défaut pour les fichiers PDF et DjVu ?',
             setDefault: 'Définir par défaut',
             notNow: 'Pas maintenant',
             dontAskAgain: 'Ne plus demander',
-            setFailed: 'Impossible de définir EVB Viewer Next comme application par défaut.',
+            setFailed: 'Impossible de définir {app} comme application par défaut.',
             instructionsTitle: 'Comment définir par défaut',
             instructionsMac:
                 '1. Faites un clic droit sur un fichier PDF dans le Finder\n2. Sélectionnez « Lire les informations »\n3. Sous « Ouvrir avec », sélectionnez EVB Viewer\n4. Cliquez sur « Tout modifier »\n\nRépétez pour les fichiers .djvu si nécessaire.',
@@ -1709,8 +1709,8 @@ export default {
             argsUnreadable:
                 '{label} : les arguments de lancement n’ont pas pu être déchiffrés sur cet ordinateur. Saisissez-les de nouveau dans les paramètres.',
             unmatchedQuote: 'Les arguments de lancement contiennent un guillemet non fermé.',
-            shadowSameAsBase: 'Le dossier fantôme de Codex doit différer de son dossier de base.',
-            shadowCodexOnly: '{label} : un dossier fantôme ne s’applique qu’aux instances Codex.',
+            shadowSameAsBase: 'Le répertoire personnel alternatif de Codex doit différer de son répertoire de base.',
+            shadowCodexOnly: '{label} : un répertoire personnel alternatif ne s’applique qu’aux instances Codex.',
             instanceNotConfigured: 'L’instance de fournisseur de l’assistant « {id} » n’est pas configurée.',
             storeUnsupported: 'Le fichier des instances de fournisseur de l’assistant n’est pas dans un format pris en charge.',
             launchArgUnsupported:
@@ -1744,7 +1744,7 @@ export default {
             imageShare: '{percent} % d’images',
             noImages: 'Aucune image',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/brutes',
+            flateImages: 'Flate/brut : {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} 1 bit',
             scannedPages: plural({
@@ -2196,9 +2196,9 @@ export default {
         noFileOpen: 'Aucun fichier ouvert',
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',
-        saveFailed: 'Le dernier enregistrement a échoué',
+        saveFailed: 'Échec de l’enregistrement',
         saveChanges: 'Enregistrer les modifications',
-        savingChanges: 'Enregistrement des modifications',
+        savingChanges: 'Enregistrement en cours',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
         zoomValue: 'Zoom : {zoom} %',
@@ -2323,8 +2323,8 @@ export default {
         language: 'Langue',
         systemTitleBar: 'Utiliser la barre de titre du système pour les nouvelles fenêtres',
         defaultViewer: 'Application par défaut',
-        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next est votre application par défaut pour PDF et DjVu.',
+        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans {app}.',
+        defaultViewerAlreadyDefault: '{app} est votre application par défaut pour PDF et DjVu.',
         uiScale: 'Taille de l’interface',
         uiScaleDescription:
             'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',
@@ -2397,6 +2397,9 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
+        agentMcpEntryKept:
+            'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2474,12 +2477,35 @@ export default {
             'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
         installIncomplete:
             'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
+        setupIncomplete:
+            'La dernière mise à jour n’a pas été terminée. Vos documents sont en sécurité. Téléchargez le programme d’installation depuis le site web et exécutez-le pour terminer la mise à jour.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installForMeDescription:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForEveryoneDescription:
+            'Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+        installInFolderDescription:
+            'Pour mettre à jour l’application pour tout le monde, un administrateur doit placer la nouvelle version dans ce dossier : {folder}',
+        imageNotOpened:
+            'L’image disque de la nouvelle version ne s’est pas ouverte. Rien n’a été installé et votre version actuelle continue de fonctionner : recherchez les mises à jour et réessayez. Si cela ne suffit pas, ouvrez l’image vous-même. Les détails indiquent où elle se trouve.',
+        installForMeAction: 'Installer seulement pour moi',
+        installWithAdministratorAction: 'Installer avec un administrateur',
+        administratorReadyDescription:
+            'L’application se ferme, votre travail est conservé et une fenêtre s’ouvre avec la version {version}. Faites glisser l’application sur le dossier Applications et choisissez « Remplacer ». Votre Mac demande alors le nom et le mot de passe d’un administrateur. Rouvrez ensuite l’application.',
+        quitAndOpenAction: 'Quitter et ouvrir',
+        newerCopyTitle: 'Une version plus récente est installée pour vous',
+        newerCopyDescription:
+            'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
+        openNewerCopyAction: 'L’ouvrir',
+        copyNotStartedTitle: 'La version plus récente n’a pas démarré',
+        copyNotStartedDescription:
+            'Votre version plus récente {version} a été ouverte, mais n’a pas pu afficher de page. Votre version actuelle continue de fonctionner : rouvrez la plus récente, ou téléchargez une version et installez-la vous-même. La plus récente se trouve dans ce dossier : {folder}',
+        openAgainAction: 'La rouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:
@@ -2487,7 +2513,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
         installStillRunning:
-            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+            'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:
             'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installChanged:
@@ -2642,6 +2668,7 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal: 'Ce fichier est un original signé. Choisissez un autre nom.',
             incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
+            nameTaken: 'Un fichier portant ce nom existe déjà à cet endroit. Choisissez un autre nom.',
             reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
@@ -2676,6 +2703,10 @@ export default {
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
+            appDiskFull:
+                'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            temporaryDiskFull:
+                'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
             tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
@@ -2694,6 +2725,11 @@ export default {
             unencryptedDontShowAgain: 'Ne plus demander',
             unencryptedContinue: 'Enregistrer sans mot de passe',
             unencryptedSaveCopy: 'Enregistrer une copie…',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',
@@ -2702,6 +2738,7 @@ export default {
             alreadyRunning: 'Un export est déjà en cours',
             permissionDenied:
                 'EVB Viewer n’a pas l’autorisation d’écrire dans ce dossier. Choisissez un autre dossier ou vérifiez ses autorisations.',
+            whiteboardName: 'Les noms de ce type sont réservés aux tableaux blancs. Choisissez un autre nom.',
             fileBusy: 'Un fichier de ce dossier est utilisé par un autre programme. Fermez ce programme et relancez l’export.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou exportez vers un autre disque.',
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',
@@ -2787,6 +2824,7 @@ export default {
         },
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
+            lockedNote: 'Ce commentaire est verrouillé dans le fichier. Il peut être lu ici, mais pas modifié.',
             readOnlyLabel:
                 'Le style de bordure de cette zone de texte ne peut pas être modifié ici. Son apparence d’origine est conservée.',
             enterText: 'Saisissez du texte dans cette zone de texte.',
@@ -2831,6 +2869,11 @@ export default {
             convert: 'Échec de la conversion',
         },
         workspace: {
+            openTabsTitle: 'Les onglets ouverts n’ont pas pu être mémorisés',
+            openTabsDiskFull:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages, car le disque qui contient ses propres données est plein. Libérez de l’espace sur le disque où se trouve ce dossier, puis quittez à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois : {path}',
+            openTabsNotWritten:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages. Essayez de quitter à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois.',
             recoveryNoteTooLong: 'La note ouverte est trop longue pour être récupérée.',
             recoveryProtectionHint:
                 'Enregistrez {fileName} pour protéger ses dernières modifications. La copie de récupération n’a pas pu être créée.',
@@ -2850,6 +2893,8 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             hearNoMore: 'Ne plus me le signaler',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            documentExposed:
+                'Un document d’une session précédente n’a pas pu être repris. Ses fichiers se trouvent dans {path}. Ne lancez pas une version antérieure d’EVB Viewer avant que ces fichiers aient été déplacés dans un autre dossier, car elle les supprimerait.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
@@ -2871,7 +2916,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
-                '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+                'La visionneuse s’est arrêtée pendant l’ouverture de {fileName}, ce fichier n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:
                 'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
             openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
@@ -2890,7 +2935,7 @@ export default {
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
             refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
             refusalNotKept:
-                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+                'Vous avez désactivé les rapports d’erreur, le comptage d’utilisation ou le MCP externe, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
             quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',

@@ -64,11 +64,7 @@ pub trait CheckpointStore: Send + Sync {
 /// `withResumableEngineScratch`).
 pub fn key(job: &Value, inputs: &[PathBuf]) -> String {
     let mut hash = Sha256::new();
-    let mut job = job.clone();
-    if let Some(options) = job.get_mut("options").and_then(Value::as_object_mut) {
-        options.remove(FINISHED_ONLY);
-    }
-    hash.update(canonical(&job).as_bytes());
+    hash.update(canonical(job).as_bytes());
     hash.update(b"\0");
     for input in inputs {
         sample(&mut hash, input);
@@ -77,14 +73,6 @@ pub fn key(job: &Value, inputs: &[PathBuf]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// The option of a job that only writes what an earlier attempt of the same job finished. Such a job
-/// runs in that attempt's slot, so the option is no part of the key.
-pub const FINISHED_ONLY: &str = "finishedOnly";
-
-pub fn finishes_only(job: &Value) -> bool {
-    job["options"][FINISHED_ONLY] == true
 }
 
 /// JSON with object keys sorted at every level.

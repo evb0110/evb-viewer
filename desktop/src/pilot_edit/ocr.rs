@@ -10,6 +10,7 @@
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
+    ocr::session::Rest,
     store::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
@@ -70,6 +71,20 @@ impl PilotEdit {
             expected: None,
             lease: None,
         })
+    }
+
+    /// Whether the document is still the one the run read, for a result that commits nothing.
+    /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
+    pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
+        let slot = self.document.directory.lock().unwrap();
+        let current = slot
+            .as_ref()
+            .and_then(|document| document.state().current)
+            .map_or(1, |current| current.id);
+        current == basis.expected.unwrap_or(1)
+            && basis.file_revision.as_ref().is_none_or(|read| {
+                engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
+            })
     }
 
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
@@ -171,6 +186,14 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
+    }
+
+    pub fn ocr_rest(&self) -> Option<&Rest> {
+        self.history.ocr_rest()
+    }
+
+    pub fn leave_ocr_rest(&mut self, rest: Rest) {
+        Arc::make_mut(&mut self.history).leave_ocr_rest(rest);
     }
 
     /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.

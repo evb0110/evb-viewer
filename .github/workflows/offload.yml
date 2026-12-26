@@ -614,9 +614,11 @@ jobs:
           - damaged
           - last-page
           - mcp-proxy
+          - second-try
           - all-cut
           - all-open-folder
           - both-scopes
+          - records
     runs-on: windows-2022
     timeout-minutes: 20
     steps:

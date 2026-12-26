@@ -329,7 +329,37 @@ enum Msg {
     Stop { keep_checkpoint: bool },
 }
 
+/// The exact workspace of one OCR reading. The worker hands it back only after
+/// child exit. The writer takes it directly, even if another PDF owns the keyed slot.
+#[derive(Clone, Default)]
+pub struct OcrWork(Arc<Mutex<Option<Workspace>>>);
+
+enum Workspace {
+    Slot(Slot, Arc<dyn CheckpointStore>),
+    Private(OwnedScratch),
+}
+
+impl OcrWork {
+    pub fn available(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+
+    pub fn release(&self) {
+        self.0.lock().unwrap().take();
+    }
+
+    /// Only after adoption or an explicit discard. Dropping an unsettled slot
+    /// instead leaves it resumable after an interruption.
+    pub fn retire(&self) {
+        let held = self.0.lock().unwrap().take();
+        if let Some(Workspace::Slot(slot, store)) = held {
+            store.settle(slot, false);
+        }
+    }
+}
+
 struct Job {
+    work: Option<OcrWork>,
     spec: Arc<Spec>,
     display_name: Option<String>,
     short: bool,
@@ -360,7 +390,7 @@ struct State {
 struct Shared {
     config: Config,
     engine_identity: String,
-    checkpoints: Box<dyn CheckpointStore>,
+    checkpoints: Arc<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
 }
@@ -383,7 +413,7 @@ impl Supervisor {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
-                checkpoints,
+                checkpoints: checkpoints.into(),
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
             }),
@@ -401,7 +431,7 @@ impl Supervisor {
 
     /// Queues a job. Reports go to `updates`.
     pub fn submit(&self, spec: Spec, updates: mpsc::Sender<Update>) -> Result<JobId, Error> {
-        self.submit_named(spec, updates, None, false)
+        self.submit_named(spec, updates, None, false, None)
     }
 
     fn submit_named(
@@ -410,6 +440,7 @@ impl Supervisor {
         updates: mpsc::Sender<Update>,
         display_name: Option<String>,
         short: bool,
+        work: Option<OcrWork>,
     ) -> Result<JobId, Error> {
         let mut state = self.shared.lock();
         if state.closed {
@@ -431,6 +462,7 @@ impl Supervisor {
         state.next_attempt += 1;
         let id = state.next_job;
         let job = Job {
+            work,
             spec: Arc::new(spec),
             display_name,
             short,
@@ -454,12 +486,6 @@ impl Supervisor {
     pub fn cancel(&self, id: JobId) -> bool {
         let mut state = self.shared.lock();
         self.shared.stop(&mut state, id, false)
-    }
-
-    /// Stops a job and keeps its checkpoint for a job that writes or continues it.
-    fn stop_job(&self, id: JobId, keep_checkpoint: bool) {
-        let mut state = self.shared.lock();
-        self.shared.stop(&mut state, id, keep_checkpoint);
     }
 
     /// Cancels every job of a closing window.
@@ -620,7 +646,7 @@ impl Supervisor {
         spec: Spec,
         stop: &Stop,
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, true, stop, &mut |_| {})
+        self.run_with_progress_named(spec, None, true, None, stop, &mut |_| {})
     }
 
     /// The same run with an optional name for Task Manager, not the engine.
@@ -631,7 +657,7 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, display_name, false, stop, &mut |p| {
+        self.run_with_progress_named(spec, display_name, false, None, stop, &mut |p| {
             progress(p.completed, p.total)
         })
     }
@@ -642,7 +668,20 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, false, stop, progress)
+        self.run_with_progress_named(spec, None, false, None, stop, progress)
+    }
+
+    pub fn run_ocr(
+        &self,
+        spec: Spec,
+        work: &OcrWork,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        let short = spec.job["options"]["finishedOnly"] == true;
+        self.run_with_progress_named(spec, None, short, Some(work.clone()), stop, &mut |p| {
+            progress(p.completed, p.total)
+        })
     }
 
     fn run_with_progress_named(
@@ -650,18 +689,19 @@ impl Supervisor {
         spec: Spec,
         display_name: Option<String>,
         short: bool,
+        work: Option<OcrWork>,
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
         let id = self
-            .submit_named(spec, tx, display_name, short)
+            .submit_named(spec, tx, display_name, short, work)
             .map_err(Some)?;
         {
             let mut slot = stop.lock();
-            slot.job = Some((self.clone(), id));
-            if slot.stopped {
-                self.stop_job(id, slot.keep);
+            slot.1 = Some((self.clone(), id));
+            if slot.0 {
+                self.cancel(id);
             }
         }
         let result = loop {
@@ -674,12 +714,12 @@ impl Supervisor {
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
                 Report::Cancelled => {
-                    stop.lock().stopped = true;
+                    stop.lock().0 = true;
                     break Err(None);
                 }
             }
         };
-        stop.lock().job = None;
+        stop.lock().1 = None;
         self.forget(id);
         result
     }
@@ -703,14 +743,8 @@ impl Default for Stop {
     }
 }
 
-#[derive(Default)]
-struct StopSlot {
-    stopped: bool,
-    /// The stop keeps the checkpoint of the job it ends.
-    keep: bool,
-    /// The job running now.
-    job: Option<(Supervisor, JobId)>,
-}
+/// Whether work has been stopped, and the job running now.
+type StopSlot = (bool, Option<(Supervisor, JobId)>);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -720,25 +754,15 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        self.stop_with(false);
-    }
-
-    /// Stops as `stop` does, but what the job finished stays in its checkpoint.
-    pub fn stop_keeping(&self) {
-        self.stop_with(true);
-    }
-
-    fn stop_with(&self, keep: bool) {
         let mut slot = self.lock();
-        slot.stopped = true;
-        slot.keep = keep;
-        if let Some((supervisor, id)) = &slot.job {
-            supervisor.stop_job(*id, keep);
+        slot.0 = true;
+        if let Some((supervisor, id)) = &slot.1 {
+            supervisor.cancel(*id);
         }
     }
 
     pub fn stopped(&self) -> bool {
-        self.lock().stopped
+        self.lock().0
     }
 
     /// Names the run this handle belongs to. No other run of the process has the same number.
@@ -841,11 +865,13 @@ impl Shared {
             job.control = Some(control.clone());
             let attempt = job.attempt;
             let spec = job.spec.clone();
+            let work = job.work.clone();
             let shared = self.clone();
             let spawned = thread::Builder::new()
                 .name(format!("evb-job-{id}"))
                 .spawn(move || {
-                    let ending = shared.run_attempt(id, attempt, &spec, budget, control, inbox);
+                    let ending =
+                        shared.run_attempt((id, attempt), &spec, work, budget, control, inbox);
                     shared.end(id, attempt, ending);
                 });
             match spawned {
@@ -916,9 +942,9 @@ impl Shared {
 
     fn run_attempt(
         &self,
-        id: JobId,
-        attempt: AttemptId,
+        (id, attempt): (JobId, AttemptId),
         spec: &Spec,
+        work: Option<OcrWork>,
         budget: JobBudget,
         control: mpsc::Sender<Msg>,
         inbox: mpsc::Receiver<Msg>,
@@ -928,34 +954,49 @@ impl Shared {
             crate::engine::log_failed_job(&spec.job, &error);
             Ending::Failed { error, retryable }
         };
-        // A resumable job runs in its checkpoint slot when it can claim it.
-        let slot = match spec.resumable {
-            true => {
-                let identity = Identity {
-                    key: checkpoint::key(&spec.job, &spec.inputs),
-                    engine: self.engine_identity.clone(),
-                };
-                self.checkpoints.claim(&identity, attempt).ok().flatten()
+        let workspace = if spec.job["options"]["finishedOnly"] == true {
+            let Some(held) = work.as_ref().and_then(|w| w.0.lock().unwrap().take()) else {
+                return failed(
+                    Error::new("checkpoint", "no finished work for this attempt"),
+                    false,
+                );
+            };
+            held
+        } else {
+            let slot = spec
+                .resumable
+                .then(|| {
+                    let identity = Identity {
+                        key: checkpoint::key(&spec.job, &spec.inputs),
+                        engine: self.engine_identity.clone(),
+                    };
+                    self.checkpoints.claim(&identity, attempt).ok().flatten()
+                })
+                .flatten();
+            match slot {
+                Some(slot) => Workspace::Slot(slot, self.checkpoints.clone()),
+                None => match OwnedScratch::create(root) {
+                    Ok(scratch) => Workspace::Private(scratch),
+                    Err(error) => return failed(error.into(), true),
+                },
             }
-            false => None,
         };
-        if slot.is_none() && checkpoint::finishes_only(&spec.job) {
-            let error = Error::new("checkpoint", "the finished work is in use by another job");
-            return failed(error, true);
-        }
-        let scratch = match slot {
-            Some(_) => None,
-            None => match OwnedScratch::create(root) {
-                Ok(scratch) => Some(scratch),
-                Err(error) => return failed(error.into(), true),
-            },
+        let (dir, resumed) = match &workspace {
+            Workspace::Slot(slot, _) => (slot.dir.clone(), slot.resumed),
+            Workspace::Private(scratch) => (scratch.path().to_owned(), false),
         };
-        let dir = match (&slot, &scratch) {
-            (Some(slot), _) => slot.dir.clone(),
-            (None, Some(scratch)) => scratch.path().to_owned(),
-            (None, None) => unreachable!("a slot or scratch"),
+        let release = |keep, proven: bool| {
+            if !proven {
+                match workspace {
+                    Workspace::Slot(slot, _) => slot.hold_until_exit(),
+                    Workspace::Private(scratch) => scratch.retain(),
+                }
+            } else if let Some(work) = &work {
+                *work.0.lock().unwrap() = Some(workspace);
+            } else if let Workspace::Slot(slot, store) = workspace {
+                store.settle(slot, keep);
+            }
         };
-        let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
         let mut process = match RunProcess::spawn_with_budget(
@@ -971,7 +1012,7 @@ impl Shared {
             Ok(process) => process,
             Err(error) => {
                 // Nothing ran: a slot keeps what an earlier attempt left.
-                self.settle(slot, true);
+                release(true, true);
                 return failed(error, false);
             }
         };
@@ -988,7 +1029,12 @@ impl Shared {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();
                     let gone = asked.elapsed();
-                    self.release(slot, scratch, keep_checkpoint, proven);
+                    release(keep_checkpoint, proven);
+                    // Shutdown preserves slots for the next session. A cancellation
+                    // reported to the OCR caller must not discard that checkpoint.
+                    if keep_checkpoint && let Some(work) = &work {
+                        work.release();
+                    }
                     let cleaned = asked.elapsed() - gone;
                     crate::app_log::info(&format!(
                         "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
@@ -999,7 +1045,7 @@ impl Shared {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // PR-P07: kill stalled engine after inactivity timeout.
                     let proven = process.kill().is_ok();
-                    self.release(slot, scratch, spec.resumable, proven);
+                    release(spec.resumable, proven);
                     return failed(
                         Error::new(
                             "timeout",
@@ -1020,17 +1066,17 @@ impl Shared {
                     Some(name) if proven => match keep_output(root, &dir.join(name)) {
                         Ok(output) => Some(output),
                         Err(error) => {
-                            self.release(slot, scratch, true, proven);
+                            release(true, proven);
                             return failed(error.into(), true);
                         }
                     },
                     _ => None,
                 };
                 if !proven {
-                    self.release(slot, scratch, true, false);
+                    release(true, false);
                     return failed(Error::new("exit", "the engine did not exit"), true);
                 }
-                self.release(slot, scratch, false, true);
+                release(false, true);
                 Ending::Completed {
                     output,
                     report: result.report,
@@ -1040,38 +1086,10 @@ impl Shared {
                 process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
-                self.release(slot, scratch, true, proven);
+                release(true, proven);
                 failed(error, spec.resumable)
             }
         }
-    }
-
-    fn settle(&self, slot: Option<Slot>, keep: bool) {
-        if let Some(slot) = slot {
-            self.checkpoints.settle(slot, keep);
-        }
-    }
-
-    /// Settles an attempt's workspace once its engine is gone. When its
-    /// exit is not proven, everything stays locked until this process ends.
-    fn release(
-        &self,
-        slot: Option<Slot>,
-        scratch: Option<OwnedScratch>,
-        keep_checkpoint: bool,
-        proven: bool,
-    ) {
-        if !proven {
-            if let Some(slot) = slot {
-                slot.hold_until_exit();
-            }
-            if let Some(scratch) = scratch {
-                scratch.retain();
-            }
-            return;
-        }
-        self.settle(slot, keep_checkpoint);
-        drop(scratch);
     }
 }
 

@@ -122,7 +122,7 @@ export default {
             mixedNote: 'As zonas de imagem têm efeito no modo de saída «Texto + imagens».',
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir de {direction}',
+            resizeHandle: 'Redimensionar a zona a partir do {direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -191,7 +191,6 @@ export default {
             resize: 'Redimensionar lista de páginas',
             resetAction: 'Repor',
             count: plural({
-                zero: '{count} páginas de origem',
                 one: '{count} página de origem',
                 other: '{count} páginas de origem',
             }),
@@ -377,13 +376,11 @@ export default {
                 fittedBoth: 'A página {page} foi reduzida para caber no tamanho de página comum.',
                 affects: 'A página {page} influencia o tamanho de página comum.',
                 multiple: plural({
-                    zero: '{count} páginas influenciam o tamanho de página comum.',
                     one: '{count} página influencia o tamanho de página comum.',
                     other: '{count} páginas influenciam o tamanho de página comum.',
                 }),
                 reviewPage: 'Rever a página {page}',
                 reviewPages: plural({
-                    zero: 'Rever {count} páginas',
                     one: 'Rever {count} página',
                     other: 'Rever {count} páginas',
                 }),
@@ -391,8 +388,8 @@ export default {
             cutter: 'Posição da linha divisória',
             cutterHint: 'Arraste para a mover; faça duplo clique para repor. Utilize as teclas de seta para pequenos ajustes.',
             contentBoxFor: 'Caixa de conteúdo editável para {half}',
-            placement: 'Colocação de {half}; arraste ou utilize as teclas de seta para encaixar numa âncora',
-            resizeContent: 'Redimensione a caixa de conteúdo {half} do {direction}',
+            placement: 'Colocação da {half}; arraste ou utilize as teclas de seta para encaixar numa âncora',
+            resizeContent: 'Redimensione a caixa de conteúdo da {half} ({direction})',
             resizeDirections: {
                 n: 'borda superior',
                 ne: 'canto superior direito',
@@ -862,7 +859,6 @@ export default {
             reasoningActive: 'A pensar',
             reasoningDone: 'Raciocínio concluído',
             steps: plural({
-                zero: '{count} passos',
                 one: '{count} passo',
                 other: '{count} passos',
             }),
@@ -906,7 +902,7 @@ export default {
         openPdf: 'Abrir ficheiro',
         save: 'Guardar',
         saveAs: 'Guardar como…',
-        saveOptions: 'Opções de gravação',
+        saveOptions: 'Opções para guardar',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir Página Atual',
         exportDocx: 'Exportar documento do Word',
@@ -1186,6 +1182,7 @@ export default {
         invalidRange: 'Introduza um intervalo entre as páginas 1 e {total}.',
         pages: 'Páginas',
         allPages: plural({
+            zero: '{count} páginas',
             one: '{count} página',
             other: 'Todas as {count} páginas',
         }),
@@ -1584,12 +1581,12 @@ export default {
         taskManager: 'Gestor de tarefas',
         showLog: 'Mostrar registo',
         saveLog: 'Guardar registo…',
-        logFileName: 'Registo do EVB Viewer Next',
+        logFileName: 'Registo do {app}',
         guide: 'Guia do EVB Viewer',
         reportProblem: 'Comunicar um problema…',
         troubleshooting: 'Resolução de problemas',
         services: 'Serviços',
-        hideApp: 'Ocultar EVB Viewer Next',
+        hideApp: 'Ocultar {app}',
         hideOthers: 'Ocultar outras',
         showAll: 'Mostrar tudo',
         zoomWindow: 'Zoom',
@@ -1617,11 +1614,11 @@ export default {
         defaultViewer: {
             title: 'Visualizador predefinido',
             message: 'Deseja definir o EVB Viewer como aplicação padrão para ficheiros PDF e DjVu?',
-            messageNext: 'Deseja definir o EVB Viewer Next como aplicação predefinida para ficheiros PDF e DjVu?',
+            messageNext: 'Deseja definir o {app} como aplicação predefinida para ficheiros PDF e DjVu?',
             setDefault: 'Predefinir',
             notNow: 'Agora não',
             dontAskAgain: 'Não perguntar novamente',
-            setFailed: 'Não foi possível definir o EVB Viewer Next como aplicação predefinida.',
+            setFailed: 'Não foi possível definir o {app} como aplicação predefinida.',
             instructionsTitle: 'Como definir como padrão',
             instructionsMac:
                 '1. Clique com o botão direito num ficheiro PDF no Finder\n2. Selecione «Obter informações»\n3. Em «Abrir com», selecione EVB Viewer\n4. Clique em «Alterar tudo»\n\nRepita para ficheiros .djvu se necessário.',
@@ -1702,8 +1699,8 @@ export default {
             argsUnreadable:
                 '{label}: não foi possível desencriptar os argumentos de arranque neste computador. Introduza-os novamente nas Definições.',
             unmatchedQuote: 'Os argumentos de arranque têm aspas por fechar.',
-            shadowSameAsBase: 'A pasta sombra do Codex tem de ser diferente da pasta base.',
-            shadowCodexOnly: '{label}: uma pasta sombra aplica-se apenas a instâncias do Codex.',
+            shadowSameAsBase: 'O diretório pessoal alternativo do Codex tem de ser diferente do diretório base.',
+            shadowCodexOnly: '{label}: um diretório pessoal alternativo aplica-se apenas a instâncias do Codex.',
             instanceNotConfigured: 'A instância de fornecedor do assistente «{id}» não está configurada.',
             storeUnsupported: 'O ficheiro de instâncias de fornecedor do assistente não está num formato suportado.',
             launchArgUnsupported:
@@ -2006,7 +2003,6 @@ export default {
         enterSearchHint:
             'A pesquisa é feita página a página, pelo que as expressões não podem abranger quebras de página. Utilize aspas duplas ("...") para preservar os espaços no início ou no fim.',
         typeMinChars: plural({
-            zero: 'Escreva pelo menos {count} caracteres',
             one: 'Escreva pelo menos {count} caractere',
             other: 'Escreva pelo menos {count} caracteres',
         }),
@@ -2021,7 +2017,6 @@ export default {
         regexTooComplex: 'Esta expressão regular é demasiado complexa. Simplifique-a e tente novamente.',
         queryTooLong: 'Reduza a pesquisa para {count} caracteres ou menos.',
         resultCount: plural({
-            zero: '{count} resultados',
             one: '{count} resultado',
             other: '{count} resultados',
         }),
@@ -2029,7 +2024,6 @@ export default {
         showingRange: 'Correspondências {start}–{end}. Continue com Seguinte ou Anterior.',
         page: 'Página {page}',
         pageWithCount: plural({
-            zero: 'Página {page} ({count} correspondências)',
             one: 'Página {page} ({count} correspondência)',
             other: 'Página {page} ({count} correspondências)',
         }),
@@ -2084,7 +2078,7 @@ export default {
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copyWithPageNumber: 'Copiar com número de página',
         citedPage: '(p. {page})',
-        citedPages: '(pp. {first}-{last})',
+        citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
@@ -2138,7 +2132,6 @@ export default {
         targetUnavailableNonContiguous: 'Selecione páginas seguidas, sem intervalos.',
         targetNone: 'Destino: nenhum. Introduza um intervalo ou selecione miniaturas contíguas.',
         pageWord: plural({
-            zero: 'páginas',
             one: 'página',
             other: 'páginas',
         }),
@@ -2176,13 +2169,11 @@ export default {
         defaultColor: 'Usar cor de texto predefinida',
         setColor: 'Definir cor {color}',
         styleSelectedBookmarks: plural({
-            zero: 'O estilo aplica-se a {count} marcadores selecionados',
             one: 'O estilo aplica-se a {count} marcador selecionado',
             other: 'O estilo aplica-se a {count} marcadores selecionados',
         }),
         removeBookmark: 'Remover marcador',
         removeSelectedBookmarks: plural({
-            zero: 'Remover {count} marcadores selecionados',
             one: 'Remover {count} marcador selecionado',
             other: 'Remover {count} marcadores selecionados',
         }),
@@ -2193,7 +2184,7 @@ export default {
         noFileOpen: 'Nenhum ficheiro aberto',
         unsavedChanges: 'Alterações por guardar: clique para guardar',
         allSaved: 'Todas as alterações guardadas',
-        saveFailed: 'A última tentativa de guardar falhou',
+        saveFailed: 'Falha ao guardar',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2206,19 +2197,16 @@ export default {
     relativeTime: {
         yesterday: 'Ontem',
         daysAgo: plural({
-            zero: 'Há {count} dias',
             one: 'Há {count} dia',
             other: 'Há {count} dias',
         }),
         oneHourAgo: 'Há 1 hora',
         hoursAgo: plural({
-            zero: 'Há {count} horas',
             one: 'Há {count} hora',
             other: 'Há {count} horas',
         }),
         oneMinuteAgo: 'Há 1 minuto',
         minutesAgo: plural({
-            zero: 'Há {count} minutos',
             one: 'Há {count} minuto',
             other: 'Há {count} minutos',
         }),
@@ -2236,7 +2224,6 @@ export default {
         selectAll: 'Selecionar tudo',
         invertSelection: 'Inverter seleção',
         pagesSelected: plural({
-            zero: '{count} páginas selecionadas',
             one: '{count} página selecionada',
             other: '{count} páginas selecionadas',
         }),
@@ -2322,8 +2309,8 @@ export default {
         language: 'Idioma',
         systemTitleBar: 'Usar a barra de título do sistema nas novas janelas',
         defaultViewer: 'Aplicação predefinida',
-        defaultViewerDescription: 'Abrir ficheiros PDF e DjVu no EVB Viewer Next por predefinição.',
-        defaultViewerAlreadyDefault: 'O EVB Viewer Next é a sua aplicação predefinida para PDF e DjVu.',
+        defaultViewerDescription: 'Abrir ficheiros PDF e DjVu no {app} por predefinição.',
+        defaultViewerAlreadyDefault: 'O {app} é a sua aplicação predefinida para PDF e DjVu.',
         uiScale: 'Tamanho da interface',
         uiScaleDescription: 'Auto adapta-se em ecrãs Windows com escala acima de 100%. Escolha uma predefinição para substituir.',
         uiScaleAuto: 'Auto',
@@ -2393,6 +2380,9 @@ export default {
         agentMcpStatusServerStopped: 'O servidor MCP local não está em execução.',
         agentMcpStatusStarting: 'A verificar estado',
         agentMcpStatusError: 'Estado indisponível',
+        agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
+        agentMcpEntryKept:
+            'O MCP externo está desativado, mas a entrada «{name}» nas definições do Codex já não está como o EVB Viewer a criou, por isso continua lá.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',
@@ -2469,13 +2459,35 @@ export default {
         stillInstalling:
             'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
         installIncomplete:
-            'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
+            'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute «sudo dpkg --configure -a». Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
+        setupIncomplete:
+            'A última atualização não foi concluída. Os seus documentos estão seguros. Transfira o instalador a partir do site e execute-o para concluir a atualização.',
         packagesBusy:
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas a sua versão atual continua a funcionar: atualize o sistema e tente novamente, ou transfira a versão e instale-a manualmente.',
         installNeedsAdministrator:
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
+        installForMeDescription:
+            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga.',
+        installForEveryoneDescription: 'Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
+        installInFolderDescription:
+            'Para atualizar a aplicação para todos, um administrador tem de colocar a nova versão nesta pasta: {folder}',
+        imageNotOpened:
+            'A imagem de disco com a nova versão não abriu, por isso nada foi instalado e a sua versão atual continua a funcionar: procure atualizações e tente novamente. Se não resultar, abra a imagem manualmente. Os detalhes indicam onde está.',
+        installForMeAction: 'Instalar só para mim',
+        installWithAdministratorAction: 'Instalar com um administrador',
+        administratorReadyDescription:
+            'A aplicação fecha, o seu trabalho é mantido e abre-se uma janela com a versão {version}. Arraste a aplicação para a pasta Aplicações e escolha «Substituir». O Mac pede então o nome e a palavra-passe de um administrador. No fim, volte a abrir a aplicação.',
+        quitAndOpenAction: 'Sair e abrir',
+        newerCopyTitle: 'Há uma versão mais recente instalada para si',
+        newerCopyDescription:
+            'A versão {version} está na pasta Aplicações dentro da sua pasta pessoal. Os documentos abertos e as alterações por guardar passam para ela.',
+        openNewerCopyAction: 'Abri-la',
+        copyNotStartedTitle: 'A versão mais recente não arrancou',
+        copyNotStartedDescription:
+            'A sua versão mais recente {version} foi aberta, mas não chegou a mostrar uma página. A sua versão atual continua a funcionar: abra novamente a mais recente, ou transfira uma versão e instale-a manualmente. A mais recente está nesta pasta: {folder}',
+        openAgainAction: 'Abri-la novamente',
         installNeedsAdministratorWindows:
             'Só um administrador pode alterar esta aplicação, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e instale-a apenas para si.',
         installMisplaced:
@@ -2483,7 +2495,7 @@ export default {
         installUpdateFolder:
             'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
         installStillRunning:
-            'A aplicação não tinha fechado por completo, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: tente novamente e reinicie o computador se voltar a acontecer.',
+            'Outro programa ainda estava a utilizar os ficheiros da aplicação, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:
             'Não foi possível verificar a atualização, por isso não foi instalada, mas a sua versão atual continua a funcionar: procure atualizações novamente.',
         installChanged:
@@ -2614,7 +2626,7 @@ export default {
                 'O PDF foi alterado noutro programa durante a gravação. A versão que estava no disco imediatamente antes da sua gravação foi conservada ao lado como {path}. As suas alterações continuam abertas aqui; use «Guardar Como» para as conservar.',
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
-                'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+                'Outro programa alterou este PDF depois de o EVB Viewer começar a guardá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             failedSaveKeptOriginal:
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             earlierVersionKept:
@@ -2622,7 +2634,7 @@ export default {
             unclearVersionKept:
                 'Foi conservada como {path} uma versão anterior deste PDF, ou de outro cujo nome só difere nas maiúsculas. Compare os ficheiros antes de eliminar {path}. Este aviso volta sempre que abrir um dos dois PDF, até o fechar.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
-            browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
+            browserStorageDescription: '«{name}» está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
             xfaFormUnsupportedDescription:
                 'Este PDF usa um formulário XFA dinâmico que o EVB Viewer não consegue apresentar. Só são mostradas as páginas estáticas de substituição.',
@@ -2637,6 +2649,7 @@ export default {
             applyingOperation: 'Uma operação ainda está a aplicar alterações. Tente guardar novamente dentro de instantes.',
             signedOriginal: 'Esse ficheiro é um original assinado. Escolha outro nome.',
             incompleteOriginal: 'Esse ficheiro está danificado e pode ainda conter páginas que faltam aqui. Escolha outro nome.',
+            nameTaken: 'Já existe um ficheiro com esse nome. Escolha outro nome.',
             reservedTarget: 'Não é possível guardar o ficheiro nesse local. Escolha outra pasta.',
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
@@ -2670,12 +2683,16 @@ export default {
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
+            appDiskFull:
+                'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            temporaryDiskFull:
+                'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
                 'Não foi possível escrever o ficheiro. Verifique as permissões de escrita e o espaço livre, ou guarde-o noutro local.',
             tooLarge: 'Este PDF é demasiado grande para o EVB Viewer o escrever.',
             fileChanged: 'O ficheiro no disco mudou desde que o abriu. Use «Guardar como» para conservar ambas as versões.',
             workingCopyGone: 'A cópia temporária do documento foi removida, por isso não pode ser guardado. Volte a abrir o ficheiro.',
-            otherFailure: 'Não foi possível guardar. Tente Guardar Como noutra pasta.',
+            otherFailure: 'Não foi possível guardar. Tente «Guardar como» noutra pasta.',
             annotationIdentityTooLong:
                 'O identificador de uma anotação importada excede o limite de {limit} bytes UTF-8. Remova ou recrie essa anotação noutro editor de PDF e volte a abrir o PDF. As suas alterações continuam abertas aqui.',
             nativeFailure: 'Não foi possível escrever as suas alterações no PDF. Continuam abertas aqui.',
@@ -2687,6 +2704,11 @@ export default {
             unencryptedDontShowAgain: 'Não voltar a perguntar',
             unencryptedContinue: 'Guardar sem palavra-passe',
             unencryptedSaveCopy: 'Guardar uma cópia…',
+            assistantRemovedTitle: 'Guardar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde a última vez que foi guardado. Se guardar agora, essa página também desaparece do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento foi alterado antes da exportação. Não foi escrito nada. Reabra-o e tente novamente.',
@@ -2695,6 +2717,7 @@ export default {
             alreadyRunning: 'Já existe uma exportação em curso',
             permissionDenied:
                 'O EVB Viewer não tem permissão para escrever nessa pasta. Escolha outra pasta ou verifique as respetivas permissões.',
+            whiteboardName: 'Nomes como este estão reservados para quadros brancos. Escolha outro nome.',
             fileBusy: 'Um ficheiro nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Liberte espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',
@@ -2780,6 +2803,7 @@ export default {
         },
         annotation: {
             gone: 'Essa anotação já não está disponível.',
+            lockedNote: 'Este comentário está bloqueado no ficheiro. Pode ser lido aqui, mas não alterado.',
             readOnlyLabel: 'Não é possível editar aqui o estilo do contorno desta caixa de texto. A aparência original é mantida.',
             enterText: 'Introduza texto nesta caixa de texto.',
             textBoxMoved: 'A caixa de texto foi movida. O seu rascunho foi conservado.',
@@ -2823,6 +2847,11 @@ export default {
             convert: 'Falha na conversão',
         },
         workspace: {
+            openTabsTitle: 'Não foi possível registar os separadores abertos',
+            openTabsDiskFull:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes, porque o disco com os dados da aplicação está cheio. Liberte espaço no disco onde está esta pasta e volte a sair. Se sair agora, os separadores podem não reabrir da próxima vez: {path}',
+            openTabsNotWritten:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes. Tente sair novamente. Se sair agora, os separadores podem não reabrir da próxima vez.',
             recoveryNoteTooLong: 'A nota aberta é demasiado longa para ser recuperada.',
             recoveryProtectionHint:
                 'Guarde {fileName} para proteger as últimas alterações. Não foi possível criar uma cópia de recuperação.',
@@ -2841,6 +2870,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             hearNoMore: 'Não voltar a avisar',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
+            documentExposed:
+                'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
@@ -2860,7 +2891,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',
             documentNotReopenedDescription:
-                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o ficheiro não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não guardadas em {fileName}. Não foram eliminadas. Estão guardadas em {path} e a aplicação tentará novamente no próximo arranque.',
             openedAsLastSaved: 'O documento foi aberto tal como foi guardado pela última vez.',
@@ -2879,7 +2910,7 @@ export default {
             save: 'Não foi possível guardar as definições. Tente novamente.',
             refusalNotKeptTitle: 'Uma escolha de privacidade não foi guardada',
             refusalNotKept:
-                'Desativou os relatórios de erros ou a contagem de utilização, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
+                'Desativou os relatórios de erros, a contagem de utilização ou o MCP externo, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
             quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Liberte espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',

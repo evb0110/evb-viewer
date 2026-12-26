@@ -76,6 +76,7 @@ fn recognize_with(
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
+            retry: None,
             input: basis.input.clone(),
             pages: Pages::All { count: pages },
             settings,
@@ -287,6 +288,7 @@ fn a_kept_stop_adds_the_finished_pages_and_the_rest_follows() {
     let (tx, rx) = mpsc::channel();
     run::start(
         Request {
+            retry: None,
             input: basis.input.clone(),
             pages: Pages::of(&outline.unread),
             settings: Settings::default(),
@@ -548,7 +550,7 @@ fn review_corrections_apply_to_the_layer_and_undo() {
 }
 
 /// Writes `layer` (an `OcrStructuredPageLayer`) onto page 1 of `pdf` with the engine's `ocrTextLayer`.
-fn with_layer(pdf: &Path, layer: &serde_json::Value, out: &Path) {
+pub(crate) fn with_layer(pdf: &Path, layer: &serde_json::Value, out: &Path) {
     let dir = out.parent().unwrap();
     let json = dir.join(format!(
         "{}.layer.json",

@@ -125,6 +125,26 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
+/// What the read of a whole document gives its history: the annotations, how complete the read is
+/// and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+
+/// What `read_inventory` finds in a blank document of `pages` pages.
+pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
+    let catalog = json!({"pageLabels": [], "bookmarks": []});
+    (
+        Vec::new(),
+        AnnotationInventory {
+            complete: true,
+            omissions: Vec::new(),
+            scanned_page_count: pages,
+            total_page_count: pages,
+            total_records: 0,
+        },
+        Metadata::from_catalog(&catalog, pages as u32),
+    )
+}
+
 /// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
@@ -133,7 +153,7 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
     read_inventory_in(&jobs::app()?, path, total_pages, owner, stop, max_records)
 }
 
@@ -145,7 +165,7 @@ pub(crate) fn read_inventory_in(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());
@@ -166,7 +186,13 @@ pub(crate) fn read_inventory_in(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job())?;
+    let (output, _) = run(annotation_job()).or_else(|error| {
+        if stop.stopped() {
+            Err(error)
+        } else {
+            run(annotation_job())
+        }
+    })?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(&output.path)?),
@@ -273,6 +299,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         Kind::Note => {
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
+            }
+            if entry.get("readOnly") == Some(&Value::Bool(true)) {
+                put("readOnly", Value::Bool(true));
             }
             if let Some(value) = entry.get("recoveryData") {
                 put("recoveryData", value.clone());
@@ -1611,6 +1640,14 @@ mod tests {
         assert_eq!(line.identity.pdf_ref.as_deref(), Some("17 0 R"));
         assert_eq!(line.fields["tool"], "draw");
         assert!(line.fields["strokes"].is_array());
+        // Locked in the file: kept as such, so nothing changes it.
+        let mut locked = parsed()
+            .into_iter()
+            .find(|entry| entry["kind"] == "note")
+            .unwrap();
+        locked["readOnly"] = json!(true);
+        let locked = from_parse(&locked).unwrap();
+        assert!(crate::pilot_edit::locked(&locked) && !movable(&locked));
         // A foreign record is not taken.
         assert!(
             from_parse(&json!({"kind": "foreign", "name": "x", "objectNumber": 3,

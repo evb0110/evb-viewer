@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     engine,
-    jobs::{self, Spec, Supervisor, checkpoint::FINISHED_ONLY},
+    jobs::{self, Spec, Supervisor},
     store::drill,
 };
 use serde_json::{Value, json};
@@ -102,8 +102,31 @@ impl Outline {
                 .filter_map(|item| item.as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         };
+        let unread: Vec<_> = report["unreadPages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|page| page.as_u64().map(|page| page as u32))
+            .collect();
+        let errors = strings(&report["errors"]);
+        let textless = if report["noTextPages"].is_u64() {
+            count("noTextPages")
+        } else if errors.is_empty() {
+            count("requestedPages")
+                .saturating_sub(count("recognizedPages"))
+                .saturating_sub(count("skippedPages"))
+                .saturating_sub(unread.len() as u32)
+        } else {
+            // Failures are not clean no-text results.
+            report["diagnostics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|d| d["code"] == "OCR_NO_TEXT_RECOGNIZED")
+                .count() as u32
+        };
         Self {
-            errors: strings(&report["errors"]),
+            errors,
             diagnostics: report["diagnostics"]
                 .as_array()
                 .into_iter()
@@ -118,15 +141,8 @@ impl Outline {
                 .collect(),
             omitted: count("omittedCount"),
             read: count("recognizedPages"),
-            textless: count("requestedPages")
-                .saturating_sub(count("recognizedPages"))
-                .saturating_sub(count("skippedPages")),
-            unread: report["unreadPages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|page| page.as_u64().map(|page| page as u32))
-                .collect(),
+            textless,
+            unread,
         }
     }
 
@@ -188,6 +204,7 @@ pub struct Request {
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
+    pub retry: Option<jobs::OcrWork>,
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` and `keep` do.
@@ -198,6 +215,7 @@ pub struct Handle {
     keep: Arc<AtomicBool>,
     /// The job that writes the finished pages after `keep` has stopped the reading.
     writer: jobs::Stop,
+    pub(crate) work: jobs::OcrWork,
 }
 
 impl Handle {
@@ -211,7 +229,7 @@ impl Handle {
     /// Stops reading. The run goes on to a result with the pages it finished.
     pub fn keep(&self) {
         self.keep.store(true, Ordering::Release);
-        self.job.stop_keeping();
+        self.job.stop();
     }
 
     pub fn keeping(&self) -> bool {
@@ -285,7 +303,11 @@ pub fn start(
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
 ) -> Handle {
-    let handle = Handle::default();
+    let handle = Handle {
+        work: request.retry.clone().unwrap_or_default(),
+        keep: Arc::new(AtomicBool::new(request.retry.is_some())),
+        ..Default::default()
+    };
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
@@ -300,6 +322,11 @@ pub fn start(
         } else {
             finish
         };
+        if matches!(finish, Finish::Cancelled | Finish::NothingToDo(_)) {
+            run.work.retire();
+        } else if !run.keeping() && matches!(finish, Finish::Failed { .. }) {
+            run.work.release();
+        }
         events(Event::Finished(finish));
     });
     handle
@@ -345,7 +372,11 @@ fn recognize(
         pages,
         settings,
         owner,
+        retry,
     } = request;
+    if retry.is_some() {
+        return write_finished(request, supervisor, handle, events);
+    }
     events(Event::Phase(Phase::Preparing));
     let preflight = engine_run(
         supervisor,
@@ -438,15 +469,15 @@ fn recognize(
         total: requested,
     }));
     let job = engine_options(pages, settings, &all, false);
-    let run = engine_run(
-        supervisor,
-        handle,
+    let run = supervisor.run_ocr(
         Spec {
             owner: *owner,
-            job: job.clone(),
-            inputs: inputs.clone(),
+            job,
+            inputs,
             resumable: true,
         },
+        &handle.work,
+        &handle.job,
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
@@ -455,30 +486,52 @@ fn recognize(
             }))
         },
     );
-    let stopped = run.is_err() && handle.keeping() && !handle.cancelled();
-    let run = if stopped {
-        // The same job over the same bytes finds the finished pages in its checkpoint. A failure
-        // leaves them there, so the next run with these settings goes on from them.
-        events(Event::Phase(Phase::Keeping));
-        let mut job = job;
-        job["options"][FINISHED_ONLY] = json!(true);
-        let spec = Spec {
-            owner: *owner,
-            job,
-            inputs,
-            resumable: true,
-        };
-        supervisor.run_short(spec, &handle.writer)
-    } else {
-        run
+    if run.is_err() && handle.keeping() && !handle.cancelled() {
+        return write_finished(request, supervisor, handle, events);
+    }
+    checked(input, run, handle, events)
+}
+
+/// This job only assembles checkpointed layers. It needs no models, and a
+/// retry after a refusal reads no more pages than the original stop did.
+fn write_finished(
+    request: &Request,
+    supervisor: &Supervisor,
+    handle: &Handle,
+    events: &dyn Fn(Event),
+) -> Finish {
+    events(Event::Phase(Phase::Keeping));
+    let mut job = engine_options(&request.pages, &request.settings, &[], false);
+    job["options"]["finishedOnly"] = json!(true);
+    let spec = Spec {
+        owner: request.owner,
+        job,
+        inputs: vec![request.input.clone()],
+        resumable: false,
     };
+    let run = supervisor.run_ocr(spec, &handle.work, &handle.writer, &mut |_, _| {});
+    checked(&request.input, run, handle, events)
+}
+
+fn checked(
+    input: &Path,
+    run: Result<(Option<jobs::Output>, Value), Option<engine::Error>>,
+    handle: &Handle,
+    events: &dyn Fn(Event),
+) -> Finish {
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
         Err(error) => return failed("engine", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
-    if stopped && outline.read == 0 {
+    if handle.keeping()
+        && outline.read == 0
+        && matches!(
+            report["outcome"].as_str(),
+            Some("no-text-recognized" | "no-pages-to-process")
+        )
+    {
         return Finish::Cancelled;
     }
     match report["outcome"].as_str() {
@@ -521,6 +574,19 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
+
+    #[test]
+    fn stopped_ocr_never_counts_unread_or_failed_pages_as_textless() {
+        let mut report = json!({"requestedPages": 500, "recognizedPages": 400,
+            "skippedPages": 0, "unreadPages": (401..=500).collect::<Vec<_>>()});
+        assert_eq!(Outline::from_report(&report).textless, 0);
+        report["recognizedPages"] = json!(397);
+        report["skippedPages"] = json!(1);
+        assert_eq!(Outline::from_report(&report).textless, 2);
+        report["errors"] = json!(["page failed"]);
+        report["diagnostics"] = json!([{"code": "OCR_NO_TEXT_RECOGNIZED"}]);
+        assert_eq!(Outline::from_report(&report).textless, 1);
+    }
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.

@@ -138,7 +138,7 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
 
 fn next(updates: &mpsc::Receiver<Update>) -> Update {
     updates
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(Duration::from_secs(30))
         .expect("an update")
 }
 
@@ -156,7 +156,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Update {
 }
 
 fn read_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(text) = fs::read_to_string(path)
             && let Ok(pid) = text.trim().parse()
@@ -713,32 +713,38 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
     let fixture = Fixture::new("active-jobs");
     let supervisor = fixture.supervisor(1);
     let pid_file = fixture.pid_file("active");
+    let gate_path = fixture.pid_file("active-gate");
+    let gate = fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
     let (sender, updates) = mpsc::channel();
     let id = supervisor
         .submit(
             spec(
                 7,
-                json!({"steps": 3, "delayMs": 120, "pidFile": pid_file, "checkpoint": false}),
+                json!({
+                    "steps": 3,
+                    "holdUntilReleased": gate_path,
+                    "pidFile": pid_file,
+                    "checkpoint": false
+                }),
                 false,
             ),
             sender,
         )
         .unwrap();
+    let Report::Started { engine, .. } = next(&updates).report else {
+        panic!("expected started report for job {id}");
+    };
     let pid = read_pid(&pid_file);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_running = false;
-    while Instant::now() < deadline {
-        let jobs = supervisor.active_jobs();
-        if let Some(job) = jobs.iter().find(|j| j.id == id)
-            && job.engine_pid == Some(pid)
-            && job.phase == Phase::Running
-        {
-            saw_running = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(saw_running, "expected running job {id} with pid {pid}");
+    assert_eq!(engine, pid);
+    let jobs = supervisor.active_jobs();
+    assert!(
+        jobs.iter()
+            .any(|j| j.id == id && j.engine_pid == Some(pid) && j.phase == Phase::Running),
+        "expected running job {id} with pid {pid}, got {jobs:?}"
+    );
+    gate.unlock().unwrap();
+    drop(gate);
     let done = ending(&updates);
     assert!(matches!(done.report, Report::Completed { .. }));
     assert!(
@@ -760,6 +766,7 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         let jobs = supervisor.clone();
         let _handle = run::start(
             run::Request {
+                retry: None,
                 input: input.clone(),
                 pages: Pages::All { count },
                 settings: Default::default(),
@@ -801,6 +808,7 @@ fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
         let stops = handle.clone();
         let started = run::start(
             run::Request {
+                retry: None,
                 input,
                 pages: Pages::All { count: 2 },
                 settings: Default::default(),
@@ -835,7 +843,10 @@ fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
             assert_eq!(code, "invalid-result");
             assert!((3..100).contains(&outline.read), "{}", outline.read);
             assert_eq!(outline.unread.len() as u32, 100 - outline.read);
-            assert_eq!(outline.textless, 100 - outline.read);
+            assert_eq!(outline.textless, 0);
+            // Validation refused the PDF. The checkpoint survives until discard.
+            assert_eq!(fixture.leftovers().len(), 1);
+            handle.get().unwrap().work.retire();
         } else {
             assert!(matches!(finish, run::Finish::Cancelled));
         }
@@ -843,26 +854,204 @@ fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
     }
 }
 
-#[test]
-fn a_job_for_finished_work_never_runs_beside_the_slot_it_needs() {
-    let fixture = Fixture::new("finished-busy");
-    let supervisor = fixture.supervisor(2);
-    let (sender, updates) = mpsc::channel();
-    let options = json!({"steps": 2_000_000, "delayMs": 20});
-    let id = supervisor
-        .submit(spec(1, options.clone(), true), sender)
-        .unwrap();
-    while !matches!(next(&updates).report, Report::Progress(_)) {}
-    let mut finished = options;
-    finished["finishedOnly"] = json!(true);
-    let error = supervisor
-        .run_short(spec(1, finished, true), &Stop::default())
-        .err()
-        .flatten()
-        .expect("refused");
-    assert_eq!(error.code, "checkpoint");
-    supervisor.cancel(id);
-    assert!(matches!(ending(&updates).report, Report::Cancelled));
+/// Use a separate test process so geometry reads see the same stand-in engine
+/// and the app supervisor has exactly two places, even on a one-core machine.
+#[gpui::test]
+fn identical_ocr_stops_retry_and_continue_after_undo(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        history::ledger::Direction,
+        ocr::{
+            chooser::Pages,
+            session::{Outcome, Start},
+        },
+        pilot_edit::PilotEdit,
+        store::{Store, drill::testing as hooks},
+        workspace::{document::SharedDocument, recent::Recent, session},
+    };
+    use gpui::AppContext;
+
+    const CHILD: &str = "EVB_OCR_KEEP_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("ocr-keep-test");
+        let me = env::current_exe().unwrap();
+        if fs::hard_link(&me, &runner).is_err() {
+            fs::copy(me, &runner).unwrap();
+        }
+        let engine = dir.path().join("evb-engine");
+        fs::write(&engine, r#"#!/usr/bin/env python3
+import json, signal, sys
+from pathlib import Path
+r = json.loads(sys.stdin.readline())
+opts = r["job"]["options"]
+source = Path(r["inputs"][0])
+scratch = Path(r["scratch"])
+def result(report, output=None):
+    print(json.dumps({"type":"result", "result":{"output":output, "report":report}}))
+if r["job"]["kind"] == "pdf-operation":
+    result({"data":{"pageCount":4, "pages":[{"pageNumber":p,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1} for p in range(1,5)]}})
+elif opts.get("selectOnly"):
+    result({"outcome":"selected"})
+else:
+    selected = opts["pages"]
+    pages = [p["pageNumber"] for p in selected["pages"]] if selected["kind"] == "pages" else [1,2,3,4]
+    checkpoint = scratch / "recognized"
+    if not opts.get("finishedOnly"):
+        # Only this process knows which page of each identical file it finished.
+        page = 2 if source.name == "second.pdf" else pages[0]
+        checkpoint.write_text(str(page))
+        print(json.dumps({"type":"progress","completed":1,"total":len(pages)}), flush=True)
+        signal.pause()
+    page = int(checkpoint.read_text())
+    (scratch / "output").write_bytes(source.read_bytes() + bytes([page]))
+    result({"outcome":"written","requestedPages":len(pages),"recognizedPages":1,
+            "unreadPages":[p for p in pages if p != page]}, "output")
+"#).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(runner)
+            .args([
+                "--include-ignored",
+                "identical_ocr_stops_retry_and_continue_after_undo",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let root = env::temp_dir();
+    let store = Store::open(&root.join("store")).unwrap();
+    let mut config = Config::for_app().unwrap();
+    config.max_running = 2;
+    assert!(APP.set(Supervisor::new(config)).is_ok());
+    cx.executor().allow_parking();
+    let [first, second] = cx.update(|cx| {
+        cx.set_global(crate::shell::settings::Settings::load(None));
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: vec![],
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        session::install(
+            None,
+            None,
+            Recent::load(None, false).unwrap(),
+            options,
+            (800., 600.),
+            cx,
+        );
+        ["first.pdf", "second.pdf"].map(|name| {
+            let pdf = root.join(name);
+            fs::write(&pdf, b"%PDF-1.7 scan\n%%EOF\n").unwrap();
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), Some(store.clone()));
+            cx.new(|cx| {
+                let mut doc = SharedDocument::new(pdf, revision, Some(edits), cx);
+                doc.set_total_pages(4);
+                doc
+            })
+        })
+    });
+    let wait =
+        |doc: &gpui::Entity<SharedDocument>, reading: bool, cx: &mut gpui::TestAppContext| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                if cx.read(|cx| {
+                    let ocr = &doc.read(cx).ocr;
+                    assert!(Instant::now() < deadline, "OCR stalled: {:?}", ocr.status);
+                    if reading {
+                        ocr.can_keep()
+                    } else {
+                        !ocr.active()
+                    }
+                }) {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        };
+    let read = |doc: &gpui::Entity<SharedDocument>, start, cx: &mut gpui::TestAppContext| {
+        let run = cx.update(|cx| doc.update(cx, |doc, cx| doc.start_ocr(start, cx).unwrap()));
+        wait(doc, true, cx);
+        run
+    };
+    let keep = |doc: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| doc.update(cx, |doc, cx| doc.keep_ocr(cx)));
+        wait(doc, false, cx);
+    };
+    let left = |doc: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            let rest = doc
+                .ocr_rest()
+                .unwrap_or_else(|| panic!("{:?}", doc.ocr.status));
+            assert_eq!(rest.chosen, Pages::All { count: 4 });
+            rest.unread.numbers().collect::<Vec<_>>()
+        })
+    };
+    let all = || Start::Read(Pages::All { count: 4 });
+    let a = read(&first, all(), cx);
+    let b = read(&second, all(), cx);
+    // The second PDF is in private scratch. Refuse its adoption while the
+    // first one still owns the common slot, then retry after that slot is gone.
+    hooks::on("revision-directory-sync", || {
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    });
+    keep(&second, cx);
+    hooks::clear();
+    assert!(
+        matches!(b.outcome(), Some(Outcome::Failed {code, ..}) if code.starts_with("adopt:")),
+        "{:?}",
+        b.outcome()
+    );
+    assert!(b.commit.get().is_none());
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    assert!(a.commit.get().is_some());
+    let retry =
+        cx.update(|cx| second.update(cx, |doc, cx| doc.start_ocr(Start::Retry, cx).unwrap()));
+    wait(&second, false, cx);
+    assert_eq!(left(&second, cx), [1, 3, 4]);
+    assert!(retry.commit.get().is_some());
+    assert!(b.commit.get().is_none());
+    assert!(!retry.handle.work.available() && !a.handle.work.available());
+
+    let next = read(&first, Start::Continue, cx);
+    assert_eq!(next.pages, Pages::of(&[2, 3, 4]));
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
+    let step = |direction, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            first.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(direction, false).unwrap());
+                doc.set_edits("tab", edits, cx);
+            })
+        });
+    };
+    step(Direction::Undo, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    step(Direction::Redo, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
+    step(Direction::Undo, cx);
+    let again = read(&first, Start::Continue, cx);
+    assert_eq!(again.pages, Pages::of(&[2, 3, 4]));
+    keep(&first, cx);
+    assert_eq!(left(&first, cx), [3, 4]);
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

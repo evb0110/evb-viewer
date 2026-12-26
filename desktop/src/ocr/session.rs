@@ -6,9 +6,13 @@ use super::{
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{jobs::eta::Estimate, shell::catalog::Strings};
+use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -37,30 +41,72 @@ pub enum Status {
     Finished(Outcome),
 }
 
-/// What a stopped run left to read. The pages it finished are in the document, so this says only where
-/// to go on. It belongs to the file revision with those pages: an Undo of them or a change of the
-/// pages hides it, and their Redo brings it back.
+/// The unread part of a selection, on the history side that holds its finished pages.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rest {
     pub settings: Settings,
-    /// The pages the reader chose for the stopped run.
     pub chosen: Pages,
     pub unread: Pages,
-    pub revision: u64,
+}
+
+pub enum Start {
+    Read(Pages),
+    Continue,
+    Retry,
+}
+
+/// A stopped run whose pages have not yet reached the document.
+pub struct Retry {
+    pub basis: Arc<crate::pilot_edit::OcrBasis>,
+    pub chosen: Pages,
+    pub run: Arc<Run>,
+}
+
+/// One admitted run: what it was asked for, its own stop and its own ending. Whoever
+/// started it keeps it, so a later run of the document never answers for it.
+pub struct Run {
+    pub settings: Settings,
+    pub pages: Pages,
+    /// What applying its result changed.
+    pub commit: Commit,
+    pub(crate) handle: Handle,
+    outcome: OnceLock<Outcome>,
+}
+
+impl Run {
+    pub fn new(settings: Settings, pages: Pages, handle: Handle) -> Arc<Self> {
+        Arc::new(Self {
+            settings,
+            pages,
+            commit: Commit::default(),
+            handle,
+            outcome: OnceLock::new(),
+        })
+    }
+
+    /// How this run ended, or none while it goes on.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.outcome.get()
+    }
 }
 
 #[derive(Default)]
 pub struct Session {
+    /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     /// The languages were chosen or used in this file. Until then it offers those of the last OCR.
     pub own_languages: bool,
     pub status: Status,
+    /// The last admitted run, running or finished.
+    pub run: Option<Arc<Run>>,
+    /// The run an assistant request still waits for; its cancel means that one. Only the request
+    /// holds it, so this ends with the request.
+    pub awaited: Weak<Arc<Run>>,
     /// How long the pages of the run still take.
     pub estimate: Estimate,
-    pub handle: Option<Handle>,
-    /// A stop that drops the finished pages was asked for and the run has not ended yet.
+    /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
-    pub rest: Option<Rest>,
+    pub retry: Option<Retry>,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -104,21 +150,56 @@ impl Session {
     /// Stops reading and goes on to add the finished pages to the document.
     pub fn keep(&mut self) {
         if self.can_keep()
-            && let Some(handle) = &self.handle
+            && let Some(run) = &self.run
         {
-            handle.keep();
+            run.handle.keep();
             self.status = Status::Running(Phase::Keeping);
         }
     }
 
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
-        if self.active() {
-            if let Some(handle) = &self.handle {
-                handle.cancel();
-            }
+        if self.active()
+            && let Some(run) = &self.run
+        {
+            run.handle.cancel();
             self.stopping = true;
         }
+    }
+
+    /// Whether an assistant's cancel has a run to stop: the one its request waits
+    /// for, or else whichever goes on.
+    pub fn assistant_may_cancel(&self) -> bool {
+        let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
+        self.active() && !self.awaited.upgrade().is_some_and(ended)
+    }
+
+    /// Admits a run and shows it from its first phase.
+    pub fn begin(&mut self, run: Arc<Run>) {
+        self.run = Some(run);
+        self.stopping = false;
+        self.unseen = false;
+        self.status = Status::Running(Phase::Preparing);
+        self.estimate = Estimate::default();
+    }
+
+    pub fn current(&self, run: &Arc<Run>) -> bool {
+        self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run))
+    }
+
+    /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
+    pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
+        let _ = run.outcome.set(outcome.clone());
+        if !self.current(run) {
+            return;
+        }
+        if !matches!(outcome, Outcome::Failed { .. } | Outcome::Changed) {
+            self.retry = None;
+        }
+        self.unseen = true;
+        self.status = Status::Finished(outcome);
+        self.stopping = false;
+        self.generation += 1;
     }
 
     /// Models whose download failed in the last run, for the picker's error state.

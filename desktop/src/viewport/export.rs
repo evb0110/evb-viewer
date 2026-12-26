@@ -245,12 +245,7 @@ impl Viewer {
             .any(|code| registry::language(code).is_some_and(|l| l.rtl));
         let owner = source.owner;
         let selected_count = pages.len() as u32;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -1077,7 +1072,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
-        let folder = source.destination.parent().unwrap_or(Path::new("."));
+        let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
@@ -1087,7 +1082,7 @@ impl Viewer {
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
         let previous = window.focused(cx);
-        let response = cx.prompt_for_new_path(folder, Some(&name));
+        let response = cx.prompt_for_new_path(&folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
         self.export.last_result = None;
@@ -2072,6 +2067,12 @@ mod tests {
             assert_eq!(viewer.document.as_ref().unwrap().path, path);
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
+            // What is made for the new file is stored for the version that opened.
+            let opened = &viewer.shared().unwrap().read(cx).scan.on_disk;
+            assert_eq!(
+                opened.as_ref().unwrap().file.version,
+                crate::store::witness::approval(&path).unwrap()
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2169,6 +2170,14 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
                 .is_some_and(|d| d.contains("PRINT_SENTINEL"))
         );
         assert!(!toast.title.contains("PRINT_SENTINEL"));
+
+        viewer.print_failure(
+            crate::engine::Error::new("no-service", "PRINT_SENTINEL"),
+            cx,
+        );
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
 }
 

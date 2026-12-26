@@ -123,7 +123,7 @@ export default {
             mixedNote: 'Bildbereiche wirken im Ausgabemodus „Text + Bilder“.',
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
-            resizeHandle: 'Bereich von {direction} aus skalieren',
+            resizeHandle: 'Bereich skalieren ({direction})',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -390,8 +390,8 @@ export default {
             cutter: 'Position der Trennlinie',
             cutterHint: 'Zum Verschieben ziehen; zum Zurücksetzen doppelklicken. Mit den Pfeiltasten schrittweise verschieben.',
             contentBoxFor: 'Bearbeitbares Inhaltsfeld für {half}',
-            placement: 'Platzierung von {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
-            resizeContent: 'Größe des Inhaltsrahmens für {half} über {direction} ändern',
+            placement: 'Platzierung: {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
+            resizeContent: 'Größe des Inhaltsrahmens für die {half} ändern ({direction})',
             resizeDirections: {
                 n: 'Oberkante',
                 ne: 'obere rechte Ecke',
@@ -1590,12 +1590,12 @@ export default {
         taskManager: 'Task-Manager',
         showLog: 'Protokoll anzeigen',
         saveLog: 'Protokoll speichern…',
-        logFileName: 'EVB Viewer Next Protokoll',
+        logFileName: '{app} Protokoll',
         guide: 'EVB Viewer-Handbuch',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',
-        hideApp: 'EVB Viewer Next ausblenden',
+        hideApp: '{app} ausblenden',
         hideOthers: 'Andere ausblenden',
         showAll: 'Alle einblenden',
         zoomWindow: 'Zoomen',
@@ -1623,11 +1623,11 @@ export default {
         defaultViewer: {
             title: 'Standard-Viewer',
             message: 'Möchten Sie EVB Viewer als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
-            messageNext: 'Möchten Sie EVB Viewer Next als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
+            messageNext: 'Möchten Sie {app} als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
             setDefault: 'Als Standard festlegen',
             notNow: 'Nicht jetzt',
             dontAskAgain: 'Nicht mehr fragen',
-            setFailed: 'EVB Viewer Next konnte nicht als Standardanwendung festgelegt werden.',
+            setFailed: '{app} konnte nicht als Standardanwendung festgelegt werden.',
             instructionsTitle: 'Als Standard festlegen',
             instructionsMac:
                 '1. Rechtsklick auf eine PDF-Datei im Finder\n2. Wählen Sie „Informationen“\n3. Unter „Öffnen mit“ wählen Sie EVB Viewer\n4. Klicken Sie auf „Alle ändern“\n\nWiederholen Sie dies bei Bedarf für .djvu-Dateien.',
@@ -1715,8 +1715,8 @@ export default {
             argsUnreadable:
                 '{label}: Die Startargumente konnten auf diesem Computer nicht entschlüsselt werden. Geben Sie sie in den Einstellungen erneut ein.',
             unmatchedQuote: 'Die Startargumente enthalten ein Anführungszeichen ohne Gegenstück.',
-            shadowSameAsBase: 'Ein Codex-Schattenverzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
-            shadowCodexOnly: '{label}: Ein Schattenverzeichnis gilt nur für Codex-Instanzen.',
+            shadowSameAsBase: 'Ein Codex-Shadow-Home-Verzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
+            shadowCodexOnly: '{label}: Ein Shadow-Home-Verzeichnis gilt nur für Codex-Instanzen.',
             instanceNotConfigured: 'Die Assistenten-Anbieterinstanz „{id}“ ist nicht eingerichtet.',
             storeUnsupported: 'Die Datei der Assistenten-Anbieterinstanzen hat kein unterstütztes Format.',
             launchArgUnsupported:
@@ -2204,7 +2204,7 @@ export default {
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
-        saveFailed: 'Letztes Speichern fehlgeschlagen',
+        saveFailed: 'Speichern fehlgeschlagen',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2329,8 +2329,8 @@ export default {
         language: 'Sprache',
         systemTitleBar: 'Systemtitelleiste für neue Fenster verwenden',
         defaultViewer: 'Standardanwendung',
-        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in EVB Viewer Next öffnen.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next ist Ihre Standardanwendung für PDF und DjVu.',
+        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in {app} öffnen.',
+        defaultViewerAlreadyDefault: '{app} ist Ihre Standardanwendung für PDF und DjVu.',
         uiScale: 'Oberflächengröße',
         uiScaleDescription:
             'Auto passt sich auf Windows-Displays mit Skalierung über 100 % an. Wählen Sie eine Voreinstellung zum Überschreiben.',
@@ -2404,6 +2404,9 @@ export default {
         agentMcpStatusServerStopped: 'Der lokale MCP-Server läuft nicht.',
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
+        agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
+        agentMcpEntryKept:
+            'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2481,12 +2484,34 @@ export default {
             'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
         installIncomplete:
             'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
+        setupIncomplete:
+            'Das letzte Update wurde nicht abgeschlossen. Ihre Dokumente sind sicher. Laden Sie das Setup von der Website herunter und führen Sie es aus, um das Update abzuschließen.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
             'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installNeedsAdministrator:
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
+        installForMeDescription:
+            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
+        installForEveryoneDescription: 'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+        installInFolderDescription:
+            'Um die App für alle zu aktualisieren, muss ein Administrator die neue Version in diesen Ordner legen: {folder}',
+        imageNotOpened:
+            'Das Image mit der neuen Version wurde nicht geöffnet. Es wurde nichts installiert, und Ihre aktuelle Version funktioniert weiter: Suchen Sie nach Updates und versuchen Sie es erneut. Hilft das nicht, öffnen Sie das Image selbst. Wo es liegt, steht in den Details.',
+        installForMeAction: 'Nur für mich installieren',
+        installWithAdministratorAction: 'Mit Administrator installieren',
+        administratorReadyDescription:
+            'Die App wird beendet, Ihre Arbeit bleibt erhalten und ein Fenster mit Version {version} öffnet sich. Ziehen Sie die App auf den Ordner „Programme“ und wählen Sie „Ersetzen“. Ihr Mac fragt dann nach Name und Passwort eines Administrators. Öffnen Sie die App danach wieder.',
+        quitAndOpenAction: 'Beenden und öffnen',
+        newerCopyTitle: 'Eine neuere Version ist für Sie installiert',
+        newerCopyDescription:
+            'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',
+        openNewerCopyAction: 'Öffnen',
+        copyNotStartedTitle: 'Die neuere Version ist nicht gestartet',
+        copyNotStartedDescription:
+            'Ihre neuere Version {version} wurde geöffnet, kam aber nicht dazu, eine Seite zu zeigen. Ihre aktuelle Version funktioniert weiter: Öffnen Sie die neuere noch einmal, oder laden Sie eine Version herunter und installieren Sie sie selbst. Die neuere liegt in diesem Ordner: {folder}',
+        openAgainAction: 'Noch einmal öffnen',
         installNeedsAdministratorWindows:
             'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
         installMisplaced:
@@ -2494,7 +2519,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
         installStillRunning:
-            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+            'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:
             'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installChanged:
@@ -2655,6 +2680,7 @@ export default {
             signedOriginal: 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen.',
             incompleteOriginal:
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
+            nameTaken: 'Eine Datei mit diesem Namen ist dort schon vorhanden. Wählen Sie einen anderen Dateinamen.',
             reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
@@ -2691,6 +2717,10 @@ export default {
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            appDiskFull:
+                'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            temporaryDiskFull:
+                'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             tooLarge: 'Dieses PDF ist zu groß, als dass EVB Viewer es schreiben könnte.',
@@ -2710,6 +2740,11 @@ export default {
             unencryptedDontShowAgain: 'Nicht mehr fragen',
             unencryptedContinue: 'Ohne Passwort speichern',
             unencryptedSaveCopy: 'Kopie speichern…',
+            assistantRemovedTitle: 'Ohne die entfernten Seiten speichern?',
+            assistantRemovedDescription: plural({
+                one: 'Der Assistent hat seit dem letzten Speichern {count} Seite aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlt diese Seite auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+                other: 'Der Assistent hat seit dem letzten Speichern {count} Seiten aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlen diese Seiten auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+            }),
         },
         export: {
             documentChanged:
@@ -2719,6 +2754,7 @@ export default {
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
+            whiteboardName: 'Solche Namen sind Whiteboards vorbehalten. Wählen Sie einen anderen Namen.',
             fileBusy:
                 'Eine Datei in diesem Ordner wird von einem anderen Programm verwendet. Schließen Sie das Programm und exportieren Sie erneut.',
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
@@ -2810,6 +2846,7 @@ export default {
         },
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
+            lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',
@@ -2856,6 +2893,11 @@ export default {
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
+            openTabsTitle: 'Die geöffneten Tabs konnten nicht festgehalten werden',
+            openTabsDiskFull:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten, weil der Datenträger mit ihren eigenen Daten voll ist. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und beenden Sie die App erneut. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet: {path}',
+            openTabsNotWritten:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten. Versuchen Sie erneut, die App zu beenden. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet.',
             recoveryNoteTooLong: 'Die offene Notiz ist zu lang für die Wiederherstellung.',
             recoveryProtectionHint:
                 'Speichern Sie {fileName}, um die letzten Änderungen zu sichern. Eine Wiederherstellungskopie konnte nicht angelegt werden.',
@@ -2876,6 +2918,8 @@ export default {
             hearNoMore: 'Nicht mehr darauf hinweisen',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            documentExposed:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen in {path}. Starten Sie keine ältere Version von EVB Viewer, bis diese Dateien in einen anderen Ordner verschoben sind, denn sie würde sie löschen.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
@@ -2897,7 +2941,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
-                '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
+                'Die Anzeige wurde beendet, während {fileName} geöffnet wurde. Deshalb wurde die Datei nicht wieder geöffnet. Sie können sie über „Zuletzt verwendete Dateien“ erneut öffnen.',
             unsavedWorkKeptDescription:
                 'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
             openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',
@@ -2916,7 +2960,7 @@ export default {
             save: 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
             refusalNotKeptTitle: 'Eine Datenschutzauswahl ist nicht gespeichert',
             refusalNotKept:
-                'Sie haben Fehlerberichte oder die Nutzungszählung ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann beides wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
+                'Sie haben Fehlerberichte, die Nutzungszählung oder externes MCP ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann das wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',
