@@ -445,6 +445,12 @@ impl Editor {
         self.notice_warning = persistent_warning;
     }
 
+    /// A freehand stroke is being drawn. The wheel leaves the page still under it; a figure or a text
+    /// box follows a scroll, so it can reach past the window.
+    pub(super) fn inking(&self) -> bool {
+        self.stroke.is_some()
+    }
+
     /// A tool is dragging out a stroke, a figure or a text box.
     pub(super) fn drawing(&self) -> bool {
         self.stroke.is_some() || self.sketch.is_some() || self.placing.is_some()
