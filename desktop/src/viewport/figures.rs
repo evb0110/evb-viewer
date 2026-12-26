@@ -361,7 +361,7 @@ fn saved_pixels(
         slice: json!({"intent": "none", "stamp": object}),
     })?;
     // The page behind the picture carries the notice when rows are missing.
-    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
+    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile, _)) = answer(session, READ_TIMEOUT)?
     else {
         return Err(unexpected());
     };
