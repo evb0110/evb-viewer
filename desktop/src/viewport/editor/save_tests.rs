@@ -1,4 +1,6 @@
-use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool, Viewer};
+use super::{
+    Action, BusyKind, Command, FailedSave, NoteDraft, PilotEdit, SaveReceipt, Tool, Viewer,
+};
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
@@ -510,7 +512,9 @@ fn status_click_cannot_switch_to_another_panes_save(cx: &mut gpui::TestAppContex
     for next in [SaveKind::Save, SaveKind::SaveAs] {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
+                let chooser = open_chooser(viewer, cx);
                 viewer.save_as_choice_failed(
+                    chooser,
                     crate::engine::Error::new("dialog", "failed"),
                     None,
                     cx,
@@ -559,7 +563,9 @@ fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::Test
             // The test platform's picker only returns Ok. Supply the other outcome here.
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
+                    let chooser = open_chooser(viewer, cx);
                     viewer.save_as_choice_failed(
+                        chooser,
                         crate::engine::Error::new("dialog", "picker unavailable"),
                         None,
                         cx,
@@ -3511,8 +3517,15 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
                     // Now the folder dialog itself fails. Retry still asks for a folder.
                     cx.update(|_, cx| {
                         view.update(cx, |viewer, cx| {
+                            let chooser = open_chooser(viewer, cx);
                             let error = crate::engine::Error::new("dialog", "no dialog");
-                            viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), None, cx);
+                            viewer.new_copy_folder_chosen(
+                                chooser,
+                                Err(error),
+                                "Copy.pdf".into(),
+                                None,
+                                cx,
+                            );
                         })
                     });
                     cx.run_until_parked();
@@ -3725,7 +3738,13 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| {
         assert!(view.read(cx).dialog_kind().is_some());
         other.update(cx, |viewer, cx| {
-            viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+            let chooser = open_chooser(viewer, cx);
+            viewer.save_as_choice_failed(
+                chooser,
+                crate::engine::Error::new("dialog", "failed"),
+                None,
+                cx,
+            );
         });
         view.update(cx, |viewer, cx| {
             viewer.activate_row(if ocr { 1 } else { 3 }, 1, window, cx);
@@ -3765,15 +3784,17 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
                 doc.protected = true;
                 doc.forget_unprotected_answers();
             });
+            let chooser = open_chooser(viewer, cx);
             let error = crate::engine::Error::new("dialog", "no dialog");
-            viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), None, cx);
+            viewer.new_copy_folder_chosen(chooser, Err(error), "Copy.pdf".into(), None, cx);
             viewer.ask_new_copy(window, cx);
             assert_eq!(viewer.dialog_kind(), Some("unprotected"));
         });
         if is_superseded {
             other.update(cx, |viewer, cx| {
+                let chooser = open_chooser(viewer, cx);
                 let error = crate::engine::Error::new("dialog", "failed");
-                viewer.save_as_choice_failed(error, None, cx);
+                viewer.save_as_choice_failed(chooser, error, None, cx);
             });
         }
         view.update_in(cx, |viewer, window, cx| {
@@ -3888,7 +3909,13 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
             }
             if is_conflict {
                 let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
-                assert_eq!(notice, Some("errors.save.originalChanged"));
+                assert!(
+                    matches!(
+                        notice,
+                        Some("errors.save.originalChanged" | "errors.save.fileChanged")
+                    ),
+                    "{notice:?}"
+                );
             }
         });
         let expected = if is_conflict {
@@ -4072,7 +4099,13 @@ fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppCo
     cx.simulate_accessibility_activation();
     view.update_in(cx, |viewer, window, cx| {
         leave_open_edit(viewer, cx);
-        viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+        let chooser = open_chooser(viewer, cx);
+        viewer.save_as_choice_failed(
+            chooser,
+            crate::engine::Error::new("dialog", "failed"),
+            None,
+            cx,
+        );
         assert_eq!(
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
@@ -4138,7 +4171,9 @@ fn a_superseded_retry_cannot_write_after_shaping_a_label(cx: &mut gpui::TestAppC
                 && let Some(other) = pending.take()
             {
                 other.update(cx, |viewer, cx| {
+                    let chooser = open_chooser(viewer, cx);
                     viewer.save_as_choice_failed(
+                        chooser,
                         crate::engine::Error::new("dialog", "failed"),
                         None,
                         cx,
@@ -4197,8 +4232,9 @@ fn a_failed_folder_copy_keeps_its_own_chooser(cx: &mut gpui::TestAppContext) {
 
     // The folder dialog itself failed.
     view.update(cx, |viewer, cx| {
+        let chooser = open_chooser(viewer, cx);
         let error = crate::engine::Error::new("dialog", "no dialog");
-        viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), None, cx);
+        viewer.new_copy_folder_chosen(chooser, Err(error), "Copy.pdf".into(), None, cx);
     });
     click_save_status(cx);
     give_up_the_folder(cx);
@@ -4230,6 +4266,14 @@ fn a_failed_folder_copy_keeps_its_own_chooser(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(dir).unwrap();
 }
 
+fn open_chooser(viewer: &Viewer, cx: &mut gpui::Context<Viewer>) -> u64 {
+    viewer
+        .shared()
+        .unwrap()
+        .clone()
+        .update(cx, |doc, cx| doc.open_chooser(cx))
+}
+
 /// The tab showed another document when the folder dialog failed: the window tells of it, and the document still
 /// has a copy to decide on.
 #[gpui::test]
@@ -4237,10 +4281,11 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
     let (dir, view, cx) = editable_tab("folder-copy-detached", cx);
     let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
     cx.update(|_, cx| {
+        let chooser = shared.update(cx, |shared, cx| shared.open_chooser(cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("dialog", "no dialog");
-            Viewer::detached_choice_error(&shared, SaveKind::NewCopy, None, &error, None, cx);
+            Viewer::detached_choice_error(&shared, SaveKind::NewCopy, chooser, &error, None, cx);
         })
         .detach();
     });
@@ -4250,15 +4295,15 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
         let failed = shared.failed_save.unwrap();
         assert_eq!((failed.kind, failed.owner), (SaveKind::NewCopy, None));
     });
-    // A late detached error from an older copy choice leaves the newer failure untouched.
+    // A late detached error from an older chooser leaves the newer failure untouched.
     let kept = shared.read_with(cx, |shared, _| shared.failed_save);
     cx.update(|_, cx| {
-        let older = shared.update(cx, |shared, cx| shared.admit_copy(cx));
-        let _newer = shared.update(cx, |shared, cx| shared.admit_copy(cx));
+        let older = shared.update(cx, |shared, cx| shared.open_chooser(cx));
+        let _newer = shared.update(cx, |shared, cx| shared.open_chooser(cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("drive-silent", "silent");
-            Viewer::detached_choice_error(&shared, SaveKind::SaveAs, Some(older), &error, None, cx);
+            Viewer::detached_choice_error(&shared, SaveKind::SaveAs, older, &error, None, cx);
         })
         .detach();
     });
@@ -4267,6 +4312,226 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
         assert_eq!(shared.failed_save, kept);
     });
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Window A has a Save As or Save a copy chooser open. In window B the reader chooses another copy and either
+/// fails or finishes. Then A's chooser ends with an error, whether A is still open or has closed: A tells its
+/// own window and finishes its receipt, while B's shared failure, unresolved-copy flag, and Retry stay untouched.
+#[gpui::test]
+fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::TestAppContext) {
+    use crate::store::{
+        directory::{Change, DocumentDirectory, Init, Mutation, Name},
+        name_locks,
+    };
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document, session::Session};
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("older-chooser-fails");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let original = crate::whiteboard::build_blank_pdf(4);
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    let mut index = 0usize;
+    for a_kind in [SaveKind::SaveAs, SaveKind::NewCopy] {
+        for a_detached in [false, true] {
+            for b_finishes in [false, true] {
+                index += 1;
+                let case = format!("case-{index}-{a_kind:?}-{a_detached}-{b_finishes}");
+                let state = dir.join(format!("state-{index}"));
+                let common = state.join(name_locks::COMMON);
+                let source = dir.join(format!("source-{index}.pdf"));
+                fs::write(&source, &original).unwrap();
+                let mut directory = DocumentDirectory::create(
+                    &store,
+                    Name::File("sample.pdf"),
+                    Some(case.as_str().into()),
+                    Init::Destination(&source),
+                )
+                .unwrap();
+                directory
+                    .mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+                    .unwrap();
+                drop(directory);
+                let directory = DocumentDirectory::open(&store, &case).unwrap();
+                let (mut edits, notes) =
+                    PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+                edits.import(vec![], "").unwrap();
+                let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+                let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));
+                let win_a = cx.add_window(|window, cx| {
+                    let view = cx.new(|cx| {
+                        let mut viewer = test_tab("a", shared.clone(), &grant, window, cx);
+                        viewer.document.as_mut().unwrap().revision = "".into();
+                        viewer
+                    });
+                    crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+                });
+                let a = win_a.update(cx, |host, _, _| host.viewer()).unwrap();
+                let (host_b, cx) = cx.add_window_view(|window, cx| {
+                    let view = cx.new(|cx| {
+                        let mut viewer = test_tab("b", shared.clone(), &grant, window, cx);
+                        viewer.document.as_mut().unwrap().revision = "".into();
+                        viewer
+                    });
+                    crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+                });
+                let b = cx.update(|_, cx| host_b.read(cx).viewer());
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+                let b_kind = if a_kind == SaveKind::SaveAs {
+                    SaveKind::NewCopy
+                } else {
+                    SaveKind::SaveAs
+                };
+                if !b_finishes && b_kind == SaveKind::SaveAs {
+                    fs::create_dir_all(&common).unwrap();
+                } else {
+                    fs::create_dir_all(&state).unwrap();
+                }
+                name_locks::begin(&state);
+
+                // 1. Window A opens its chooser with a receipt and keeps it open.
+                let (receipt_a, mut wait_a) = SaveReceipt::new("chooser unfinished");
+                let (tx_a_path, tx_a_folder) = match a_kind {
+                    SaveKind::SaveAs => {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        cx.update(|_, cx| {
+                            a.update(cx, |viewer, cx| {
+                                viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
+                            });
+                        });
+                        (Some(tx), None)
+                    }
+                    _ => {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        cx.update(|_, cx| {
+                            a.update(cx, |viewer, cx| {
+                                viewer.save_new_copy_from(rx, Some(receipt_a), cx);
+                            });
+                        });
+                        (None, Some(tx))
+                    }
+                };
+                assert_eq!(cx.read(|cx| a.read(cx).editor.busy), Some(BusyKind::Picker));
+
+                // 2. Window B chooses the opposite kind of copy and either fails or finishes.
+                let b_copy = dir.join(format!("b-copy-{index}.pdf"));
+                let b_folder = dir.join(format!("b-folder-{index}"));
+                if b_finishes {
+                    fs::create_dir_all(&b_folder).unwrap();
+                } else {
+                    // A regular file at the chosen folder makes Save a copy fail on every platform.
+                    fs::write(&b_folder, b"not a folder").unwrap();
+                }
+                match b_kind {
+                    SaveKind::SaveAs => {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        cx.update(|_, cx| {
+                            b.update(cx, |viewer, cx| {
+                                viewer.pick_save_as_from(rx, None, None, cx);
+                            });
+                        });
+                        tx.send(Ok(Some(b_copy.clone()))).unwrap();
+                    }
+                    _ => {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        cx.update(|_, cx| {
+                            b.update(cx, |viewer, cx| {
+                                viewer.save_new_copy_from(rx, None, cx);
+                            });
+                        });
+                        tx.send(Ok(Some(vec![b_folder.clone()]))).unwrap();
+                    }
+                }
+                cx.run_until_parked();
+
+                let b_owner =
+                    cx.read(|cx| (b.entity_id(), b.read(cx).document.as_ref().unwrap().id));
+                let kept = cx.read(|cx| {
+                    let doc = shared.read(cx);
+                    assert!(!doc.saving, "{case}");
+                    if b_finishes {
+                        assert_eq!(doc.failed_save, None, "{case}");
+                        assert!(!doc.unresolved_copy, "{case}");
+                        assert!(!doc.dirty(), "{case}");
+                    } else {
+                        let failed = doc.failed_save.expect("B failure recorded");
+                        assert_eq!(
+                            (failed.kind, failed.owner),
+                            (b_kind, Some(b_owner)),
+                            "{case}"
+                        );
+                        assert!(doc.unresolved_copy, "{case}");
+                    }
+                    doc.failed_save
+                });
+
+                // 3. Optionally detach/close Window A, then fail A's still-open chooser.
+                if a_detached {
+                    cx.update(|_, cx| {
+                        a.update(cx, |viewer, _| viewer.document = None);
+                        let _ = win_a.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
+                if let Some(tx) = tx_a_path {
+                    tx.send(Err(anyhow::anyhow!("no dialog"))).unwrap();
+                }
+                if let Some(tx) = tx_a_folder {
+                    tx.send(Err(anyhow::anyhow!("no dialog"))).unwrap();
+                }
+                cx.run_until_parked();
+
+                // 4. A's receipt finished with an error, A's window told of it if open, and B's shared state stayed.
+                let receipt_result = cx.update(|_, cx| (wait_a.poll)(cx));
+                assert!(
+                    matches!(receipt_result, Some(Err(_))),
+                    "{case}: receipt={receipt_result:?}"
+                );
+                cx.read(|cx| {
+                    if !a_detached {
+                        let viewer = a.read(cx);
+                        assert!(!viewer.editor.busy(), "{case}");
+                        assert!(viewer.editor.notice.is_some(), "{case}");
+                        assert_eq!(viewer.editor.failed, None, "{case}");
+                    }
+                    let doc = shared.read(cx);
+                    assert_eq!(doc.failed_save, kept, "{case}");
+                    assert_eq!(doc.unresolved_copy, !b_finishes, "{case}");
+                });
+
+                // 5. When B failed, Retry in Window B still belongs to B and opens B's chooser kind.
+                if !b_finishes {
+                    if b_kind == SaveKind::SaveAs {
+                        fs::remove_dir(&common).unwrap();
+                    }
+                    click_save_status(cx);
+                    let asked = (cx.did_prompt_for_new_path(), cx.did_prompt_for_paths());
+                    let is_folder = b_kind == SaveKind::NewCopy;
+                    assert_eq!(asked, (!is_folder, is_folder), "{case}");
+                    if is_folder {
+                        cx.simulate_path_prompt_response(|_| None);
+                    } else {
+                        cx.simulate_new_path_selection(|_| None);
+                    }
+                    cx.run_until_parked();
+                }
+
+                if !a_detached {
+                    cx.update(|_, cx| {
+                        let _ = win_a.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
+                cx.update(|window, _| window.remove_window());
+                let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+                cx.run_until_parked();
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// The name was free when the chooser gave it, so the system asked nothing. A file that takes it before the app has

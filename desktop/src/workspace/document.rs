@@ -158,6 +158,8 @@ pub struct SharedDocument {
     copies_before_save: u64,
     /// Whether another view chose a copy or was refused while the last Save ran.
     was_overtaken: bool,
+    /// Monotonic number of chooser, choice, Save, and refusal attempts on this document.
+    chooser_turns: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -360,6 +362,7 @@ impl SharedDocument {
             copy_choices: 0,
             copies_before_save: 0,
             was_overtaken: false,
+            chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -428,10 +431,28 @@ impl SharedDocument {
         }
     }
 
+    /// The number of a chooser that just opened, in any view. Earlier retries lose their authority.
+    pub fn open_chooser(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.chooser_turns
+    }
+
+    /// The current chooser number, after a choice or Save was admitted.
+    pub fn current_chooser(&self) -> u64 {
+        self.chooser_turns
+    }
+
+    /// Whether no newer chooser, choice, Save, or refusal has started since `chooser`.
+    pub fn is_newest_chooser(&self, chooser: u64) -> bool {
+        self.chooser_turns == chooser
+    }
+
     /// The serial of a choice where a copy goes, made just now. An older one no longer publishes, and any
     /// earlier Save failure loses its Retry authority.
     pub fn admit_copy(&mut self, cx: &mut Context<Self>) -> u64 {
         self.copy_choices += 1;
+        self.chooser_turns += 1;
         self.disarm_retry(cx);
         self.copy_choices
     }
@@ -452,12 +473,14 @@ impl SharedDocument {
         owner: Option<(gpui::EntityId, u64)>,
         cx: &mut Context<Self>,
     ) {
+        self.chooser_turns += 1;
         self.unresolved_copy |= matches!(kind, SaveKind::SaveAs | SaveKind::NewCopy);
         self.failed_save = Some(SaveFailure::new(kind, owner, cx));
         cx.notify();
     }
 
     pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.chooser_turns += 1;
         self.unresolved_copy = false;
         self.failed_save = None;
         cx.notify();
@@ -1555,6 +1578,7 @@ impl SharedDocument {
             self.saving_intent = Some(intent.kind());
             self.copies_before_save = self.copy_choices;
             self.was_overtaken = false;
+            self.chooser_turns += 1;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();

@@ -2114,13 +2114,13 @@ impl Viewer {
     fn detached_choice_error(
         shared: &Entity<crate::workspace::document::SharedDocument>,
         kind: SaveKind,
-        serial: Option<u64>,
+        chooser: u64,
         error: &Error,
         receipt: Option<SaveReceipt>,
         cx: &mut gpui::AsyncApp,
     ) {
         shared.update(cx, |document, cx| {
-            if serial.is_none_or(|serial| document.is_newest_copy(serial)) {
+            if document.is_newest_chooser(chooser) {
                 document.refuse_save(kind, None, cx);
             }
             Self::detached_save_error(error, document, cx);
@@ -2147,8 +2147,10 @@ impl Viewer {
         cx.notify();
     }
 
-    fn save_as_choice_failed(
+    fn choice_failed(
         &mut self,
+        chooser: u64,
+        kind: SaveKind,
         error: Error,
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
@@ -2156,13 +2158,52 @@ impl Viewer {
         if let Some(receipt) = receipt {
             receipt.finish(Err(error.to_string()));
         }
-        self.save_refused_intent(error, SaveKind::SaveAs, cx);
+        let is_newest = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).is_newest_chooser(chooser));
+        if is_newest {
+            self.save_refused_intent(error, kind, cx);
+        } else {
+            self.show_save_failure(&error, None, cx);
+        }
+    }
+
+    fn save_as_choice_failed(
+        &mut self,
+        chooser: u64,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.choice_failed(chooser, SaveKind::SaveAs, error, receipt, cx);
     }
 
     /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
     /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
     fn pick_save_as(
         &mut self,
+        changed: Option<std::path::PathBuf>,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() {
+            self.settle_close(false, cx);
+            return;
+        }
+        let Some(shared) = self.shared().cloned() else {
+            self.settle_close(false, cx);
+            return;
+        };
+        let source = shared.read(cx).destination();
+        let directory = crate::output::folder(&source);
+        let name = shared.read(cx).save_as_name();
+        let destination = cx.prompt_for_new_path(&directory, name.as_deref());
+        self.pick_save_as_from(destination, changed, receipt, cx);
+    }
+
+    fn pick_save_as_from(
+        &mut self,
+        destination: futures::channel::oneshot::Receiver<gpui::Result<Option<std::path::PathBuf>>>,
         changed: Option<std::path::PathBuf>,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
@@ -2175,11 +2216,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        self.disarm_save_retry(cx);
-        let source = shared.read(cx).destination();
-        let directory = crate::output::folder(&source);
-        let name = shared.read(cx).save_as_name();
-        let destination = cx.prompt_for_new_path(&directory, name.as_deref());
+        let mut chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
@@ -2190,9 +2227,13 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let closed = std::time::SystemTime::now();
             let picked = choice.as_ref().ok().cloned().flatten();
-            let serial = picked
-                .is_some()
-                .then(|| shared.update(cx, |document, cx| document.admit_copy(cx)));
+            let serial = picked.is_some().then(|| {
+                shared.update(cx, |document, cx| {
+                    let serial = document.admit_copy(cx);
+                    chooser = document.current_chooser();
+                    serial
+                })
+            });
             let choice = match choice {
                 Ok(Some(path)) => {
                     files::run(path.clone(), cx.background_executor(), move || {
@@ -2214,7 +2255,7 @@ impl Viewer {
                     Self::detached_choice_error(
                         &shared,
                         SaveKind::SaveAs,
-                        serial,
+                        chooser,
                         &error,
                         receipt,
                         cx,
@@ -2228,11 +2269,15 @@ impl Viewer {
                 if serial.is_some() {
                     viewer.editor.copy_choice = serial;
                 }
+                let is_newest = shared.read(cx).is_newest_chooser(chooser);
                 match choice {
                     Err(_) if serial.is_some() && viewer.is_older_copy(cx) => {
                         viewer.drop_older_copy(receipt.take(), cx)
                     }
                     Ok(Some(intent)) => viewer.publish_with_receipt(intent, receipt.take(), cx),
+                    Err(error) if !is_newest => {
+                        viewer.save_as_choice_failed(chooser, error, receipt.take(), cx);
+                    }
                     Err(error) if error.code == "conflict" => {
                         viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
                         viewer.pick_save_as(picked, receipt.take(), cx);
@@ -2245,7 +2290,7 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
+                    Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
                 cx.notify();
             });
@@ -2255,8 +2300,22 @@ impl Viewer {
     }
 
     /// Save As into a folder that the reader picks, under a name that no other Save can still change.
-    pub(super) fn save_new_copy(
+    pub(super) fn save_new_copy(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
+        if self.editor.busy() || self.shared().is_none() {
+            return self.settle_close(false, cx);
+        }
+        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.save_new_copy_from(folder, receipt, cx);
+    }
+
+    fn save_new_copy_from(
         &mut self,
+        folder: futures::channel::oneshot::Receiver<gpui::Result<Option<Vec<std::path::PathBuf>>>>,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2266,7 +2325,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return self.settle_close(false, cx);
         };
-        self.disarm_save_retry(cx);
+        let chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
         let name = {
             let shared = shared.read(cx);
             shared.save_as_name().or_else(|| {
@@ -2275,12 +2334,6 @@ impl Viewer {
             })
         };
         let name = name.unwrap_or_else(|| "document.pdf".into());
-        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
         self.editor.busy = Some(BusyKind::Picker);
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
@@ -2298,7 +2351,7 @@ impl Viewer {
                     Self::detached_choice_error(
                         &shared,
                         SaveKind::NewCopy,
-                        None,
+                        chooser,
                         &error,
                         receipt,
                         cx,
@@ -2309,7 +2362,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
-                viewer.new_copy_folder_chosen(folder, name, receipt.take(), cx);
+                viewer.new_copy_folder_chosen(chooser, folder, name, receipt.take(), cx);
                 cx.notify();
             });
         })
@@ -2319,6 +2372,7 @@ impl Viewer {
 
     fn new_copy_folder_chosen(
         &mut self,
+        chooser: u64,
         folder: Result<Option<std::path::PathBuf>, Error>,
         name: String,
         receipt: Option<SaveReceipt>,
@@ -2340,12 +2394,7 @@ impl Viewer {
                 self.settle_close(false, cx);
             }
             // Still a copy: Retry asks for its folder again and never writes the document's own file.
-            Err(error) => {
-                if let Some(receipt) = receipt {
-                    receipt.finish(Err(error.to_string()));
-                }
-                self.save_refused_intent(error, SaveKind::NewCopy, cx)
-            }
+            Err(error) => self.choice_failed(chooser, SaveKind::NewCopy, error, receipt, cx),
         }
     }
 

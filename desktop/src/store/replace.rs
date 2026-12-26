@@ -202,10 +202,13 @@ pub fn journal_path(destination: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn remove_journal_file(path: &Path) -> io::Result<()> {
+    let _step = reach::step(path);
+    fsio::retry_windows(|| fs::remove_file(path))
+}
+
 fn remove_journal(destination: &Path) -> io::Result<()> {
-    let journal = journal_path(destination);
-    let _step = reach::step(&journal);
-    fsio::retry_windows(|| fs::remove_file(&journal))
+    remove_journal_file(&journal_path(destination))
 }
 
 struct Journal {
@@ -325,8 +328,8 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
         fsio::sync_parent(&path);
         Ok(())
     })();
-    if written.is_err() && super::reach::still_wanted().is_ok() {
-        let _ = fs::remove_file(&temp);
+    if written.is_err() {
+        let _ = remove_journal_file(&temp);
     }
     written
 }
@@ -754,7 +757,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+                let _ = remove_journal(destination);
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -779,7 +782,7 @@ fn journaled_replace(
     fsio::sync_parent(destination);
     if fsio::remove_on_drive(&backup).is_ok() {
         // Never a folder that took the name.
-        let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+        let _ = remove_journal(destination);
     }
     Ok(())
 }
