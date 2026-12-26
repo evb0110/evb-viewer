@@ -111,6 +111,12 @@ impl Readability {
         self.letter_chars >= 12 && self.weighted_conf >= 82. && self.letter_ratio >= 0.8
     }
 
+    /// Require a run of text, but little confidence in its letters. Blank
+    /// pages, numbers and a few stray marks do not justify a second read.
+    pub fn may_be_upside_down(&self) -> bool {
+        self.letter_chars >= 12 && self.weighted_conf < 50.
+    }
+
     pub fn beats(&self, upright: &Self) -> bool {
         self.quality_score > upright.quality_score * 1.15
             && self.weighted_conf >= upright.weighted_conf + 5.

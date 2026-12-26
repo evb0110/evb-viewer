@@ -539,11 +539,11 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                     "nativeSamplesOnly": true,
                     "maxPixels": OCR_MAX_RASTER_PIXELS,
                 }))?;
-                let mut ppm = Vec::new();
+                let mut writer = P6StripWriter::new();
                 if let Ok(RenderScanCleanupRasterFileReport::Rendered { width, height, .. }) =
-                    render_scan_cleanup_raster_session(scan_session, &req, &mut ppm)
+                    render_scan_cleanup_raster_session(scan_session, &req, &mut writer)
                 {
-                    if let Some(rgb) = strip_p6_header(ppm, width, height) {
+                    if let Some(rgb) = writer.finish(width, height) {
                         self.viewer.finish_request();
                         return Ok(PreparedOcrPageRaster::Rgb {
                             width,
@@ -589,13 +589,124 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 }
 
-fn strip_p6_header(ppm: Vec<u8>, width: usize, height: usize) -> Option<Vec<u8>> {
-    let header = format!("P6\n{width} {height}\n255\n");
-    let expected = width.checked_mul(height)?.checked_mul(3)?;
-    if ppm.starts_with(header.as_bytes()) && ppm.len() == header.len() + expected {
-        Some(ppm[header.len()..].to_vec())
-    } else {
-        None
+/// Streaming `Write` sink that strips a canonical binary PPM (`P6\n<w> <h>\n255\n`)
+/// header on the fly and reserves the exact RGB payload buffer once, avoiding
+/// Vec growth doubling and a second full-page allocation/copy.
+struct P6StripWriter {
+    header: [u8; 64],
+    header_len: usize,
+    newlines: u8,
+    parsed: Option<(usize, usize)>,
+    expected_len: usize,
+    rgb: Vec<u8>,
+    invalid: bool,
+}
+
+impl P6StripWriter {
+    fn new() -> Self {
+        Self {
+            header: [0u8; 64],
+            header_len: 0,
+            newlines: 0,
+            parsed: None,
+            expected_len: 0,
+            rgb: Vec::new(),
+            invalid: false,
+        }
+    }
+
+    fn parse_header(&mut self) -> bool {
+        let Ok(text) = std::str::from_utf8(&self.header[..self.header_len]) else {
+            return false;
+        };
+        let mut lines = text.split('\n');
+        let (Some("P6"), Some(dims), Some("255"), Some(""), None) = (
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+        ) else {
+            return false;
+        };
+        let Some((w_str, h_str)) = dims.split_once(' ') else {
+            return false;
+        };
+        let (Ok(w), Ok(h)) = (w_str.parse::<usize>(), h_str.parse::<usize>()) else {
+            return false;
+        };
+        if w == 0 || h == 0 {
+            return false;
+        }
+        if (w as u64)
+            .checked_mul(h as u64)
+            .is_none_or(|p| p > OCR_MAX_RASTER_PIXELS)
+        {
+            return false;
+        }
+        let Some(expected) = w.checked_mul(h).and_then(|p| p.checked_mul(3)) else {
+            return false;
+        };
+        if text != format!("P6\n{w} {h}\n255\n") {
+            return false;
+        }
+        if self.rgb.try_reserve_exact(expected).is_err() {
+            return false;
+        }
+        self.parsed = Some((w, h));
+        self.expected_len = expected;
+        true
+    }
+
+    fn finish(self, width: usize, height: usize) -> Option<Vec<u8>> {
+        if self.invalid
+            || self.parsed != Some((width, height))
+            || self.rgb.len() != self.expected_len
+        {
+            return None;
+        }
+        Some(self.rgb)
+    }
+}
+
+impl Write for P6StripWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.invalid {
+            return Ok(buf.len());
+        }
+        let mut rest = buf;
+        while self.parsed.is_none() && !rest.is_empty() {
+            let byte = rest[0];
+            rest = &rest[1..];
+            if self.header_len >= self.header.len() {
+                self.invalid = true;
+                return Ok(buf.len());
+            }
+            self.header[self.header_len] = byte;
+            self.header_len += 1;
+            if byte == b'\n' {
+                self.newlines += 1;
+                if self.newlines == 3 && !self.parse_header() {
+                    self.invalid = true;
+                    return Ok(buf.len());
+                }
+            }
+        }
+        if !rest.is_empty() {
+            let remaining = self.expected_len.saturating_sub(self.rgb.len());
+            if rest.len() > remaining {
+                self.invalid = true;
+                self.rgb.clear();
+                self.rgb.shrink_to_fit();
+                return Ok(buf.len());
+            }
+            self.rgb.extend_from_slice(rest);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -894,5 +1005,47 @@ mod ocr_dpi_tests {
 
         // Hostile 5,000,000 pt page cannot fit even at 1 DPI -> None (clear TooLarge refusal).
         assert_eq!(bounded_ocr_dpi(5_000_000.0, 5_000_000.0, 300.0), None);
+    }
+
+    #[test]
+    fn p6_strip_writer_streams_exact_rgb_across_arbitrary_chunks() {
+        let width = 17usize;
+        let height = 9usize;
+        let payload: Vec<u8> = (0..width * height * 3)
+            .map(|i| ((i * 37 + 11) % 251) as u8)
+            .collect();
+        let mut full = format!("P6\n{width} {height}\n255\n").into_bytes();
+        full.extend_from_slice(&payload);
+
+        for chunk_size in [1usize, 3, 7, 13, 64, full.len()] {
+            let mut w = P6StripWriter::new();
+            for chunk in full.chunks(chunk_size) {
+                w.write_all(chunk).unwrap();
+            }
+            let got = w.finish(width, height).expect("valid stream");
+            assert_eq!(got, payload);
+        }
+
+        // Reject dimension mismatch, trailing byte, truncated payload, and oversized header.
+        let mut wrong_dim = P6StripWriter::new();
+        wrong_dim.write_all(&full).unwrap();
+        assert!(wrong_dim.finish(width + 1, height).is_none());
+
+        let mut trailing = P6StripWriter::new();
+        trailing.write_all(&full).unwrap();
+        trailing.write_all(&[0u8]).unwrap();
+        assert!(trailing.finish(width, height).is_none());
+
+        let mut truncated = P6StripWriter::new();
+        truncated.write_all(&full[..full.len() - 1]).unwrap();
+        assert!(truncated.finish(width, height).is_none());
+
+        let mut oversized = P6StripWriter::new();
+        oversized.write_all(b"P6\n100000 100000\n255\n").unwrap();
+        assert!(oversized.finish(100_000, 100_000).is_none());
+
+        let mut non_canonical = P6StripWriter::new();
+        non_canonical.write_all(b"P6\n01 1\n255\nabc").unwrap();
+        assert!(non_canonical.finish(1, 1).is_none());
     }
 }
