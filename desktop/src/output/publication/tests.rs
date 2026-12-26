@@ -457,7 +457,11 @@ fn a_file_that_appears_while_the_name_is_chosen_is_not_approved() {
 
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
-    for has_ids in [true, false] {
+    for (has_ids, bytes) in [
+        (true, b"third party".as_slice()),
+        (true, b"first"),
+        (false, b"first"),
+    ] {
         let b = Batch::new();
         if !has_ids {
             testing::no_file_ids();
@@ -465,10 +469,11 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         let (journal, files) = b.prepare();
         fail_second();
         let target = files[0].target.clone();
+        let replacement = target.with_extension("other");
+        fs::write(&replacement, bytes).unwrap();
+        let writer = witness::path_fact(&replacement).unwrap();
         testing::on("export-installed", move || {
-            let replacement = target.with_extension("other");
-            fs::write(&replacement, b"third party")?;
-            fs::rename(replacement, &target)
+            fs::rename(&replacement, &target)
         });
         let result = promote(
             &files,
@@ -489,7 +494,8 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
             }]
         );
         assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
-        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), bytes);
+        assert_eq!(witness::path_fact(&b.path("one.png")).unwrap(), writer);
         assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
     }
 }
@@ -560,6 +566,84 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
     fs::copy(journal.path().join(PLAN), folder.join(PLAN)).unwrap();
     (batch, files, folder)
+}
+
+/// Frozen decoder from v0.2.0, before recovery stopped rolling back visible exports.
+#[test]
+fn old_plans_are_readable_but_an_older_app_refuses_new_plans() {
+    #[derive(Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldEntry {
+        target: PathBuf,
+        temp: PathBuf,
+        backup: PathBuf,
+        before: Option<String>,
+        device: u64,
+        inode: u64,
+        staged: Option<String>,
+        /// The content of the staged file. `None` in the record of an older version too, which knows neither this nor
+        /// `approved`.
+        exported: Option<String>,
+        /// The content of the file the export may replace. `None` where it could not be read as approved.
+        approved: Option<String>,
+    }
+
+    let (batch, _, folder) = abandoned();
+    let bytes = fs::read(folder.join(PLAN)).unwrap();
+    let error = serde_json::from_slice::<Vec<OldEntry>>(&bytes).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `recovery`"),
+        "{error}"
+    );
+    let mut plan = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).unwrap();
+    for file in &mut plan {
+        file.as_object_mut().unwrap().remove("recovery");
+    }
+    let old: Vec<OldEntry> = serde_json::from_value(serde_json::json!(plan)).unwrap();
+    fs::write(folder.join(PLAN), serde_json::to_vec(&old).unwrap()).unwrap();
+    settled(&batch.store);
+    assert_original_beside(&batch);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exchange_of_identical_bytes_keeps_the_original_after_another_writer() {
+    let b = Batch::new();
+    let target = b.path("one.png");
+    fs::write(&target, b"same").unwrap();
+    let original = witness::path_fact(&target).unwrap();
+    let mut file = Entry::reserve(b.select("one.png")).unwrap();
+    file.write(|out| out.write_all(b"same")).unwrap();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    record(&folder, std::slice::from_ref(&file)).unwrap();
+    assert!(matches!(
+        replace::exchange(&file.temp, &target),
+        replace::Exchange::Swapped
+    ));
+    assert_eq!(witness::path_fact(&file.temp).unwrap(), original);
+    let later = b.path("later");
+    fs::write(&later, b"later").unwrap();
+    fs::rename(later, &target).unwrap();
+    let writer = witness::path_fact(&target).unwrap();
+    for _ in 0..2 {
+        settled(&b.store);
+        assert_eq!(witness::path_fact(&target).unwrap(), writer);
+        let copy = b.path("one (original).png");
+        assert_eq!(witness::path_fact(&copy).unwrap(), original);
+        assert_eq!(fs::read(copy).unwrap(), b"same");
+    }
+}
+
+#[test]
+fn a_reservation_alone_cannot_discard_bytes_written_into_it() {
+    let b = Batch::new();
+    let file = Entry::reserve(b.select("one.png")).unwrap();
+    fs::write(&file.temp, b"other").unwrap();
+    file.settle(&Looks::default(), Reached::Cut, &mut Vec::new())
+        .unwrap();
+    assert_eq!(fs::read(file.temp).unwrap(), b"other");
 }
 
 /// After `abandoned` is settled: what is at the visible name stays, and what it replaced is beside it.

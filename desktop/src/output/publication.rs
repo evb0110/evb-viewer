@@ -335,9 +335,18 @@ fn lock_in_order<'a>(
     lease::lock_destinations(targets.into_values())
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+enum Recovery {
+    #[default]
+    KeepVisible,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    // 0.2.0 rejects unknown fields. It must never roll back one of our interrupted exports.
+    #[serde(default)]
+    recovery: Recovery,
     target: PathBuf,
     temp: PathBuf,
     backup: PathBuf,
@@ -434,6 +443,7 @@ impl Entry {
         let stat = witness::stat(&file)?;
         let chosen = target.before.as_deref();
         Ok(Self {
+            recovery: Recovery::KeepVisible,
             // The metadata fact leads each kind of version.
             before: chosen
                 .and_then(|chosen| chosen.split(' ').next())
@@ -614,10 +624,20 @@ impl Entry {
         let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
+            // A swap leaves the original under the staging name. Even identical exports are
+            // distinct files. Resolve that ambiguity before allowing any unlink.
+            let may_be_original = reached == Reached::Cut
+                && self.before.is_some()
+                && self.staged.is_some()
+                && !self.backup.try_exists()?
+                && (self.before.as_ref() == Some(&stat.fact())
+                    || holds(&self.temp, self.approved.as_deref())
+                    || (self.approved.is_none()
+                        && witness::same_length(self.before.as_deref(), Some(&stat.fact()))));
             let is_staged = if self.staged.is_some() {
-                self.is_export(&self.temp)?
+                !may_be_original && self.is_export(&self.temp)?
             } else {
-                self.owns(&stat)
+                self.owns(&stat) && (reached != Reached::Cut || stat.size == 0)
             };
             never_left = is_staged && stat.nlink == 1;
             if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
@@ -627,7 +647,8 @@ impl Entry {
                 return Ok(Found::Unfinished);
             } else if self.before.is_some()
                 && !self.backup.try_exists()?
-                && (self.before.as_ref() == Some(&stat.fact())
+                && (may_be_original
+                    || self.before.as_ref() == Some(&stat.fact())
                     || holds(&self.temp, self.approved.as_deref())
                     || self.is_export(&self.target)?)
             {
@@ -654,13 +675,25 @@ impl Entry {
         let installed = !is_cut && found == Found::Export;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
-        let can_undo =
-            self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
+        // A different writer can install the same bytes even while we hold our own locks.
+        // On a volume that renumbers or omits IDs we cannot prove ownership, so keep both.
+        let ours = |path: &Path| -> io::Result<bool> {
+            let id = self.staged.as_deref().and_then(witness::file_id);
+            Ok(id.is_some()
+                && witness::path_fact(path)?
+                    .as_deref()
+                    .and_then(witness::file_id)
+                    == id)
+        };
+        let can_undo = self.exported.is_some()
+            && (self.before.is_none() || self.backup.try_exists()?)
+            && reached == Reached::Failure
+            && ours(&self.target)?;
         if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
-            if self.is_export(&self.temp)? {
+            if ours(&self.temp)? && self.is_export(&self.temp)? {
                 remove_hidden(&self.temp)?;
             } else {
                 restore(&self.temp, &self.target, false, kept)?;
