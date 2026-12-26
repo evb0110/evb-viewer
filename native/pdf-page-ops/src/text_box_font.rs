@@ -384,10 +384,27 @@ pub(crate) fn stored_editor_geometry(
     page_rotation: i64,
 ) -> Result<(PdfRect, i64)> {
     let Some(metadata) = editor_geometry(dictionary) else {
-        if rotation != 0 || page_rotation.rem_euclid(360) != 0 {
+        // A horizontal foreign form is laid out in unturned PDF space.
+        // Express its centre and wrap width in the current page frame just
+        // as for a box authored on an unturned page. Without a usable form
+        // (or with a separate annotation turn) the layout stays unknown.
+        if rotation != 0 {
             return Err("Imported rotated FreeText has no recoverable canonical geometry".into());
         }
-        return Ok((visible_rect, rotation));
+        let turn = page_rotation.rem_euclid(360);
+        if turn == 0 {
+            return Ok((visible_rect, 0));
+        }
+        let flags =
+            crate::annotation_parse::read_optional(document, dictionary, b"F", Object::as_i64)?
+                .unwrap_or(0);
+        const NO_ROTATE: i64 = 16;
+        if flags & NO_ROTATE != 0
+            || !crate::annotations::has_valid_normal_appearance(document, dictionary)
+        {
+            return Err("Imported FreeText has no page-relative layout".into());
+        }
+        return Ok((geometry(visible_rect, turn, 0)?.bounds, turn));
     };
     let metadata = document.resolved(metadata)?.as_dict()?;
     if metadata.get(b"Version")?.as_i64()? != 1 || metadata.get(b"Rotation")?.as_i64()? != rotation
@@ -455,6 +472,7 @@ mod tests {
                     let mut editor = TextBoxMutation {
                         source: None,
                         original_appearance: None,
+                        page_rotation: None,
                         page_index: 0,
                         stable_key: "page-rotated-text".to_string(),
                         annotation_id: None,

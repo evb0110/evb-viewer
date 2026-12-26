@@ -267,16 +267,17 @@
     --app-bg-inverted: var(--app-color-neutral-950);
     --app-text: var(--app-color-neutral-800);
     --app-text-toned: var(--app-color-neutral-600);
-    --app-text-muted: #64625d;
-    --app-text-dimmed: var(--app-color-neutral-500);
+    --app-text-muted: var(--app-color-neutral-600);
+    --app-text-dimmed: #5c5a55;
     --app-text-highlighted: var(--app-color-neutral-900);
     --app-text-inverted: #ffffff;
     --app-border: var(--app-color-neutral-200);
-    --app-border-accented: var(--app-color-neutral-300);
+    --app-border-accented: #77746e;
     --app-border-inverted: var(--app-color-neutral-900);
     --app-warning: var(--app-color-warning-500);
-    --app-error: var(--app-color-error-600);
-    --app-info: var(--app-color-info-500);
+    --app-warning-ink: #774700;
+    --app-error: #b4000a;
+    --app-info: #1052ae;
 }
 
 .dark {
@@ -288,16 +289,17 @@
     --app-bg-inverted: var(--app-color-neutral-50);
     --app-text: var(--app-color-neutral-50);
     --app-text-toned: var(--app-color-neutral-300);
-    --app-text-muted: var(--app-color-neutral-300);
-    --app-text-dimmed: var(--app-color-neutral-400);
+    --app-text-muted: var(--app-color-neutral-200);
+    --app-text-dimmed: #ccc9c2;
     --app-text-highlighted: #ffffff;
     --app-text-inverted: var(--app-color-neutral-900);
     --app-border: var(--app-color-neutral-700);
-    --app-border-accented: var(--app-color-neutral-500);
+    --app-border-accented: #a6a39c;
     --app-border-inverted: #ffffff;
     --app-warning: var(--app-color-warning-400);
-    --app-error: var(--app-color-error-400);
-    --app-info: var(--app-color-info-400);
+    --app-warning-ink: var(--app-warning);
+    --app-error: #ffb6b6;
+    --app-info: #9ecfff;
 }
 
 :root {
@@ -420,7 +422,7 @@
         transparent 100%
     );
     --app-progress-edge-accent: var(--app-color-brand-500);
-    --app-field-border: var(--app-color-neutral-300);
+    --app-field-border: var(--app-border-accented);
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg-elevated) 25%, var(--app-bg-accented) 75%);
     --app-choice-selected-border: color-mix(in oklab, var(--app-border) 55%, var(--app-text-dimmed) 45%);
     --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 10%, var(--app-bg));
@@ -607,6 +609,27 @@
     --app-control-active-hover-bg: var(--app-toolbar-control-active-hover-bg);
     --app-control-active-border: var(--app-toolbar-control-active-border);
     --app-control-active-hover-border: var(--app-toolbar-control-active-hover-border);
+
+    /* Control states of the desktop app (desktop/src/ui/state.rs). Gray is now: pointed at,
+       pressed or its menu is open. Blue is on: it stays until it is changed. One set per
+       surface; "row" is for a control inside a row that shows a state itself. */
+    --app-state-bar-hover: color-mix(in srgb, var(--app-text) 5%, var(--app-toolbar-bg));
+    --app-state-bar-pressed: color-mix(in srgb, var(--app-text) 14%, var(--app-toolbar-bg));
+    --app-state-bar-on: color-mix(in srgb, var(--app-color-brand-500) 20%, var(--app-toolbar-bg));
+    --app-state-bar-on-hover: color-mix(in srgb, var(--app-color-brand-500) 28%, var(--app-toolbar-bg));
+    --app-state-strip-hover: color-mix(in srgb, var(--app-text) 5%, var(--app-tabbar-bg));
+    --app-state-strip-pressed: color-mix(in srgb, var(--app-text) 14%, var(--app-tabbar-bg));
+    --app-state-strip-on: color-mix(in srgb, var(--app-color-brand-300) 20%, var(--app-tabbar-bg));
+    --app-state-strip-on-hover: color-mix(in srgb, var(--app-color-brand-300) 30%, var(--app-tabbar-bg));
+    --app-state-raised-hover: #e4e2db;
+    --app-state-raised-pressed: color-mix(in srgb, var(--app-text) 20%, var(--app-surface-overlay));
+    --app-state-raised-on: color-mix(in srgb, var(--app-color-brand-500) 20%, var(--app-surface-overlay));
+    --app-state-raised-on-hover: color-mix(in srgb, var(--app-color-brand-500) 28%, var(--app-surface-overlay));
+    --app-state-row-hover: color-mix(in srgb, var(--app-text) 10%, transparent);
+    --app-state-row-pressed: color-mix(in srgb, var(--app-text) 20%, transparent);
+    --app-state-row-on: color-mix(in srgb, var(--app-color-brand-500) 28%, transparent);
+    --app-state-row-on-hover: color-mix(in srgb, var(--app-color-brand-500) 38%, transparent);
+
     --app-sidebar-bg: var(--app-bg);
     --app-sidebar-scrim-bg: var(--app-modal-scrim);
     --app-sidebar-border: var(--app-border);
@@ -744,8 +767,8 @@
 
     --app-scrollbar-size: 12px;
     --app-scrollbar-track: transparent;
-    --app-scrollbar-thumb: color-mix(in oklab, var(--app-border) 55%, var(--app-text-muted) 45%);
-    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--app-border) 35%, var(--app-text-muted) 65%);
+    --app-scrollbar-thumb: color-mix(in oklab, var(--app-border) 25%, var(--app-text-muted) 75%);
+    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--app-border) 10%, var(--app-text-muted) 90%);
 }
 
 .settings-locale-select-content {
@@ -759,13 +782,13 @@
     --app-primary: var(--app-color-brand-200);
     --app-primary-hover: var(--app-color-brand-100);
     --app-primary-fg: var(--app-bg);
-    --app-success: oklch(72% 0.16 147);
+    --app-success: #68e27d;
     --app-modal-scrim: rgb(0 0 0 / 48%);
     --app-shadow-popup: 0 6px 24px rgb(0 0 0 / 36%);
     --app-shadow-lg: 0 18px 54px rgb(0 0 0 / 40%);
     --app-progress-track: color-mix(in oklab, var(--app-border) 85%, var(--app-text) 15%);
     --app-progress-edge-accent: var(--app-color-brand-300);
-    --app-field-border: color-mix(in oklab, var(--app-border) 70%, var(--app-text-dimmed));
+    --app-field-border: var(--app-border-accented);
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
     --app-choice-selected-border: color-mix(in oklab, var(--app-border) 70%, var(--app-text) 30%);
     --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 16%, var(--app-bg));
@@ -778,6 +801,24 @@
     --app-document-viewer-bg: #191a19;
     --app-document-page-shadow-blur: 5px;
     --app-document-page-shadow-color: color-mix(in srgb, #000 44%, transparent);
+
+    /* Control states of the desktop app, dark */
+    --app-state-bar-hover: color-mix(in srgb, var(--app-text) 6%, var(--app-toolbar-bg));
+    --app-state-bar-pressed: color-mix(in srgb, var(--app-text) 16%, var(--app-toolbar-bg));
+    --app-state-bar-on: color-mix(in srgb, var(--app-color-brand-300) 22%, var(--app-toolbar-bg));
+    --app-state-bar-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, var(--app-toolbar-bg));
+    --app-state-strip-hover: color-mix(in srgb, var(--app-text) 6%, var(--app-tabbar-bg));
+    --app-state-strip-pressed: color-mix(in srgb, var(--app-text) 16%, var(--app-tabbar-bg));
+    --app-state-strip-on: color-mix(in srgb, var(--app-color-brand-300) 22%, var(--app-tabbar-bg));
+    --app-state-strip-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, var(--app-tabbar-bg));
+    --app-state-raised-hover: var(--app-color-neutral-700);
+    --app-state-raised-pressed: color-mix(in srgb, var(--app-text) 16%, var(--app-surface-overlay));
+    --app-state-raised-on: color-mix(in srgb, var(--app-color-brand-300) 22%, var(--app-surface-overlay));
+    --app-state-raised-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, var(--app-surface-overlay));
+    --app-state-row-hover: color-mix(in srgb, var(--app-text) 10%, transparent);
+    --app-state-row-pressed: color-mix(in srgb, var(--app-text) 16%, transparent);
+    --app-state-row-on: color-mix(in srgb, var(--app-color-brand-300) 22%, transparent);
+    --app-state-row-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, transparent);
 
     /* Start / landing screen — dark */
     --app-start-bg: color-mix(in oklab, var(--app-bg) 92%, black 8%);

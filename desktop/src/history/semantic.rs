@@ -317,6 +317,15 @@ impl Val<'_> {
         }
     }
 
+    // FreeText paint lives in the box's own frame. Its position on the page
+    // matters to history, but only the dimensions affect its contents.
+    fn same_label_paint(&self, other: &Val<'_>, rounding: Option<PageRounding>) -> bool {
+        if let (Val::Rect([_, _, w, h]), Val::Rect([_, _, width, height])) = (self, other) {
+            return same_rect_within([0., 0., *w, *h], [0., 0., *width, *height], rounding);
+        }
+        self.same(other, rounding)
+    }
+
     fn same(&self, other: &Val<'_>, rounding: Option<PageRounding>) -> bool {
         use Val::*;
         match (self, other) {
@@ -488,6 +497,11 @@ pub fn same_field_within(
     read_value(kind, key, a).same(&read_value(kind, key, b), rounding)
 }
 
+pub fn keeps_label_paint(label: &Entity, key: &str, value: &Value) -> bool {
+    read(label.kind, key, &label.fields)
+        .same_label_paint(&read_value(label.kind, key, Some(value)), None)
+}
+
 /// Exact comparison of two live entities in memory.
 pub fn same_entity(a: &Entity, b: &Entity) -> bool {
     same_entity_within(a, b, None)
@@ -638,6 +652,18 @@ impl Snapshot {
                 .iter()
                 .zip(&self.values)
                 .all(|(&key, base)| base.same(&read(entity.kind, key, &entity.fields), rounding))
+    }
+
+    pub fn matches_label_paint(&self, label: &Entity, rounding: Option<PageRounding>) -> bool {
+        self.kind == Kind::TextBox
+            && label.kind == Kind::TextBox
+            && self.page_index == label.page_index
+            && authored_names(label.kind)
+                .iter()
+                .zip(&self.values)
+                .all(|(&key, base)| {
+                    base.same_label_paint(&read(label.kind, key, &label.fields), rounding)
+                })
     }
 
     /// Border 1: rebuilds this baseline from `parsed` while preserving any authored numeric value

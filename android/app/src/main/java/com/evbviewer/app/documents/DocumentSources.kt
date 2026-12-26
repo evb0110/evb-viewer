@@ -194,5 +194,9 @@ internal class DocumentSources(private val context: Context) {
         }
     }
 
+    fun remove(route: String, id: String) {
+        sources.remove("/_evb/$route/$id")
+    }
+
     fun clear() = sources.clear()
 }

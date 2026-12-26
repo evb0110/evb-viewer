@@ -276,7 +276,6 @@ struct Numbering {
     start: i64,
     printed_as: Option<PrintedAs>,
     total: u32,
-    labels: Vec<LabelRange>,
 }
 
 impl Numbering {
@@ -320,16 +319,18 @@ impl Numbering {
         }
     }
 
-    /// The labels Apply would leave.
-    fn applied(&self, prefix: &str) -> Option<Vec<LabelRange>> {
-        let (first, last) = self.target()?;
-        Some(metadata::replace(
-            self.total,
-            &self.labels,
-            first,
-            last,
-            &self.replacement(prefix),
-        ))
+    /// The label `first` will display once `replacement` is applied.
+    ///
+    /// Replacing `[first, last]` always gives page `first` the label produced by
+    /// `replacement` itself, independent of the document's other label ranges.
+    fn preview(&self, prefix: &str, first: u32) -> String {
+        let replacement = LabelRange {
+            start_page: first,
+            ..self.replacement(prefix)
+        };
+        PageLabels::from_ranges(&[replacement], first as usize)
+            .label(first as usize)
+            .unwrap_or_else(|| first.to_string())
     }
 
     fn summary(&self, prefix: &str, selected_empty: bool, cx: &App) -> String {
@@ -374,12 +375,7 @@ impl Numbering {
                 .text("pageNumbering.targetPages")
                 .replace("{range}", &range),
         };
-        let preview = self
-            .applied(prefix)
-            .and_then(|labels| {
-                PageLabels::from_ranges(&labels, self.total as usize).label(first as usize)
-            })
-            .unwrap_or_else(|| first.to_string());
+        let preview = self.preview(prefix, first);
         let summary = format!("{target} {first} → {preview}");
         let admitted = self.admitted_start();
         if STYLES[self.style].0.is_none() || admitted as i64 == self.start {
@@ -468,7 +464,7 @@ impl Viewer {
 
     fn numbering_snapshot(&self, state: &SidebarNumbering, cx: &App) -> Option<Numbering> {
         let doc = self.document.as_ref()?;
-        let labels = doc.edits.as_ref()?.metadata().labels.clone()?;
+        doc.edits.as_ref()?.metadata().labels.as_ref()?;
         let total = doc.pages.len() as u32;
         let selected = &self.rail.selection.pages;
         let mut numbering = Numbering {
@@ -479,7 +475,6 @@ impl Viewer {
             start: state.start.read(cx).value().unwrap_or(1.) as i64,
             printed_as: None,
             total,
-            labels,
         };
         // A number typed for a page outside the range waits until the range takes that page in.
         numbering.printed_as = state
@@ -1311,13 +1306,39 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let style = cx.debug_bounds("sidebar-numbering-style-size").unwrap();
         assert!((px(70.)..px(100.)).contains(&style.size.width), "{style:?}");
-        assert_eq!(
-            cx.debug_bounds("sidebar-numbering-apply")
-                .unwrap()
-                .size
-                .height,
-            px(ui::tokens::CONTROL_HEIGHT_SM)
+        let apply_bounds = cx
+            .debug_bounds("sidebar-numbering-apply")
+            .expect("sidebar-numbering-apply");
+        let form_bounds = cx
+            .debug_bounds("sidebar-number-pages-form")
+            .expect("sidebar-number-pages-form");
+        let opening_bounds = cx
+            .debug_bounds("sidebar-opening-page-row")
+            .expect("sidebar-opening-page-row");
+        assert_eq!(apply_bounds.size.height, px(ui::tokens::CONTROL_HEIGHT_SM));
+        assert!(
+            apply_bounds.top() >= form_bounds.bottom(),
+            "Apply numbering must stand below its fields: apply={apply_bounds:?} form={form_bounds:?}"
         );
+        assert!(
+            apply_bounds.top() >= opening_bounds.bottom(),
+            "Apply numbering must stand below Opening Page: apply={apply_bounds:?} opening={opening_bounds:?}"
+        );
+        let toggle_tall = cx
+            .debug_bounds("sidebar-number-pages-toggle")
+            .expect("sidebar-number-pages-toggle");
+        cx.simulate_resize(gpui::size(px(1000.), px(420.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let toggle_short = cx
+            .debug_bounds("sidebar-number-pages-toggle")
+            .expect("sidebar-number-pages-toggle in short window");
+        assert!(
+            (f32::from(toggle_short.size.height) - f32::from(toggle_tall.size.height)).abs() < 0.5,
+            "Number Pages toggle header must not flex-shrink in a short window: tall={toggle_tall:?} short={toggle_short:?}"
+        );
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
@@ -1584,6 +1605,153 @@ mod tests {
             Some(1),
             "switching sidebar panel must commit typed opening page before unmounting"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn preview_matches_full_replace_across_styles_and_prefixes() {
+        let total = 24u32;
+        let existing: Vec<LabelRange> = (1..=total)
+            .map(|page| LabelRange {
+                start_page: page,
+                style: Some("D".to_owned()),
+                prefix: format!("OLD-{page}-"),
+                start_number: u64::from(page),
+            })
+            .collect();
+        for style in 0..STYLES.len() {
+            for prefix in ["", "   ", "Ch-", "  App-  ", "§"] {
+                for (first, last) in [(1, 1), (1, total), (5, 10), (total, total)] {
+                    for start in [1i64, 5, 42, 104, 3999] {
+                        let numbering = Numbering {
+                            scope: Scope::Range,
+                            selection: None,
+                            range: format!("{first}-{last}"),
+                            style,
+                            start,
+                            printed_as: None,
+                            total,
+                        };
+                        let applied = metadata::replace(
+                            total,
+                            &existing,
+                            first,
+                            last,
+                            &numbering.replacement(prefix),
+                        );
+                        let expected = PageLabels::from_ranges(&applied, total as usize)
+                            .label(first as usize)
+                            .unwrap_or_else(|| first.to_string());
+                        assert_eq!(
+                            numbering.preview(prefix, first),
+                            expected,
+                            "mismatch for style={style} prefix={prefix:?} range={first}-{last} start={start}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn numbering_preview_and_apply_work_with_21600_labels(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+
+        const PAGES: u32 = 21_600;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("numbering-21600", cx);
+        let many_labels: Vec<LabelRange> = (1..=PAGES)
+            .map(|page| LabelRange {
+                start_page: page,
+                style: Some("D".to_owned()),
+                prefix: format!("P{page}-"),
+                start_number: 1,
+            })
+            .collect();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; PAGES as usize];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(many_labels);
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Repeated snapshot + summary evaluations across prefix edits must match the expected
+        // preview without cloning or re-normalizing the 21,600 existing label ranges.
+        let summaries = cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let state = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.numbering.as_ref())
+                .expect("numbering state");
+            ["C", "CH", "CH-", "CH-1"]
+                .into_iter()
+                .map(|prefix| {
+                    let numbering = viewer.numbering_snapshot(state, cx).expect("snapshot");
+                    numbering.summary(prefix, true, cx)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(summaries[0].ends_with("1 → C1"), "{}", summaries[0]);
+        assert!(summaries[1].ends_with("1 → CH1"), "{}", summaries[1]);
+        assert!(summaries[2].ends_with("1 → CH-1"), "{}", summaries[2]);
+        assert!(summaries[3].ends_with("1 → CH-11"), "{}", summaries[3]);
+
+        // Applying still reads the live labels and updates only the targeted range.
+        cx.update(|window, cx| {
+            let range = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .numbering
+                .as_ref()
+                .unwrap()
+                .range
+                .clone();
+            let prefix = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .numbering
+                .as_ref()
+                .unwrap()
+                .prefix
+                .clone();
+            range.update(cx, |field, cx| field.set_text("1-3", window, cx));
+            prefix.update(cx, |field, cx| field.set_text("PRE-", window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx));
+        });
+        cx.run_until_parked();
+
+        let (l1, l3, l4, l_last) = cx.update(|_, cx| {
+            let labels = &view.read(cx).document.as_ref().unwrap().labels;
+            (
+                labels.label(1),
+                labels.label(3),
+                labels.label(4),
+                labels.label(PAGES as usize),
+            )
+        });
+        assert_eq!(l1.as_deref(), Some("PRE-1"));
+        assert_eq!(l3.as_deref(), Some("PRE-3"));
+        assert_eq!(l4.as_deref(), Some("P4-1"));
+        assert_eq!(l_last.as_deref(), Some("P21600-1"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

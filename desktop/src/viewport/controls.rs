@@ -29,6 +29,16 @@ use gpui::{
 };
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Transient Undo notice emitted after removing an annotation from the list.
+#[derive(Clone, Copy)]
+pub(super) struct AnnotationRemovedNotice {
+    pub(super) seq: u64,
+    pub(super) generation: u64,
+}
 
 #[cfg(test)]
 mod a11y_tests;
@@ -100,6 +110,8 @@ pub(super) enum Choice {
     Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
+    ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
 }
@@ -261,8 +273,11 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
-    menu_trigger: Option<&'static str>,
+    pub(super) menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
     menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
@@ -288,6 +303,8 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
+    /// Transient Undo toast state after deleting an annotation from the list.
+    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -315,6 +332,13 @@ pub(super) struct TaskLabelWidths {
 }
 
 impl Controls {
+    /// Whether a close-confirmation dialog (which displays active job progress) is open.
+    pub(super) fn confirming_close(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::ConfirmClose { .. }))
+    }
+
     /// After a copy of the words under a mark: a warning if words may be missing, else none.
     pub(super) fn say_marked_words_copied(&mut self, partial: bool) {
         self.copy_notice =
@@ -343,6 +367,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -357,6 +382,7 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
+            annotation_removed: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
@@ -520,6 +546,7 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
         }
     }
@@ -673,6 +700,8 @@ impl Viewer {
     ) {
         match page.0 {
             Tool::Combine(page) => {
+                // Reads already in flight answer the old viewer.
+                self.read_combine_sizes(page.pending_sizes(), 0, cx);
                 self.controls.combine_page = Some(*page);
                 self.open_combine_page(window, cx);
             }
@@ -685,10 +714,18 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
+    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
+        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
+            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
+            generation,
+        });
+    }
+
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
+        self.controls.annotation_removed = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -1109,6 +1146,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1148,6 +1191,7 @@ impl Viewer {
         if !unresolved
             && self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1418,7 +1462,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1608,7 +1651,9 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 
@@ -1633,10 +1678,9 @@ impl Viewer {
                 target,
                 pages,
             } => {
-                // Return focus to the reading surface before running the command so
-                // tool/view choices immediately restore reading keys, while commands
-                // that open a dialog, field, or workspace view override focus cleanly.
-                if self.document.is_some() {
+                // Find needs to know if the query field had focus before the menu.
+                // Other document commands return to the reading surface first.
+                if self.document.is_some() && action != Action::Find {
                     window.focus(&self.focus, cx);
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -1661,6 +1705,13 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::ToggleKeepToolActive => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                let next = !cx.global::<Settings>().active.annotation_keep_active;
+                self.set_keep_tool_active(next, cx);
             }
             Choice::TakeOut(form) => {
                 if let Some(previous) = previous {
@@ -2332,15 +2383,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(
@@ -2517,7 +2562,10 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors_except(
-            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            matches!(
+                action,
+                Reader(PageNavigation) | FirstPage | LastPage | PreviousPage | NextPage
+            ),
             window,
             cx,
         );
@@ -2607,6 +2655,10 @@ impl Viewer {
                 self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
             }
+            FirstPage | LastPage => {
+                self.jump_edge(action == LastPage, cx);
+                self.sync_page_editor_text(Some(window), cx);
+            }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
                 self.sync_page_editor_text(Some(window), cx);
@@ -2644,6 +2696,11 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::PenTabletMode(next),
                     cx,
                 );
+                self.record(json!({
+                    "event": "pen-tablet-mode",
+                    "enabled": next,
+                }));
+                cx.notify();
             }
             Reader(DragMode | TextSelect) => {
                 self.hand = action == Reader(DragMode);
@@ -2679,7 +2736,8 @@ impl Viewer {
                     self.input("select-all", json!({}));
                 }
             }
-            Find => self.focus_search(window, cx),
+            Find if source == Origin::Agent => self.focus_search(window, cx),
+            Find => self.find(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -2724,7 +2782,7 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;
@@ -2913,6 +2971,19 @@ impl Viewer {
                     );
                 }
             }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
+                }
+            }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
         cx.notify();
@@ -2973,7 +3044,9 @@ impl Viewer {
                         } if index == 2 => protected::Saving::Original(path.clone()),
                         CloseSave::Copy { .. } => protected::Saving::SaveAs,
                     };
-                    let (scope, changes) = (*scope, changes.clone());
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
@@ -3480,7 +3553,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });

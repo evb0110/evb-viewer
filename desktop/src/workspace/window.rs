@@ -28,6 +28,7 @@ use super::{
     tab_menu::{self, TabCommand},
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     engine::Error,
@@ -150,9 +151,6 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
-                    note: document
-                        .as_ref()
-                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     lost_work: directory
                         .or(tab.lost_directory.as_ref())
                         .filter(|_| document.is_none())
@@ -261,6 +259,20 @@ impl WorkspaceHandle {
 /// A root's view is fixed when its window opens.
 fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
+}
+
+/// During key dispatch the window is borrowed, so read its root directly.
+pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let workspace = workspace(root.read(cx));
+    let workspace = workspace.read(cx);
+    workspace.split_menu_open(cx)
+        || workspace.active_viewer().is_some_and(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
+        })
 }
 
 /// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
@@ -3293,7 +3305,6 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn split_menu_open(&self, cx: &App) -> bool {
         self.split_menu.read(cx).is_open()
     }
@@ -3778,7 +3789,7 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
         tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
@@ -3789,7 +3800,10 @@ impl WorkspaceWindow {
                     .edits
                     .as_ref()
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+                documents.insert(
+                    doc.key,
+                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+                );
             }
             tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
@@ -3845,11 +3859,7 @@ impl WorkspaceWindow {
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let confirmed = doc.discard_confirmed(answers);
                 (confirmed, doc.requires_save_as)
             };
             if !confirmed {
@@ -3889,15 +3899,13 @@ impl WorkspaceWindow {
             };
             let should_retire = {
                 let doc = shared.read(cx);
-                let doc_confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
                 let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
-                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+                !kept_note
+                    && (doc_confirmed
+                        || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
@@ -4802,10 +4810,10 @@ impl WorkspaceWindow {
                         tab.bg(theme.tab_quiet)
                             .text_color(theme.muted)
                             .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(!shown, |tab| {
-                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
+                        tab.control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -4910,7 +4918,7 @@ impl WorkspaceWindow {
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
                         cx.new(|_| dragged.clone())
                     })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
@@ -4994,7 +5002,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.row_action_hover)
+                                .states(theme.row)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -5047,7 +5055,7 @@ impl WorkspaceWindow {
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))
                 .icon_color(theme.dimmed)
-                .hover_bg(theme.subtle_hover)
+                .states(theme.strip)
                 .hover_fg(theme.text)
                 .on_click(cx.listener(
                     move |workspace, _: &ClickEvent, window, cx| {
@@ -5076,17 +5084,9 @@ impl WorkspaceWindow {
         .size(px(action_size))
         .icon_size(px(14. * scale))
         .radius(px(tokens::CONTROL_RADIUS))
-        .icon_color(if split_open {
-            theme.primary
-        } else {
-            theme.dimmed
-        })
-        .bg(if split_open {
-            theme.subtle_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover_bg(theme.subtle_hover)
+        .icon_color(if split_open { theme.text } else { theme.dimmed })
+        .open(split_open)
+        .states(theme.strip)
         .hover_fg(theme.text)
         .disabled(split_disabled)
         .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
@@ -5788,7 +5788,12 @@ impl Render for WorkspaceWindow {
         let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
-        let shared_toolbar = (!zen).then(|| {
+        let shared_toolbar = if zen {
+            // In fullscreen `SharedToolbar::render` yields only the active viewer's
+            // deferred menu overlay (or `Empty`) with zero layout height, keeping its
+            // viewer subscription live so command search paints immediately.
+            self.chrome.toolbar().clone().into_any_element()
+        } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
@@ -5806,7 +5811,7 @@ impl Render for WorkspaceWindow {
             } else {
                 self.chrome.toolbar().clone().into_any_element()
             }
-        });
+        };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
             if cache_chrome {
@@ -5908,6 +5913,8 @@ impl Render for WorkspaceWindow {
             commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::FirstPage => Action::FirstPage,
+            commands::LastPage => Action::LastPage,
             commands::PreviousPage => Action::PreviousPage,
             commands::NextPage => Action::NextPage,
             commands::ZoomIn => Action::Reader(Command::Zoom),
@@ -5958,6 +5965,7 @@ impl Render for WorkspaceWindow {
             commands::Ocr => Action::Reader(Command::Ocr),
             commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
             commands::AppMenu => Action::Menu,
+            commands::SearchCommands => Action::SearchCommands,
             commands::NavigateBack => Action::Reader(Command::NavigateBack),
             commands::NavigateForward => Action::Reader(Command::NavigateForward),
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
@@ -6061,7 +6069,7 @@ impl Render for WorkspaceWindow {
         .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
         .child(display_follower())
         .children(top_strip)
-        .children(shared_toolbar)
+        .child(shared_toolbar)
         .child(
             div()
                 .flex_1()
