@@ -122,6 +122,79 @@ fn unchanged(check: &Check, edits: &PilotEdit) {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_first_note_during_model_loading_keeps_ocr_but_a_rotation_stops_it() {
+    use crate::pilot_edit::{NoteDraft, PageOp};
+
+    for rotate in [false, true] {
+        let check = check(if rotate {
+            "rotate-at-models"
+        } else {
+            "note-at-models"
+        });
+        let revision = crate::engine::file_revision(&check.source).unwrap();
+        let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 600., 250.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let before = edits.clone();
+        let rev = revision.clone();
+        let (tx, rx) = mpsc::channel();
+        let (finish, _, basis) = recognize(&check, &edits, move |phase, _| {
+            if !matches!(phase, Phase::Models(None)) {
+                return;
+            }
+            let mut live = before.clone();
+            let mut note = NoteDraft::sticky(0, page, [80., 150.], "#ffd400").unwrap();
+            note.text = "Mine".into();
+            let id = note.id().to_owned();
+            live.accept_sticky(note).unwrap();
+            let permit = Arc::new(());
+            live.clone()
+                .store_drafts(&rev, &Default::default(), &Arc::downgrade(&permit))
+                .unwrap();
+            live.clone().keep_copy();
+            assert!(live.ocr_basis().unwrap().lease.is_some());
+            if rotate {
+                let op = PageOp::Rotate {
+                    pages: vec![0],
+                    angle: 90,
+                };
+                let rotation = live.begin_pages(op, &rev, Arc::from([page])).unwrap().run();
+                live.finish_pages(rotation).unwrap();
+            }
+            tx.send((live, id)).unwrap();
+        });
+        let (mut live, id) = rx.try_recv().expect("model phase did not finish");
+        if rotate {
+            assert!(live.file_revision() > 1);
+            assert!(matches!(finish, Finish::Changed), "{}", describe(&finish));
+            continue;
+        }
+        let Finish::Written(candidate, _) = finish else {
+            panic!("{}", describe(&finish));
+        };
+        let adopted = live
+            .adopt_ocr(
+                &basis,
+                &revision,
+                candidate.path(),
+                &Default::default(),
+                &|| false,
+            )
+            .unwrap();
+        live.ocr_adopted(adopted);
+        assert_eq!(live.get(&id).unwrap().fields["contents"], "Mine");
+        assert!(live.undo());
+        assert_eq!(live.file_revision(), 1);
+        assert_eq!(live.get(&id).unwrap().fields["contents"], "Mine");
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
 fn a_validated_result_becomes_the_working_revision_and_saves() {
     let check = check("adopt");
     let revision = crate::engine::file_revision(&check.source).unwrap();

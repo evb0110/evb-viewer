@@ -1826,13 +1826,18 @@ enum Copy {
 
 /// A document with one stored note, and the store directory it is in.
 fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
-    crate::store::fsio::NO_CLONE.set(copy != Copy::Cloned);
     let source = root.join("open.pdf");
     std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
     let store = Store::open(&root.join("store")).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
     let revision = engine::file_revision(&source).unwrap();
     edits.import(vec![], &revision).unwrap();
+    store_first_note(&mut edits, &revision, copy);
+    (source, store, edits)
+}
+
+fn store_first_note(edits: &mut PilotEdit, revision: &str, copy: Copy) -> String {
+    crate::store::fsio::NO_CLONE.set(copy != Copy::Cloned);
     let page = PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
@@ -1840,14 +1845,15 @@ fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
     };
     let mut note = NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
     note.text = "Mine".into();
+    let id = note.id().to_owned();
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
     edits
         .clone()
-        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .store_drafts(revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     if copy != Copy::Cloned {
-        assert!(!copied(&edits));
+        assert!(!copied(edits));
         // Without room only the reading of the file is left, which the caller leaves out here.
         edits
             .document
@@ -1859,7 +1865,7 @@ fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
             .unwrap();
     }
     crate::store::fsio::NO_CLONE.set(false);
-    (source, store, edits)
+    id
 }
 
 /// Whether this disk shares blocks: a clone cannot be tested elsewhere.
@@ -3469,6 +3475,41 @@ fn redate(path: &std::path::Path, seconds: u64) {
     let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
     file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
         .unwrap();
+}
+
+#[test]
+fn ocr_keeps_the_first_note_stored_between_page_selection_and_recognition() {
+    for copy in [Copy::Background, Copy::Cloned] {
+        let root = tempfile::tempdir().unwrap();
+        if copy == Copy::Cloned && !clones(root.path()) {
+            continue;
+        }
+        let path = root.path().join("open.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        basis.preflight(&|| false, |_| ()).unwrap();
+        let id = store_first_note(&mut edits, &revision, copy);
+        assert!(copied(&edits));
+        let input = basis.settle(&|| false).unwrap();
+        assert_eq!(std::fs::read(input).unwrap(), ORIGINAL);
+        let candidate = root.path().join("searchable.pdf");
+        std::fs::write(&candidate, [ORIGINAL, b"% searchable\n"].concat()).unwrap();
+        let result = edits
+            .adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                false
+            })
+            .unwrap();
+        edits.ocr_adopted(result);
+        assert_eq!(edits.get(&id).unwrap().fields["contents"], "Mine");
+        assert!(edits.undo());
+        assert_eq!(edits.file_revision(), 1);
+        assert_eq!(edits.get(&id).unwrap().fields["contents"], "Mine");
+        assert!(edits.dirty());
+    }
 }
 
 #[test]

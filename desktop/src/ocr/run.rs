@@ -504,17 +504,57 @@ mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
 
+    #[cfg(unix)]
     #[test]
-    fn a_full_engine_workspace_names_the_space_problem() {
-        #[cfg(windows)]
-        let full = 112; // ERROR_DISK_FULL
-        #[cfg(not(windows))]
-        let full = libc::ENOSPC;
-        let error = std::io::Error::from_raw_os_error(full);
-        let outline = engine_outline(Some(error.into()));
-        assert!(
-            matches!(failed("start", outline), Finish::Failed { code, .. } if code == "insufficient-scratch")
+    fn ocr_only_names_the_temporary_disk_for_a_known_scratch_failure() {
+        use crate::store::{drill::testing as hooks, fsio::NO_CLONE};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine");
+        crate::test_exec::write_script(
+            &engine,
+            r#"#!/usr/bin/env python3
+import errno, json, sys
+options = json.load(sys.stdin)["job"]["options"]
+if options.get("selectOnly") and options["pages"]["pageCount"] == 2:
+    print(json.dumps({"type":"result","result":{"kind":"ocr","report":{"outcome":"selected"}}}))
+else:
+    print(json.dumps({"type":"error","code":"io","message":f"No space left (os error {errno.ENOSPC})"}))
+"#,
         );
+        let supervisor = Supervisor::new(jobs::Config {
+            engine,
+            root: dir.path().join("jobs"),
+            max_running: 1,
+            inactivity_timeout: std::time::Duration::from_secs(20),
+        });
+        let input = dir.path().join("scan.pdf");
+        std::fs::write(&input, b"%PDF-1.7\n%%EOF\n").unwrap();
+        let edits = crate::pilot_edit::PilotEdit::new(input, None);
+        let models = Models::new(dir.path().join("models"));
+        // A refusal from the engine at selection or recognition names no volume.
+        for (count, quota, expected) in [
+            (1, false, "disk-full"),
+            (2, false, "disk-full"),
+            (2, true, "temporary-disk-full"),
+        ] {
+            let request = Request {
+                basis: edits.ocr_basis().unwrap().into(),
+                pages: Pages::All { count },
+                settings: Settings::default(),
+                owner: 7,
+            };
+            if quota {
+                NO_CLONE.set(true);
+                hooks::on("ocr-copy", || Err(std::io::ErrorKind::QuotaExceeded.into()));
+            }
+            let finish = recognize(&request, &models, &supervisor, &Handle::default(), &|_| {});
+            hooks::clear();
+            NO_CLONE.set(false);
+            let Finish::Failed { code, .. } = finish else {
+                panic!("expected a disk refusal");
+            };
+            assert_eq!(code, expected, "page count {count}, quota {quota}");
+        }
     }
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
