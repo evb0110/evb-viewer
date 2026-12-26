@@ -15,8 +15,6 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -295,11 +293,11 @@ dependencies = [
 
 [[package]]
 name = "ashpd"
-version = "0.13.13"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
+checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
 dependencies = [
- "enumflags2",
+ "bitflags 2.13.2",
  "futures-channel",
  "futures-util",
  "getrandom 0.4.4",
@@ -308,19 +306,6 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus 5.19.0",
-]
-
-[[package]]
-name = "ashpd"
-version = "0.14.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
-dependencies = [
- "bitflags 2.13.2",
- "futures-util",
- "getrandom 0.4.4",
- "serde",
  "zbus 6.7.0",
 ]
 
@@ -1660,7 +1645,10 @@ name = "evb-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "accesskit_atspi_common",
+ "anyhow",
  "arboard",
+ "async-io",
  "base64",
  "block2 0.6.2",
  "dirs",
@@ -1690,11 +1678,13 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-security",
  "objc2-uniform-type-identifiers",
+ "png",
  "raw-window-handle",
  "rcgen",
  "reflink-copy",
  "regex",
  "regex-syntax",
+ "resvg",
  "rustls",
  "serde",
  "serde_json",
@@ -1708,7 +1698,7 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.61.2",
- "zbus 5.19.0",
+ "zbus 6.7.0",
 ]
 
 [[package]]
@@ -1721,6 +1711,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "evb-updater",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-webpki",
@@ -2318,7 +2309,7 @@ checksum = "3de2f30a2c48143ede7656e7aab45684e39734f2f9eb087f4df2c71ac520c594"
 dependencies = [
  "aho-corasick",
  "anyhow",
- "ashpd 0.14.3",
+ "ashpd",
  "async-channel",
  "data-url",
  "futures",
@@ -2575,7 +2566,7 @@ dependencies = [
  "accesskit_unix",
  "anyhow",
  "as-raw-xcb-connection",
- "ashpd 0.13.13",
+ "ashpd",
  "bytemuck",
  "calloop",
  "calloop-wayland-source",
@@ -2720,14 +2711,13 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
 dependencies = [
  "anyhow",
  "etagere",
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -4504,7 +4494,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ec8290d90d67eebc9b4cbd26536f222c52a4ef99c449ee4d462057e70af2fc8"
 dependencies = [
  "aes",
- "ashpd 0.14.3",
+ "ashpd",
  "async-fs",
  "async-io",
  "async-lock",

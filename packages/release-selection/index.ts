@@ -27,6 +27,7 @@ export type {
     ILatestReleaseResponse,
     IReleaseInstaller,
     IReleaseSummary,
+    IUpdateFileDigest,
     IUserAgentProfile,
     TReleaseArch,
     TReleasePlatform,

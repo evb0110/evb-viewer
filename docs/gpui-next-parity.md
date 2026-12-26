@@ -411,7 +411,7 @@ UI work from every track is checked against Stable with screenshot pairs. Track 
 | SB-T12, SB-T13, SB-T14 | No work | The report marks them present |
 | Physical-hardware rows (trackpad momentum, precision touchpad, pen, spoken screen-reader output) | State tests plus the owner's use of the Nightly | AS4: no such hardware on the lanes |
 | C2 nested Mutter (GNOME) frame smoke | Verified on Mutter 50.1 (BGK isolated headless session); Mutter Wayland stays CSD-only | Xwayland `drawn` (`_GTK_FRAME_EXTENTS=[20,20,20,20]`, 20 px CSD shadow alpha 1–38 -> 255, move, resize, double-click max/restore, caption buttons) and `system` (40 px Adwaita SSD, move, resize, double-click max/restore) passed; native Wayland `drawn`/`system` both reached `rest` cleanly (Mutter omits `xdg-decoration`). Temporary `mutter` packages purged afterwards |
-| Reader toolbar (Continuous Scroll button) | Restored inline in the toolbar centre group after Fit Height (folding before Fit Width/Fit Height at 37em) | Restored in both apps at the owner's request (Next #2959, Stable #2957) |
+| Reader toolbar (Continuous Scroll button) | Restored inline in the toolbar centre group after Fit Height (folding before Fit Width/Fit Height at 36em) | Restored in both apps at the owner's request (Next #2959, Stable #2957) |
 
 ## 6. Row accounting
 
@@ -526,6 +526,7 @@ Newest last.
 - 2026-12-21 · C3 context menus (`V-X01`, `ED-12`) · #2754 (`cf609c3923`), #2777 (`4e427a32bf`) · Canvas point context menu (`viewport/context_menu.rs`, capturing `Viewer::point_hit` at open) and outline context menu (gated on Edit Mode in #2777), closing on page-set changes.
 - 2026-12-21 · C3 toasts (`W15`) · #2764 (`cf6bcd8e83`) · Per-window `ui::toast` stack routed from `workspace/window.rs` and `viewport` with Stable lifetimes (5 s default, 10 s errors, persistent for W08/PR-S15), Dismiss all, details, Copy, Retry actions, ED-24 forget-on-dismiss, and `ui::ColorPicker` dead-code removal; verified on BGK in light and dark.
 - 2026-12-21 · W45 · #2744 (`34b21283e8`) · Fixed update restart refusal while clean or cold documents or the Settings tab are open (`Viewer::can_restart`), keeping busy-state refusals.
+- 2026-12-25 · W45 · The update restart keeps unsaved work without a question: it writes the drafts, settings and window checkpoints first, and the next start opens the same tabs, still unsaved. Only a document whose draft did not reach the disk asks (Save, Don't Save, Cancel). A changed whiteboard is no longer saved to its file by the restart; its changes come back unsaved like any other. A failed settings or checkpoint write refuses, and busy states refuse as before. Settings, Combine and Task Manager tabs are left out of the session record, so they no longer come back as Start tabs.
 - 2026-12-21 · Follow-ups · #2751 (`cf242f9752`) `ui::ColorPicker` wired into `viewport/styles.rs`.
 - 2026-12-21 · Follow-ups · #2752 (`fdb1577728`), #2774 (`4bdb654d93`) B4 thumbnail rail live C6 sash resize without bucket thrashing and post-fling auto-follow settle wakeup.
 - 2026-12-21 · Follow-ups · #2756 (`8627824219`), #2775 (`1486f9f40e`) CI `DESKTOP_FOCUS` shortcut (D41) and desktop-fast main / platform-neutral PR lanes (D45).

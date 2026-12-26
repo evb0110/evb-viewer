@@ -1,7 +1,12 @@
-use evb_engine::{run, Control};
+use evb_engine::{run, run_with_progress, Control};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt::Write, fs, path::Path};
+use std::{
+    cell::RefCell,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[test]
 fn images_to_pdf() {
@@ -39,6 +44,137 @@ fn images_to_pdf() {
     }
     assert_eq!(digest, golden["sha256"]);
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
+}
+
+/// A file of `pages` grey 8 by 2 pictures.
+fn tiff(pages: u32) -> Vec<u8> {
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    for page in 1..=pages {
+        let entries = [
+            (256u16, 8u32),
+            (257, 2),
+            (258, 8),
+            (259, 1),
+            (262, 1),
+            (273, 0),
+            (277, 1),
+            (278, 2),
+            (279, 16),
+        ];
+        let strip = out.len() as u32 + 2 + 12 * entries.len() as u32 + 4;
+        out.extend((entries.len() as u16).to_le_bytes());
+        for (tag, value) in entries {
+            out.extend(tag.to_le_bytes());
+            out.extend(4u16.to_le_bytes());
+            out.extend(1u32.to_le_bytes());
+            out.extend(if tag == 273 { strip } else { value }.to_le_bytes());
+        }
+        out.extend(if page < pages { strip + 16 } else { 0 }.to_le_bytes());
+        out.extend([page as u8; 16]);
+    }
+    out
+}
+
+#[test]
+fn a_tiff_tells_its_pages_first_and_then_each_page_done() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("evb-tiff-progress-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let scan = scratch.join("scan.tif");
+    fs::write(&scan, tiff(3)).unwrap();
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    for (inputs, names) in [
+        (vec![&scan], vec!["scan.tif"]),
+        (vec![&book, &scan], vec!["book.pdf", "scan.tif"]),
+    ] {
+        let at = names.len() as u32 - 1;
+        let request = json!({
+            "inputs": inputs, "scratch": scratch,
+            "job": { "kind": "images-to-pdf", "options": { "names": names } }
+        });
+        let told = RefCell::new(Vec::new());
+        let outcome = run_with_progress(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|event| told.borrow_mut().push(serde_json::to_value(event).unwrap()),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "result", "{outcome}");
+        let told = told.into_inner();
+        assert_eq!(told[0]["phase"], "reading-pages", "{told:?}");
+        assert_eq!(
+            (&told[0]["input"], &told[0]["pages"]),
+            (&json!(at), &json!(3))
+        );
+        let pages: Vec<_> = told
+            .iter()
+            .filter(|event| event["phase"] == "pages" && event["page"].is_u64())
+            .map(|event| {
+                assert_eq!(event["input"], at);
+                assert_eq!(
+                    (&event["completed"], &event["total"]),
+                    (&json!(at), &json!(at + 1))
+                );
+                event["page"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(pages, [1, 2, 3], "{told:?}");
+        // The file count other callers show never goes back and ends at its total.
+        let files: Vec<_> = told
+            .iter()
+            .map(|event| event["completed"].as_u64())
+            .collect();
+        assert!(files.is_sorted(), "{told:?}");
+        assert_eq!(files.last(), Some(&Some(u64::from(at) + 1)));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+// Images are read several at a time. The count a failed run ends on is the file to name.
+#[test]
+fn a_damaged_picture_in_a_batch_is_the_one_the_count_stops_at() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let w01 = root.join("tests/fixtures/browser/image-combine-w01");
+    let good = w01.join("bmp-24-300dpi.bmp");
+    let bad = w01.join("bad-truncated.webp");
+    let missing = w01.join("not-there.png");
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    let scratch = std::env::temp_dir().join(format!("evb-damaged-batch-{}", std::process::id()));
+    let with = |damaged: &[(usize, &PathBuf)], first: &PathBuf| {
+        let mut files = vec![good.clone(); 12];
+        files[0] = first.clone();
+        for (at, file) in damaged {
+            files[*at] = (*file).clone();
+        }
+        files
+    };
+    for (case, files, failed) in [
+        ("one", with(&[(6, &bad)], &good), 6),
+        ("two in one batch", with(&[(5, &bad), (6, &bad)], &good), 5),
+        (
+            "unreadable after damaged",
+            with(&[(5, &bad), (6, &missing)], &good),
+            5,
+        ),
+        ("unreadable", with(&[(6, &missing)], &good), 6),
+        ("after a PDF", with(&[(7, &bad)], &book), 7),
+    ] {
+        let request = json!({
+            "inputs": files, "scratch": scratch, "cores": 4,
+            "job": { "kind": "images-to-pdf", "options": { "names": files } }
+        });
+        let last = std::cell::Cell::new(0);
+        let outcome = run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|done, _| last.set(done),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "error", "{case}: {outcome}");
+        assert_eq!(last.get(), failed, "{case}: {outcome}");
+        let _ = fs::remove_dir_all(&scratch);
+    }
 }
 
 // PDF, DjVu and image runs together: the parts wait in scratch and the PDF is the one that
@@ -80,13 +216,19 @@ fn a_mixed_combine_writes_the_same_pdf_from_parts_on_disk() {
 }
 
 #[test]
-fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
+fn combine_reports_lost_djvu_text_only_when_requested_and_present() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = std::env::temp_dir().join(format!("evb-combine-text-{}", std::process::id()));
+    let source = |file: &str| root.join("tests/fixtures/djvu/sources").join(file);
+    let damaged = std::env::temp_dir().join(format!("evb-lost-text-{}.djvu", std::process::id()));
+    fs::write(&damaged, damaged_text()).unwrap();
+    let named = json!([{ "input": 2, "pages": [1] }]);
     for (djvu, request_report, expected) in [
-        (Some("search-marker.djvu"), true, Some(&Value::Bool(true))),
-        (Some("search-marker.djvu"), false, None),
-        (Some("bitonal-faint-pencil.djvu"), true, None),
+        (Some(&damaged), true, Some(&named)),
+        (Some(&damaged), false, None),
+        // Text the PDF keeps is not lost.
+        (Some(&source("search-marker.djvu")), true, None),
+        (Some(&source("bitonal-faint-pencil.djvu")), true, None),
         (None, true, None),
     ] {
         let names = [
@@ -95,7 +237,7 @@ fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
         ];
         let names: Vec<_> = names
             .into_iter()
-            .chain(djvu.map(|file| format!("tests/fixtures/djvu/sources/{file}")))
+            .chain(djvu.map(|file: &PathBuf| file.to_str().unwrap().to_owned()))
             .collect();
         let mut request = json!({
             "inputs": names.iter().map(|name| root.join(name)).collect::<Vec<_>>(),
@@ -113,12 +255,99 @@ fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
         .unwrap();
         assert_eq!(event["type"], "result", "{event}");
         assert_eq!(
-            event["result"]["report"].get("sourceTextNotPreserved"),
+            event["result"]["report"].get("sourceTextLost"),
             expected,
             "{djvu:?}, report requested: {request_report}"
         );
         fs::remove_dir_all(&scratch).unwrap();
     }
+    fs::remove_file(damaged).unwrap();
+}
+
+/// A one-page DjVu whose text cannot be read.
+fn damaged_text() -> Vec<u8> {
+    let mut bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/djvu/sources/search-marker.djvu"),
+    )
+    .unwrap();
+    let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+    // Read as plain text, the packed bytes claim far more than they hold.
+    bytes[at + 3] = b'a';
+    bytes
+}
+
+fn result_of(request: &Value) -> Value {
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    event["result"].clone()
+}
+
+#[test]
+fn a_converted_djvu_keeps_its_text_in_its_places_and_names_the_pages_that_lost_it() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/djvu/sources");
+    let scratch = std::env::temp_dir().join(format!("evb-djvu-text-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let convert = |source: &Path, strategy: &str| {
+        let result = result_of(&json!({
+            "inputs": [source], "scratch": scratch,
+            "job": {"kind": "djvu-to-pdf", "options": {
+                "pdfStrategy": strategy, "reportSourceText": true, "resumable": false}},
+        }));
+        let pdf = scratch.join("converted.pdf");
+        fs::rename(scratch.join(result["output"].as_str().unwrap()), &pdf).unwrap();
+        (pdf, result["report"].clone())
+    };
+    let pages = |pdf: &Path, pages: &[u32]| {
+        result_of(&json!({
+            "inputs": [pdf], "scratch": scratch,
+            "job": {"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
+                "afterPage": 0, "pages": pages, "payload": "with-evb-ocr-text"}},
+        }))["report"]["data"]["pages"]
+            .clone()
+    };
+    for strategy in ["direct", "compact-djvu-aware"] {
+        // 300 by 140 pixels at 100 DPI, so a pixel is 0.72 points.
+        let (pdf, report) = convert(&sources.join("two-directions.djvu"), strategy);
+        assert_eq!(report["sourceTextNotPreserved"], false, "{report}");
+        assert_eq!(report["sourceTextLostPages"], json!([]), "{report}");
+        let page = &pages(&pdf, &[1])[0];
+        assert_eq!(page["evbOcrLayer"], true, "{page}");
+        assert_eq!(page["paintedText"], false, "{page}");
+        let lines = page["evbOcrLines"].as_array().unwrap();
+        let text: Vec<_> = lines.iter().map(|l| l["text"].as_str().unwrap()).collect();
+        assert_eq!(text, ["old maps", "שלום עולם"]);
+        let at = |line: usize, key: &str| lines[line][key].as_f64().unwrap() / 0.72;
+        assert!((at(0, "left") - 45.0).abs() < 1.0, "{page}");
+        assert!((93.0..116.0).contains(&at(0, "baseline")), "{page}");
+        assert!((39.0..62.0).contains(&at(1, "baseline")), "{page}");
+        for (line, right) in [(0, 165.0), (1, 255.0)] {
+            assert!(
+                at(line, "left").max(at(line, "right")) < right + 1.0,
+                "{page}"
+            );
+        }
+
+        // Only the first page has text. The second is not an error.
+        let (pdf, report) = convert(&sources.join("searchable-mixed-dpi.djvu"), strategy);
+        assert_eq!(report["sourceTextLostPages"], json!([]), "{report}");
+        let both = pages(&pdf, &[1, 2]);
+        assert_eq!(both[0]["evbOcrLines"][0]["text"], "djvuwin", "{both}");
+        assert_eq!(both[1]["evbOcrLayer"], false, "{both}");
+
+        let damaged = scratch.join("damaged.djvu");
+        fs::write(&damaged, damaged_text()).unwrap();
+        let (_, report) = convert(&damaged, strategy);
+        assert_eq!(report["pageCount"], 1);
+        assert_eq!(report["sourceTextNotPreserved"], true, "{report}");
+        assert_eq!(report["sourceTextLostPages"], json!([1]), "{report}");
+    }
+    fs::remove_dir_all(scratch).unwrap();
 }
 
 #[test]
@@ -308,6 +537,21 @@ fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
             (pdf, written)
         };
         let (kept, written) = convert(None);
+        // The second run in one scratch reads the pages, and their text, from the first.
+        let scratch = std::env::temp_dir().join(format!(
+            "evb-djvu-resumed-{strategy}-{}",
+            std::process::id()
+        ));
+        for _ in 0..2 {
+            let result = result_of(&json!({
+                "inputs": [source], "scratch": scratch,
+                "job": {"kind": "djvu-to-pdf", "options": {"pdfStrategy": strategy}},
+            }));
+            let output = scratch.join(result["output"].as_str().unwrap());
+            assert!(fs::read(&output).unwrap() == kept, "{strategy}");
+            fs::remove_file(output).unwrap();
+        }
+        fs::remove_dir_all(scratch).unwrap();
         assert_eq!(written, 2, "{strategy}");
         let (once, written) = convert(Some(false));
         assert_eq!(written, 0, "{strategy}");

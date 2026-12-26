@@ -57,7 +57,7 @@ impl Rows {
         }
     }
 
-    fn same(self, a: usize, b: usize) -> bool {
+    pub(crate) fn same(self, a: usize, b: usize) -> bool {
         self.index(a) == self.index(b)
     }
 
@@ -346,6 +346,7 @@ mod tests {
         history.settle(1, at(11), single(80), Distance::Far);
         assert!(history.can(Some(1), Step::Back, 11, single(80)));
         assert!(!history.can(Some(2), Step::Back, 11, single(80)));
+        assert_eq!(history.target(Some(2), Step::Back, 11, single(80)), None);
         assert!(history.step(2, Step::Back, at(11), single(80)).is_none());
         assert!(
             !history.can(Some(1), Step::Back, 11, single(80)),
@@ -355,6 +356,7 @@ mod tests {
         let mut short = History::default();
         short.initial(3, at(70));
         short.settle(3, at(1), single(80), Distance::Far);
+        assert_eq!(short.target(Some(3), Step::Back, 1, single(5)), Some(5));
         assert_eq!(short.step(3, Step::Back, at(1), single(5)).unwrap().page, 5);
         let mut long = History::default();
         long.initial(4, at(1));

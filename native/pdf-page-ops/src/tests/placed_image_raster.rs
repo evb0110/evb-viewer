@@ -153,6 +153,52 @@ fn png_palette_transparency_expands_without_flattening() {
     assert_png_saved_graph(&document, &bytes);
 }
 
+/// Next placed these pictures and kept them in its drafts. A refusal here ends the whole Save.
+#[test]
+fn an_animated_png_is_saved_as_its_still_picture() {
+    // The still picture is the first of the animation, or stands apart from it.
+    for apart in [false, true] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_animated(2, 0).unwrap();
+            encoder.set_sep_def_img(apart).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[255, 0, 0, 255, 0, 0, 255, 0])
+                .unwrap();
+            for _ in 0..if apart { 2 } else { 1 } {
+                writer.write_image_data(&[9; 8]).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        for append in [false, true] {
+            let (mut document, _) = create_test_document();
+            let mutations = inline_raster_mutations(&bytes, "image/png");
+            let saved = if append {
+                let mut original = Vec::new();
+                document.save_to(&mut original).unwrap();
+                append_native_mutations_to_bytes(&original, &mutations, "D:20260908120000Z")
+                    .map(|result| result.data)
+            } else {
+                apply_native_mutations(&mut document, &mutations, "D:20260908120000Z").map(|_| {
+                    let mut saved = Vec::new();
+                    document.save_to(&mut saved).unwrap();
+                    saved
+                })
+            };
+            assert!(
+                saved.is_ok(),
+                "apart: {apart}, append: {append}: {}",
+                saved.unwrap_err()
+            );
+            assert_png_saved_graph(&Document::load_mem(&saved.unwrap()).unwrap(), &bytes);
+        }
+    }
+}
+
 #[test]
 fn inline_raster_rejects_corruption_ambiguous_sources_and_bombs() {
     let bytes = raster_png_bytes(png::ColorType::Rgb, &[255, 0, 0, 0, 0, 255]);
@@ -246,4 +292,66 @@ fn png_aggregate_decode_budget_rejects_small_compressed_headers_before_expansion
         .collect::<Vec<_>>();
     let error = validate_placed_images(&images).unwrap_err();
     assert!(error.to_string().contains("aggregate decoded-byte"));
+}
+
+/// Also after its deletion, while an appended file still holds the image: a JPEG as the same bytes, a
+/// PNG with the same colour and transparency.
+#[test]
+fn a_placed_image_gives_back_the_picture_it_was_placed_from() {
+    let pixels = [255, 0, 0, 255, 9, 8, 7, 0];
+    let png = raster_png_bytes(png::ColorType::Rgba, &pixels);
+    let jpeg = minimal_jpeg_bytes();
+    for (mime, bytes) in [("image/png", &png), ("image/jpeg", &jpeg)] {
+        let mut original = Vec::new();
+        create_test_document().0.save_to(&mut original).unwrap();
+        let append = |base: &[u8], mutations: &NativeMutationsFile| {
+            append_native_mutations_to_bytes(base, mutations, "D:20260908120000Z")
+                .unwrap()
+                .data
+        };
+        let saved = append(&original, &inline_raster_mutations(bytes, mime));
+        let stamp = collect_parsed_annotations(&Document::load_mem(&saved).unwrap(), "")
+            .unwrap()
+            .into_iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Stamp(stamp) => Some(stamp),
+                _ => None,
+            })
+            .unwrap();
+        let deleted = append(
+            &saved,
+            &NativeMutationsFile {
+                deletes: vec![AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(stamp.object_number as u32),
+                    generation_number: Some(stamp.generation_number as u16),
+                    stable_key: Some("inline-raster".to_string()),
+                    created_at: None,
+                }],
+                ..Default::default()
+            },
+        );
+        let read = |file: &[u8], number: u64| {
+            placed_image_source(file, file.len() as u64, (number as u32, 0))
+        };
+        for file in [&saved, &deleted] {
+            let source = read(file, stamp.image.object_number).unwrap();
+            if mime == "image/jpeg" {
+                assert_eq!(source, *bytes);
+                continue;
+            }
+            let mut reader = png::Decoder::new(std::io::Cursor::new(source))
+                .read_info()
+                .unwrap();
+            let mut samples = vec![0; reader.output_buffer_size().unwrap()];
+            let frame = reader.next_frame(&mut samples).unwrap();
+            assert_eq!(frame.color_type, png::ColorType::Rgba);
+            assert_eq!((frame.width, frame.height), (2, 1));
+            assert_eq!(samples, pixels);
+        }
+        assert!(
+            read(&saved, stamp.object_number).is_err(),
+            "the annotation is not an image"
+        );
+    }
 }

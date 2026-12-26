@@ -188,7 +188,7 @@ fn settled_chrome_controls_fit() {
                 vec![480, 1920]
             };
             let inset = -reader_toolbar_inner_width(0., scale);
-            for breakpoint in [15., 17., 20., 22., 26., 28.5, 32., 35., 37., 38.]
+            for breakpoint in [15., 17., 20., 22., 28.5, 31., 34., 36., 38.]
                 .map(|em| em * tokens::TOOLBAR_CONTROL_SIZE * scale)
                 .into_iter()
                 .chain([520.])
@@ -297,19 +297,6 @@ fn settled_chrome_controls_fit() {
                         &mut failures,
                     );
                 }
-                let navigation = cx.debug_bounds("navigation-slot");
-                if let Some(slot) = navigation {
-                    // Also while it is blank, its place belongs to Back.
-                    buttons.retain(|(id, _)| !id.starts_with("navigate-"));
-                    buttons.push(("navigation-slot", slot));
-                    check_bar(
-                        "reader-toolbar",
-                        cx.debug_bounds("reader-toolbar").unwrap(),
-                        &buttons,
-                        &case,
-                        &mut failures,
-                    );
-                }
                 cx.update(|window, cx| {
                     let style = gpui::TextStyle {
                         font_family: crate::ui::FONT.into(),
@@ -326,7 +313,7 @@ fn settled_chrome_controls_fit() {
                     let task_ids = ["toolbar-annotate", "toolbar-scan-ocr"];
                     let bounds = |id| buttons.iter().find(|(key, _)| *key == id).map(|(_, bounds)| *bounds);
                     if let [Some((annotate, a)), Some((scan, b))] = task_ids.map(|id| layouts.get(id)) {
-                        let first = navigation.or_else(|| bounds("first-page")).unwrap();
+                        let first = bounds("navigate-back").or_else(|| bounds("first-page")).unwrap();
                         let last = bounds("mode").or_else(|| bounds("fit-page")).or_else(|| bounds("zoom-in")).unwrap();
                         let left = bounds("redo").or_else(|| bounds("print")).unwrap();
                         let right = bounds("drag-mode").unwrap_or_else(|| bounds("toolbar-annotate").unwrap());
@@ -387,7 +374,7 @@ fn settled_chrome_controls_fit() {
                     check_selected(
                         cx,
                         "scan-toolbar",
-                        &["scan-back", "scan-status", "scan-cleanup"],
+                        &["scan-back", "scan-status"],
                         &case,
                         &mut failures,
                     );
@@ -641,4 +628,42 @@ fn check_tab_strip(app: &mut TestAppContext, dir: &std::path::Path) {
         cx.update(|window, _| window.remove_window());
         app.run_until_parked();
     }
+}
+
+/// The count behind the page number, in letters wider than the width it reserves.
+struct WideTotal(usize);
+
+impl Render for WideTotal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        div()
+            .flex()
+            .items_center()
+            .font_family(crate::ui::FONT)
+            .text_size(px(tokens::TEXT_SIZE_BODY * 1.5))
+            .child(page_total(self.0, theme, 1.))
+    }
+}
+
+#[test]
+fn a_page_count_wider_than_its_slot_stays_on_one_line() {
+    let mut app = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    app.executor().allow_parking();
+    let (dir, _, cx) = editable_tab("page-total", &mut app);
+    let mut height = |count| {
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| WideTotal(count));
+            window.draw(cx).clear(cx);
+        });
+        cx.debug_bounds("page-total").unwrap().size.height
+    };
+    let line = height(4);
+    for count in [100, 2280, 12345] {
+        assert_eq!(height(count), line, "{count} pages");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

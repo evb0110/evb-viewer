@@ -2,14 +2,18 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
-use crate::workspace::{recent::Entry, session};
+use crate::ui::{
+    Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
+};
+use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -53,6 +57,26 @@ pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crat
             .whitespace_normal()
             .child(detail),
     )
+}
+
+/// "/ 100" behind the page number. The width is reserved, so the field does not move; a font a
+/// little wider than it runs into the padding instead of onto a second line.
+fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
+    let ch = 8.5 * scale;
+    let count = count.to_string();
+    div()
+        .flex_none()
+        .flex()
+        .whitespace_nowrap()
+        .text_color(theme.dimmed)
+        .child(div().flex_none().w(px(2. * ch)).text_center().child("/"))
+        .child(
+            div()
+                .flex_none()
+                .w(px((count.len() as f32).max(3.) * ch))
+                .debug_selector(|| "page-total".into())
+                .child(count),
+        )
 }
 
 fn recent_name(entry: &Entry, cx: &App) -> String {
@@ -102,7 +126,7 @@ impl FileTypeKind {
         match extension.as_str() {
             "pdf" => Self::Pdf,
             "djvu" | "djv" => Self::Djvu,
-            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            "png" | "jpg" | "jpeg" | "jp2" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
             _ => Self::Document,
         }
     }
@@ -112,7 +136,7 @@ impl FileTypeKind {
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
 pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
             palette.file_icon_pdf_fill,
@@ -262,8 +286,6 @@ pub(super) struct ToolbarLayout {
     pub(super) interaction: bool,
     pub(super) fit: bool,
     pub(super) continuous_scroll: bool,
-    /// Back has its place beside the page number, also without Forward.
-    pub(super) nav_back: bool,
     pub(super) nav_history: bool,
 }
 
@@ -292,8 +314,7 @@ impl ToolbarState {
             ToggleAssistant => self.layout.edges && self.assistant_enabled,
             Reader(Save | SaveAs | Print) => self.layout.file,
             Reader(Undo | Redo) => self.layout.history,
-            Reader(NavigateBack) => self.layout.nav_back,
-            Reader(NavigateForward) => self.layout.nav_history,
+            Reader(NavigateBack | NavigateForward) => self.layout.nav_history,
             Reader(Zoom) | ZoomOut => self.layout.zoom_steps,
             Reader(FitWidth | FitHeight) => self.layout.fit,
             Reader(ContinuousScroll) => self.layout.fit && self.layout.continuous_scroll,
@@ -335,14 +356,11 @@ impl ToolbarLayout {
             file: width >= 20.0 * em,
             history: width >= 22.0 * em,
             tasks: width >= 28.5 * em,
-            // These three fold one step before Stable's 31, 34 and 36em, so that
-            // Back has a place at every width with zoom steppers.
-            interaction: width >= 32.0 * em,
-            fit: width >= 35.0 * em,
+            interaction: width >= 31.0 * em,
+            fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
             // folds away before Fit Width / Fit Height on narrow windows.
-            continuous_scroll: width >= 37.0 * em,
-            nav_back: zoom_steps,
+            continuous_scroll: width >= 36.0 * em,
             nav_history: wide,
         }
     }
@@ -504,8 +522,8 @@ impl Viewer {
                 .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
             button = button.aria_description(tip.clone()).tooltip_text(tip);
         }
-        if action == Action::Reader(Command::ContinuousScroll) {
-            button = button.pressed(selected);
+        if state.toggles {
+            button = button.pressed(state.selected);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
@@ -708,12 +726,8 @@ impl Viewer {
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -754,24 +768,6 @@ impl Viewer {
         (minimum, preferred, group_minimum)
     }
 
-    /// The smallest page group on any page, so what it leaves room for does
-    /// not come and go with the page number.
-    fn widest_page_group(&self, layout: ToolbarLayout, scale: f32) -> f32 {
-        let (minimum, _, group) = self.page_control_minimum(layout, scale);
-        let labelled = self
-            .document
-            .as_ref()
-            .is_some_and(|doc| doc.labels.present());
-        if !labelled || !layout.page_edges {
-            return f32::from(group);
-        }
-        let digits = self.pages().len().to_string().len() as f32;
-        let ch = 8.5 * scale;
-        // " (123)" and an ellipsis, then " / 123", as in `page_control_minimum`.
-        let widest = (digits + 4.) * ch + 2. + 12. * scale + (digits.max(3.) + 2.) * ch;
-        f32::from(group) + (widest - f32::from(minimum)).max(0.)
-    }
-
     pub(super) fn toolbar_state(
         &self,
         toolbar_width: gpui::Pixels,
@@ -781,43 +777,15 @@ impl Viewer {
     ) -> ToolbarState {
         let scale = cx.global::<Settings>().active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
-        let mut layout = ToolbarLayout::for_width(width, scale);
+        let layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
-        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
-        let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
-        let segmented = (control_h * 0.85).round();
-        let edge_count = if focus.assistant_enabled { 4. } else { 3. };
-        let edges = edge_count * control_h + (edge_count - 1.) * group_gap;
-        // Above 26em the menus of the tasks group give way instead.
-        if has_document && layout.nav_back && width < 26. * tokens::TOOLBAR_CONTROL_SIZE * scale {
-            let pair = 2. * control_h + group_gap;
-            let left =
-                pair + if layout.file {
-                    (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
-                        + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round()
-                        + group_gap
-                        + control_h
-                        + section_gap
-                } else {
-                    0.
-                } + if layout.history {
-                    pair + section_gap
-                } else {
-                    0.
-                };
-            let center = segmented
-                + section_gap
-                + self.widest_page_group(layout, scale)
-                + section_gap
-                + f32::from(layout.zoom_field_width) * scale
-                + 2. * (segmented + group_gap);
-            layout.nav_back = left + center + edges + 2. * section_gap
-                <= f32::from(toolbar_width) - 2. * tokens::SPACE_7XL * scale;
-        }
         let task_widths = (has_document && layout.tasks)
             .then(|| {
+                let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
                 let (_, _, page_minimum) = self.page_control_minimum(layout, scale);
+                let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+                let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+                let segmented = (control_h * 0.85).round();
                 // The tasks breakpoint includes Edges, File, History and zoom steppers.
                 let left = 5. * control_h
                     + 3. * group_gap
@@ -830,8 +798,6 @@ impl Viewer {
                     + section_gap
                     + if layout.nav_history {
                         2. * segmented + group_gap + section_gap
-                    } else if layout.nav_back {
-                        segmented + section_gap
                     } else {
                         0.
                     }
@@ -841,7 +807,9 @@ impl Viewer {
                     } else {
                         0.
                     };
-                let right = edges
+                let edge_count = if focus.assistant_enabled { 4. } else { 3. };
+                let right = edge_count * control_h
+                    + (edge_count - 1.) * group_gap
                     + if layout.interaction {
                         3. * control_h + 2. * group_gap + 1. + 2. * section_gap
                     } else {
@@ -911,9 +879,6 @@ impl Viewer {
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let ch = 8.5 * scale;
-        let total_w = (count.to_string().len() as f32).max(3.0) * ch;
-        let separator_w = 2.0 * ch;
         let padding = 6.0 * scale;
         let focus_field = field.clone();
         let editor = div()
@@ -961,21 +926,7 @@ impl Viewer {
                     .child(field),
             )
             .when(show_total && count > 0, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .w(px(separator_w))
-                        .text_center()
-                        .text_color(theme.dimmed)
-                        .child("/"),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(total_w))
-                        .text_color(theme.dimmed)
-                        .child(count.to_string()),
-                )
+                row.child(page_total(count, theme, scale))
             })
     }
 
@@ -1041,12 +992,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -1157,21 +1104,7 @@ impl Viewer {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(separator_w))
-                            .text_center()
-                            .text_color(theme.dimmed)
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(total_w))
-                            .text_color(theme.dimmed)
-                            .child(count.to_string()),
-                    )
+                    .child(page_total(count, theme, scale))
                 })
                 .when(!show_edges, |btn| {
                     btn.child(
@@ -1247,9 +1180,10 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
         let label = text(cx, "zoom.actualSize");
-        let tip = format!("{}  {}", text(cx, "zoom.zoomIn"), self.zoom_label());
+        let zoom = self.zoom_text(&active.strings);
+        let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
         let ink = theme.text;
-        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `160%`)
+        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
@@ -1267,7 +1201,7 @@ impl Viewer {
             .font_family(crate::ui::mono_font(cx))
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
-            .child(self.zoom_label())
+            .child(zoom)
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1736,11 +1670,7 @@ impl Viewer {
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_toggled(if active_state {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
+            .aria_expanded(self.menu_opened_by(trigger.id, cx))
             .flex_none()
             .flex()
             .items_center()
@@ -1976,32 +1906,41 @@ impl Viewer {
                 .justify_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if layout.nav_back {
-                // Without a place to go to, the slot stays and nothing moves.
-                let steps: &[Action] = if layout.nav_history {
-                    &[Reader(NavigateBack), Reader(NavigateForward)]
+            if layout.nav_history {
+                let has_nav_history = focus.back || focus.forward;
+                if has_nav_history {
+                    center = center.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .child(self.icon_control(
+                                Reader(NavigateBack),
+                                None,
+                                true,
+                                focus,
+                                window,
+                                cx,
+                            ))
+                            .child(self.icon_control(
+                                Reader(NavigateForward),
+                                None,
+                                true,
+                                focus,
+                                window,
+                                cx,
+                            )),
+                    );
                 } else {
-                    &[Reader(NavigateBack)]
-                };
-                let shown = focus.back || (layout.nav_history && focus.forward);
-                let seg_w = (control_h * 0.85).round();
-                let count = steps.len() as f32;
-                let mut slot = div()
-                    .debug_selector(|| "navigation-slot".into())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                    .w(px(
-                        seg_w * count + tokens::TOOLBAR_GROUP_GAP * scale * (count - 1.)
-                    ))
-                    .h(px(control_h));
-                if shown {
-                    for &step in steps {
-                        slot = slot.child(self.icon_control(step, None, true, focus, window, cx));
-                    }
+                    let seg_w = (control_h * 0.85).round();
+                    center = center.child(
+                        div()
+                            .flex_none()
+                            .w(px(seg_w * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
+                            .h(px(control_h)),
+                    );
                 }
-                center = center.child(slot);
             }
 
             let (page_group, _) = self.page_control_group(layout, focus, window, cx);
@@ -2268,7 +2207,7 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
+    pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
         let entity = cx.entity();
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
@@ -2521,21 +2460,7 @@ impl Viewer {
             // W08: recovery protection failures stay until explicitly dismissed.
             let title = text(cx, "errors.workspace.recoveryProtectionTitle");
             let strings = &cx.global::<Settings>().active.strings;
-            let mut description = crate::shell::catalog::NoticeText::FileName(
-                "errors.workspace.recoveryProtectionHint",
-                self.title(cx).to_string(),
-            )
-            .render(strings);
-            if error.user_reason.is_some() {
-                description.push(' ');
-                description.push_str(
-                    &crate::shell::catalog::NoticeText::from_error(
-                        error,
-                        "errors.save.notCompleted",
-                    )
-                    .render(strings),
-                );
-            }
+            let description = strings.unprotected_edits(error, self.title(cx).to_string());
             items.push(
                 ToastItem::error(
                     format!("viewer-recovery-{}", doc.entity_id()),
@@ -2563,6 +2488,29 @@ impl Viewer {
                 Option::<String>::None,
                 Option::<String>::None,
             ));
+        }
+
+        // Beside the editor's own notice: a Save can have both to tell.
+        if self.editor.recovered_left
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).saved_without_waiting())
+        {
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-recovered-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.save.savedWithoutRecovered"),
+                )
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.editor.recovered_left = false;
+                        cx.notify();
+                    });
+                }),
+            );
         }
 
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
@@ -2608,7 +2556,10 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if notice_key == Some("noteWindow.writeNote") {
+        let mut item = if matches!(
+            notice_key,
+            Some("noteWindow.writeNote" | "pageOps.canceled")
+        ) {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
             let kept_original = self.editor.feedback_persistent_warning();
@@ -2637,9 +2588,12 @@ impl Viewer {
             && matches!(
                 key,
                 "errors.save.originalChanged"
+                    | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.writeFailed"
+                    | "errors.save.otherFailure"
             )
             && !self.editor.busy()
             && self.shared().is_some()
@@ -2662,6 +2616,15 @@ impl Viewer {
                         });
                     },
                 )
+                .primary(),
+            );
+        }
+        if item.tone == ToastTone::Error && self.missed_reopen(cx) {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("reopen-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_reopen(cx));
+                })
                 .primary(),
             );
         }
@@ -2699,44 +2662,54 @@ impl Viewer {
         };
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
-            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.availableTitle").to_owned(),
-            )
-            .description(
-                strings
-                    .text("updates.offerDescription")
-                    .replace("{version}", &version),
-            )
-            .lifetime(ToastLifetime::Persistent)
-            .action(
-                ToastAction::new(
-                    "download-update",
-                    strings.text("updates.downloadAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Download, cx),
+            update::UpdateToastKind::OfferAvailable { version } => {
+                let command = update::offer(cx);
+                ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    update::offer_text("updates.availableTitle", &version, strings),
                 )
-                .primary(),
-            ),
-            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.readyTitle").to_owned(),
-            )
-            .description(
-                strings
-                    .text("updates.readyDescription")
-                    .replace("{version}", &version),
-            )
-            .lifetime(ToastLifetime::Default)
-            .action(
-                ToastAction::new(
-                    "install-update",
-                    strings.text("updates.installAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Install, cx),
+                .description(update::offer_description(&version, cx))
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "download-update",
+                        strings.text(command.label(cx)).to_owned(),
+                        move |_, cx| update::perform(command, cx),
+                    )
+                    .primary(),
                 )
-                .primary(),
-            ),
+            }
+            update::UpdateToastKind::ReadyToInstall { version } => {
+                let other = update::second_offer(cx);
+                let item = ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text(update::ready_title(cx)).to_owned(),
+                )
+                .description(update::ready_description(&version, cx))
+                .lifetime(if other.is_some() {
+                    ToastLifetime::Persistent
+                } else {
+                    ToastLifetime::Default
+                })
+                .action(
+                    ToastAction::new(
+                        "install-update",
+                        strings.text(update::Command::Install.label(cx)).to_owned(),
+                        |_, cx| update::perform(update::Command::Install, cx),
+                    )
+                    .primary(),
+                );
+                match other {
+                    Some(other) => item.action(ToastAction::new(
+                        "other-update",
+                        strings.text(other.label(cx)).to_owned(),
+                        move |_, cx| update::perform(other, cx),
+                    )),
+                    None => item,
+                }
+            }
             update::UpdateToastKind::UpToDate(status) => {
                 let tone = match status {
                     update::UpToDateStatus::Current { .. } => ToastTone::Success,
@@ -2756,12 +2729,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -2771,7 +2744,8 @@ impl Viewer {
                 occurred_at,
                 retry,
             } => {
-                let description = update::format_error_text(key, version.as_deref(), strings);
+                let description =
+                    update::format_error_text(key, version.as_deref(), Some(&reason), strings);
                 let details =
                     update::format_error_details(&reason, version.as_deref(), step, &occurred_at);
                 let mut err = ToastItem::error(
@@ -2781,11 +2755,19 @@ impl Viewer {
                     Some(details),
                 );
                 if let Some(command) = retry {
+                    let label = match command {
+                        update::Command::DownloadPage => command.label(cx),
+                        _ => "common.retry",
+                    };
                     err = err.action(ToastAction::new(
                         "retry-update",
-                        strings.text("common.retry").to_owned(),
+                        strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
+                }
+                // The app may have been away for minutes, so the reader need not be there.
+                if step == update::UpdateStep::Install {
+                    err = err.lifetime(ToastLifetime::Persistent);
                 }
                 err
             }
@@ -2833,11 +2815,13 @@ impl Viewer {
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
         let narrow_controls = main_width <= 520.0 * scale;
+        let any_gone = session::has_gone_recent(cx);
+        // The search gives way to a third control, so the row never wraps.
+        let search_shrinks = narrow_controls || any_gone;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
-        let any_gone = session::has_gone_recent(cx);
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
         let mut search_box = crate::ui::search_field(
@@ -2848,7 +2832,7 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        if !narrow_controls {
+        if !search_shrinks {
             search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
         }
         let header = div()
@@ -2862,7 +2846,7 @@ impl Viewer {
             .child(
                 div()
                     .id("recent-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(title.clone())
                     .font_family(crate::ui::display_font(cx))
                     .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
@@ -2874,15 +2858,18 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
-                    .when(any_gone, |row| row.flex_wrap())
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
                     .when(!entries.is_empty(), |row| {
                         row.child(
                             div()
-                                .when(narrow_controls, |d| {
+                                .debug_selector(|| "recent-search-box".into())
+                                .when(search_shrinks, |d| {
                                     d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                                })
+                                .when(!narrow_controls, |d| {
+                                    d.max_w(px(tokens::START_SEARCH_WIDTH * scale))
                                 })
                                 .child(search_box),
                         )
@@ -2915,6 +2902,7 @@ impl Viewer {
                         row.child(
                             div()
                                 .id("clear-history")
+                                .debug_selector(|| "clear-history".into())
                                 .role(Role::Button)
                                 .keyboard_control(theme)
                                 .aria_label(clear_aria.clone())
@@ -2938,7 +2926,11 @@ impl Viewer {
                                 )
                                 .when(!narrow_controls, |b| b.child(clear))
                                 .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
+                                    // This button moves under a double click on "Remove unavailable".
+                                    if click.click_count() > 1 {
+                                        return;
+                                    }
                                     viewer.dispatch(
                                         Action::ClearRecent,
                                         Origin::Toolbar,
@@ -2956,7 +2948,6 @@ impl Viewer {
             let retry_text = text(cx, "common.retry");
             div()
                 .id("recent-load-error")
-                .role(Role::Alert)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -2968,7 +2959,12 @@ impl Viewer {
                 .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.warning)
-                .child(err_text)
+                .child(
+                    div()
+                        .id("recent-load-error-text")
+                        .message(Voice::Alert, err_text.clone())
+                        .child(err_text),
+                )
                 .child(
                     div()
                         .id("recent-retry")
@@ -2997,7 +2993,7 @@ impl Viewer {
             };
             div()
                 .id("recent-empty")
-                .role(Role::Status)
+                .message(Voice::Status, text(cx, empty_key))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -3111,6 +3107,7 @@ impl Viewer {
                     strings,
                 );
                 let tip = entry.original_path.clone();
+                let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable());
@@ -3220,8 +3217,8 @@ impl Viewer {
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
-                    .aria_description(tip.clone())
-                    .app_tooltip(tip.clone(), "")
+                    .aria_description(shown_path.clone())
+                    .app_tooltip(shown_path.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -3626,12 +3623,19 @@ impl Viewer {
                         div()
                             .id("update-dialog-status")
                             .debug_selector(|| "update-dialog-status".into())
-                            .role(if presentation.error {
-                                Role::Alert
-                            } else {
-                                Role::Status
-                            })
-                            .aria_label(SharedString::from(presentation.description.clone()))
+                            .message(
+                                if presentation.error {
+                                    Voice::Alert
+                                } else if update::status_presentation(cx)
+                                    .is_some_and(|status| status.announcement.is_some())
+                                {
+                                    // The status bar speaks this stage, without each percent.
+                                    Voice::Quiet
+                                } else {
+                                    Voice::Status
+                                },
+                                presentation.description.clone(),
+                            )
                             .text_size(px(tokens::FONT_SIZE_SM * scale))
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(if presentation.error {
@@ -3717,8 +3721,7 @@ impl Viewer {
                         div()
                             .id("print-warning")
                             .debug_selector(|| "print-warning".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                            .message(Voice::Alert, format!("{title_text}: {warning}"))
                             .flex()
                             .flex_none()
                             .flex_col()
@@ -3772,20 +3775,74 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
+            Panel::ConfirmClose { .. }
+            | Panel::ClearRecent
+            | Panel::AgentSave(_)
+            | Panel::StopOcr(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
+                let without_save = match &dialog.panel {
+                    Panel::StopOcr(_) => true,
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
+                    _ => false,
+                };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::ConfirmClose { scope, .. } => {
-                        let (t, d) = self.confirm_close_copy(*scope, cx);
+                    Panel::StopOcr(question) => {
+                        let (t, d) = self.stop_ocr_copy(question, cx);
                         (
                             t,
                             d,
                             vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
+                                text(cx, "ocr.stillRunning.wait"),
+                                text(cx, "ocr.stillRunning.stop"),
                             ],
                         )
+                    }
+                    Panel::ConfirmClose { scope, changes, .. } => {
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "status.saveChanges"),
+                                    text(cx, "tabs.discardChanges"),
+                                ],
+                            )
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3795,6 +3852,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {
@@ -3816,7 +3874,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3844,6 +3902,53 @@ impl Viewer {
             }
         }
     }
+    /// The question about the jobs that closing stops: its title names the first, and its text
+    /// says of each how far it is.
+    pub(super) fn confirm_stop_copy(
+        &self,
+        changes: &crate::workspace::close::Changes,
+        cx: &App,
+    ) -> (String, String) {
+        let words = |kind| match kind {
+            JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
+            JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
+            JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
+            JobKind::Print => ("tabs.stopPrintTitle", "tabs.closeStopsPrint"),
+            JobKind::Optimize => ("tabs.stopOptimizeTitle", "tabs.closeStopsOptimize"),
+            JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
+        };
+        let title = changes.jobs.first().map_or_else(String::new, |job| {
+            // Extracted pages can come from a document whose tab is closed.
+            let name = crate::workspace::session::extracted_from(job, cx);
+            let name = name.unwrap_or_else(|| self.title(cx));
+            text(cx, words(job.kind).0).replace("{name}", &format!("\u{2068}{name}\u{2069}"))
+        });
+        let running = self.running_jobs(false, cx);
+        let body: Vec<String> = changes
+            .jobs
+            .iter()
+            .flat_map(|job| {
+                let pages = running
+                    .iter()
+                    .find(|(now, _)| now == job)
+                    .and_then(|(_, pages)| *pages);
+                [
+                    pages.map(|pages| pages_done(pages, cx)),
+                    Some(text(cx, words(job.kind).1)),
+                ]
+            })
+            .flatten()
+            .collect();
+        (title, body.join(" "))
+    }
+
+    /// What the running OCR has done, once it counts pages.
+    pub(super) fn ocr_pages_done(&self, cx: &App) -> Option<String> {
+        let jobs = self.shared()?.read(cx).running_jobs();
+        let (_, pages) = jobs.into_iter().find(|(job, _)| job.kind == JobKind::Ocr)?;
+        Some(pages_done(pages?, cx))
+    }
+
     pub(super) fn confirm_close_copy(
         &self,
         scope: crate::workspace::close::Scope,
@@ -3865,6 +3970,18 @@ impl Viewer {
     }
 }
 
+/// "120 of 500 pages are done."
+fn pages_done((done, total): (u32, u32), cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    crate::ocr::session::fill(
+        strings.text("tabs.jobPagesDone"),
+        &[
+            ("done", strings.format_uint(u64::from(done))),
+            ("total", strings.format_uint(u64::from(total))),
+        ],
+    )
+}
+
 /// Spinner, label and, while files are queued, Cancel.
 fn opening_status(
     label: String,
@@ -3879,8 +3996,6 @@ fn opening_status(
         .when(cfg!(test), |el| {
             el.debug_selector(|| "opening-document".into())
         })
-        .role(Role::Status)
-        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap_2()
@@ -3889,6 +4004,8 @@ fn opening_status(
         .child(spinner)
         .child(
             div()
+                .id("opening-document-text")
+                .message(Voice::Status, label.clone())
                 .min_w_0()
                 .truncate()
                 .text_ellipsis_middle()
@@ -3928,16 +4045,17 @@ fn recent_reveal_presentation(
     reveal_label: &str,
     unavailable_label: &str,
 ) -> (String, String, String) {
+    let path = shown(original_path);
     if recent_reveal_target(original_path, unavailable).is_some() {
         (
-            format!("{reveal_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{reveal_label}: {path}"),
+            path.clone().into_owned(),
             String::new(),
         )
     } else {
         (
-            format!("{unavailable_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{unavailable_label}: {path}"),
+            path.clone().into_owned(),
             unavailable_label.to_owned(),
         )
     }
@@ -4204,7 +4322,7 @@ mod tests {
                 });
             }
             let mut annotate_widths = Vec::new();
-            for (width, inline) in [(1316., false), (1318., true)] {
+            for (width, inline) in [(1280., false), (1282., true)] {
                 cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4224,38 +4342,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn back_stays_in_the_toolbar_of_a_narrow_window(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("narrow-back", cx);
+    fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
         let handle = cx.update(|window, _| window.window_handle());
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        };
         cx.simulate_accessibility_activation();
-        for width in [700., 1000., 1180., 1280., 1366.] {
-            cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
-            draw(cx);
-            assert!(cx.debug_bounds("navigate-back").is_none(), "{width}");
-            let slot = cx.debug_bounds("navigation-slot").expect("reserved place");
-            let next = cx.debug_bounds("next-page").unwrap();
-            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
-            draw(cx);
-            let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
-            assert!(slot.contains(&back.center()), "{width}");
-            assert_eq!(cx.debug_bounds("next-page"), Some(next), "nothing moves");
-            assert!(cx.debug_bounds("navigate-forward").is_none(), "{width}");
-            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-            assert!(
-                tree.contains("Back to page \u{2068}1\u{2069}"),
-                "Back names its page at {width}"
-            );
-            cx.simulate_click(back.center(), gpui::Modifiers::default());
-            draw(cx);
-            assert_eq!(cx.read(|cx| view.read(cx).page), 1, "{width}");
-        }
-        cx.simulate_window_resize(handle, gpui::size(px(600.), px(820.)));
-        draw(cx);
-        assert!(cx.debug_bounds("navigation-slot").is_none());
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("navigate-back").is_none());
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4278,6 +4381,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("recent-search").is_none());
+        assert!(cx.debug_bounds("recent-search-box").is_none());
         assert!(cx.debug_bounds("recent-empty-hint").is_some());
     }
 
@@ -4397,6 +4501,7 @@ mod tests {
         assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
         assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
         assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("scan.JP2"), FileTypeKind::Image);
         assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
         // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
         // a ~500 px split pane at Large interface size (1.125x) collapses to the
@@ -4427,19 +4532,15 @@ mod tests {
         let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
         assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
 
-        // Continuous Scroll (37em = 1332 px) folds away before Fit Width / Fit Height (35em = 1260 px).
+        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
         let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
         assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
-        assert!(w1280.nav_back, "Back stays without Forward");
         assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
         let w1024 = ToolbarLayout::for_width(1024.0, 1.0);
-        assert!(w1024.nav_back);
-        assert!(ToolbarLayout::for_width(612.0, 1.0).nav_back);
-        assert!(!ToolbarLayout::for_width(611.0, 1.0).nav_back);
         assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
         assert!(
             !w1024.tasks
@@ -4461,8 +4562,8 @@ mod tests {
                 && !min.nav_history
         );
 
-        // Collapse order: nav_history (1368) -> continuous_scroll (1332) -> fit (1260) -> interaction (1152)
-        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps and nav_back (612) -> edges (540) -> page_edges (520).
+        // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
+        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
         let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
         assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
         let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
@@ -5144,6 +5245,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -5394,12 +5547,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
@@ -5444,6 +5599,22 @@ mod tests {
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
+
+            // An update that was not installed says so until the reader closes it.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installStillRunning",
+                    version: Some("0.1.639".into()),
+                    reason: "worker.dll is still in use".into(),
+                    step: crate::application::update::UpdateStep::Install,
+                    occurred_at: "2026-12-23 11:05:00".into(),
+                    retry: Some(crate::application::update::Command::Check),
+                },
+                cx,
+            );
+            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
+            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
+            assert_eq!(blocked.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {
@@ -5806,14 +5977,14 @@ mod tests {
                                 px(zoom * scale_factor),
                             );
                         }
-                        if eff >= 37.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                        if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             let fit_h = pos("fit-page").expect("fit-page present");
                             let mode = pos("mode").expect("continuous-scroll present");
                             assert!(
                                 f32::from(mode.left()) >= f32::from(fit_h.right()),
                                 "continuous-scroll must sit right after fit-height ({loc}, {scale_factor}, {w})"
                             );
-                        } else if eff >= 35.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                        } else if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             assert!(
                                 pos("fit-page").is_some() && pos("mode").is_none(),
                                 "continuous-scroll must fold before fit-width/fit-height ({loc}, {scale_factor}, {w})"
@@ -5882,7 +6053,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("markup-errors", cx);
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                // 1. Real two-page selection -> selectionSpansPages, no redundant details/copy_text.
+                // 1. A selection over a page break marks each page, as one Undo step.
                 {
                     let doc = viewer.document.as_mut().unwrap();
                     let p0 = doc.pages[0];
@@ -5897,7 +6068,6 @@ mod tests {
                     assert!(doc.text.request(1, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page one",
@@ -5915,7 +6085,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             2,
-                            2,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page two",
                                 "dir": "ltr",
@@ -5931,27 +6100,22 @@ mod tests {
                     assert!(doc.text.select_all());
                     assert_eq!(doc.text.selected().len(), 2);
                 }
-                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
-                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
-                let span_toast = toasts
-                    .iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
-                    .expect("two-page selection error toast");
-                assert_eq!(
-                    span_toast.title.as_ref(),
-                    text(cx, "errors.annotation.selectionSpansPages")
-                );
-                assert!(
-                    span_toast.details.is_none(),
-                    "Technical details must be hidden when it only repeats the title"
-                );
-                assert!(
-                    span_toast.copy_text.is_none(),
-                    "Copy details must be hidden when it only repeats the title"
-                );
+                assert!(viewer.mark_selection(Action::Underline, cx).is_some());
+                let underlined = |viewer: &Viewer| -> Vec<u32> {
+                    let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                    let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+                    pages.sort_unstable();
+                    pages
+                };
+                assert_eq!(underlined(viewer), [0, 1], "one mark on each page");
+                viewer.history(false, cx);
+                assert!(underlined(viewer).is_empty(), "one Undo takes both");
+                viewer.history(true, cx);
+                assert_eq!(underlined(viewer), [0, 1]);
+                viewer.history(false, cx);
 
                 // 2. Single-page selection whose only glyph sits fully outside the crop box ->
-                //    separate errors.annotation.create message (NOT selectionSpansPages) and no
+                //    errors.annotation.create message and no
                 //    redundant Technical details / Copy details.
                 {
                     let doc = viewer.document.as_mut().unwrap();
@@ -5962,7 +6126,6 @@ mod tests {
                     assert!(doc.text.request(1, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Outside",
@@ -6005,7 +6168,6 @@ mod tests {
                     let (cos, sin) = (rad.cos(), rad.sin());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([
                                 {

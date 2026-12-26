@@ -36,9 +36,21 @@ export interface IUserAgentProfile {
     arch: TReleaseArch;
 }
 
+/** GitHub's own size and SHA-256 of a file that the desktop updater reads. */
+export interface IUpdateFileDigest {
+    name: string;
+    size: number;
+    sha256: string;
+}
+
 export interface ILatestReleaseResponse {
     release: IReleaseSummary;
     assets: IReleaseInstaller[];
+    /**
+     * Stable only. Lets the native updater authenticate the bytes of the download
+     * mirror while GitHub cannot be reached (desktop/updater/src/selector.rs).
+     */
+    updateFiles?: IUpdateFileDigest[];
     recommendation: {
         platform: TReleasePlatform;
         arch: TReleaseArch;

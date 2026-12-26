@@ -27,8 +27,8 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn run() -> ExitCode {
+    use evb_updater::Updater;
     use evb_updater::windows::{LAUNCHER_EXECUTABLE, Timeouts, run_handoff, sys::WindowsPlatform};
-    use evb_updater::{Distribution, Updater};
 
     let Ok(exe) = std::env::current_exe() else {
         return ExitCode::from(USAGE);
@@ -38,13 +38,10 @@ fn run() -> ExitCode {
     else {
         return ExitCode::from(USAGE);
     };
-    let Ok(updater) = Updater::for_this_build(Distribution::Direct) else {
+    let Ok(updater) = Updater::for_this_build() else {
         return ExitCode::from(USAGE);
     };
     let outcome = run_handoff(staging, &WindowsPlatform, &updater, Timeouts::default());
-    if let evb_updater::windows::Outcome::RecoveryRequired { installer, .. } = &outcome {
-        evb_updater::windows::sys::show_recovery_notice(installer.as_deref());
-    }
     ExitCode::from(outcome.exit_code())
 }
 

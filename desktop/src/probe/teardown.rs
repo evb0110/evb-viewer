@@ -20,7 +20,7 @@ use std::{
 /// Long enough for several presented frames on every lane.
 const SETTLE: Duration = Duration::from_millis(1500);
 /// The sampler's window after a mark. Nothing in the process runs during it.
-const HOLD: Duration = Duration::from_secs(4);
+const HOLD: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 4000 });
 
 async fn open(title: &str, x: f32, cx: &mut AsyncApp) -> Result<WindowHandle<Probe>, String> {
     let options = WindowOptions {
@@ -81,6 +81,14 @@ async fn check(cx: &mut AsyncApp, mark: &mut impl FnMut(Value), cycles: u32) -> 
     Ok(())
 }
 
+/// Whether the windows moved to Windows' software adapter on the way.
+fn driver_given_up() -> bool {
+    #[cfg(windows)]
+    return gpui_platform_windows::graphics_fallback::draws_in_software();
+    #[cfg(not(windows))]
+    false
+}
+
 #[allow(clippy::print_stderr)]
 pub fn run(log: PathBuf, cycles: u32) {
     let Ok(mut file) = File::create(&log) else {
@@ -109,6 +117,8 @@ pub fn run(log: PathBuf, cycles: u32) {
         default_hook(info);
         std::process::exit(70);
     }));
+    #[cfg(windows)]
+    crate::application::graphics::simulate();
     gpui_platform::application().run(move |cx: &mut App| {
         crate::field::install(cx);
         cx.spawn(async move |cx| {
@@ -118,7 +128,7 @@ pub fn run(log: PathBuf, cycles: u32) {
             };
             let result = check(cx, &mut mark, cycles).await;
             write(match &result {
-                Ok(()) => json!({"event": "done"}),
+                Ok(()) => json!({"event": "done", "driverGivenUp": driver_given_up()}),
                 Err(error) => json!({"event": "failed", "error": error}),
             });
             if result.is_err() {
@@ -128,4 +138,48 @@ pub fn run(log: PathBuf, cycles: u32) {
         })
         .detach();
     });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// The app of the drill below. It needs a process of its own.
+    #[test]
+    #[ignore = "started by the driver drill"]
+    fn drill_child() {
+        run(std::env::var_os("EVB_DRILL_LOG").unwrap().into(), 1);
+    }
+
+    /// Two windows keep drawing when the driver fails: one opened with a device
+    /// that no window can use, and one whose device is lost again and again.
+    #[test]
+    fn windows_survive_a_failing_driver() {
+        for (fault, given_up) in [
+            (None, false),
+            (Some("graphics:window"), true),
+            (Some("graphics:loss"), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "probe::teardown::tests::drill_child",
+                ])
+                .env("EVB_DRILL_LOG", &log)
+                .env_remove("EVB_NEXT_FAULT");
+            if let Some(fault) = fault {
+                child.env("EVB_NEXT_FAULT", fault);
+            }
+            let output = child.output().unwrap();
+            let events = std::fs::read_to_string(&log).unwrap();
+            let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+            assert_eq!(last["event"], "done", "{fault:?}: {events}\n{output:?}");
+            assert_eq!(last["driverGivenUp"], given_up, "{fault:?}: {events}");
+        }
+    }
 }
