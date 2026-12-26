@@ -1158,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
         inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: 'Sommige pagina’s konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.',
+        incompleteThread: 'Deze opmerking kan niet worden verwijderd omdat er mogelijk antwoorden ontbreken.',
+        inventoryIncompleteUnreadablePageAt: 'Sommige annotaties op pagina {pages} konden niet worden gelezen.',
+        inventoryIncompleteUnreadablePagesAt: 'Sommige annotaties op de pagina’s {pages} konden niet worden gelezen.',
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
         noAnnotationsFound: 'Geen annotaties gevonden.',
@@ -2278,6 +2281,16 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
+        extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
+        extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesMetadata:
+            'Documentmetagegevens (zoals titel, auteur en datums) blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractOmitAttachments: 'Bijlagen van het hele document weglaten',
+        extractOmitMetadata: 'Documentmetagegevens weglaten',
+        extractAction: 'Extraheren…',
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -2310,6 +2323,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Kennisgevingen van derden',
         privacyPolicyLinkLabel: 'Privacybeleid',
         backToViewer: 'Terug naar de viewer',
+        backTo: 'Terug naar {name}',
     },
     settings: {
         search: 'Instellingen doorzoeken',
@@ -2658,8 +2672,8 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
-            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde pdf. Het is niet geopend.',
-            extractedUnchecked: 'De geëxtraheerde pdf is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
+            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde PDF. Het is niet geopend.',
+            extractedUnchecked: 'De geëxtraheerde PDF is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
             noPages: 'Deze PDF bevat geen pagina’s.',
