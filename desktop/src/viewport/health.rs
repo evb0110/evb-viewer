@@ -248,6 +248,9 @@ impl Viewer {
     }
 
     pub(super) fn delay_retry(&mut self, cx: &mut Context<Self>) {
+        if !self.window_visible {
+            return;
+        }
         if !self.retry_delayed() {
             self.health.retry = Some((
                 self.generation,
@@ -257,7 +260,9 @@ impl Viewer {
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.health.retry = None;
-                        cx.notify();
+                        if viewer.window_visible {
+                            cx.notify();
+                        }
                     });
                 }),
             ));

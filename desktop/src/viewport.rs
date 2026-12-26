@@ -1332,6 +1332,9 @@ impl Viewer {
             retired.append(&mut document.dropped_stand_ins);
             document._preview_warm_task = None;
             document.base_retry_task = None;
+            if hidden_window {
+                self.health.cancel_window_hidden_timers();
+            }
             match scope {
                 ReleaseScope::DropAll => {
                     retired.extend(document.tiles.release_hidden(&mut self.ledger));
@@ -1359,6 +1362,9 @@ impl Viewer {
                     }
                     self.rail_overscan.clear();
                     self.rested = document.tiles.viewport_ready();
+                    if self.rested {
+                        self.health.clear_rest_watch();
+                    }
                     if hidden_window {
                         self.ledger.set_hidden(true);
                     }

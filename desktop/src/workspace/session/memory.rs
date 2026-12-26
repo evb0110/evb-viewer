@@ -1012,6 +1012,11 @@ mod tests {
             draw_window(handle.window(), cx);
         }
         cx.run_until_parked();
+        // Let the one-shot navigation-settle debounce finish before entering
+        // the idle low-memory loop so it does not repaint after the first release.
+        cx.executor()
+            .advance_clock(crate::workspace::navigation::SETTLE + Duration::from_millis(100));
+        cx.run_until_parked();
 
         // First pressure signal releases both windows once.
         let freed1 = cx.update(notify_low_memory);
