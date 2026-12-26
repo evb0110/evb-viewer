@@ -1338,7 +1338,13 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
         view.update(cx, |viewer, cx| {
             viewer.edit_draft(sticky("Keep typing"), window, cx);
             viewer.editor.set_busy_for_test(true);
-            viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+            viewer.save_and_close(
+                Scope::Tab,
+                Changes::default(),
+                crate::viewport::controls::Saving::Save,
+                window,
+                cx,
+            );
             assert!(viewer.editor.busy());
             assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep typing");
             assert!(viewer.editor.last_publish_target.is_none());
@@ -1372,7 +1378,13 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
                 let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
                 label.text = "In progress".into();
                 viewer.edit_draft(label.clone(), window, cx);
-                viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+                viewer.save_and_close(
+                    Scope::Tab,
+                    Changes::default(),
+                    crate::viewport::controls::Saving::Save,
+                    window,
+                    cx,
+                );
                 assert!(viewer.editor.busy(), "the label is being shaped");
                 assert!(viewer.controls.closing.is_some());
                 match way {
@@ -3331,6 +3343,185 @@ fn save_as_witness_error_classifies_online_only_and_offers_save_as_without_retry
                 "witness failure without an approved destination fact must offer Save As only, not Retry"
             );
         });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_cancelled_new_picker_disarms_an_ordinary_retry(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("cancel-disarms-retry", cx);
+    view.update_in(cx, |viewer, window, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
+        viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    click_save_status(cx);
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.last_publish_target, None);
+        assert!(viewer.shared().unwrap().read(cx).dirty());
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppContext) {
+    superseded_retry(false, cx);
+}
+
+#[gpui::test]
+fn a_superseded_retry_cannot_stop_ocr(cx: &mut gpui::TestAppContext) {
+    superseded_retry(true, cx);
+}
+
+fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::test_tab;
+    use gpui::AppContext as _;
+    let (dir, view, cx) = editable_tab("save-retry-question", cx);
+    let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
+    let other = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
+        });
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            if ocr {
+                doc.ocr.begin(crate::ocr::session::Run::new(
+                    Default::default(),
+                    crate::ocr::chooser::Pages::All { count: 4 },
+                    Default::default(),
+                ));
+                doc.ocr.status =
+                    crate::ocr::session::Status::Running(crate::ocr::run::Phase::Processing {
+                        done: 1,
+                        total: 4,
+                    });
+            } else {
+                doc.protected = true;
+            }
+            cx.notify();
+        });
+        cx.new(|cx| test_tab("other", shared, &grant, window, cx))
+    });
+    cx.run_until_parked();
+    click_save_status(cx);
+    cx.update(|window, cx| {
+        assert!(view.read(cx).dialog_kind().is_some());
+        other.update(cx, |viewer, cx| {
+            viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.activate_row(if ocr { 1 } else { 3 }, 1, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.last_publish_target, None);
+        assert!(!ocr || viewer.ocr_reading(cx));
+        assert_eq!(
+            viewer.shared().unwrap().read(cx).failed_save.unwrap().kind,
+            SaveKind::SaveAs
+        );
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+    let (dir, view, cx) = editable_tab("close-failed-copy", cx);
+    cx.simulate_accessibility_activation();
+    view.update_in(cx, |viewer, window, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+        assert_eq!(
+            viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+            Decision::Prompted
+        );
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let strings = &cx.global::<super::Settings>().active.strings;
+        let nodes = crate::ui::a11y_nodes(window);
+        for label in [
+            strings.text("status.retryCopy").to_owned(),
+            strings
+                .text("status.saveOriginal")
+                .replace("{name}", "\u{2068}sample.pdf\u{2069}"),
+        ] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+    });
+    let button = cx.debug_bounds("dialog-button-1").unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    view.update_in(cx, |viewer, window, cx| {
+        assert_eq!(viewer.editor.last_publish_target, None);
+        assert!(viewer.shared().unwrap().read(cx).dirty());
+        assert_eq!(
+            viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+            Decision::Prompted
+        );
+        viewer.activate_row(2, 1, window, cx);
+        assert_eq!(viewer.editor.last_publish_target, Some(None));
+    });
+    cx.run_until_parked();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_superseded_retry_cannot_write_after_shaping_a_label(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::test_tab;
+    use gpui::AppContext as _;
+    let (dir, view, cx) = editable_tab("retry-label", cx);
+    let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
+    let _watch = cx.update(|window, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        let other = cx.new(|cx| test_tab("other", shared, &grant, window, cx));
+        view.update(cx, |viewer, cx| {
+            let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+            label.text = "Keep this text".into();
+            viewer.edit_draft(label, window, cx);
+            viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
+        });
+        let mut pending = Some(other);
+        cx.observe(&view, move |view, cx| {
+            if view.read(cx).editor.busy == Some(super::BusyKind::Other)
+                && let Some(other) = pending.take()
+            {
+                other.update(cx, |viewer, cx| {
+                    viewer.save_as_choice_failed(
+                        crate::engine::Error::new("dialog", "failed"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+        })
+    });
+    cx.run_until_parked();
+    click_save_status(cx);
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let shared = viewer.shared().unwrap().read(cx);
+        assert_eq!(shared.edits.as_ref().unwrap().live().count(), 1);
+        assert_eq!(viewer.editor.last_publish_target, None);
+        assert_eq!(shared.failed_save.unwrap().kind, SaveKind::SaveAs);
     });
     fs::remove_dir_all(dir).unwrap();
 }

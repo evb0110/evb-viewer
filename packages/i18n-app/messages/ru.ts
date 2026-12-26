@@ -2292,6 +2292,8 @@ export default {
         unsavedChanges: 'Есть несохранённые изменения. Нажмите, чтобы сохранить',
         allSaved: 'Все изменения сохранены',
         saveFailed: 'Сохранение не удалось',
+        retryCopy: 'Снова сохранить копию…',
+        saveOriginal: 'Сохранить в {name}',
         saveChanges: 'Сохранить изменения',
         savingChanges: 'Сохранение изменений',
         fileSizeUnknown: 'Размер: -',

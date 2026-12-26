@@ -124,6 +124,8 @@ pub struct SharedDocument {
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<SaveFailure>,
+    /// A failed copy still needs a decision on close, even if an explicit Save also failed.
+    pub unresolved_copy: bool,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -297,6 +299,7 @@ impl SharedDocument {
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
+            unresolved_copy: false,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -326,6 +329,32 @@ impl SharedDocument {
 
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
+    }
+
+    /// Keep the diagnosis visible, but a new chooser ends the earlier retry's authority.
+    pub fn disarm_retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(failure) = &mut self.failed_save
+            && failure.owner.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn refuse_save(
+        &mut self,
+        kind: SaveKind,
+        owner: Option<(gpui::EntityId, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.unresolved_copy |= kind == SaveKind::SaveAs;
+        self.failed_save = Some(SaveFailure::new(kind, owner, cx));
+        cx.notify();
+    }
+
+    pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.unresolved_copy = false;
+        self.failed_save = None;
+        cx.notify();
     }
 
     /// The catalog and inventory use the page count the reader opened.
@@ -1423,12 +1452,12 @@ impl SharedDocument {
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
-        self.failed_save = if result.is_err() {
-            intent.map(|kind| SaveFailure::new(kind, None, cx))
-        } else {
-            None
-        };
         let projection = edits.projection();
+        if result.is_ok() {
+            self.clear_save_failure(cx);
+        } else if let Some(kind) = intent {
+            self.refuse_save(kind, None, cx);
+        }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.

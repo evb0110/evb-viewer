@@ -2219,6 +2219,8 @@ export default {
         unsavedChanges: 'Cambios sin guardar: haz clic para guardar',
         allSaved: 'Todos los cambios guardados',
         saveFailed: 'El último guardado falló',
+        retryCopy: 'Volver a guardar una copia…',
+        saveOriginal: 'Guardar en {name}',
         saveChanges: 'Guardar cambios',
         savingChanges: 'Guardando cambios',
         fileSizeUnknown: 'Tamaño: -',

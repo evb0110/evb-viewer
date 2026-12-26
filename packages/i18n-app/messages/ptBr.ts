@@ -2220,6 +2220,8 @@ export default {
         unsavedChanges: 'Alterações não salvas: clique para salvar',
         allSaved: 'Todas as alterações salvas',
         saveFailed: 'O último salvamento falhou',
+        retryCopy: 'Tentar salvar uma cópia de novo…',
+        saveOriginal: 'Salvar em {name}',
         saveChanges: 'Salvar alterações',
         savingChanges: 'Salvando alterações',
         fileSizeUnknown: 'Tamanho: -',

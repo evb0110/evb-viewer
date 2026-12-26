@@ -18,7 +18,7 @@ use crate::{
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{FailedSave, SaveFailure, SaveKind},
+        document::{FailedSave, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1376,16 +1376,20 @@ impl Viewer {
         &mut self,
         scope: crate::workspace::close::Scope,
         changes: crate::workspace::close::Changes,
+        saving: super::controls::Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.controls.closing = Some((scope, changes));
-        self.after_note(window, cx, |viewer, window, cx| {
+        if matches!(saving, super::controls::Saving::SaveAs) {
+            self.disarm_save_retry(cx);
+        }
+        self.after_note(window, cx, move |viewer, window, cx| {
             if viewer
                 .shared()
                 .is_some_and(|shared| shared.read(cx).dirty())
             {
-                viewer.save_for_close(window, cx);
+                viewer.save_guarded(saving, window, cx);
             } else {
                 viewer.settle_close(true, cx);
             }
@@ -1792,19 +1796,25 @@ impl Viewer {
     }
 
     fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
-        self.settle_close(false, cx);
-        self.record(json!({"event":"save-refused","code":error.code}));
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
             let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
             shared.update(cx, |shared, cx| {
-                shared.failed_save = Some(SaveFailure::new(intent, owner, cx));
-                cx.notify();
+                shared.refuse_save(intent, owner, cx);
             });
         }
-        let detail = format!("[{}] {}", error.code, error.message);
-        crate::app_log::error(&format!("save refused: {detail}"));
+        self.show_save_failure(&error, cx);
+    }
+
+    fn show_save_failure(&mut self, error: &Error, cx: &mut Context<Self>) {
+        self.settle_close(false, cx);
+        self.record(json!({"event":"save-refused","code":error.code}));
+        let notice = Self::save_notice(error, self.has_open_edits(cx));
+        self.editor.feedback_refused(notice, error);
+    }
+
+    fn save_notice(error: &Error, unsaved: bool) -> NoticeText {
         let key = match error.code.as_str() {
             "online-only" => "errors.file.onlineOnly",
             "file-read-only" => "errors.save.fileReadOnly",
@@ -1831,8 +1841,22 @@ impl Viewer {
             "busy" => "errors.save.applyingOperation",
             _ => "errors.save.otherFailure",
         };
-        let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
-        self.editor.feedback_refused(notice, &error);
+        NoticeText::from_error(error, key).for_save(unsaved)
+    }
+
+    /// The initiating tab can have been replaced while the document was saving.
+    fn detached_save_error(
+        error: &Error,
+        document: &crate::workspace::document::SharedDocument,
+        cx: &mut gpui::App,
+    ) {
+        let path = document.destination();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let notice = Self::save_notice(error, document.unsaved())
+            .render(&cx.global::<Settings>().active.strings);
+        let notice = format!("\u{2068}{name}\u{2069} · {notice}");
+        crate::app_log::error(&format!("save refused: {error}"));
+        cx.defer(move |cx| crate::workspace::session::add_lasting_notice(notice, cx));
     }
 
     /// Whether this document has work, in this view or another one, that its file lacks.
@@ -1857,6 +1881,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.pick_save_as(None, receipt, cx);
+    }
+
+    pub(super) fn disarm_save_retry(&self, cx: &mut Context<Self>) {
+        if let Some(shared) = self.shared() {
+            shared.update(cx, |shared, cx| shared.disarm_retry(cx));
+        }
     }
 
     fn save_as_choice_failed(
@@ -1887,6 +1917,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
+        self.disarm_save_retry(cx);
         let source = shared.read(cx).destination();
         let directory = crate::output::folder(&source);
         let name = shared.read(cx).save_as_name();
@@ -1900,7 +1931,7 @@ impl Viewer {
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let choice = match choice {
-                Ok(Some(path)) => Ok(Some(
+                Ok(Some(path)) => {
                     cx.background_executor()
                         .spawn(async move {
                             let version = if changed.as_ref() == Some(&path) {
@@ -1908,34 +1939,35 @@ impl Viewer {
                             } else {
                                 witness::choice(&path)
                             };
-                            (path, version)
+                            let fact = version
+                                .map_err(|error| classify_save_as_choice_error(&path, error))?;
+                            Ok(Some(FailedSave::SaveAs { path, fact }))
                         })
-                        .await,
-                )),
+                        .await
+                }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
             };
+            if !this
+                .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
+                .unwrap_or(false)
+            {
+                if let Err(error) = choice {
+                    shared.update(cx, |document, cx| {
+                        document.refuse_save(SaveKind::SaveAs, None, cx);
+                        Self::detached_save_error(&error, document, cx);
+                    });
+                    if let Some(receipt) = receipt.take() {
+                        receipt.finish(Err(error.to_string()));
+                    }
+                }
+                return;
+            }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
-                if viewer.shared() != Some(&shared) {
-                    viewer.settle_close(false, cx);
-                    cx.notify();
-                    return;
-                }
                 match choice {
-                    Ok(Some((path, version))) => match version {
-                        Ok(fact) => viewer.publish_with_receipt(
-                            FailedSave::SaveAs { path, fact },
-                            receipt.take(),
-                            cx,
-                        ),
-                        Err(error) => viewer.save_as_choice_failed(
-                            classify_save_as_choice_error(&path, error),
-                            receipt.take(),
-                            cx,
-                        ),
-                    },
+                    Ok(Some(intent)) => viewer.publish_with_receipt(intent, receipt.take(), cx),
                     Ok(None) => {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err("Save As cancelled.".into()));
@@ -1980,8 +2012,7 @@ impl Viewer {
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
-                    shared.failed_save = None;
-                    cx.notify();
+                    shared.clear_save_failure(cx);
                 });
             }
             self.editor.feedback_key("");
@@ -2048,11 +2079,51 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let (result, partial, later, own) = shared.update(cx, |shared, cx| {
-                let result = shared.finish_save(done, cx);
-                let partial = shared.saved_without_waiting();
-                (result, partial, shared.unsaved(), shared.destination())
-            });
+            // Settle once on the document. Only a live view of this document may
+            // continue a request by asking the reader for another destination.
+            let (result, partial, later, own, attached, repick) =
+                shared.update(cx, |document, cx| {
+                    let result = document.finish_save(done, cx);
+                    let attached = this
+                        .upgrade()
+                        .filter(|view| view.read(cx).shared() == Some(&shared));
+                    let mut repick = None;
+                    if let Err(error) = &result {
+                        if let Some(view) = &attached {
+                            if let Some(failure) = &mut document.failed_save {
+                                failure.owner = view
+                                    .read(cx)
+                                    .document
+                                    .as_ref()
+                                    .map(|doc| (view.entity_id(), doc.id));
+                            }
+                            if error.code == "conflict"
+                                && let FailedSave::SaveAs { path, fact } = &intent
+                                && is_approved(path, fact.as_deref()).is_ok_and(|same| !same)
+                            {
+                                repick = Some(Some(path.clone()));
+                            } else if error.code == "save-as" && !save_as {
+                                document.failed_save = None;
+                                repick = Some(None);
+                            }
+                        } else {
+                            Self::detached_save_error(error, document, cx);
+                        }
+                        if repick.is_none()
+                            && let Some(receipt) = receipt.take()
+                        {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                    }
+                    (
+                        result,
+                        document.saved_without_waiting(),
+                        document.unsaved(),
+                        document.destination(),
+                        attached,
+                        repick,
+                    )
+                });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
@@ -2070,13 +2141,13 @@ impl Viewer {
                 let place = json!({"savedPath": place.to_string_lossy()});
                 receipt.finish(Ok(super::agent::completed(place, end)));
             }
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.editor.busy = None;
-                viewer.sync_loading_delays(cx);
+            let Some(view) = attached else { return };
+            view.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
-                    viewer.settle_close(false, cx);
                     return;
                 }
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
                 let page = viewer.page;
                 match result {
                     Ok(saved) => {
@@ -2129,28 +2200,15 @@ impl Viewer {
                         }
                         viewer.settle_close(true, cx);
                     }
-                    Err(error)
-                        if error.code == "conflict"
-                            && let FailedSave::SaveAs { path, fact } = &intent
-                            && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
-                    {
-                        let changed = path.clone();
-                        viewer.save_refused_intent(error, intent.kind(), cx);
-                        viewer.pick_save_as(Some(changed), receipt.take(), cx);
-                    }
-                    Err(error) if error.code == "save-as" && !save_as => {
-                        shared.update(cx, |shared, cx| {
-                            shared.failed_save = None;
-                            cx.notify();
-                        });
-                        viewer.record(json!({"event":"save-refused","code":error.code}));
-                        viewer.save_as_with_receipt(receipt.take(), cx);
-                    }
                     Err(error) => {
-                        if let Some(receipt) = receipt.take() {
-                            receipt.finish(Err(error.to_string()));
+                        if let Some(changed) = repick {
+                            if changed.is_some() {
+                                viewer.show_save_failure(&error, cx);
+                            }
+                            viewer.pick_save_as(changed, receipt.take(), cx);
+                        } else {
+                            viewer.show_save_failure(&error, cx);
                         }
-                        viewer.save_refused_intent(error, intent.kind(), cx);
                     }
                 }
                 cx.notify();

@@ -2229,6 +2229,8 @@ export default {
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
+        retryCopy: 'Kopie opnieuw opslaan…',
+        saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',

@@ -3904,7 +3904,7 @@ fn write(
             Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
         })
         .map_err(|error| match slot {
-            // The engine writes a whole new copy there first.
+            // A copy needs scratch space, but the engine also reads the original.
             Some(_) if error.user_reason.is_none() && !stopped() => {
                 let needed = std::fs::metadata(input).map_or(0, |file| file.len());
                 name_full_disk(error, &std::env::temp_dir(), needed)
@@ -3917,16 +3917,8 @@ fn write(
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
-        return Error::new(
-            "temporary-disk-full",
-            format!(
-                "Nothing was written. Your edits are still open. {}",
-                error.message
-            ),
-        )
-        .with_reason(crate::engine::UserReason::TemporaryDiskFull(
-            folder.to_owned(),
-        ));
+        // The child process did not say which file failed.
+        return Error::new("disk-full", error.message);
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(

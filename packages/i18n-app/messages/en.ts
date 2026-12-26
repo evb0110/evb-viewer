@@ -2200,6 +2200,8 @@ export default {
         unsavedChanges: 'Unsaved changes – click to save',
         allSaved: 'All changes saved',
         saveFailed: 'Last save failed',
+        retryCopy: 'Retry saving a copy…',
+        saveOriginal: 'Save to {name}',
         saveChanges: 'Save changes',
         savingChanges: 'Saving changes',
         fileSizeUnknown: 'Size: -',
