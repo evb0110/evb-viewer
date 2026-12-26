@@ -188,7 +188,7 @@ pub enum Paged {
 }
 
 fn one_based(pages: &[u32]) -> Vec<u32> {
-    pages.iter().map(|page| page + 1).collect()
+    pages.iter().map(|page| page.saturating_add(1)).collect()
 }
 
 fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
@@ -784,45 +784,38 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
-    let mut sorted = one_based(pages);
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < sorted.len() {
-        let start = sorted[index];
-        let mut end = start;
-        while index + 1 < sorted.len() && sorted[index + 1] == end + 1 {
-            index += 1;
-            end = sorted[index];
-        }
-        runs.push(if start == end {
-            start.to_string()
-        } else {
-            format!("{start}-{end}")
-        });
-        index += 1;
-    }
-    let ranges = runs.join(",");
+    let runs = crate::page_range::runs(one_based(pages));
+    let ranges = runs
+        .iter()
+        .map(|&(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let candidate = format!("{stem} ({ranges}).pdf");
     let max_bytes = crate::store::publication::MAX_PATH_COMPONENT_BYTES;
     if candidate.len() <= max_bytes {
         return candidate;
     }
+    let page_count: u64 = runs
+        .iter()
+        .map(|&(start, end)| u64::from(end) - u64::from(start) + 1)
+        .sum();
     // Keep the `.pdf` extension and stay within the 255-byte filesystem component limit.
-    let summary = if sorted.len() > 1 {
-        format!(
-            "{}-{} ({} pages)",
-            sorted[0],
-            sorted[sorted.len() - 1],
-            sorted.len()
-        )
+    let summary = if page_count > 1 {
+        let first = runs[0].0;
+        let last = runs[runs.len() - 1].1;
+        format!("{first}-{last} ({page_count} pages)")
     } else {
         ranges
     };
     let suffix = format!(" ({summary}).pdf");
     if suffix.len() >= max_bytes {
-        let fallback = format!("extract ({} pages).pdf", sorted.len());
+        let fallback = format!("extract ({page_count} pages).pdf");
         return format!("{}.pdf", truncate_utf8(&fallback, max_bytes - 4));
     }
     let stem_budget = max_bytes - suffix.len();
