@@ -434,7 +434,7 @@ fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPre
     let running = assistant.is_some_and(|a| a.external.is_some());
     let guide = assistant.map(|a| &a.guide);
     let busy = guide.is_some_and(|g| g.busy);
-    let error = guide.and_then(|g| g.error.clone());
+    let error = guide.and_then(|g| g.error().cloned());
     let codex = guide.and_then(|g| g.codex.clone());
     let registration = guide.and_then(|g| g.registration.clone());
     let codex_installed = codex.is_some();

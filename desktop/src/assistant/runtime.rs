@@ -312,7 +312,21 @@ pub struct Guide {
     /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
     pub off: bool,
     pub error: Option<String>,
+    query_error: Option<String>,
+    query: u64,
     pub copied: Option<&'static str>,
+}
+
+impl Guide {
+    pub fn error(&self) -> Option<&String> {
+        self.error.as_ref().or(self.query_error.as_ref())
+    }
+
+    fn new_query(&mut self) -> u64 {
+        self.query_error = None;
+        self.query += 1;
+        self.query
+    }
 }
 
 impl Global for Assistant {}
@@ -329,7 +343,7 @@ pub fn trace_guide(cx: &App) {
         serde_json::json!({"event": "mcp-guide", "open": !a.guides.is_empty(),
             "pending": a.pending.map(|(_, p)| format!("{p:?}")), "running": a.external.is_some(),
             "registration": a.guide.registration.as_ref().map(|r| format!("{r:?}")),
-            "busy": a.guide.busy, "error": a.guide.error.is_some(), "copied": a.guide.copied}),
+            "busy": a.guide.busy, "error": a.guide.error().is_some(), "copied": a.guide.copied}),
         cx,
     );
 }
@@ -674,6 +688,10 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
         return;
     }
     let shell = assistant.shell.clone();
+    if ask.is_none() && assistant.guide.busy {
+        return;
+    }
+    let query = assistant.guide.new_query();
     assistant.guide.busy = true;
     if ask.is_some() {
         assistant.guide.off = false;
@@ -687,6 +705,9 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
         cx.update(|cx| {
             let enabled = cx.global::<Settings>().active.agent_mcp;
             let assistant = cx.global_mut::<Assistant>();
+            if assistant.guide.query != query {
+                return;
+            }
             assistant.guide.busy = assistant.registering;
             if let Some(asked) = ask
                 && !enabled
@@ -700,7 +721,7 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
                 // Closed meanwhile: then nobody asks any more.
                 let _ = asked.update(cx, |_, window, cx| show_question(question, window, cx));
             }
-            populate_guide(codex, cx);
+            populate_guide(codex, query, cx);
             trace_guide(cx);
             cx.refresh_windows();
         });
@@ -709,7 +730,7 @@ fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
+fn populate_guide(codex: Option<codex::Codex>, query: u64, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let Some(profile) = assistant.profile.clone() else {
         return;
@@ -729,7 +750,11 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let token = token.await;
         cx.update(|cx| {
-            cx.global_mut::<Assistant>().guide.snippets = match (&launch, &token) {
+            let guide = &mut cx.global_mut::<Assistant>().guide;
+            if guide.query != query {
+                return;
+            }
+            guide.snippets = match (&launch, &token) {
                 (Ok(launch), Ok(token)) => codex::snippets(&name, launch, token).into(),
                 _ => Vec::new(),
             };
@@ -743,20 +768,15 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
             .spawn(async move { codex.state(&name, &launch, &token) })
             .await;
         cx.update(|cx| {
-            let state = state.map_err(|error| {
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text(error.key())
-                    .to_owned()
-            });
+            if cx.global::<Assistant>().guide.query != query {
+                return;
+            }
+            let state =
+                state.map_err(|error| error.message(&cx.global::<Settings>().active.strings));
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
                 Ok(state) => guide.registration = Some(state),
-                // A registration query must not hide why the server failed to start.
-                Err(error) => {
-                    guide.error.get_or_insert(error);
-                }
+                Err(error) => guide.query_error = Some(error),
             }
             trace_guide(cx);
             cx.refresh_windows();
@@ -790,6 +810,7 @@ fn register_external(cx: &mut App) {
     }
     assistant.applied.1 = true;
     assistant.registering = true;
+    assistant.guide.new_query();
     assistant.guide.off = false;
     assistant.guide.busy = true;
     assistant.guide.error = None;
@@ -861,6 +882,7 @@ pub fn end_external(cx: &mut App) {
     assistant.close_external();
     assistant.applied.1 = false;
     assistant.pending = None;
+    assistant.guide.new_query();
     assistant.guide.off = true;
     assistant.guide.error = None;
     let registering = assistant.registering;
@@ -932,7 +954,7 @@ fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registratio
         } else {
             codex.unregister(&name, &launch, &token).map(Some)
         }
-        .map_err(|error| strings.text(error.key()).to_owned())
+        .map_err(|error| error.message(&strings))
     })
 }
 
@@ -1795,7 +1817,7 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
             || assistant.guide.busy
             || (assistant.guide.codex.is_some()
                 && assistant.guide.registration.is_none()
-                && assistant.guide.error.is_none());
+                && assistant.guide.error().is_none());
         (active, assistant.checking_delay.needs_sync(active))
     };
     if !needs_sync {

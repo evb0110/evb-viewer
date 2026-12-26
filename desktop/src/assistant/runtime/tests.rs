@@ -867,3 +867,36 @@ fn repair_refusal_keeps_external_mcp_serving(cx: &mut gpui::TestAppContext) {
     });
     cx.update(shutdown);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn refresh_replaces_a_query_error_and_clears_it_after_an_external_fix(
+    cx: &mut gpui::TestAppContext,
+) {
+    let rig = Rig::new("", cx);
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    let configured = rig.codex_config();
+    let path = rig.codex_home.path().join("config.toml");
+    std::fs::write(&path, "[broken").unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    let first = cx.read(|cx| cx.global::<Assistant>().guide.error().cloned().unwrap());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    let second = cx.read(|cx| cx.global::<Assistant>().guide.error().cloned().unwrap());
+    assert_ne!(first, second);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, configured).unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Configured));
+        assert!(guide.error().is_none());
+    });
+    cx.update(shutdown);
+}

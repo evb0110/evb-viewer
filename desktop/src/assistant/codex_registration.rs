@@ -311,6 +311,9 @@ fn register_edits(
                 prefix.push_str(&format!("{}.", toml_edit::Key::new(part)));
             }
         }
+        if entry.get("enabled").and_then(Item::as_bool) == Some(false) {
+            return Err(Error::Disabled);
+        }
         repair_fields(body, entry, &wanted, (parent, prefix), nl, edits)?;
     } else if let Some(inline) = servers.and_then(Item::as_inline_table) {
         let start = inline.span().ok_or(Error::Invalid)?.start + 1;
@@ -505,6 +508,8 @@ fn removal_edits(doc: &Document<&str>, name: &str, edits: &mut Edits) -> Result<
         *span = start..end;
         last = Some(end);
     }
+    // An unterminated final block encodes the separator we added for an
+    // unterminated file. A hand-written, identical block follows that convention.
     if last == Some(body.len())
         && !body.ends_with('\n')
         && edits
@@ -531,6 +536,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn registers_unregisters_and_leaves_user_entries_alone() {
         let home = tempfile::tempdir().unwrap();
@@ -605,6 +611,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn preserves_crlf_bom_comments_and_order_when_registering_and_unregistering() {
         let home = tempfile::tempdir().unwrap();
@@ -654,6 +661,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
     }
 
+    #[cfg(unix)]
     #[test]
     fn preserves_inline_tables_and_dotted_keys() {
         let launch = launch(
@@ -791,6 +799,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn updates_existing_standard_entry_in_place_without_reordering_other_tables() {
         let home = tempfile::tempdir().unwrap();
@@ -948,6 +957,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real_path).unwrap(), original);
     }
 
+    #[cfg(unix)]
     #[test]
     fn deterministic_concurrent_external_edit_during_register_is_preserved() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1026,6 +1036,7 @@ mod tests {
             );
         }
     }
+    #[cfg(unix)]
     #[test]
     fn repair_keeps_codex_options_comments_and_extra_environment() {
         let home = tempfile::tempdir().unwrap();
@@ -1053,6 +1064,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn repair_round_trips_inline_multiline_strings_and_eof_whitespace() {
         let home = tempfile::tempdir().unwrap();
@@ -1138,6 +1150,7 @@ mod tests {
             assert_eq!(cli.state(name, &launch, token).unwrap(), State::Configured);
         }
     }
+    #[cfg(unix)]
     #[test]
     fn repair_keeps_notes_and_handles_next_line_commas() {
         let home = tempfile::tempdir().unwrap();
@@ -1170,6 +1183,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn repair_adds_missing_fields_to_partial_entries_without_touching_other_servers() {
         let home = tempfile::tempdir().unwrap();
@@ -1195,5 +1209,41 @@ mod tests {
                 State::Configured
             );
         }
+    }
+
+    #[test]
+    fn disabled_entry_has_its_own_refusal_and_is_unchanged() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let original = "[mcp_servers.evb_viewer]\nenabled = false\ncommand = 'keep'\n";
+        std::fs::write(&path, original).unwrap();
+        let cli = codex(home.path());
+        let launch = launch(Path::new("/viewer"), "url");
+        assert_eq!(
+            cli.register("evb_viewer", &launch, "token"),
+            Err(Error::Disabled)
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_can_create_and_check_a_config_but_never_moves_an_existing_one() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = codex(home.path());
+        let launch = launch(Path::new("viewer.exe"), "url");
+        cli.register("evb_viewer", &launch, "token").unwrap();
+        let path = home.path().join("config.toml");
+        let created = std::fs::read(&path).unwrap();
+        cli.register("evb_viewer", &launch, "token").unwrap();
+        assert_eq!(
+            cli.register("evb_viewer", &launch, "changed"),
+            Err(Error::Manual)
+        );
+        assert_eq!(
+            cli.unregister("evb_viewer", &launch, "token"),
+            Err(Error::Manual)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), created);
     }
 }

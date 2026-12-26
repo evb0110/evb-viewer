@@ -69,14 +69,14 @@ impl Kept {
 
 /// A foreign config may be replaced only if every right can be read back exactly.
 #[cfg(unix)]
-pub(crate) fn exact(file: &std::fs::File, _path: &Path) -> io::Result<impl PartialEq> {
+pub(crate) fn exact(file: &std::fs::File, _path: &Path) -> io::Result<impl PartialEq + use<>> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok((meta.uid(), meta.gid(), meta.mode(), list::bytes(file)?))
 }
 
 #[cfg(windows)]
-pub(crate) fn exact(file: &std::fs::File, path: &Path) -> io::Result<impl PartialEq> {
+pub(crate) fn exact(file: &std::fs::File, path: &Path) -> io::Result<impl PartialEq + use<>> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Security::{GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
     Ok((

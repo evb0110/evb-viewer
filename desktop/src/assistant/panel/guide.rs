@@ -209,7 +209,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             theme.dimmed,
             t("settings.agentMcpStatusStarting"),
         ),
-        _ if g.error.is_some() => (
+        _ if g.error().is_some() => (
             "ph:warning-circle",
             theme.error,
             t("settings.agentMcpStatusError"),
@@ -283,7 +283,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
         .when(!running, |d| {
             d.child(note(t("settings.agentMcpStatusServerStopped")))
         })
-        .when_some(g.error.clone(), |d, error| {
+        .when_some(g.error().cloned(), |d, error| {
             d.child(
                 div()
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
@@ -534,6 +534,9 @@ mod tests {
             "settings.agentMcpStatusError",
             "settings.agentMcpHome",
             "settings.agentMcpInvalid",
+            "settings.agentMcpConflict",
+            "settings.agentMcpManual",
+            "settings.agentMcpDisabled",
             "settings.agentMcpReadOnly",
             "settings.agentMcpLinked",
             "settings.agentMcpChanged",

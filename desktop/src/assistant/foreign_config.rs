@@ -14,6 +14,9 @@ const MAX_ATTEMPTS: usize = 8;
 pub enum Error {
     Home,
     Invalid,
+    Disabled,
+    Manual,
+    Conflict(String),
     ReadOnly,
     Linked,
     Changed,
@@ -22,8 +25,15 @@ pub enum Error {
 }
 
 impl Error {
-    pub fn key(&self) -> &'static str {
-        match self {
+    pub fn message(&self, strings: &crate::shell::catalog::Strings) -> String {
+        let key = match self {
+            Self::Disabled => "settings.agentMcpDisabled",
+            Self::Manual => "settings.agentMcpManual",
+            Self::Conflict(name) => {
+                return strings
+                    .text("settings.agentMcpConflict")
+                    .replace("{file}", name);
+            }
             Self::Home => "settings.agentMcpHome",
             Self::Invalid => "settings.agentMcpInvalid",
             Self::ReadOnly => "settings.agentMcpReadOnly",
@@ -31,7 +41,8 @@ impl Error {
             Self::Changed => "settings.agentMcpChanged",
             Self::Unsafe => "settings.agentMcpUnsafe",
             Self::Unconfirmed => "settings.agentMcpUnconfirmed",
-        }
+        };
+        strings.text(key).to_owned()
     }
 }
 
@@ -168,14 +179,16 @@ impl Snapshot {
     }
 }
 
+fn rights(file: &File, path: &Path) -> io::Result<impl PartialEq + use<>> {
+    Ok((
+        access::exact(file, path)?,
+        #[cfg(unix)]
+        attributes::exact(file)?,
+    ))
+}
+
 fn same_rights(from: &Path, to: &Path) -> Result<bool, Error> {
-    let left = open(from, false)?;
-    let right = open(to, false)?;
-    #[cfg(unix)]
-    if attributes::exact(&left)? != attributes::exact(&right)? {
-        return Ok(false);
-    }
-    Ok(access::exact(&left, from)? == access::exact(&right, to)?)
+    Ok(rights(&open(from, false)?, from)? == rights(&open(to, false)?, to)?)
 }
 
 fn same_file(file: &File, path: &Path) -> io::Result<bool> {
@@ -259,6 +272,28 @@ impl Drop for Stage {
 }
 
 impl Stage {
+    // A second save during rollback can give the draft inode to the editor.
+    // Move the displaced name outside interrupted-stage cleanup *before* swapping back.
+    fn protect(&mut self, dir: &File) -> Result<(), Error> {
+        if !same_file(dir, parent(&self.path)).unwrap_or(false) {
+            return Err(self.conflict());
+        }
+        let recovery = self.path.with_extension("conflict");
+        fsio::rename_to_missing(&self.path, &recovery).map_err(|_| self.conflict())?;
+        self.path = recovery;
+        Ok(())
+    }
+
+    fn conflict(&self) -> Error {
+        Error::Conflict(
+            self.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
     #[cfg(unix)]
     fn discard(&self) -> io::Result<()> {
         use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
@@ -398,6 +433,11 @@ pub fn update_file<R>(
         }
         if let Some(old) = &expected {
             old.writable(&target)?;
+            // Two Windows moves can strand the original after a crash. Exclusive
+            // creation is safe, but we have no exchange that also protects streams.
+            if cfg!(windows) {
+                return Err(Error::Manual);
+            }
         }
         let mut stage = Stage::new(&dir, &target, &bytes, expected.is_some())?;
         #[cfg(test)]
@@ -415,75 +455,49 @@ pub fn update_file<R>(
             }
         };
         if let Some(old) = &expected {
-            #[cfg(unix)]
-            {
-                if !current()? {
-                    continue;
-                }
-                match replace::exchange(&stage.path, &target) {
-                    replace::Exchange::Refused => return Err(Error::Unsafe),
-                    replace::Exchange::Overwrote => {
-                        stage.ours = false;
-                        return Err(Error::Unconfirmed);
-                    }
-                    replace::Exchange::Swapped => stage.ours = false,
-                }
-                // The sibling now belongs to the editor until its identity, bytes and
-                // rights prove otherwise. Never unlink it on a failed rollback.
-                let installed = || {
-                    same_file(&stage.file, &target).unwrap_or(false)
-                        && matches!(snapshot(&target),Ok(Some(now)) if now.bytes==bytes)
-                };
-                if !matches!(old.matches(&stage.path, true), Ok(true))
-                    || !matches!(same_rights(&stage.path, &target), Ok(true))
-                    || !matches!(resolve_target(path),Ok(p) if p==target)
-                    || !same_file(&dir, parent(&target)).unwrap_or(false)
-                {
-                    if !installed()
-                        || replace::exchange(&stage.path, &target) != replace::Exchange::Swapped
-                    {
-                        return Err(Error::Unconfirmed);
-                    }
-                    stage.ours = true;
-                    continue;
-                }
-                if !same_file(&old.file, &stage.path).unwrap_or(false) {
+            let draft_rights = rights(&stage.file, &stage.path)?;
+            if !current()? {
+                continue;
+            }
+            match replace::exchange(&stage.path, &target) {
+                replace::Exchange::Refused => return Err(Error::Manual),
+                replace::Exchange::Overwrote => {
+                    stage.ours = false;
                     return Err(Error::Unconfirmed);
                 }
-                fs::remove_file(&stage.path).map_err(|_| Error::Unconfirmed)?;
+                replace::Exchange::Swapped => stage.ours = false,
             }
-            #[cfg(windows)]
+            let draft = |at: &Path, file: &File| {
+                same_file(file, at).unwrap_or(false)
+                    && matches!(rights(file, at), Ok(r) if r == draft_rights)
+                    && matches!(snapshot(at), Ok(Some(now)) if now.bytes == bytes && now.stat.nlink == 1)
+            };
+            let original = |at: &Path| {
+                matches!(rights(&old.file, at), Ok(r) if r == draft_rights)
+                    && matches!(old.matches(at, true), Ok(true))
+            };
+            if !original(&stage.path) || !matches!(resolve_target(path), Ok(p) if p == target) {
+                stage.protect(&dir)?;
+                if !draft(&target, &stage.file)
+                    || replace::exchange(&stage.path, &target) != replace::Exchange::Swapped
+                    || !draft(&stage.path, &stage.file)
+                {
+                    return Err(stage.conflict());
+                }
+                stage.ours = true;
+                continue;
+            }
+            // A writer can still be appending through a handle opened before the swap.
+            #[cfg(test)]
+            crate::store::drill::point("config-before-discard").unwrap();
+            if !same_file(&dir, parent(&target)).unwrap_or(false)
+                || !draft(&target, &stage.file)
+                || !original(&stage.path)
             {
-                // No exchange. Both moves must be exclusive, including restoration.
-                let backup = replace::sibling_temp(&target);
-                let moved = fsio::retry_windows(|| {
-                    if !current().map_err(|_| io::ErrorKind::InvalidData)? {
-                        return Ok(false);
-                    }
-                    fsio::rename_to_missing(&target, &backup).map(|()| true)
-                })?;
-                if !moved {
-                    continue;
-                }
-                let installed = fsio::retry_windows(|| {
-                    if !old.matches(&backup, true).unwrap_or(false)
-                        || !same_rights(&backup, &stage.path).unwrap_or(false)
-                        || !same_file(&dir, parent(&target))?
-                        || !matches!(resolve_target(path),Ok(p) if p==target)
-                    {
-                        return Ok(false);
-                    }
-                    fsio::rename_to_missing(&stage.path, &target).map(|()| true)
-                });
-                if !matches!(installed, Ok(true)) {
-                    fsio::retry_windows(|| fsio::rename_to_missing(&backup, &target))
-                        .map_err(|_| Error::Unconfirmed)?;
-                    installed?;
-                    continue;
-                }
-                stage.ours = false;
-                fsio::retry_windows(|| fs::remove_file(&backup)).map_err(|_| Error::Unconfirmed)?;
+                stage.protect(&dir)?;
+                return Err(stage.conflict());
             }
+            fs::remove_file(&stage.path).map_err(|_| stage.conflict())?;
         } else {
             match fsio::retry_windows(|| {
                 if !current().map_err(|_| io::ErrorKind::InvalidData)? {
@@ -556,6 +570,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[cfg(unix)]
     #[test]
     fn retries_when_another_program_edits_the_file_before_replace() {
         let dir = tempfile::tempdir().unwrap();
@@ -602,7 +617,7 @@ mod tests {
         });
 
         let mut attempts = 0usize;
-        update_file(&path, |current| {
+        let result = update_file(&path, |current| {
             attempts += 1;
             let prefix = current
                 .map(|b| std::str::from_utf8(b).unwrap())
@@ -611,14 +626,16 @@ mod tests {
                 bytes: format!("{prefix}ours = true\n").into_bytes(),
                 output: (),
             })
-        })
-        .unwrap();
-
+        });
         assert_eq!(attempts, 2);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
+        let expected = if cfg!(windows) {
+            assert_eq!(result, Err(Error::Manual));
+            "external = true\n"
+        } else {
+            result.unwrap();
             "external = true\nours = true\n"
-        );
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
         let entries: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -626,6 +643,7 @@ mod tests {
         assert_eq!(entries, vec![std::ffi::OsString::from("config.toml")]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_after_repeated_concurrent_modifications_and_cleans_temp_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -961,7 +979,9 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(&path, "original").unwrap();
+        if cfg!(unix) {
+            fs::write(&path, "original").unwrap();
+        }
         let foreign = dir.path().join(".evb-mcp-1-2.stage");
         fs::write(&foreign, "keep").unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
@@ -970,10 +990,17 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(73));
-        assert_eq!(fs::read(&path).unwrap(), b"original");
+        if cfg!(unix) {
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+        } else {
+            assert!(!path.exists());
+        }
         update_file(&path, |_| Ok(Edit::Keep(()))).unwrap();
         assert_eq!(fs::read(&foreign).unwrap(), b"keep");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1 + usize::from(cfg!(unix))
+        );
     }
 
     #[test]
@@ -1019,5 +1046,99 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"second+private");
         assert_eq!(fs::read(moved.join("config.toml")).unwrap(), b"first");
         assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_keeps_the_second_save_even_after_the_next_update() {
+        use std::os::unix::fs::PermissionsExt;
+        for rights_only in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "A").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let editor = path.clone();
+            let mut swap = 0;
+            crate::store::drill::testing::on("s4-swap", move || {
+                swap += 1;
+                match swap {
+                    1 => fs::write(&editor, "B"),
+                    2 if rights_only => {
+                        fs::set_permissions(&editor, fs::Permissions::from_mode(0o640))
+                    }
+                    2 => fs::write(&editor, "C"),
+                    _ => panic!("retried an unresolved conflict"),
+                }
+            });
+            let result = update_file(&path, |_| {
+                Ok(Edit::Write {
+                    bytes: b"D".to_vec(),
+                    output: (),
+                })
+            });
+            crate::store::drill::testing::clear();
+            let Err(Error::Conflict(name)) = result else {
+                panic!("{result:?}")
+            };
+            update_file(&path, |_| Ok(Edit::Keep(()))).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"B");
+            let recovery = dir.path().join(name);
+            if rights_only {
+                assert_eq!(
+                    fs::metadata(&recovery).unwrap().permissions().mode() & 0o777,
+                    0o640
+                );
+            }
+            assert_eq!(
+                fs::read(recovery).unwrap(),
+                if rights_only { b"D" } else { b"C" }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_to_open_original_survives_disposal_and_the_next_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "old").unwrap();
+        let mut editor = OpenOptions::new().append(true).open(&path).unwrap();
+        crate::store::drill::testing::on("config-before-discard", move || {
+            editor.write_all(b"+editor")?;
+            editor.sync_all()
+        });
+        let result = update_file(&path, |_| {
+            Ok(Edit::Write {
+                bytes: b"old+ours".to_vec(),
+                output: (),
+            })
+        });
+        crate::store::drill::testing::clear();
+        let Err(Error::Conflict(name)) = result else {
+            panic!("{result:?}")
+        };
+        update_file(&path, |_| Ok(Edit::Keep(()))).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"old+ours");
+        assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"old+editor");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_config_stays_in_place_with_its_named_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "original").unwrap();
+        let stream = dir.path().join("config.toml:notes");
+        fs::write(&stream, "keep").unwrap();
+        let result = update_file(&path, |_| {
+            Ok(Edit::Write {
+                bytes: b"new".to_vec(),
+                output: (),
+            })
+        });
+        assert_eq!(result, Err(Error::Manual));
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read(stream).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
