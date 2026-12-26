@@ -127,6 +127,8 @@ gpui_platform = { version = "=0.3.0", features = ["test-support"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # What a Linux screen reader is told about a node.
 accesskit_atspi_common = "=0.19.1"
+# Serve a test print portal on a private bus.
+zbus = { version = "6", default-features = false, features = ["service"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # test-support also lets `cargo test -p evb-desktop -p gpui_platform_macos` run the vendored tests.
