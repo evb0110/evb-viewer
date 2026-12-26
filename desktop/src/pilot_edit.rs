@@ -469,11 +469,11 @@ impl Slot {
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
     fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
         let (id, destination, baseline, copy, known) = {
-            let mut slot = self.directory.lock().unwrap();
-            let Some(directory) = slot.as_mut() else {
+            let slot = self.directory.lock().unwrap();
+            let Some(directory) = slot.as_ref() else {
                 return Ok(());
             };
-            if directory.snapshot().current.is_some() || directory.clone_destination().is_ok() {
+            if directory.snapshot().current.is_some() {
                 return Ok(());
             }
             let manifest = directory.snapshot();
@@ -503,14 +503,13 @@ impl Slot {
             Err(_) => true,
         };
         let kept = (|| {
-            if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
-                // Another program may have rewritten the file while the disk was full
-                // and put its time back. Never attach those bytes to the stored edits.
-                if let Some(known) = known
-                    && content(&mut File::open(&copy)?)? != known
-                {
-                    return Err(changed());
-                }
+            // Compare the same bytes that we write, within the cancellable
+            // loop. A second pass over a large temporary would hold up close.
+            let version = match known {
+                Some(content) => format!("{baseline} {content}"),
+                None => baseline.clone(),
+            };
+            if copy_version(Path::new(&destination), &version, &copy, room, wanted)? {
                 let mut slot = self.directory.lock().unwrap();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -526,7 +525,7 @@ impl Slot {
 }
 
 /// Copies the file at `source` to the new file `target` while it is the version `baseline` names;
-/// false when it is not, when it stops being `wanted`, or without `room` for it.
+/// false when it stops being `wanted` or without `room` for it.
 fn copy_version(
     source: &Path,
     baseline: &str,
@@ -543,9 +542,14 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
-    if !same(&source) || !room(folder, source.metadata()?.len()) {
+    if !same(&source) {
+        return Err(changed());
+    }
+    if !room(folder, source.metadata()?.len()) {
         return Ok(false);
     }
+    let known = store::witness::content_fact(baseline);
+    let mut hash = known.map(|_| store::witness::ContentHasher::default());
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
@@ -558,14 +562,25 @@ fn copy_version(
             break;
         }
         target.write_all(&buffer[..read])?;
+        if let Some(hash) = &mut hash {
+            hash.update(&buffer[..read]);
+        }
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             unsynced = 0;
         }
     }
+    if let (Some(hash), Some(known)) = (hash, known)
+        && hash.finish() != known
+    {
+        return Err(changed());
+    }
     store::fsio::sync_file(&target)?;
-    Ok(same(&source))
+    if !same(&source) {
+        return Err(changed());
+    }
+    Ok(true)
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1533,46 +1548,71 @@ impl PilotEdit {
         if slot.changed_since_crash {
             return true;
         }
-        let id = {
+        let (id, baseline) = {
             let guard = slot.directory.lock().unwrap();
             let Some(directory) = guard.as_ref().filter(|d| d.snapshot().current.is_none()) else {
                 return true;
             };
-            directory.id().to_owned()
+            (
+                directory.id().to_owned(),
+                directory.snapshot().baseline.clone(),
+            )
         };
-        let changed = match slot.keep_copy(room) {
+        let mine = |d: &DocumentDirectory| {
+            d.id() == id && d.snapshot().current.is_none() && d.snapshot().baseline == baseline
+        };
+        // A capacity refusal before copying is cheap to reconsider. A failed
+        // transfer or adoption must not start another full write on every tick.
+        let failed = match slot.keep_copy(room) {
             Ok(()) => false,
-            Err(error) if error.code == "revision" => true,
+            Err(error) if error.code == "revision" => {
+                if let Some(directory) = slot.directory.lock().unwrap().as_mut().filter(|d| mine(d))
+                    && directory.snapshot().opened_content().is_none()
+                {
+                    slot.describe_known(directory);
+                }
+                return true;
+            }
             Err(error) => {
                 stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-                false
+                true
             }
         };
-        let mine = |d: &DocumentDirectory| d.id() == id && d.snapshot().current.is_none();
-        {
+        let known = {
             let guard = slot.directory.lock().unwrap();
             let Some(directory) = guard.as_ref().filter(|d| mine(d)) else {
                 return true;
             };
-            // Space for a copy can take much longer to return than space for a proof.
             if directory.snapshot().opened_pages().is_some() {
-                return changed;
+                return failed;
             }
+            slot.opened_content(directory)
+        };
+        if known.is_none() {
+            self.remember_content(u64::MAX);
         }
-        self.remember_content(u64::MAX);
-        let Some(content) = slot.content.get() else {
-            return changed;
+        let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
+            return failed;
         };
-        // The pages are read from the path. Another file there, even of the same size and time, has other ones.
-        let is_opened = || {
-            slot.fact.is_some()
-                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
-        };
-        let described = is_opened()
-            .then(|| page_fingerprint(page, u32::MAX))
-            .flatten()
-            .map(|pages| (pages, page_marks(&self.source)))
-            .filter(|_| is_opened());
+        // The engine reads pages by name. A later attempt can find another
+        // PDF there even with the very same length, time and file number.
+        let mut changed = false;
+        let mut page = Some(page);
+        let described = store::witness::read_once(&self.source, |file, length| {
+            // A retry of the file read must never reuse a page reader from another file.
+            let Some(pages) = page
+                .take()
+                .and_then(|read| page_fingerprint(read, u32::MAX))
+            else {
+                return Ok(None);
+            };
+            let marks = page_marks(&self.source);
+            changed = store::witness::content_of_file(file, length)? != *content;
+            Ok((!changed).then_some((pages, marks)))
+        })
+        .ok()
+        .flatten()
+        .and_then(|(pages, _)| pages);
         let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && mine(directory)
@@ -1582,7 +1622,7 @@ impl PilotEdit {
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
-        changed
+        failed || changed
     }
 
     #[cfg(test)]

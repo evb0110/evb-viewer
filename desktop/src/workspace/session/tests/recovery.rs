@@ -885,6 +885,52 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_late_copy_failure_does_not_rewrite_the_book_on_every_tick(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, drill::testing, fsio::NO_CLONE};
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    cx.run_until_parked();
+    let id = cx.read(|cx| {
+        seed.tab
+            .shared
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .directory()
+            .unwrap()
+    });
+    let dir = disk
+        .store
+        .root()
+        .join(crate::store::manifest::DOCUMENTS_DIR)
+        .join(id);
+    let length = root.path().join("Book.pdf").metadata().unwrap().len();
+    let attempts = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let count = attempts.clone();
+    testing::on("move-hard-link", || {
+        Err(std::io::ErrorKind::Unsupported.into())
+    });
+    testing::on("revision-directory-sync", move || {
+        let (requests, bytes) = count.get();
+        let written = dir.join("r1.pdf").metadata().unwrap().len();
+        count.set((requests + 1, bytes + written));
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    ROOM.set(Some(true));
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_secs(31));
+        cx.run_until_parked();
+    }
+    testing::clear();
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    assert_eq!(attempts.get(), (1, length));
+}
+
+#[gpui::test]
 fn an_open_tab_can_finish_a_copy_without_another_edit(cx: &mut TestAppContext) {
     use crate::store::{ROOM, fsio::NO_CLONE, manifest};
     let root = tempfile::tempdir().unwrap();

@@ -1826,9 +1826,13 @@ enum Copy {
 
 /// A document with one stored note, and the store directory it is in.
 fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
+    stored_note_on(root, copy, b"%PDF-1.7\nthe opened version\n")
+}
+
+fn stored_note_on(root: &Path, copy: Copy, bytes: &[u8]) -> (PathBuf, Store, PilotEdit) {
     crate::store::fsio::NO_CLONE.set(copy != Copy::Cloned);
     let source = root.join("open.pdf");
-    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    std::fs::write(&source, bytes).unwrap();
     let store = Store::open(&root.join("store")).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
     let revision = engine::file_revision(&source).unwrap();
@@ -1906,6 +1910,52 @@ fn a_copy_retry_cannot_adopt_an_outside_edit_with_the_old_time() {
     assert!(finished, "do not copy the wrong file again");
     assert!(!copied(&edits));
     assert!(std::fs::read(source).unwrap().starts_with(b"OTHER"));
+}
+
+#[test]
+fn a_later_page_read_cannot_lend_the_wrong_pdf_to_a_draft() {
+    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    let mut other = other_program_pdf();
+    other.truncate(original.len());
+    assert_ne!(original, other);
+    for room in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        store::drill::testing::on(
+            "change-time",
+            || Err(std::io::ErrorKind::Unsupported.into()),
+        );
+        let (source, store, edits) = stored_note_on(root.path(), Copy::Absent, &original);
+        store::fsio::NO_CLONE.set(true);
+        edits.keep_copy_with(|_, _| false, |_| None);
+        let id = edits.directory_id().unwrap();
+        let modified = source.metadata().unwrap().modified().unwrap();
+        std::fs::write(&source, &other).unwrap();
+        File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let capacity: fn(&Path, u64) -> bool = if room { |_, _| true } else { |_, _| false };
+        let pages = |i| (i < 2).then(page);
+        edits.keep_copy_with(capacity, pages);
+        store::fsio::NO_CLONE.set(false);
+        store::drill::testing::clear();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let record = directory.snapshot();
+        assert!(record.opened_content().is_some());
+        assert!(
+            record.current.is_none()
+                && record.opened_pages().is_none()
+                && record.opened_marks().is_none(),
+            "room {room}"
+        );
+        assert_eq!(
+            PilotEdit::recover(source, &store, directory, "tab", pages).map(drop),
+            Err(Unrecovered::OtherPages)
+        );
+    }
 }
 
 #[test]
