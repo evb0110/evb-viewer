@@ -2923,7 +2923,7 @@ export default {
             noteDraftRetained: 'Se conserva el borrador de la nota. {reason}',
         },
         djvu: {
-            open: 'No se pudo abrir el documento DjVu',
+            open: 'El documento DjVu no se pudo abrir',
             convert: 'La conversión falló',
         },
         workspace: {
