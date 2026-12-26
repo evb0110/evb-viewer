@@ -142,10 +142,12 @@ inputs. The Store edition stays on Electron.
   was there comes back if the new one ends before its first page. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
-- `latest-mac.yml` must not carry `minimumSystemVersion` while readers of
-  `next-v0.1.638-nightly.20261225.5` still have to move: that Next refuses a Mac
-  feed with it and could not reach EVB Viewer. 0.2.0 and Electron accept it. The
-  value is a Darwin version, so macOS 14 is `23.0.0`.
+- `latest-mac.yml` must not carry `minimumSystemVersion` yet, also not the one of
+  0.2.1. `next-v0.1.638-nightly.20261225.5` and the native 0.2.0 refuse a Mac feed
+  with it, so their readers could no longer update. Electron and the native app
+  from 0.2.1 on accept it. The feed of 0.2.2 is the first that may carry it, and
+  only once nobody has to come from those two versions. The value is a Darwin
+  version, so macOS 14 is `23.0.0`.
 - Way back: publish a version above the installed native one with
   `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
   Installed native apps take it from the same update files on Windows and macOS.
