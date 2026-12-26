@@ -2374,6 +2374,8 @@ export default {
         agentMcpStatusStarting: 'A verificar estado',
         agentMcpStatusError: 'Estado indisponível',
         agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
+        agentMcpEntryKept:
+            'O MCP externo está desativado, mas a entrada «{name}» nas definições do Codex já não está como o EVB Viewer a criou, por isso continua lá.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',

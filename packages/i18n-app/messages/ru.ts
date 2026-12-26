@@ -2429,6 +2429,8 @@ export default {
         agentMcpStatusStarting: 'Проверка состояния',
         agentMcpStatusError: 'Состояние неизвестно',
         agentMcpEntryLeft: 'Внешний MCP выключен, но его запись осталась в настройках Codex: {error}',
+        agentMcpEntryKept:
+            'Внешний MCP выключен, но запись «{name}» в настройках Codex уже не такая, какой её создал EVB Viewer, поэтому она осталась.',
         agentMcpServerName: 'Сервер',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Автонастройка Codex',

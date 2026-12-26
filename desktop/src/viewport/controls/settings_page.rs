@@ -1792,7 +1792,7 @@ impl Viewer {
             let unencrypted = switch_with_help(
                 ui::Switch::new(
                     "settings-warn-unprotected-save",
-                    !active.suppress_unencrypted_save_notice,
+                    !active.unprotected_silenced.original,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)

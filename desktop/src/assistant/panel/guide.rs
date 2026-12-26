@@ -143,7 +143,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let dialog = Dialog::new(&open.focus, t("settings.agentMcpSetupTitle"))
         .on_dismiss(t("common.close"), dismiss);
 
-    if let Some(pending) = assistant.pending {
+    if let Some((_, pending)) = assistant.pending.filter(|(asked, _)| *asked == window_id) {
         let (title, message, allow, cancel) = match pending {
             runtime::Pending::Enable | runtime::Pending::Repair => (
                 "dialogs.agentMcp.enableTitle",
@@ -294,7 +294,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                     "mcp-guide-repair",
                     t("settings.agentMcpRepair"),
                     theme,
-                    |_, cx| runtime::repair(cx),
+                    |window, cx| runtime::repair(window, cx),
                 )))
             },
         );
@@ -485,12 +485,15 @@ fn close_guide(window_id: u64, window: &mut Window, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Ends the guide of a dismissed dialog or a closed window. A waiting
-/// confirmation is cancelled when no window shows it any more.
+/// Ends the guide of a dismissed dialog or a closed window, and with it the
+/// question that this window asked.
 pub(crate) fn retire_guide(window_id: u64, cx: &mut App) -> Option<OpenGuide> {
     let assistant = cx.global_mut::<Assistant>();
     let open = assistant.guides.remove(&window_id)?;
-    if assistant.pending.is_some() && assistant.guides.is_empty() {
+    if assistant
+        .pending
+        .is_some_and(|(asked, _)| asked == window_id)
+    {
         runtime::answer(false, cx);
     }
     Some(open)
@@ -525,6 +528,7 @@ mod tests {
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
             "settings.agentMcpEntryLeft",
+            "settings.agentMcpEntryKept",
             "settings.agentMcpSetupCodexTitle",
             "settings.agentMcpSetupCodexAccess",
             "settings.agentMcpSetupCodexEnable",
@@ -570,15 +574,13 @@ mod tests {
         }
     }
 
-    /// Closing a window ends its guide. The confirmation waits as long as another
-    /// window still shows it, and is cancelled with the last one.
+    /// Closing a window ends its guide, and the question only if it is this window's.
     #[gpui::test]
-    fn a_closed_window_takes_its_guide_and_the_last_one_cancels(cx: &mut TestAppContext) {
+    fn a_closed_window_takes_its_guide_and_its_question(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(None, false, Vec::new(), cx);
-            cx.global_mut::<Assistant>().pending = Some(runtime::Pending::Enable);
         });
         let [plain, first, second] = [(); 3].map(|()| {
             cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
@@ -589,7 +591,12 @@ mod tests {
             host.update(cx, |_, window, cx| super::super::show_guide(window, cx))
                 .unwrap();
         }
-        for (closed, guides, asks) in [(plain, 2, true), (first, 1, true), (second, 0, false)] {
+        let asked = first.window_id().as_u64();
+        cx.update(|cx| {
+            cx.global_mut::<Assistant>()
+                .ask(asked, runtime::Pending::Enable);
+        });
+        for (closed, guides, asks) in [(plain, 2, true), (second, 1, true), (first, 0, false)] {
             closed
                 .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
@@ -629,7 +636,9 @@ mod tests {
             cx.update(|window, cx| {
                 window.activate_window();
                 super::super::show_guide(window, cx);
-                cx.global_mut::<Assistant>().ask(runtime::Pending::Enable);
+                let id = window.window_handle().window_id().as_u64();
+                cx.global_mut::<Assistant>()
+                    .ask(id, runtime::Pending::Enable);
                 window.draw(cx).clear(cx);
             });
             cx.simulate_keystrokes(keys);

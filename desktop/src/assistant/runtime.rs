@@ -29,7 +29,7 @@ use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
 };
-use gpui::{App, Entity, FocusHandle, Global, ScrollHandle};
+use gpui::{AnyWindowHandle, App, Entity, FocusHandle, Global, ScrollHandle, Window};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -139,8 +139,9 @@ pub struct Assistant {
     applied: (bool, bool),
     /// Codex is taking EVB's entry; a switch-off meanwhile removes it afterwards.
     registering: bool,
-    /// What the user is asked about External MCP. Nothing is saved and nothing listens before the yes.
-    pub pending: Option<Pending>,
+    /// What the user is asked about External MCP, and the window that asked for it, which alone shows
+    /// it. Nothing is saved and nothing listens before the yes.
+    pub pending: Option<(u64, Pending)>,
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
@@ -222,10 +223,13 @@ impl Assistant {
         server::configured_port(self.var("EVB_MCP_PORT").as_deref())
     }
 
-    /// Opens a question, at Cancel in every window: a key pressed for something else is no yes.
-    pub(crate) fn ask(&mut self, question: Pending) {
-        self.pending = Some(question);
-        for guide in self.guides.values_mut() {
+    /// Opens a question at Cancel: a key pressed for something else is no yes.
+    pub(crate) fn ask(&mut self, window: u64, question: Pending) {
+        let before = self.pending.replace((window, question));
+        if let Some((before, _)) = before.filter(|(before, _)| *before != window) {
+            self.guides.remove(&before);
+        }
+        if let Some(guide) = self.guides.get_mut(&window) {
             guide.choice = 0;
         }
     }
@@ -298,7 +302,7 @@ pub fn trace_guide(cx: &App) {
     let a = cx.global::<Assistant>();
     crate::workspace::session::log(
         serde_json::json!({"event": "mcp-guide", "open": !a.guides.is_empty(),
-            "pending": a.pending.map(|p| format!("{p:?}")), "running": a.external.is_some(),
+            "pending": a.pending.map(|(_, p)| format!("{p:?}")), "running": a.external.is_some(),
             "registration": a.guide.registration.as_ref().map(|r| format!("{r:?}")),
             "busy": a.guide.busy, "error": a.guide.error.is_some(), "copied": a.guide.copied}),
         cx,
@@ -597,46 +601,40 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
 
 /// The server, URL, snippets and Codex state the guide shows.
 pub fn refresh_guide(cx: &mut App) {
-    discover_codex(false, cx);
+    discover_codex(None, cx);
 }
 
 /// Asks the user to allow External MCP. Until the yes nothing is saved and nothing listens, so a
-/// question that ends in any other way leaves it off.
-pub fn ask_external(cx: &mut App) {
+/// question that ends in any other way leaves it off. It belongs to `window` and goes with it.
+pub fn ask_external(window: &mut Window, cx: &mut App) {
     if !cx.has_global::<Assistant>() || cx.global::<Settings>().active.agent_mcp {
         return;
     }
     let assistant = cx.global::<Assistant>();
-    if assistant.pending.is_some() {
+    if let Some((_, question)) = assistant.pending {
         // Another window may show it.
-        show_question(cx);
+        show_question(question, window, cx);
     } else if !assistant.guide.busy {
-        discover_codex(true, cx);
+        discover_codex(Some(window.window_handle()), cx);
     }
 }
 
-/// Shows the question in the window in front. False if no window can.
-fn show_question(cx: &mut App) -> bool {
-    if !cx.has_global::<crate::workspace::session::Session>() {
-        return true;
-    }
-    crate::workspace::session::front(cx).is_some_and(|front| {
-        front
-            .update(cx, |_, window, cx| super::panel::show_guide(window, cx))
-            .is_ok()
-    })
+fn show_question(question: Pending, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id().as_u64();
+    cx.global_mut::<Assistant>().ask(id, question);
+    super::panel::show_guide(window, cx);
 }
 
-/// Login profiles and CLI discovery can take seconds. `ask`: the user wants to
+/// Login profiles and CLI discovery can take seconds. `ask`: in this window the user wants to
 /// switch External MCP on, and the question depends on whether Codex is there.
-fn discover_codex(ask: bool, cx: &mut App) {
+fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     if assistant.profile.is_none() {
         return;
     }
     let shell = assistant.shell.clone();
     assistant.guide.busy = true;
-    if ask {
+    if ask.is_some() {
         assistant.guide.off = false;
         assistant.guide.error = None;
     }
@@ -649,15 +647,17 @@ fn discover_codex(ask: bool, cx: &mut App) {
             let enabled = cx.global::<Settings>().active.agent_mcp;
             let assistant = cx.global_mut::<Assistant>();
             assistant.guide.busy = assistant.registering;
-            if ask && !enabled && assistant.pending.is_none() {
-                assistant.ask(if codex.is_some() {
+            if let Some(asked) = ask
+                && !enabled
+                && assistant.pending.is_none()
+            {
+                let question = if codex.is_some() {
                     Pending::Enable
                 } else {
                     Pending::InstallCodex
-                });
-                if !show_question(cx) {
-                    cx.global_mut::<Assistant>().pending = None;
-                }
+                };
+                // Closed meanwhile: then nobody asks any more.
+                let _ = asked.update(cx, |_, window, cx| show_question(question, window, cx));
             }
             populate_guide(codex, cx);
             trace_guide(cx);
@@ -719,7 +719,7 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
 
 /// The user's answer to the open question. Closing it in any way is a no, which changes nothing.
 pub fn answer(confirmed: bool, cx: &mut App) {
-    let Some(pending) = cx.global_mut::<Assistant>().pending.take() else {
+    let Some((_, pending)) = cx.global_mut::<Assistant>().pending.take() else {
         return;
     };
     if confirmed {
@@ -828,20 +828,23 @@ fn unregister_external(cx: &mut App) {
         return;
     }
     assistant.guide.busy = true;
+    let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
     let task = change_codex(false, cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            let left = cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("settings.agentMcpEntryLeft")
-                .to_owned();
+            let strings = &cx.global::<Settings>().active.strings;
+            let left = strings.text("settings.agentMcpEntryLeft").to_owned();
+            let kept = strings.text("settings.agentMcpEntryKept").to_owned();
             let guide = &mut cx.global_mut::<Assistant>().guide;
             guide.busy = false;
             match result {
-                Ok(state) => guide.registration = state,
+                Ok(state) => {
+                    if state == Some(Registration::Mismatched) {
+                        guide.error = Some(kept.replace("{name}", &name));
+                    }
+                    guide.registration = state;
+                }
                 Err(error) => {
                     guide.error = Some(left.replace("{error}", &super::sanitize(&error)));
                 }
@@ -882,9 +885,8 @@ fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registratio
 }
 
 /// Re-registers EVB's entry after the user confirms (Repair).
-pub fn repair(cx: &mut App) {
-    cx.global_mut::<Assistant>().ask(Pending::Repair);
-    cx.refresh_windows();
+pub fn repair(window: &mut Window, cx: &mut App) {
+    show_question(Pending::Repair, window, cx);
 }
 
 /// Kills every provider and closes both servers; never waits on a provider.
