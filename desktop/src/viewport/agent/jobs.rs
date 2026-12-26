@@ -499,8 +499,8 @@ impl Viewer {
                 // Holds the document until its run ends, even after its last view closed.
                 let outcome = run.outcome().or_else(|| {
                     let session = &shared.read(cx).ocr;
-                    let kept = session.kept.as_ref()?;
-                    if Arc::ptr_eq(&kept.run, &run)
+                    let pending = session.pending.as_ref()?;
+                    if Arc::ptr_eq(&pending.run, &run)
                         && let Status::Finished(outcome) = &session.status
                     {
                         return Some(outcome);
