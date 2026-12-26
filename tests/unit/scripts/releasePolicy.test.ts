@@ -643,6 +643,7 @@ describe('release policy', () => {
         expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
         expect(next.if).toContain("needs.package_native.result == 'success'");
         expect(next.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with).toMatchObject({
+            path: "${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}",
             'artifact-ids': '${{ steps.select.outputs.ids }}',
             'merge-multiple': false,
             'digest-mismatch': 'error',
