@@ -4546,7 +4546,13 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let mut emitted_output_mode = options.output_mode;
     let detected_dark_background_mask = options
         .ocr_mode
-        .then(|| dark_background_ocr_mask(&rendered_source_gray))
+        .then(|| {
+            if options.ocr_polarity_only {
+                crate::bw::dark_background_ocr_polarity_mask(&rendered_source_gray, options.dpi)
+            } else {
+                dark_background_ocr_mask(&rendered_source_gray)
+            }
+        })
         .flatten();
     if options.ocr_polarity_only {
         // `preprocessing=off` still needs a raster Tesseract can read. This

@@ -11,6 +11,115 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn barcode_code128_keeps_the_checksum_bar_in_bw() {
+        // Code 128-C: start 105, data 12/34, checksum (105+12+2*34)%103=82, stop 106.
+        // The run widths are the standard symbol patterns, independently
+        // cross-checked against ReportLab Code128("1234").
+        let modules = [
+            2usize, 1, 1, 2, 3, 2, 1, 1, 2, 2, 3, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 2, 4, 1, 2, 3, 3,
+            1, 1, 1, 2,
+        ];
+        let module = 2usize;
+        let (left, top, bar_height) = (96usize, 80usize, 60usize);
+        let mut source = GrayImage::new(384, 240, 255);
+        let mut x = left;
+        for (i, n) in modules.into_iter().enumerate() {
+            if i % 2 == 0 {
+                for y in top..top + bar_height {
+                    for col in x..x + n * module {
+                        source.set(col, y, 0);
+                    }
+                }
+            }
+            x += n * module;
+        }
+        assert_eq!(x - left, 57 * module);
+        // A scanline oracle checks alternating bar/space run widths including
+        // the checksum and stop; requires at least 10 quiet modules both ends.
+        let expected: Vec<usize> = modules.into_iter().map(|n| n * module).collect();
+        let runs = |width: usize, dark: &dyn Fn(usize) -> bool| -> Option<Vec<usize>> {
+            let first = (0..width).find(|&x| dark(x))?;
+            let last = (first..width).rfind(|&x| dark(x))?;
+            if first < 10 * module || width - last - 1 < 10 * module {
+                return None;
+            }
+            let mut result = Vec::new();
+            let mut start = first;
+            let mut black = true;
+            for i in first + 1..=last {
+                if dark(i) != black {
+                    result.push(i - start);
+                    start = i;
+                    black = !black;
+                }
+            }
+            result.push(last + 1 - start);
+            Some(result)
+        };
+        let source_row = |y| runs(source.width(), &|x| source.get(x, y) < 128);
+        assert_eq!(source_row(top + bar_height / 2).as_ref(), Some(&expected));
+        let mut bad = source.clone();
+        let checksum_bar = left + modules[..22].iter().sum::<usize>() * module;
+        for y in top..top + bar_height {
+            for x in checksum_bar + 3 * module..checksum_bar + 4 * module {
+                bad.set(x, y, 255);
+            }
+        }
+        assert_ne!(
+            runs(bad.width(), &|x| bad.get(x, top + bar_height / 2) < 128).as_ref(),
+            Some(&expected)
+        );
+        let options = CleanupOptions {
+            dpi: 300.,
+            source_dpi: Some(300.),
+            requested_render_dpi: Some(300.),
+            output_mode: OutputMode::Bw,
+            explicitly_requested_bw: true,
+            binarization: crate::BinarizationMode::Otsu,
+            normalize_illumination: false,
+            crop_content: false,
+            match_page_size: false,
+            margins_mm: None,
+            margins_pixels: Some([0.; 4]),
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            ..CleanupOptions::default()
+        };
+        let raw_bw = crate::bw::clean_black_and_white(&source, &options);
+        let raw_valid = (top + bar_height / 4..top + 3 * bar_height / 4)
+            .filter(|&y| {
+                runs(raw_bw.binary.width(), &|x| raw_bw.binary.get(x, y)).as_ref()
+                    == Some(&expected)
+            })
+            .count();
+        eprintln!(
+            "shared BW central exact rows {raw_valid}/30, center={:?}",
+            runs(raw_bw.binary.width(), &|x| raw_bw
+                .binary
+                .get(x, top + bar_height / 2))
+        );
+        let output = clean_page_on_own_grid(&source, &options);
+        let CleanupRaster::Bilevel(binary) = output.image else {
+            panic!("expected B&W")
+        };
+        assert_eq!(
+            (binary.width(), binary.height()),
+            (source.width(), source.height())
+        );
+        let decoded_rows = (top + bar_height / 4..top + 3 * bar_height / 4)
+            .filter(|&y| runs(binary.width(), &|x| binary.get(x, y)).as_ref() == Some(&expected))
+            .count();
+        let center = runs(binary.width(), &|x| binary.get(x, top + bar_height / 2));
+        eprintln!("Code128 center runs={center:?}, reference={expected:?}, exact central rows={decoded_rows}/30");
+        assert_eq!(
+            decoded_rows,
+            bar_height / 2,
+            "central scanlines must retain every symbol width, including checksum"
+        );
+        assert_eq!(center.as_ref(), Some(&expected));
+    }
+
+    #[test]
     fn canceled_render_policy_returns_a_typed_error_before_rendering() {
         let canceled = AtomicBool::new(true);
         let source = GrayImage::new(12, 10, 220);

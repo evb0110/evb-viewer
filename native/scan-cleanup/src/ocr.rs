@@ -323,3 +323,110 @@ pub fn preprocess_ocr_rgb(
         inverse_transform,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polarity_only_dark_price_keeps_its_detached_decimal_not_dust() {
+        const W: usize = 256;
+        const H: usize = 256;
+        let mut rgb = vec![24u8; W * H * 3];
+        {
+            let mut paint =
+                |x: usize, y: usize| rgb[(y * W + x) * 3..(y * W + x + 1) * 3].fill(220);
+            let one = [
+                "00100", "01100", "00100", "00100", "00100", "00100", "01110",
+            ];
+            let nine = [
+                "01110", "11011", "11011", "01111", "00011", "00011", "01110",
+            ];
+            let five = [
+                "11111", "11000", "11000", "11110", "00011", "00011", "11110",
+            ];
+            for (left, digit) in [(32, one), (58, nine), (92, nine), (118, five), (220, one)] {
+                for (row, line) in digit.iter().enumerate() {
+                    for (column, value) in line.bytes().enumerate() {
+                        if value == b'1' {
+                            for dy in 0..4 {
+                                for dx in 0..4 {
+                                    paint(left + column * 4 + dx, 100 + row * 4 + dy);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 3×3 printed decimal: all pixels exceed the highlight threshold,
+            // but the detached component is below the old 24-pixel area floor.
+            for y in 124..127 {
+                for x in 82..85 {
+                    paint(x, y);
+                }
+            }
+            // Same-size remote/off-row dust, one-sided same-row dust, and a far
+            // bracket between unrelated text islands.
+            for (left, top) in [(82, 30), (8, 124), (180, 124)] {
+                for y in top..top + 3 {
+                    for x in left..left + 3 {
+                        paint(x, y);
+                    }
+                }
+            }
+            paint(88, 125);
+        }
+        let read = |rgb: &[u8]| {
+            let out = preprocess_ocr_rgb(W, H, rgb, 300., OcrCleanupMode::PolarityOnly).unwrap();
+            assert_eq!((out.width, out.height), (W, H));
+            assert!(out
+                .inverse_transform
+                .is_none_or(|m| m == [1., 0., 0., 1., 0., 0.]));
+            let OcrPreprocessPixels::Gray(pixels) = out.pixels else {
+                panic!("OCR grayscale raster required")
+            };
+            assert_eq!(pixels.len(), W * H);
+            pixels
+        };
+        let dark = read(&rgb);
+        assert_eq!(
+            dark[100 * W + 58 + 8],
+            0,
+            "otherwise this is not the admitted bright text cover"
+        );
+        assert_eq!(dark[8 * W + 8], 255, "paper stayed dark");
+        for y in 124..127 {
+            for x in 82..85 {
+                assert_eq!(dark[y * W + x], 0, "decimal raster pixel {x},{y} erased");
+            }
+        }
+        for (left, top) in [(82, 30), (8, 124), (180, 124)] {
+            for y in top..top + 3 {
+                for x in left..left + 3 {
+                    assert_eq!(dark[y * W + x], 255);
+                }
+            }
+        }
+        assert_eq!(dark[125 * W + 88], 255);
+        let light: Vec<u8> = rgb.iter().map(|&v| 255 - v).collect();
+        let expected: Vec<u8> = light.chunks_exact(3).map(|px| px[0]).collect();
+        assert_eq!(
+            read(&light),
+            expected,
+            "ordinary light-polarity Off must be byte-identical"
+        );
+        let gray = InMemoryRgbSource {
+            width: W,
+            height: H,
+            rgb: &rgb,
+        }
+        .to_gray()
+        .unwrap();
+        assert!(
+            !crate::bw::dark_background_ocr_mask(&gray)
+                .unwrap()
+                .get(82, 124),
+            "the Clean detector must retain its existing behavior"
+        );
+    }
+}
