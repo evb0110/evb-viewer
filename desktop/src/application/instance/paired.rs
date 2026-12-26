@@ -1,0 +1,126 @@
+//! Real local sockets, the foreground queue and a real Combine page.
+use super::{handoff::*, *};
+use crate::workspace::session;
+use futures::{StreamExt, channel::mpsc, executor::block_on};
+
+#[gpui::test]
+fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let receipt = profile.join("native-usable");
+    let (tx, mut rx) = mpsc::unbounded();
+    let instance = Instance::claim(profile, &[], false, tx).unwrap().unwrap();
+    let id = fs::read_to_string(profile.join("native-instance")).unwrap();
+    let cold = probe(&id).unwrap();
+    assert_eq!(cold.phase, Phase::Starting);
+    let peer = cold.owner;
+    assert!(peer.confirm(profile).is_err());
+    let options = cx.update(session::tests::test_session);
+    let picture = profile.join("a #1.jpg");
+    fs::write(&picture, "picture").unwrap();
+    let batch = Batch::new(std::slice::from_ref(&picture), true);
+    instance.startup(true).unwrap().confirm();
+    assert_eq!(probe(&id).unwrap().phase, Phase::Ready);
+    assert!(!receipt.exists());
+    fs::create_dir(&receipt).unwrap();
+    assert!(peer.confirm(profile).is_err());
+    fs::remove_dir(&receipt).unwrap();
+    let mut wrong = peer.clone();
+    wrong.version.push_str(".1");
+    assert!(wrong.confirm(profile).is_err());
+    assert_eq!(
+        wrong.send(&batch, TIMEOUT).unwrap(),
+        Err(Refusal::Unavailable)
+    );
+    assert!(!receipt.exists());
+    peer.confirm(profile).unwrap();
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        format!("{id} {}", peer.version)
+    );
+
+    let receive = |rx: &mut mpsc::UnboundedReceiver<Activation>| {
+        let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
+            panic!("missing handover")
+        };
+        request
+    };
+    let deliver = |batch: &Batch,
+                   cx: &mut gpui::TestAppContext,
+                   rx: &mut mpsc::UnboundedReceiver<Activation>| {
+        thread::scope(|scope| {
+            let sent = scope.spawn(|| peer.send(batch, TIMEOUT));
+            let request = receive(rx);
+            let _ = cx.update(|cx| request.admit(cx));
+            sent.join().unwrap().unwrap()
+        })
+    };
+    let missing = Batch::new(std::slice::from_ref(&picture), true);
+    assert_eq!(deliver(&missing, cx, &mut rx), Err(Refusal::Window));
+    cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let mixed = Batch::new(&[picture.clone(), profile.join("missing.pdf")], true);
+    assert_eq!(deliver(&mixed, cx, &mut rx), Err(Refusal::Invalid));
+    let full = Batch::new(&vec![picture.clone(); MAX_FILES + 1], false);
+    assert_eq!(deliver(&full, cx, &mut rx), Err(Refusal::Limit));
+    let files: Vec<_> = (0..MAX_FILES)
+        .map(|i| profile.join(format!("{i}.pdf")))
+        .collect();
+    assert_eq!(deliver(&Batch::new(&files, false), cx, &mut rx), Ok(()));
+    assert_eq!(
+        deliver(
+            &Batch::new(std::slice::from_ref(&picture), false),
+            cx,
+            &mut rx
+        ),
+        Err(Refusal::Limit)
+    );
+    assert_eq!(cx.read(crate::application::pending), MAX_FILES);
+
+    // Leave a timed-out request pending on the real activation channel.
+    let late = peer.submit(&batch, Duration::ZERO).unwrap();
+    drop(late);
+    let expired = receive(&mut rx);
+    assert_eq!(cx.update(|cx| expired.admit(cx)), Err(Refusal::Expired));
+    let lost = peer.submit(&batch, TIMEOUT).unwrap();
+    let pending = receive(&mut rx);
+    drop(lost);
+    assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
+    assert_eq!(deliver(&batch, cx, &mut rx), Ok(()));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let lists: Vec<_> = session::front(cx)
+            .unwrap()
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect();
+        assert_eq!(lists, [["a #1.jpg"]]);
+    });
+
+    let closing = Batch::new(&[picture], true);
+    let _socket = peer.submit(&closing, TIMEOUT).unwrap();
+    let request = receive(&mut rx);
+    cx.update(|cx| {
+        session::quit(cx);
+        assert_eq!(request.admit(cx), Err(Refusal::Closing));
+    });
+}
+
+#[test]
+fn a_postponed_import_never_gets_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (tx, _rx) = mpsc::unbounded();
+    let instance = Instance::claim(profile, &[], false, tx).unwrap().unwrap();
+    let id = fs::read_to_string(profile.join("native-instance")).unwrap();
+    instance.startup(false).unwrap().confirm();
+    let status = probe(&id).unwrap();
+    assert_eq!(status.phase, Phase::Postponed);
+    assert!(status.owner.confirm(profile).is_err());
+    assert!(!profile.join("native-usable").exists());
+}

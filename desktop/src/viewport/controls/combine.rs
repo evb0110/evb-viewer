@@ -237,14 +237,25 @@ impl CombinePage {
         if self.is_busy() {
             return 0;
         }
+        let requested = paths.len();
+        let files: Vec<_> = paths
+            .into_iter()
+            .filter_map(|path| {
+                let size = Viewer::combine_file_size(&path)?;
+                Some((path, size))
+            })
+            .collect();
+        let skipped = requested - files.len();
+        self.append(files);
+        if skipped > 0 {
+            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
+        }
+        skipped
+    }
+
+    fn append(&mut self, files: Vec<(PathBuf, u64)>) {
         self.reordered &= !self.files.is_empty();
-        let mut skipped = 0usize;
-        for path in paths {
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if !combine::combinable(&path) || size == 0 {
-                skipped += 1;
-                continue;
-            }
+        for (path, size) in files {
             let name = path
                 .file_name()
                 .unwrap_or_default()
@@ -261,13 +272,9 @@ impl CombinePage {
                 sent: false,
             });
         }
-        if skipped > 0 {
-            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
-        }
         if self.selected.is_none() && !self.files.is_empty() {
             self.selected = Some(0);
         }
-        skipped
     }
 
     /// Adds files the file manager sent. It starts one process for each, and they arrive in any order,
@@ -275,11 +282,16 @@ impl CombinePage {
     fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
         let before = self.files.len();
         let skipped = self.add_paths(paths, strings);
+        self.sort_sent(before);
+        skipped
+    }
+
+    fn sort_sent(&mut self, before: usize) {
         for file in &mut self.files[before..] {
             file.sent = true;
         }
         if self.reordered {
-            return skipped;
+            return;
         }
         // The user can be choosing or dragging a row while more arrive.
         let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
@@ -301,7 +313,6 @@ impl CombinePage {
             self.files.iter().position(|file| file.id == id)
         };
         (self.selected, self.drag_from) = (row(selected), row(dragged));
-        skipped
     }
 
     pub(super) fn clear_files(&mut self) -> bool {
@@ -431,6 +442,26 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.combine_add(paths, CombinePage::add_paths, cx);
+    }
+
+    pub(crate) fn combine_file_size(path: &Path) -> Option<u64> {
+        let metadata = std::fs::metadata(path).ok()?;
+        (combine::combinable(path) && metadata.is_file() && metadata.len() > 0)
+            .then_some(metadata.len())
+    }
+
+    /// Already checked together off the foreground thread.
+    pub(crate) fn combine_admit(&mut self, files: Vec<(PathBuf, u64)>, cx: &mut Context<Self>) {
+        let page = self
+            .controls
+            .combine_page
+            .as_mut()
+            .expect("idle Combine list");
+        let before = page.files.len();
+        page.append(files);
+        page.sort_sent(before);
+        self.record(json!({"event": "combine-files", "skipped": 0}));
+        cx.notify();
     }
 
     /// Files from outside the app: `CombinePage::add_sent`.

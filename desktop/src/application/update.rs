@@ -3048,21 +3048,22 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let id = std::fs::read_to_string(dir.path().join("native-instance")).unwrap();
-            let receipt = format!("{id} {APP_VERSION}");
+            use crate::application::instance::handoff::{Phase, probe};
             cx.update(|cx| {
                 test_support::install_mock(StateSummary::Idle, cx);
                 if page_first {
                     page_ready(cx);
                 } else {
-                    activation_ready(instance.startup(), cx);
+                    activation_ready(instance.startup(true).unwrap(), cx);
                 }
-                assert_ne!(std::fs::read_to_string(&path).ok().as_ref(), Some(&receipt));
+                assert_eq!(probe(&id).unwrap().phase, Phase::Starting);
                 if page_first {
-                    activation_ready(instance.startup(), cx);
+                    activation_ready(instance.startup(true).unwrap(), cx);
                 } else {
                     page_ready(cx);
                 }
-                assert_eq!(std::fs::read_to_string(&path).unwrap(), receipt);
+                assert_eq!(probe(&id).unwrap().phase, Phase::Ready);
+                assert!(!path.exists());
             });
         }
     }
