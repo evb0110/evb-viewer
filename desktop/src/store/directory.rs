@@ -751,7 +751,7 @@ impl DocumentDirectory {
                     };
                     let path = Path::new(destination);
                     reach::within(path, reach::BRIEF, answers) == Some(true)
-                        && reach::while_it_delivers(path, is_same) == Some(true)
+                        && reach::while_it_delivers(path, reach::BRIEF, is_same) == Some(true)
                 }
                 (None, None) => false,
             }

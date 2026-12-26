@@ -325,7 +325,7 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
         fsio::sync_parent(&path);
         Ok(())
     })();
-    if written.is_err() {
+    if written.is_err() && super::reach::still_wanted().is_ok() {
         let _ = fs::remove_file(&temp);
     }
     written
@@ -403,6 +403,9 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                     return Ok(());
                 }
                 attempt += 1;
+                drill::point("journal-backup-checked")?;
+                // The looks above can have waited for the drive.
+                reach::still_wanted()?;
                 let _step = reach::step(&journal.backup);
                 fs::remove_file(&journal.backup)
             })?;

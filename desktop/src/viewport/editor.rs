@@ -2114,12 +2114,15 @@ impl Viewer {
     fn detached_choice_error(
         shared: &Entity<crate::workspace::document::SharedDocument>,
         kind: SaveKind,
+        serial: Option<u64>,
         error: &Error,
         receipt: Option<SaveReceipt>,
         cx: &mut gpui::AsyncApp,
     ) {
         shared.update(cx, |document, cx| {
-            document.refuse_save(kind, None, cx);
+            if serial.is_none_or(|serial| document.is_newest_copy(serial)) {
+                document.refuse_save(kind, None, cx);
+            }
             Self::detached_save_error(error, document, cx);
         });
         if let Some(receipt) = receipt {
@@ -2189,25 +2192,13 @@ impl Viewer {
             let picked = choice.as_ref().ok().cloned().flatten();
             let serial = picked
                 .is_some()
-                .then(|| shared.update(cx, |document, _| document.admit_copy()));
+                .then(|| shared.update(cx, |document, cx| document.admit_copy(cx)));
             let choice = match choice {
                 Ok(Some(path)) => {
                     files::run(path.clone(), cx.background_executor(), move || {
                         #[cfg(test)]
                         crate::store::drill::point("chooser-closed").unwrap();
-                        let version = if changed.as_ref() == Some(&path) {
-                            file_witness(&path, true)
-                        } else {
-                            witness::choice(&path)
-                        };
-                        // Asks the drive once more, so not on the window thread.
-                        let fact =
-                            version.map_err(|error| classify_save_as_choice_error(&path, error))?;
-                        // The question of the system was not about this file, so the chooser asks again.
-                        if fact.is_some() && witness::came_since(&path, closed) {
-                            return Err(Error::new("conflict", crate::store::replace::changed()));
-                        }
-                        Ok(Some(FailedSave::SaveAs { path, fact }))
+                        look_at_choice(path, changed, closed)
                     })
                     .await
                 }
@@ -2220,7 +2211,14 @@ impl Viewer {
             {
                 if let Err(error) = choice {
                     let receipt = receipt.take();
-                    Self::detached_choice_error(&shared, SaveKind::SaveAs, &error, receipt, cx);
+                    Self::detached_choice_error(
+                        &shared,
+                        SaveKind::SaveAs,
+                        serial,
+                        &error,
+                        receipt,
+                        cx,
+                    );
                 }
                 return;
             }
@@ -2297,7 +2295,14 @@ impl Viewer {
             {
                 if let Err(error) = folder {
                     let receipt = receipt.take();
-                    Self::detached_choice_error(&shared, SaveKind::NewCopy, &error, receipt, cx);
+                    Self::detached_choice_error(
+                        &shared,
+                        SaveKind::NewCopy,
+                        None,
+                        &error,
+                        receipt,
+                        cx,
+                    );
                 }
                 return;
             }
@@ -2324,7 +2329,7 @@ impl Viewer {
                 self.editor.copy_choice = self
                     .shared()
                     .cloned()
-                    .map(|shared| shared.update(cx, |document, _| document.admit_copy()));
+                    .map(|shared| shared.update(cx, |document, cx| document.admit_copy(cx)));
                 self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
             }
             // The refusal stays, with its way out.
@@ -2454,7 +2459,7 @@ impl Viewer {
             let done = work.await;
             // Settle once on the document. Only a live view of this document may
             // continue a request by asking the reader for another destination.
-            let (result, partial, later, own, attached, repick, changed) =
+            let (result, partial, later, own, attached, repick, changed, failed) =
                 shared.update(cx, |document, cx| {
                     let result = document.finish_save(done, cx);
                     let attached = this
@@ -2465,20 +2470,24 @@ impl Viewer {
                     let mut changed = None;
                     if let Err(error) = &result {
                         if let Some(view) = &attached {
-                            if let Some(failure) = &mut document.failed_save {
-                                failure.owner = view
-                                    .read(cx)
-                                    .document
-                                    .as_ref()
-                                    .map(|doc| (view.entity_id(), doc.id));
-                            }
-                            if error.code == "conflict"
-                                && let FailedSave::SaveAs { path, fact } = &intent
-                            {
-                                changed = Some((path.clone(), fact.clone()));
-                            } else if error.code == "save-as" && !save_as {
-                                document.failed_save = None;
-                                repick = true;
+                            // What a newer choice has found keeps its owner and its Retry, and nothing opens a
+                            // chooser when the reader has gone on.
+                            if !document.was_overtaken() {
+                                if let Some(failure) = &mut document.failed_save {
+                                    failure.owner = view
+                                        .read(cx)
+                                        .document
+                                        .as_ref()
+                                        .map(|doc| (view.entity_id(), doc.id));
+                                }
+                                if error.code == "conflict"
+                                    && let FailedSave::SaveAs { path, fact } = &intent
+                                {
+                                    changed = Some((path.clone(), fact.clone()));
+                                } else if error.code == "save-as" && !save_as {
+                                    document.failed_save = None;
+                                    repick = true;
+                                }
                             }
                         } else {
                             Self::detached_save_error(error, document, cx);
@@ -2490,6 +2499,7 @@ impl Viewer {
                             receipt.finish(Err(error.to_string()));
                         }
                     }
+                    let failed = document.failed_save.filter(|_| !document.was_overtaken());
                     (
                         result,
                         document.saved_without_waiting(),
@@ -2498,6 +2508,7 @@ impl Viewer {
                         attached,
                         repick,
                         changed,
+                        failed,
                     )
                 });
             if result.is_ok()
@@ -2577,7 +2588,6 @@ impl Viewer {
                         viewer.settle_close(true, cx);
                     }
                     Err(error) => {
-                        let failed = shared.read(cx).failed_save;
                         if repick {
                             viewer.pick_save_as(None, receipt.take(), cx);
                         } else {
@@ -2632,6 +2642,33 @@ impl Viewer {
         })
         .detach();
     }
+}
+
+/// The Save As to `path`, which the chooser gave when it `closed`, with the version there that it replaces. A drive
+/// that delivers has as long as it needs. One that does not answer refuses the choice, so the tab can close.
+fn look_at_choice(
+    path: std::path::PathBuf,
+    changed: Option<std::path::PathBuf>,
+    closed: std::time::SystemTime,
+) -> Result<Option<FailedSave>, Error> {
+    use crate::store::reach;
+    let asked = path.clone();
+    let look = move || {
+        let version = if changed.as_ref() == Some(&path) {
+            file_witness(&path, true)
+        } else {
+            witness::choice(&path)
+        };
+        // Asks the drive once more, so not on the window thread.
+        let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
+        // The question of the system was not about this file, so the chooser asks again.
+        if fact.is_some() && witness::came_since(&path, closed) {
+            return Err(Error::new("conflict", crate::store::replace::changed()));
+        }
+        Ok(Some(FailedSave::SaveAs { path, fact }))
+    };
+    reach::while_it_delivers(&asked, reach::patience(), look)
+        .unwrap_or_else(|| Err(Error::new("drive-silent", "The drive does not answer.")))
 }
 
 /// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:

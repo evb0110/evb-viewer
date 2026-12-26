@@ -522,6 +522,7 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     move_by(source, target, keep_source_on_error, |source, target| {
+        super::reach::still_wanted()?;
         fs::rename(source, target)
     })
 }
@@ -535,6 +536,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 /// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
+        super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
                 .write(true)
@@ -548,10 +550,15 @@ pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
         if !is_ours {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        // Each look above and below can have waited for the drive. The empty file stays then, as after a crash.
+        super::reach::still_wanted()?;
         fs::rename(source, target).inspect_err(|_| {
             // A share can answer with an error after it moved the file.
             let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
-            if is_empty && fs::symlink_metadata(source).is_ok() {
+            if is_empty
+                && fs::symlink_metadata(source).is_ok()
+                && super::reach::still_wanted().is_ok()
+            {
                 let _ = fs::remove_file(target);
             }
         })
@@ -647,7 +654,11 @@ pub fn remove(path: &Path) -> io::Result<()> {
 pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(meta) if meta.is_dir() => {
+            super::reach::still_wanted()?;
+            let _step = super::reach::step(path);
+            fs::remove_dir_all(path)
+        }
         Ok(_) => {
             let _step = super::reach::step(path);
             retry_windows(|| fs::remove_file(path))

@@ -154,6 +154,10 @@ pub struct SharedDocument {
     pub unresolved_copy: bool,
     /// How often a reader has chosen where a copy goes, in any view.
     copy_choices: u64,
+    /// `copy_choices` when the Save that runs began.
+    copies_before_save: u64,
+    /// Whether another view chose a copy or was refused while the last Save ran.
+    was_overtaken: bool,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -354,6 +358,8 @@ impl SharedDocument {
             failed_save: None,
             unresolved_copy: false,
             copy_choices: 0,
+            copies_before_save: 0,
+            was_overtaken: false,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -422,14 +428,22 @@ impl SharedDocument {
         }
     }
 
-    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes.
-    pub fn admit_copy(&mut self) -> u64 {
+    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes, and any
+    /// earlier Save failure loses its Retry authority.
+    pub fn admit_copy(&mut self, cx: &mut Context<Self>) -> u64 {
         self.copy_choices += 1;
+        self.disarm_retry(cx);
         self.copy_choices
     }
 
     pub fn is_newest_copy(&self, serial: u64) -> bool {
         self.copy_choices == serial
+    }
+
+    /// Whether the reader has gone on in another view since the Save that has just ended began. Its failure is told
+    /// by its own view then, and neither replaces what is known since nor asks for anything.
+    pub fn was_overtaken(&self) -> bool {
+        self.was_overtaken
     }
 
     pub fn refuse_save(
@@ -1539,6 +1553,8 @@ impl SharedDocument {
         if self.saving {
             self.saving_since = std::time::Instant::now();
             self.saving_intent = Some(intent.kind());
+            self.copies_before_save = self.copy_choices;
+            self.was_overtaken = false;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
@@ -1594,12 +1610,16 @@ impl SharedDocument {
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         let projection = edits.projection();
+        // `begin_save` took what failed before. What is there now was refused while this Save ran.
+        let is_refused_since = self.failed_save.is_some();
+        self.was_overtaken = is_refused_since || self.copy_choices != self.copies_before_save;
         if result.is_ok() {
-            // `begin_save` took what failed before. What is there now was refused while this Save ran.
-            if self.failed_save.is_none() {
+            if !is_refused_since {
                 self.clear_save_failure(cx);
             }
-        } else if let Some(kind) = intent {
+        } else if let Some(kind) = intent
+            && !self.was_overtaken
+        {
             self.refuse_save(kind, None, cx);
         }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
