@@ -2412,6 +2412,16 @@ impl WorkspaceWindow {
         (has_rested_document, has_other_notice_or_dialog)
     }
 
+    /// Single owner for ordering the Next removal advice after the takeover default-app check/offer:
+    /// waits until the one takeover check finishes (or fails) and no default-app offer toast is open.
+    pub(super) fn can_show_next_removal_advice(&self, marks: &[PathBuf], cx: &mut App) -> bool {
+        !self
+            .toasts
+            .read(cx)
+            .contains(crate::default_app::OFFER_TOAST_ID)
+            && !crate::default_app::takeover_blocks_removal_advice(marks, cx)
+    }
+
     /// Shows the non-intrusive default-app offer toast. When `transfer_due` is `Some`,
     /// asks to take back PDF/DjVu types still opened by EVB Viewer Next (Set as Default + Not Now).
     pub(crate) fn show_default_app_offer(

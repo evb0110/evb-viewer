@@ -10301,6 +10301,228 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
 }
 
 #[gpui::test]
+fn next_removal_advice_waits_for_takeover_default_app_check_and_offer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::installed::next::Notice;
+    use evb_updater::successor::NextApp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let migration = dir.path().join("native-migration");
+    std::fs::create_dir_all(&migration).unwrap();
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
+        crate::default_app::enable_takeover_for_test(cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    cx.update(|cx| inspected(0, cx));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+
+    // 1. No document opened in session 1: removal advice waits and leaves `.advised` unwritten.
+    let advised_r0 = migration.join("next-r0.advised");
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![advised_r0.clone()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!toasts.read(cx).contains("next-app-notice"));
+        assert!(!advised_r0.exists());
+        assert!(
+            cx.global::<Settings>()
+                .active
+                .next_takeover_offer
+                .receipts
+                .get("r0")
+                .is_some_and(|r| r.advice_waited)
+        );
+    });
+
+    // Next start with no document opened: the wait ended, so removal advice shows immediately.
+    cx.update(|cx| {
+        cx.global_mut::<Session>()
+            .next_notices
+            .remove("next-app-notice");
+        crate::default_app::enable_takeover_for_test(cx);
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![advised_r0.clone()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            toasts.read(cx).contains("next-app-notice"),
+            "next start must show removal advice immediately if no document opened previously"
+        );
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+            dismiss_next("next-app-notice", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // 2. Offer due on receipt r1: moved-notice shows immediately; removal advice waits behind the
+    //    default-app offer toast and appears immediately once the offer is answered.
+    let advised_r1 = migration.join("next-r1.advised");
+    let pdf = dir.path().join("sample.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let _keep = cx.read(|cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            pdf.clone(),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+    let opened = crate::viewport::Opened::open(
+        pdf,
+        None,
+        cx.read(|cx| cx.global::<Session>().readers.clone()),
+        None,
+    )
+    .expect("open inert pdf");
+    cx.update(|cx| {
+        crate::default_app::enable_takeover_for_test(cx);
+        tell_about_next_app(
+            Notice::Complete {
+                advice: None,
+                marks: vec![],
+            },
+            cx,
+        );
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![advised_r1.clone()],
+            },
+            cx,
+        );
+        present(opened, false, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(toasts.read(cx).contains("next-moved-notice"));
+        assert!(!toasts.read(cx).contains("next-app-notice"));
+        assert!(!advised_r1.exists());
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+            dismiss_next("next-moved-notice", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let not_now = cx.update(|cx| {
+        let viewer = handle
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .find(|(_, _, _, v)| v.read(cx).shared().is_some())
+            .expect("opened document tab")
+            .3
+            .clone();
+        viewer.update(cx, |v, _| v.set_rested_for_test(true));
+        crate::default_app::finish_takeover_check_for_test(
+            Some((
+                vec!["r1".to_owned()],
+                crate::default_app::DueTypes {
+                    pdf: true,
+                    djvu: false,
+                },
+            )),
+            cx,
+        );
+        let host = toasts.read(cx);
+        assert!(
+            !host.contains("next-app-notice"),
+            "removal advice must wait while takeover default-app offer is open"
+        );
+        let offer = host
+            .item_for_test(crate::default_app::OFFER_TOAST_ID)
+            .expect("takeover default-app offer must appear first");
+        assert_eq!(offer.actions[1].label.as_ref(), "Not Now");
+        offer.actions[1].on_click.clone()
+    });
+
+    handle
+        .window()
+        .update(cx, |_, window, cx| not_now(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert!(!host.contains(crate::default_app::OFFER_TOAST_ID));
+        assert!(
+            host.contains("next-app-notice"),
+            "removal advice must appear once the takeover offer is answered"
+        );
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+            dismiss_next("next-app-notice", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // 3. No offer due (or unknown/error) on receipt r2: removal advice appears at once.
+    let advised_r2 = migration.join("next-r2.advised");
+    cx.update(|cx| {
+        crate::default_app::enable_takeover_for_test(cx);
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![advised_r2.clone()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!toasts.read(cx).contains("next-app-notice"));
+    });
+    cx.update(|cx| {
+        crate::default_app::finish_takeover_check_for_test(None, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert!(!host.contains(crate::default_app::OFFER_TOAST_ID));
+        assert!(
+            host.contains("next-app-notice"),
+            "removal advice must appear at once when no takeover offer is due"
+        );
+    });
+}
+
+#[gpui::test]
 fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppContext) {
     use crate::crash_report::{self, Consent};
     let dir = tempfile::tempdir().unwrap();

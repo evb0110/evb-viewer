@@ -4,8 +4,8 @@
 use super::{
     MakeDefaultOutcome, Status,
     transfer::{
-        ClickOutcome, DueTypes, FileKind, LiveHandler, StepOutcome, apply_per_entry,
-        probe_due_entries,
+        ClickResult, DueTypes, FileKind, LiveHandler, ProbeResult, StepOutcome, apply_per_entry,
+        probe_entries,
     },
 };
 use crate::bounded_command;
@@ -241,17 +241,17 @@ fn probe_uti(uti: &str) -> LiveHandler {
     }
 }
 
-pub(super) fn probe_takeover() -> Option<DueTypes> {
+pub(super) fn probe_takeover(requested: DueTypes) -> Option<ProbeResult> {
     autoreleasepool(|_| {
         running_bundle()?;
-        Some(probe_due_entries(TAKEOVER_ENTRIES, probe_uti))
+        Some(probe_entries(TAKEOVER_ENTRIES, requested, probe_uti))
     })
 }
 
-pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
+pub(super) fn apply_takeover(due: DueTypes) -> ClickResult {
     autoreleasepool(|_| {
         let Some(bundle_url) = running_bundle() else {
-            return ClickOutcome::NotCompleted;
+            return ClickResult::all_not_completed(due, None);
         };
         let workspace = NSWorkspace::sharedWorkspace();
         apply_per_entry(
@@ -259,7 +259,10 @@ pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
             due,
             probe_uti,
             |uti| match set_content_type(&workspace, &bundle_url, uti)? {
-                MakeDefaultOutcome::Done => Ok(StepOutcome::Applied),
+                MakeDefaultOutcome::Done => match probe_uti(uti) {
+                    LiveHandler::Other => Ok(StepOutcome::Applied),
+                    LiveHandler::Next | LiveHandler::Unknown => Ok(StepOutcome::NotCompleted),
+                },
                 MakeDefaultOutcome::Cancelled(reason) => {
                     crate::app_log::info(&format!(
                         "default-app takeover did not complete: {reason}"

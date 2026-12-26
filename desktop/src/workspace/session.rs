@@ -580,8 +580,9 @@ pub fn set_next_import(
 
 /// Only an explicit dismissal or a successful reveal counts. Closing the window does neither.
 pub(super) fn dismiss_next(id: &str, cx: &mut App) {
-    let Some((NextNotice::Moved(folders), _)) = cx.global_mut::<Session>().next_notices.remove(id)
-    else {
+    let removed = cx.global_mut::<Session>().next_notices.remove(id);
+    cx.defer(crate::default_app::maybe_show_offer);
+    let Some((NextNotice::Moved(folders), _)) = removed else {
         return;
     };
     let Some(read) = cx.global_mut::<Session>().next_folders_read.take() else {
@@ -3532,10 +3533,12 @@ pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &m
     on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
 }
 
+const NEXT_APP_NOTICE_ID: &str = "next-app-notice";
+
 fn tell_about_next(notice: NextNotice, cx: &mut App) {
     let id = match notice {
         NextNotice::Complete { advice: None, .. } => "next-moved-notice",
-        NextNotice::Complete { .. } => "next-app-notice",
+        NextNotice::Complete { .. } => NEXT_APP_NOTICE_ID,
         NextNotice::Moved(_) => "next-import-notice",
         _ => "next-postponed-notice",
     };
@@ -3545,20 +3548,33 @@ fn tell_about_next(notice: NextNotice, cx: &mut App) {
     show_pending_next(cx);
 }
 
-fn show_pending_next(cx: &mut App) {
+pub(crate) fn show_pending_next(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
     let Some(handle) = front(cx) else { return };
     let _ = handle.update(cx, |workspace, _, cx| {
-        let pending = cx
-            .global_mut::<Session>()
+        let pending: Vec<(&'static str, NextNotice)> = cx
+            .global::<Session>()
             .next_notices
-            .iter_mut()
+            .iter()
             .filter(|(_, (_, owner))| owner.is_none())
-            .map(|(&id, (notice, owner))| {
-                *owner = Some(handle.window_id());
-                (id, notice.clone())
-            })
-            .collect::<Vec<_>>();
+            .map(|(&id, (notice, _))| (id, notice.clone()))
+            .collect();
+        let mut ready = Vec::new();
         for (id, notice) in pending {
+            if id == NEXT_APP_NOTICE_ID
+                && let NextNotice::Complete { marks, .. } = &notice
+                && !workspace.can_show_next_removal_advice(marks, cx)
+            {
+                continue;
+            }
+            if let Some((_, owner)) = cx.global_mut::<Session>().next_notices.get_mut(id) {
+                *owner = Some(handle.window_id());
+            }
+            ready.push((id, notice));
+        }
+        for (id, notice) in ready {
             workspace.show_next_import_notice(id, notice, cx);
         }
     });

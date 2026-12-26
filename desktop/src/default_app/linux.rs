@@ -3,8 +3,8 @@
 use super::{
     MakeDefaultOutcome, Status,
     transfer::{
-        ClickOutcome, DueTypes, FileKind, LiveHandler, ToolQuery, apply_linux_entry,
-        apply_per_entry, classify_linux_handler, probe_due_entries,
+        ClickResult, DueTypes, FileKind, LiveHandler, ProbeResult, ToolQuery, apply_linux_entry,
+        apply_per_entry, classify_linux_handler, probe_entries,
     },
 };
 use crate::assistant::providers::executable;
@@ -340,21 +340,19 @@ fn run_gio_default(mime: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn probe_takeover() -> Option<DueTypes> {
+pub(super) fn probe_takeover(requested: DueTypes) -> Option<ProbeResult> {
     let current_exe = env::current_exe().ok();
     find_installed_desktop_entry(current_exe.as_deref())?;
-    Some(probe_due_entries(TAKEOVER_ENTRIES, probe_mime))
+    Some(probe_entries(TAKEOVER_ENTRIES, requested, probe_mime))
 }
 
-pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
+pub(super) fn apply_takeover(due: DueTypes) -> ClickResult {
     let current_exe = env::current_exe().ok();
     if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
-        return ClickOutcome::NotCompleted;
+        return ClickResult::all_not_completed(due, None);
     }
     apply_per_entry(TAKEOVER_ENTRIES, due, probe_mime, |mime| {
-        apply_linux_entry(mime, probe_mime, run_xdg_default, run_gio_default, |m| {
-            query_mime_is_default(m).unwrap_or(false)
-        })
+        apply_linux_entry(mime, probe_mime, run_xdg_default, run_gio_default)
     })
 }
 

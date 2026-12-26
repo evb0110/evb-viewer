@@ -14,6 +14,7 @@ use futures::channel::oneshot;
 use gpui::{App, Global};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -585,12 +586,58 @@ impl DefaultViewerPromptState {
     }
 }
 
-/// `nextTakeoverOffer` in Stable's `settings.json`: tracks takeover receipt IDs already settled
-/// or awaiting their one allowed retry after an uncompleted default-app confirmation.
+/// Per-receipt progress for Stable's Next default-app takeover offer in `settings.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TakeoverReceiptState {
+    pub pdf_done: bool,
+    pub djvu_done: bool,
+    /// Number of starts on which this receipt's live-handler check ran (capped at 3).
+    pub checks: u8,
+    pub pdf_retried: bool,
+    pub djvu_retried: bool,
+    /// True once Next removal advice already waited one session for this receipt.
+    pub advice_waited: bool,
+}
+
+impl TakeoverReceiptState {
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let flag = |key| obj.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let checks = obj
+            .get("checks")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .unwrap_or(0);
+        Self {
+            pdf_done: flag("pdfDone"),
+            djvu_done: flag("djvuDone"),
+            checks,
+            pdf_retried: flag("pdfRetried"),
+            djvu_retried: flag("djvuRetried"),
+            advice_waited: flag("adviceWaited"),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "pdfDone": self.pdf_done,
+            "djvuDone": self.djvu_done,
+            "checks": self.checks,
+            "pdfRetried": self.pdf_retried,
+            "djvuRetried": self.djvu_retried,
+            "adviceWaited": self.advice_waited,
+        })
+    }
+}
+
+/// `nextTakeoverOffer` in Stable's `settings.json`: tracks fully settled takeover receipt IDs
+/// and per-type progress for open receipts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NextTakeoverOfferState {
     pub done: Vec<String>,
-    pub retried: Vec<String>,
+    pub receipts: BTreeMap<String, TakeoverReceiptState>,
 }
 
 impl NextTakeoverOfferState {
@@ -610,16 +657,27 @@ impl NextTakeoverOfferState {
         let Some(obj) = value.as_object() else {
             return Self::default();
         };
-        Self {
-            done: Self::read_ids(obj.get("done")),
-            retried: Self::read_ids(obj.get("retried")),
+        let done = Self::read_ids(obj.get("done"));
+        let mut receipts = BTreeMap::new();
+        if let Some(map) = obj.get("receipts").and_then(Value::as_object) {
+            for (id, entry) in map {
+                if !id.is_empty() && !done.iter().any(|seen| seen == id) {
+                    receipts.insert(id.clone(), TakeoverReceiptState::from_json(entry));
+                }
+            }
         }
+        Self { done, receipts }
     }
 
     fn to_json(&self) -> Value {
+        let receipts: serde_json::Map<String, Value> = self
+            .receipts
+            .iter()
+            .map(|(id, state)| (id.clone(), state.to_json()))
+            .collect();
         json!({
             "done": self.done,
-            "retried": self.retried,
+            "receipts": receipts,
         })
     }
 }

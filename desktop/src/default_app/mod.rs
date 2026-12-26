@@ -162,9 +162,12 @@ pub struct DefaultApp {
     takeover_checked: bool,
     takeover_checking: bool,
     pending_takeover: Option<TakeoverOffer>,
-    active_takeover_receipts: Vec<String>,
+    /// Receipt IDs whose Next removal advice is waiting for this session's takeover check/offer.
+    advice_waiting_this_session: Vec<String>,
     #[cfg(test)]
     pinned_for_test: bool,
+    #[cfg(test)]
+    takeover_enabled_for_test: bool,
     #[cfg(test)]
     refresh_requests_for_test: usize,
 }
@@ -184,13 +187,101 @@ impl DefaultApp {
             takeover_checked: false,
             takeover_checking: false,
             pending_takeover: None,
-            active_takeover_receipts: Vec::new(),
+            advice_waiting_this_session: Vec::new(),
             #[cfg(test)]
             pinned_for_test: false,
+            #[cfg(test)]
+            takeover_enabled_for_test: false,
             #[cfg(test)]
             refresh_requests_for_test: 0,
         }
     }
+}
+
+fn takeover_enabled(state: &DefaultApp) -> bool {
+    #[cfg(test)]
+    {
+        Identity::THIS_BUILD == Identity::Stable || state.takeover_enabled_for_test
+    }
+    #[cfg(not(test))]
+    {
+        let _ = state;
+        Identity::THIS_BUILD == Identity::Stable
+    }
+}
+
+/// True while Stable's one takeover default-app check/offer should hold back Next removal advice.
+///
+/// - While a takeover check is running, a takeover offer is pending, or a default-app change is
+///   still running, removal advice waits.
+/// - Once this session's check finishes with no offer due (or fails), removal advice shows at once.
+/// - Before any document opens in this session, removal advice waits at most one session per
+///   unhandled receipt (recorded in `nextTakeoverOffer.adviceWaited`) so if no document opens or
+///   the check fails, the next start shows removal advice immediately as today.
+pub(crate) fn takeover_blocks_removal_advice(marks: &[std::path::PathBuf], cx: &mut App) -> bool {
+    let Some((interactive, enabled, checked, checking, pending, setting, waiting_now)) =
+        cx.try_global::<DefaultApp>().map(|state| {
+            (
+                state.interactive,
+                takeover_enabled(state),
+                state.takeover_checked,
+                state.takeover_checking,
+                state.pending_takeover.is_some(),
+                state.setting,
+                state.advice_waiting_this_session.clone(),
+            )
+        })
+    else {
+        return false;
+    };
+    if !interactive || !enabled {
+        return false;
+    }
+    if checking || pending || setting {
+        return true;
+    }
+    if checked {
+        return false;
+    }
+    let Some(mut saved) = cx
+        .try_global::<Settings>()
+        .filter(|settings| settings.can_persist())
+        .map(|settings| settings.active.next_takeover_offer.clone())
+    else {
+        return false;
+    };
+    let receipt_ids = transfer::advice_receipt_ids(marks);
+    if receipt_ids.is_empty() {
+        return false;
+    }
+    let mut should_wait = false;
+    let mut persisted_changed = false;
+    let mut started_waiting = Vec::new();
+    for id in receipt_ids {
+        if transfer::is_receipt_done(&saved, &id) {
+            continue;
+        }
+        if waiting_now.iter().any(|seen| seen == &id) {
+            should_wait = true;
+            continue;
+        }
+        let entry = saved.receipts.entry(id.clone()).or_default();
+        if !entry.advice_waited {
+            entry.advice_waited = true;
+            started_waiting.push(id);
+            persisted_changed = true;
+            should_wait = true;
+        }
+    }
+    if persisted_changed {
+        Settings::set_preference(PreferenceEdit::NextTakeoverOffer(saved), cx);
+    }
+    if !started_waiting.is_empty() {
+        cx.global_mut::<DefaultApp>()
+            .advice_waiting_this_session
+            .extend(started_waiting);
+    }
+    should_wait
 }
 
 fn now_epoch_ms() -> i64 {
@@ -306,16 +397,9 @@ pub fn refresh_status(cx: &mut App) {
                 let recheck = std::mem::take(&mut state.pending_recheck);
                 (changed, recheck)
             };
-            if new_status == Status::Default {
+            if new_status == Status::Default && cx.global::<DefaultApp>().pending_takeover.is_none()
+            {
                 session::remove_default_app_offer(cx);
-                let mut settled =
-                    std::mem::take(&mut cx.global_mut::<DefaultApp>().active_takeover_receipts);
-                if let Some(pending) = cx.global_mut::<DefaultApp>().pending_takeover.take() {
-                    settled.extend(pending.receipts);
-                }
-                if !settled.is_empty() {
-                    mark_takeover_done(&settled, cx);
-                }
             }
             if changed {
                 cx.refresh_windows();
@@ -351,7 +435,10 @@ pub fn document_rested(cx: &mut App) {
     maybe_show_offer(cx);
 }
 
-fn mark_takeover_done(receipts: &[String], cx: &mut App) {
+fn persist_takeover_state(
+    cx: &mut App,
+    update: impl FnOnce(&mut crate::shell::settings::NextTakeoverOfferState) -> bool,
+) {
     let Some(mut state) = cx
         .try_global::<Settings>()
         .filter(|settings| settings.can_persist())
@@ -359,20 +446,7 @@ fn mark_takeover_done(receipts: &[String], cx: &mut App) {
     else {
         return;
     };
-    if transfer::mark_done(&mut state, receipts) {
-        Settings::set_preference(PreferenceEdit::NextTakeoverOffer(state), cx);
-    }
-}
-
-fn record_takeover_uncompleted(receipts: &[String], cx: &mut App) {
-    let Some(mut state) = cx
-        .try_global::<Settings>()
-        .filter(|settings| settings.can_persist())
-        .map(|settings| settings.active.next_takeover_offer.clone())
-    else {
-        return;
-    };
-    if transfer::record_uncompleted(&mut state, receipts) {
+    if update(&mut state) {
         Settings::set_preference(PreferenceEdit::NextTakeoverOffer(state), cx);
     }
 }
@@ -380,27 +454,34 @@ fn record_takeover_uncompleted(receipts: &[String], cx: &mut App) {
 /// Starts at most one background check per session after the first page has rested:
 /// without an unhandled placed takeover receipt this spawns no OS process.
 fn maybe_start_takeover_check(cx: &mut App) {
-    if Identity::THIS_BUILD != Identity::Stable || !cx.has_global::<DefaultApp>() {
+    if !cx.has_global::<DefaultApp>() || !takeover_enabled(cx.global::<DefaultApp>()) {
         return;
     }
+    {
+        let state = cx.global::<DefaultApp>();
+        if !state.interactive || state.takeover_checked {
+            return;
+        }
+        #[cfg(test)]
+        if state.pinned_for_test {
+            return;
+        }
+    }
     let Some(profile) = session::profile(cx) else {
+        cx.global_mut::<DefaultApp>().takeover_checked = true;
+        session::show_pending_next(cx);
         return;
     };
-    let Some(done) = cx
+    let Some(saved_state) = cx
         .try_global::<Settings>()
         .filter(|settings| settings.can_persist())
-        .map(|settings| settings.active.next_takeover_offer.done.clone())
+        .map(|settings| settings.active.next_takeover_offer.clone())
     else {
+        cx.global_mut::<DefaultApp>().takeover_checked = true;
+        session::show_pending_next(cx);
         return;
     };
     let state = cx.global_mut::<DefaultApp>();
-    if !state.interactive || state.takeover_checked {
-        return;
-    }
-    #[cfg(test)]
-    if state.pinned_for_test {
-        return;
-    }
     state.takeover_checked = true;
     state.takeover_checking = true;
 
@@ -409,7 +490,7 @@ fn maybe_start_takeover_check(cx: &mut App) {
         .name("evb-default-app-takeover".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(|| {
-                transfer::run_takeover_check(&profile, &done, platform_probe_takeover)
+                transfer::run_takeover_check(&profile, &saved_state, platform_probe_takeover)
             })
             .unwrap_or_else(|_| {
                 crate::app_log::error("default-app takeover check panicked");
@@ -421,9 +502,8 @@ fn maybe_start_takeover_check(cx: &mut App) {
         crate::app_log::warn(&format!(
             "cannot spawn default-app takeover worker: {error}"
         ));
-        let state = cx.global_mut::<DefaultApp>();
-        state.takeover_checking = false;
-        state.takeover_checked = false;
+        cx.global_mut::<DefaultApp>().takeover_checking = false;
+        session::show_pending_next(cx);
         return;
     }
 
@@ -434,15 +514,21 @@ fn maybe_start_takeover_check(cx: &mut App) {
                 return;
             }
             cx.global_mut::<DefaultApp>().takeover_checking = false;
-            if let Some((receipts, Some(due))) = result {
+            if let Some((receipts, probe)) = result {
+                let mut due = DueTypes::default();
+                persist_takeover_state(cx, |saved| {
+                    let (found_due, changed) =
+                        transfer::record_probe_result(saved, &receipts, probe);
+                    due = found_due;
+                    changed
+                });
                 if due.any() {
                     cx.global_mut::<DefaultApp>().pending_takeover =
                         Some(TakeoverOffer { receipts, due });
-                } else {
-                    mark_takeover_done(&receipts, cx);
                 }
             }
             maybe_show_offer(cx);
+            session::show_pending_next(cx);
         });
     })
     .detach();
@@ -516,20 +602,26 @@ pub fn answer_takeover_offer(accept: bool, cx: &mut App) {
         return;
     }
     let Some(offer) = cx.global_mut::<DefaultApp>().pending_takeover.take() else {
+        cx.defer(session::show_pending_next);
         return;
     };
     if !accept {
-        mark_takeover_done(&offer.receipts, cx);
+        persist_takeover_state(cx, |saved| {
+            transfer::record_not_now(saved, &offer.receipts, offer.due)
+        });
+        cx.defer(session::show_pending_next);
+        return;
+    }
+    if cx.global::<DefaultApp>().setting {
+        let result = transfer::ClickResult::all_not_completed(offer.due, None);
+        persist_takeover_state(cx, |saved| {
+            transfer::record_click_result(saved, &offer.receipts, &result)
+        });
         return;
     }
     let state = cx.global_mut::<DefaultApp>();
-    if state.setting {
-        record_takeover_uncompleted(&offer.receipts, cx);
-        return;
-    }
     state.setting = true;
     state.requested_make_default_this_session = true;
-    state.active_takeover_receipts = offer.receipts.clone();
     session::remove_default_app_offer(cx);
     cx.refresh_windows();
 
@@ -540,18 +632,23 @@ pub fn answer_takeover_offer(accept: bool, cx: &mut App) {
         .spawn(move || {
             let result =
                 std::panic::catch_unwind(|| platform_apply_takeover(due)).unwrap_or_else(|_| {
-                    transfer::ClickOutcome::Failed("default-app takeover panicked".to_owned())
+                    transfer::ClickResult::all_not_completed(
+                        due,
+                        Some("default-app takeover panicked".to_owned()),
+                    )
                 });
             let _ = tx.send(result);
         });
     if let Err(error) = spawn_result {
         let detail = format!("cannot spawn default-app takeover worker: {error}");
         crate::app_log::error(&detail);
-        let state = cx.global_mut::<DefaultApp>();
-        state.setting = false;
-        state.active_takeover_receipts.clear();
-        record_takeover_uncompleted(&offer.receipts, cx);
+        cx.global_mut::<DefaultApp>().setting = false;
+        let result = transfer::ClickResult::all_not_completed(due, Some(detail.clone()));
+        persist_takeover_state(cx, |saved| {
+            transfer::record_click_result(saved, &offer.receipts, &result)
+        });
         show_set_failed(detail, cx);
+        cx.defer(session::show_pending_next);
         cx.refresh_windows();
         return;
     }
@@ -559,33 +656,25 @@ pub fn answer_takeover_offer(accept: bool, cx: &mut App) {
     let receipts = offer.receipts;
     cx.spawn(async move |cx| {
         let outcome = rx.await.unwrap_or_else(|_| {
-            transfer::ClickOutcome::Failed("default-app takeover worker exited unexpectedly".into())
+            transfer::ClickResult::all_not_completed(
+                due,
+                Some("default-app takeover worker exited unexpectedly".into()),
+            )
         });
         cx.update(|cx| {
             if !cx.has_global::<DefaultApp>() {
                 return;
             }
             cx.global_mut::<DefaultApp>().setting = false;
-            match outcome {
-                transfer::ClickOutcome::Settled => {
-                    cx.global_mut::<DefaultApp>()
-                        .active_takeover_receipts
-                        .clear();
-                    mark_takeover_done(&receipts, cx);
-                }
-                transfer::ClickOutcome::NotCompleted => {
-                    record_takeover_uncompleted(&receipts, cx);
-                }
-                transfer::ClickOutcome::Failed(detail) => {
-                    cx.global_mut::<DefaultApp>()
-                        .active_takeover_receipts
-                        .clear();
-                    record_takeover_uncompleted(&receipts, cx);
-                    crate::app_log::warn(&format!("cannot set default app: {detail}"));
-                    show_set_failed(detail, cx);
-                }
+            persist_takeover_state(cx, |saved| {
+                transfer::record_click_result(saved, &receipts, &outcome)
+            });
+            if let Some(detail) = outcome.error {
+                crate::app_log::warn(&format!("cannot set default app: {detail}"));
+                show_set_failed(detail, cx);
             }
             refresh_status(cx);
+            cx.defer(session::show_pending_next);
             cx.refresh_windows();
         });
     })
@@ -626,7 +715,9 @@ pub fn request_make_default(cx: &mut App) {
     }
     state.setting = true;
     state.requested_make_default_this_session = true;
+    state.pending_takeover = None;
     session::remove_default_app_offer(cx);
+    cx.defer(session::show_pending_next);
     // Once the user explicitly chooses Set as Default (even from Settings), never nag again.
     let (policy, writable) = policy_from_settings(cx);
     if writable && !policy.suppressed {
@@ -649,6 +740,7 @@ pub fn request_make_default(cx: &mut App) {
             cx.global_mut::<DefaultApp>().setting = false;
         }
         show_set_failed(detail, cx);
+        cx.defer(session::show_pending_next);
         cx.refresh_windows();
         return;
     }
@@ -674,6 +766,7 @@ pub fn request_make_default(cx: &mut App) {
                 }
             }
             refresh_status(cx);
+            cx.defer(session::show_pending_next);
             cx.refresh_windows();
         });
     })
@@ -738,26 +831,27 @@ pub fn platform_make_default() -> Result<MakeDefaultOutcome, String> {
     }
 }
 
-fn platform_probe_takeover() -> Option<DueTypes> {
+fn platform_probe_takeover(requested: DueTypes) -> Option<transfer::ProbeResult> {
     #[cfg(target_os = "macos")]
     {
-        macos::probe_takeover()
+        macos::probe_takeover(requested)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::probe_takeover()
+        linux::probe_takeover(requested)
     }
     #[cfg(windows)]
     {
-        windows::probe_takeover()
+        windows::probe_takeover(requested)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
+        let _ = requested;
         None
     }
 }
 
-fn platform_apply_takeover(due: DueTypes) -> transfer::ClickOutcome {
+fn platform_apply_takeover(due: DueTypes) -> transfer::ClickResult {
     #[cfg(target_os = "macos")]
     {
         macos::apply_takeover(due)
@@ -772,8 +866,7 @@ fn platform_apply_takeover(due: DueTypes) -> transfer::ClickOutcome {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        let _ = due;
-        transfer::ClickOutcome::NotCompleted
+        transfer::ClickResult::all_not_completed(due, None)
     }
 }
 
@@ -794,6 +887,29 @@ pub(crate) fn install_for_test(interactive: bool, status: Status, cx: &mut App) 
     state.status = status;
     state.pinned_for_test = true;
     cx.set_global(state);
+}
+
+#[cfg(test)]
+pub(crate) fn enable_takeover_for_test(cx: &mut App) {
+    let state = cx.global_mut::<DefaultApp>();
+    state.takeover_enabled_for_test = true;
+    state.takeover_checked = false;
+    state.takeover_checking = false;
+    state.pending_takeover = None;
+    state.advice_waiting_this_session.clear();
+    state.offered_this_session = false;
+}
+
+#[cfg(test)]
+pub(crate) fn finish_takeover_check_for_test(offer: Option<(Vec<String>, DueTypes)>, cx: &mut App) {
+    let state = cx.global_mut::<DefaultApp>();
+    state.takeover_checked = true;
+    state.takeover_checking = false;
+    state.pending_takeover = offer
+        .filter(|(_, due)| due.any())
+        .map(|(receipts, due)| TakeoverOffer { receipts, due });
+    maybe_show_offer(cx);
+    session::show_pending_next(cx);
 }
 
 #[cfg(test)]
@@ -1025,8 +1141,25 @@ mod tests {
             });
             answer_takeover_offer(false, cx);
             let saved = &cx.global::<Settings>().active.next_takeover_offer;
+            assert!(
+                saved.done.is_empty(),
+                "answering PDF must not settle unknown DjVu"
+            );
+            let r1 = saved.receipts.get("r1").expect("open receipt state");
+            assert!(r1.pdf_done);
+            assert!(!r1.djvu_done);
+
+            cx.global_mut::<DefaultApp>().pending_takeover = Some(TakeoverOffer {
+                receipts: vec!["r1".to_owned()],
+                due: DueTypes {
+                    pdf: false,
+                    djvu: true,
+                },
+            });
+            answer_takeover_offer(false, cx);
+            let saved = &cx.global::<Settings>().active.next_takeover_offer;
             assert_eq!(saved.done, vec!["r1"]);
-            assert!(saved.retried.is_empty());
+            assert!(saved.receipts.is_empty());
         });
     }
 }

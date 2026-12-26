@@ -3,8 +3,8 @@
 use super::{
     MakeDefaultOutcome, Status,
     transfer::{
-        ClickOutcome, DueTypes, FileKind, LiveHandler, apply_settings_page,
-        classify_windows_handler, probe_due_entries,
+        ClickResult, DueTypes, FileKind, LiveHandler, ProbeResult, apply_settings_page,
+        classify_windows_handler, probe_entries,
     },
 };
 use crate::version::Identity;
@@ -328,13 +328,13 @@ fn probe_ext(ext: &str) -> LiveHandler {
     )
 }
 
-pub(super) fn probe_takeover() -> Option<DueTypes> {
+pub(super) fn probe_takeover(requested: DueTypes) -> Option<ProbeResult> {
     let current_exe = env::current_exe().ok()?;
     registered_scope(SCOPES, &current_exe)?;
-    Some(probe_due_entries(TAKEOVER_ENTRIES, probe_ext))
+    Some(probe_entries(TAKEOVER_ENTRIES, requested, probe_ext))
 }
 
-pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
+pub(super) fn apply_takeover(due: DueTypes) -> ClickResult {
     apply_settings_page(TAKEOVER_ENTRIES, due, probe_ext, || {
         make_default().map(|_| ())
     })
