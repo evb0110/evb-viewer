@@ -9909,8 +9909,7 @@ fn outline_source<S: ByteSource>(
     let resolver = crate::PageTreeResolver::new(&source.document)?;
     (1..=count)
         .map(|number| {
-            let (page_id, ancestors) =
-                resolver.page_id_with_ancestors(&source.document, number)?;
+            let (page_id, ancestors) = resolver.page_id_with_ancestors(&source.document, number)?;
             let ancestors = ancestors.as_deref();
             Ok(serde_json::to_value(page_size_entry(
                 source,

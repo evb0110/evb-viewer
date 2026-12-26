@@ -12,7 +12,7 @@
 
 use crate::domain::source_geometry::{
     encode_ribbon, quantize_left, quantize_right, quantize_row, rasterize_ribbons,
-    ribbon_columns_at, Knot, OwnershipRibbon, MAX_RIBBON_KNOTS,
+    ribbon_columns_at, Knot, OwnershipRibbon, MAX_OWNERSHIP_RIBBONS, MAX_RIBBON_KNOTS,
 };
 use scan_primitives::{
     morphology::{close, reconstruct_binary},
@@ -48,11 +48,18 @@ const BINDING_MIN_SPAN_FRACTION: f64 = 0.10;
 const SEAM_SPAN_FRACTION: f64 = 0.35;
 const OUTER_MIN_SPAN_FRACTION: f64 = 0.25;
 const MIN_HIT_SHARE: f64 = 0.65;
+/// Overall hit-share floor for a binding track whose central core reaches
+/// `MIN_HIT_SHARE` across at least `minimum_span` despite sparse fading ends.
+const MIN_DENSE_CORE_TRACK_SHARE: f64 = 0.45;
 const MIN_CLEAR_SHARE: f64 = 0.80;
 const CLEARANCE_MM: f64 = 1.0;
 const CONTACT_MM: f64 = 3.0;
 const FLARE_ZONE_FRACTION: f64 = 0.10;
 const FLARE_LATERAL_MM: f64 = 8.0;
+/// Certified book-binding shadows flare wider and start further from the head
+/// and tail edges than outer leaf-edge lines.
+const BINDING_FLARE_ZONE_FRACTION: f64 = 0.20;
+const BINDING_FLARE_LATERAL_MM: f64 = 12.0;
 const COLLINEAR_MM: f64 = 0.8;
 const BRANCH_MM: f64 = 2.0;
 const CORNER_GAP_MM: f64 = 0.5;
@@ -68,8 +75,6 @@ const MIN_DASH_MM: f64 = 4.0;
 /// Physical x-heights of type in which the outer zones trust the declared
 /// resolution.
 const ZONE_X_HEIGHT_MM: (f64, f64) = (0.7, 5.0);
-/// Track ribbons kept beside the outer zones; together they fit the record.
-const MAX_TRACK_RIBBONS: usize = 4;
 const DASH_X_HEIGHTS: f64 = 2.5;
 
 /// Paper luminance from the 90th percentile of fixed tiles, interpolated
@@ -604,12 +609,13 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             x_height,
         );
         track_support.extend(unambiguous);
-        let chain_gaps: Vec<(usize, usize)> = track
+        let mut chain_gaps: Vec<(usize, usize)> = track
             .track
             .segments
             .windows(2)
             .map(|pair| (pair[0].1, pair[1].0))
             .collect();
+        chain_gaps.extend(track.cap_gaps.iter().copied());
         let mut pending = split_ribbons(&rows, &chain_gaps, &scale);
         // A ribbon whose decoded envelope would touch authored ink splits
         // there and abstains over that row's neighbourhood.
@@ -657,7 +663,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     };
     ribbons.retain(|(_, knots)| !zones.iter().any(|zone| inside(zone, knots)));
     ribbons.sort_by(|a, b| b.0.total_cmp(&a.0));
-    ribbons.truncate(MAX_TRACK_RIBBONS);
+    ribbons.truncate(MAX_OWNERSHIP_RIBBONS.saturating_sub(zones.len()));
     let mut ribbons: Vec<Vec<Knot>> = zones
         .into_iter()
         .chain(ribbons.into_iter().map(|(_, knots)| knots))
@@ -999,7 +1005,57 @@ struct OwnedTrack {
     track: Track,
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
+    /// Bridged gaps connecting narrow collinear detached caps to the trunk.
+    cap_gaps: Vec<(usize, usize)>,
     priority: f64,
+}
+
+fn flare_params(search: &TrackSearch<'_>, track: &Track, sheet_height: f64) -> (f64, f64, bool) {
+    if track.kind == TrackKind::Binding
+        && search.seam_supported
+        && (track.combined_span() as f64) >= SEAM_SPAN_FRACTION * sheet_height
+    {
+        (BINDING_FLARE_ZONE_FRACTION, BINDING_FLARE_LATERAL_MM, true)
+    } else {
+        (FLARE_ZONE_FRACTION, FLARE_LATERAL_MM, false)
+    }
+}
+
+/// Checks whether any segment of `track` contains a contiguous sub-interval of
+/// runs spanning at least `minimum_span` rows with hit share `>= MIN_HIT_SHARE`.
+fn has_dense_core(track: &Track, minimum_span: f64) -> bool {
+    let min_span = minimum_span.ceil().max(1.0) as usize;
+    let check_slice = |runs: &[RowRun]| -> bool {
+        if runs.is_empty() || runs[runs.len() - 1].y + 1 - runs[0].y < min_span {
+            return false;
+        }
+        let mut i = 0usize;
+        let mut min_start = f64::INFINITY;
+        for (j, run) in runs.iter().enumerate() {
+            while i <= j && run.y + 1 - runs[i].y >= min_span {
+                let start_score = i as f64 - MIN_HIT_SHARE * runs[i].y as f64;
+                if start_score < min_start {
+                    min_start = start_score;
+                }
+                i += 1;
+            }
+            if i > 0 {
+                let end_score = (j + 1) as f64 - MIN_HIT_SHARE * (run.y + 1) as f64;
+                if end_score >= min_start - 1e-9 {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    if track.segments.is_empty() {
+        return check_slice(&track.runs);
+    }
+    track.segments.iter().any(|&(seg_top, seg_bottom)| {
+        let start = track.runs.partition_point(|run| run.y < seg_top);
+        let end = track.runs.partition_point(|run| run.y <= seg_bottom);
+        check_slice(&track.runs[start..end])
+    })
 }
 
 fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
@@ -1042,7 +1098,11 @@ fn qualify(
         TrackKind::OuterLeft | TrackKind::OuterRight => OUTER_MIN_SPAN_FRACTION * height as f64,
     };
     // Dimensions and supported rows first; structure checks are dearer.
-    if span < minimum_span || track.hit_share() < MIN_HIT_SHARE {
+    let hit_ok = track.hit_share() >= MIN_HIT_SHARE
+        || (track.kind == TrackKind::Binding
+            && track.hit_share() >= MIN_DENSE_CORE_TRACK_SHARE
+            && has_dense_core(&track, minimum_span));
+    if span < minimum_span || !hit_ok {
         return None;
     }
     let clearance = scale.px(CLEARANCE_MM) as isize;
@@ -1112,15 +1172,18 @@ fn qualify(
     let sheet = sheet_vertical_bounds(search.raw);
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &track, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &track, false, sheet);
+    let mut cap_gaps = Vec::new();
     if !top_contact {
-        if let Some(cap) = detached_cap(scale, components, &track, true, sheet) {
-            top_flare.extend(cap);
+        if let Some(cap) = detached_cap(search, scale, components, &track, true, sheet, x_height) {
+            top_flare.extend(cap.rows);
+            cap_gaps.extend(cap.gaps);
             top_contact = true;
         }
     }
     if !bottom_contact {
-        if let Some(cap) = detached_cap(scale, components, &track, false, sheet) {
-            bottom_flare.extend(cap);
+        if let Some(cap) = detached_cap(search, scale, components, &track, false, sheet, x_height) {
+            bottom_flare.extend(cap.rows);
+            cap_gaps.extend(cap.gaps);
             bottom_contact = true;
         }
     }
@@ -1145,6 +1208,8 @@ fn qualify(
     let mut flare = top_flare;
     flare.extend(bottom_flare);
     flare.extend(zone_gap_flare(search, scale, &track, sheet));
+    flare.extend(widen_binding_zone_runs(search, scale, &track, true, sheet));
+    flare.extend(widen_binding_zone_runs(search, scale, &track, false, sheet));
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -1155,6 +1220,7 @@ fn qualify(
     Some(OwnedTrack {
         track,
         flare,
+        cap_gaps,
         priority,
     })
 }
@@ -1283,6 +1349,8 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
     let contact = scale.px(CONTACT_MM);
     let reach = scale.px(CORNER_GAP_MM) + 1;
     let branch = scale.mm(BRANCH_MM);
+    let (zone_fraction, _, is_binding_flare) = flare_params(search, track, sheet_height);
+    let dark_cutoff = dark_core_cutoff(&search.ink.paper);
     let ends = [
         (track.runs[0], true),
         (*track.runs.last().expect("tracks have runs"), false),
@@ -1302,6 +1370,12 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
         if at_edge || in_flare_zone {
             continue;
         }
+        let in_binding_flare_zone = is_binding_flare
+            && if upward {
+                (run.y as f64) <= sheet_top as f64 + sheet_height * zone_fraction
+            } else {
+                (run.y as f64) >= sheet_top as f64 + sheet_height * (1.0 - zone_fraction)
+            };
         for step in 0..=reach {
             let y = if upward {
                 match run.y.checked_sub(step) {
@@ -1314,11 +1388,25 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
             if y >= height {
                 break;
             }
+            let raw_row = search.raw.row(y);
             for x in run.left.saturating_sub(reach)..=(run.right + reach).min(ink.width() - 1) {
                 if let Some(wide) = run_at(ink, y, x) {
                     let outside_left = run.left as f64 - wide.left as f64;
                     let outside_right = wide.right as f64 - run.right as f64;
                     if outside_left >= branch || outside_right >= branch {
+                        if in_binding_flare_zone {
+                            let has_dark = |from: usize, to: usize| {
+                                raw_row
+                                    .get(from..to)
+                                    .is_some_and(|slice| slice.iter().any(|&v| v <= dark_cutoff))
+                            };
+                            let left_dark = outside_left >= branch && has_dark(wide.left, run.left);
+                            let right_dark = outside_right >= branch
+                                && has_dark(run.right + 1, (wide.right + 1).min(raw_row.len()));
+                            if !left_dark && !right_dark {
+                                continue;
+                            }
+                        }
                         return true;
                     }
                 }
@@ -1509,6 +1597,109 @@ fn paired_border(
     sampled > 0 && paired * 2 >= sampled
 }
 
+fn dark_core_cutoff(paper: &PaperField) -> u8 {
+    ((paper.sheet_paper - 95.0).round() as u8).clamp(80, 160)
+}
+
+fn overhang_has_dark_core_ink(search: &TrackSearch<'_>, previous: RowRun, current: RowRun) -> bool {
+    let raw_row = search.raw.row(previous.y);
+    let cutoff = dark_core_cutoff(&search.ink.paper);
+    let has_dark = |from: usize, to: usize| {
+        raw_row
+            .get(from..to)
+            .is_some_and(|slice| slice.iter().any(|&v| v <= cutoff))
+    };
+    has_dark(previous.left, current.left.min(previous.right + 1))
+        || has_dark(
+            (current.right + 1).max(previous.left),
+            (previous.right + 1).min(raw_row.len()),
+        )
+}
+
+/// Clean flanking paper reference on row `y` outside a wide binding flare, so
+/// a binding shadow wider than one `PAPER_TILE_MM` tile does not depress its
+/// own local paper estimate and hollow out the flare interior. Returns `None`
+/// when the two leaves sit under strongly different illumination, where a
+/// cross-gutter flanking reference would mistake the darker leaf's own paper
+/// gradient for a binding flare.
+fn binding_flare_row_paper(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    predicted: f64,
+    y: usize,
+) -> Option<f64> {
+    let offset = scale.mm(BINDING_FLARE_LATERAL_MM + PAPER_TILE_MM);
+    let max_x = search.raw.width().saturating_sub(1) as f64;
+    let left_x = (predicted - offset).round().clamp(0.0, max_x) as usize;
+    let right_x = (predicted + offset).round().clamp(0.0, max_x) as usize;
+    let left = search.ink.paper.at(left_x, y);
+    let right = search.ink.paper.at(right_x, y);
+    if (left - right).abs() > GROW_CONTRAST {
+        return None;
+    }
+    Some(left.min(right).min(search.ink.paper.sheet_paper))
+}
+
+fn binding_flare_run_at(
+    search: &TrackSearch<'_>,
+    y: usize,
+    x: usize,
+    cutoff: f64,
+) -> Option<RowRun> {
+    let raw_row = search.raw.row(y);
+    let width = raw_row.len();
+    let is_on = |col: usize| search.ink.ink.get(col, y) || f64::from(raw_row[col]) <= cutoff;
+    if x >= width || !is_on(x) {
+        return None;
+    }
+    let mut left = x;
+    while left > 0 && is_on(left - 1) {
+        left -= 1;
+    }
+    let mut right = x;
+    while right + 1 < width && is_on(right + 1) {
+        right += 1;
+    }
+    Some(RowRun { y, left, right })
+}
+
+fn flare_merged_run(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    is_binding_flare: bool,
+    predicted: f64,
+    previous: RowRun,
+    y: usize,
+) -> Option<RowRun> {
+    let width = search.raw.width();
+    let binding_cutoff = is_binding_flare
+        .then(|| binding_flare_row_paper(search, scale, predicted, y))
+        .flatten()
+        .map(|paper| paper - GROW_CONTRAST);
+    let mut merged: Option<RowRun> = None;
+    let mut x = previous.left.saturating_sub(1);
+    while x <= (previous.right + 1).min(width.saturating_sub(1)) {
+        let hit = match binding_cutoff {
+            Some(cutoff) => binding_flare_run_at(search, y, x, cutoff),
+            None => run_at(&search.ink.ink, y, x),
+        };
+        if let Some(run) = hit {
+            merged = Some(match merged {
+                Some(current) => RowRun {
+                    y,
+                    left: current.left.min(run.left),
+                    right: current.right.max(run.right),
+                },
+                None => run,
+            });
+            x = run.right + 1;
+        } else {
+            x += 1;
+        }
+    }
+    merged
+}
+
 /// Traces the connected widening run from a trunk end toward the head or
 /// tail edge. Returns the flare rows and whether they reach the edge.
 fn trace_flare(
@@ -1518,12 +1709,14 @@ fn trace_flare(
     upward: bool,
     sheet: (usize, usize),
 ) -> (Vec<RowRun>, bool) {
-    let ink = &search.ink.ink;
-    let height = ink.height();
+    let height = search.raw.height();
     let (sheet_top, sheet_bottom) = sheet;
-    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
+    let (zone_fraction, lateral_mm, is_binding_flare) = flare_params(search, track, sheet_height);
+    let zone = (sheet_height * zone_fraction).round() as usize;
+    let base_zone = (sheet_height * FLARE_ZONE_FRACTION).round() as usize;
     let contact = scale.px(CONTACT_MM);
-    let lateral = scale.mm(FLARE_LATERAL_MM);
+    let lateral = scale.mm(lateral_mm);
     let mut previous = if upward {
         track.runs[0]
     } else {
@@ -1537,6 +1730,18 @@ fn trace_flare(
     if !starts_in_zone {
         return (Vec::new(), false);
     }
+    let starts_in_base_zone = if upward {
+        previous.y <= sheet_top + base_zone
+    } else {
+        previous.y + base_zone >= sheet_bottom + 1
+    };
+    let finish = |rows: Vec<RowRun>, reached: bool| -> (Vec<RowRun>, bool) {
+        if !reached && !starts_in_base_zone {
+            (Vec::new(), false)
+        } else {
+            (rows, reached)
+        }
+    };
     let mut rows = Vec::new();
     loop {
         let reached = if upward {
@@ -1555,40 +1760,107 @@ fn trace_flare(
             return (rows, true);
         };
         let predicted = fitted_center(track, next_y, scale);
-        let mut merged: Option<RowRun> = None;
-        let mut x = previous.left.saturating_sub(1);
-        while x <= (previous.right + 1).min(ink.width() - 1) {
-            if let Some(run) = run_at(ink, next_y, x) {
-                merged = Some(match merged {
-                    Some(current) => RowRun {
-                        y: next_y,
-                        left: current.left.min(run.left),
-                        right: current.right.max(run.right),
-                    },
-                    None => run,
-                });
-                x = run.right + 1;
-            } else {
-                x += 1;
-            }
-        }
-        let Some(run) = merged else {
-            return (rows, reached);
+        let Some(run) =
+            flare_merged_run(search, scale, is_binding_flare, predicted, previous, next_y)
+        else {
+            return finish(rows, reached);
         };
         let within =
             (run.left as f64) >= predicted - lateral && (run.right as f64) <= predicted + lateral;
         // A flare widens toward its edge. An abrupt narrowing after a bump
-        // is a glyph that touched it, not more of the wedge.
-        let narrowing = run.width() + 3 < previous.width()
+        // is a glyph that touched it, not more of the wedge; on wide tonal
+        // binding shadows, pale shoulder chatter without dark core ink in the
+        // overhang is not a glyph bump.
+        let raw_narrowing = run.width() + 3 < previous.width()
             && (run.width() as f64) < previous.width() as f64 * 0.7;
+        let narrowing = raw_narrowing
+            && (!is_binding_flare || overhang_has_dark_core_ink(search, previous, run));
         if !within || narrowing {
             // A run widening past the flare's lateral bound is the sheet's
             // own edge band once the edge is reached; otherwise stop.
-            return (rows, reached);
+            return finish(rows, reached);
         }
         rows.push(run);
         previous = run;
     }
+}
+
+/// Widens existing trunk runs inside a certified binding track's head or tail
+/// flare zone against clean flanking paper, recovering the full flare width if
+/// `PaperField` hollowed a wide flat flare into a thin rim that `link_tracks`
+/// absorbed into the trunk.
+fn widen_binding_zone_runs(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    track: &Track,
+    upward: bool,
+    sheet: (usize, usize),
+) -> Vec<RowRun> {
+    let (sheet_top, sheet_bottom) = sheet;
+    let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
+    let (zone_fraction, lateral_mm, is_binding_flare) = flare_params(search, track, sheet_height);
+    if !is_binding_flare {
+        return Vec::new();
+    }
+    let zone = (sheet_height * zone_fraction).round() as usize;
+    let lateral = scale.mm(lateral_mm);
+    let in_zone = |y: usize| {
+        if upward {
+            y <= sheet_top + zone
+        } else {
+            y + zone >= sheet_bottom + 1
+        }
+    };
+    let mut rows = Vec::new();
+    let mut previous: Option<RowRun> = None;
+    let mut step_row = |run: RowRun| {
+        let seed = match previous {
+            Some(prev) if prev.y.abs_diff(run.y) == 1 => RowRun {
+                y: run.y,
+                left: prev.left.min(run.left),
+                right: prev.right.max(run.right),
+            },
+            _ => run,
+        };
+        let predicted = fitted_center(track, run.y, scale);
+        let Some(merged) = flare_merged_run(search, scale, true, predicted, seed, run.y) else {
+            previous = Some(run);
+            return;
+        };
+        let within = (merged.left as f64) >= predicted - lateral
+            && (merged.right as f64) <= predicted + lateral;
+        let narrowing = previous.is_some_and(|prev| {
+            prev.y.abs_diff(run.y) == 1
+                && merged.width() + 3 < prev.width()
+                && (merged.width() as f64) < prev.width() as f64 * 0.7
+                && overhang_has_dark_core_ink(search, prev, merged)
+        });
+        let widened_into_dark = overhang_has_dark_core_ink(search, merged, run);
+        if within
+            && !narrowing
+            && !widened_into_dark
+            && (merged.left < run.left || merged.right > run.right)
+        {
+            rows.push(merged);
+            previous = Some(merged);
+        } else {
+            previous = Some(run);
+        }
+    };
+    if upward {
+        for &run in track.runs.iter().rev() {
+            if in_zone(run.y) {
+                step_row(run);
+            }
+        }
+    } else {
+        for &run in &track.runs {
+            if in_zone(run.y) {
+                step_row(run);
+            }
+        }
+    }
+    rows
 }
 
 /// The widening runs inside the head and tail zones that interrupt the
@@ -1600,10 +1872,11 @@ fn zone_gap_flare(
     track: &Track,
     sheet: (usize, usize),
 ) -> Vec<RowRun> {
-    let ink = &search.ink.ink;
     let (sheet_top, sheet_bottom) = sheet;
-    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
-    let lateral = scale.mm(FLARE_LATERAL_MM);
+    let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
+    let (zone_fraction, lateral_mm, is_binding_flare) = flare_params(search, track, sheet_height);
+    let zone = (sheet_height * zone_fraction).round() as usize;
+    let lateral = scale.mm(lateral_mm);
     let mut rows = Vec::new();
     for pair in track.runs.windows(2) {
         let in_zone = pair[1].y <= sheet_top + zone || pair[0].y + zone >= sheet_bottom + 1;
@@ -1613,24 +1886,14 @@ fn zone_gap_flare(
         let mut previous = pair[0];
         for y in pair[0].y + 1..pair[1].y {
             let predicted = fitted_center(track, y, scale);
-            let mut merged: Option<RowRun> = None;
-            let mut x = previous.left.saturating_sub(1);
-            while x <= (previous.right + 1).min(ink.width() - 1) {
-                if let Some(run) = run_at(ink, y, x) {
-                    merged = Some(merged.map_or(run, |current| RowRun {
-                        y,
-                        left: current.left.min(run.left),
-                        right: current.right.max(run.right),
-                    }));
-                    x = run.right + 1;
-                } else {
-                    x += 1;
-                }
-            }
-            let Some(run) = merged.filter(|run| {
-                (run.left as f64) >= predicted - lateral
-                    && (run.right as f64) <= predicted + lateral
-            }) else {
+            let Some(run) =
+                flare_merged_run(search, scale, is_binding_flare, predicted, previous, y).filter(
+                    |run| {
+                        (run.left as f64) >= predicted - lateral
+                            && (run.right as f64) <= predicted + lateral
+                    },
+                )
+            else {
                 break;
             };
             rows.push(run);
@@ -1640,58 +1903,139 @@ fn zone_gap_flare(
     rows
 }
 
-/// A cap detached from its trunk: one component touching the head or tail
-/// edge, inside the flare zone and lateral bound, whose rows straddle the
-/// trunk's predicted centre within the collinear tolerance. Its measured rows
-/// join the track; nothing else in its corridor does.
+struct DetachedCap {
+    rows: Vec<RowRun>,
+    gaps: Vec<(usize, usize)>,
+}
+
+/// A cap detached from its trunk: collinear components in the head or tail
+/// flare zone with at least one touching the physical edge, staying inside
+/// the flare's lateral bound and off textual rows. Narrow collinear line caps
+/// also return bridge gaps so a broken scanner line reaching the edge stays
+/// one ribbon (still checked against authored ink by `fit_knots`).
 fn detached_cap(
+    search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
     track: &Track,
     upward: bool,
     sheet: (usize, usize),
-) -> Option<Vec<RowRun>> {
+    x_height: f64,
+) -> Option<DetachedCap> {
+    let (zone_fraction, lateral_mm) = if track.kind == TrackKind::Binding && search.seam_supported {
+        (BINDING_FLARE_ZONE_FRACTION, BINDING_FLARE_LATERAL_MM)
+    } else {
+        (FLARE_ZONE_FRACTION, FLARE_LATERAL_MM)
+    };
     let (sheet_top, sheet_bottom) = sheet;
-    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * zone_fraction).round() as usize;
     let contact = scale.px(CONTACT_MM);
-    let lateral = scale.mm(FLARE_LATERAL_MM);
+    let lateral = scale.mm(lateral_mm);
     let tolerance = scale.mm(COLLINEAR_MM);
+    let dash = scale.mm(MIN_DASH_MM).max(DASH_X_HEIGHTS * x_height);
+    let glyph_floor = (x_height * 0.3).max(2.0);
+    let textual_reach = (3.0 * x_height).ceil() as usize;
+    let glyph_scale = |component: &scan_primitives::Component| {
+        let h = (component.bottom + 1 - component.top) as f64;
+        let w = (component.right + 1 - component.left) as f64;
+        (h >= glyph_floor || w >= glyph_floor) && h < dash && w < dash
+    };
     let end = if upward { track.top() } else { track.bottom() };
-    let candidate = components.components().iter().find(|component| {
-        let at_edge = if upward {
+    let mut matches: Vec<&scan_primitives::Component> = components
+        .components()
+        .iter()
+        .filter(|component| {
+            let in_zone = if upward {
+                component.bottom < end && component.bottom <= sheet_top + zone
+            } else {
+                component.top > end && component.top + zone >= sheet_bottom + 1
+            };
+            if !in_zone {
+                return false;
+            }
+            let middle = (component.top + component.bottom) / 2;
+            let predicted = fitted_center(track, middle, scale);
+            let collinear = (component.left as f64) >= predicted - lateral
+                && (component.right as f64) <= predicted + lateral
+                && (component.left as f64) <= predicted + tolerance
+                && (component.right as f64) >= predicted - tolerance;
+            if !collinear {
+                return false;
+            }
+            let on_textual_row = components.components().iter().any(|other| {
+                other.label != component.label
+                    && glyph_scale(other)
+                    && other.bottom >= component.top
+                    && other.top <= component.bottom
+                    && other.right + textual_reach >= component.left
+                    && other.left <= component.right + textual_reach
+                    && ((other.left as f64) > predicted + tolerance + 1.0
+                        || (other.right as f64) < predicted - tolerance - 1.0)
+            });
+            !on_textual_row
+        })
+        .collect();
+    let has_edge_contact = matches.iter().any(|component| {
+        if upward {
             component.top <= sheet_top + contact
-                && component.bottom < end
-                && component.bottom <= sheet_top + zone
         } else {
             component.bottom + contact >= sheet_bottom
-                && component.top > end
-                && component.top + zone >= sheet_bottom + 1
-        };
-        if !at_edge {
-            return false;
         }
-        let middle = (component.top + component.bottom) / 2;
-        let predicted = fitted_center(track, middle, scale);
-        (component.left as f64) >= predicted - lateral
-            && (component.right as f64) <= predicted + lateral
-            && (component.left as f64) <= predicted + tolerance
-            && (component.right as f64) >= predicted - tolerance
-    })?;
-    let mut rows = Vec::new();
-    for y in candidate.top..=candidate.bottom {
-        let mut left = None;
-        let mut right = 0;
-        for x in candidate.left..=candidate.right {
-            if components.label_at(x, y) == candidate.label {
-                left.get_or_insert(x);
-                right = x;
+    });
+    if !has_edge_contact {
+        return None;
+    }
+    matches.sort_by_key(|component| (component.top, component.left));
+    let mut rows: Vec<RowRun> = Vec::new();
+    for component in &matches {
+        for y in component.top..=component.bottom {
+            let mut left = None;
+            let mut right = 0;
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label {
+                    left.get_or_insert(x);
+                    right = x;
+                }
+            }
+            if let Some(left) = left {
+                rows.push(RowRun { y, left, right });
             }
         }
-        if let Some(left) = left {
-            rows.push(RowRun { y, left, right });
+    }
+    rows.sort_by_key(|run| run.y);
+    let mut merged: Vec<RowRun> = Vec::new();
+    for run in rows {
+        if let Some(last) = merged.last_mut().filter(|last| last.y == run.y) {
+            last.left = last.left.min(run.left);
+            last.right = last.right.max(run.right);
+        } else {
+            merged.push(run);
         }
     }
-    Some(rows)
+    let track_max_width = track.runs.iter().map(|run| run.width()).max().unwrap_or(0);
+    let cap_max_width = merged.iter().map(|run| run.width()).max().unwrap_or(0);
+    let mut cap_gaps = Vec::new();
+    if cap_max_width <= track_max_width + 4 && !merged.is_empty() {
+        let mut bounds: Vec<(usize, usize)> = matches
+            .iter()
+            .map(|component| (component.top, component.bottom))
+            .collect();
+        if upward {
+            bounds.push((track.top(), track.bottom()));
+        } else {
+            bounds.insert(0, (track.top(), track.bottom()));
+        }
+        bounds.sort_by_key(|&(top, _)| top);
+        for pair in bounds.windows(2) {
+            if pair[1].0 > pair[0].1 {
+                cap_gaps.push((pair[0].1, pair[1].0));
+            }
+        }
+    }
+    Some(DetachedCap {
+        rows: merged,
+        gaps: cap_gaps,
+    })
 }
 
 /// Removes tracks whose support repeats a higher-priority track.
@@ -1746,10 +2090,18 @@ fn protect_rows(
     let raw = search.raw;
     let ink = &search.ink.ink;
     let height = raw.height();
-    let mut runs: Vec<RowRun> = owned.track.runs.clone();
-    runs.extend(owned.flare.iter().copied());
-    runs.sort_by_key(|run| run.y);
-    runs.dedup_by_key(|run| run.y);
+    let mut raw_runs: Vec<RowRun> = owned.track.runs.clone();
+    raw_runs.extend(owned.flare.iter().copied());
+    raw_runs.sort_by_key(|run| run.y);
+    let mut runs: Vec<RowRun> = Vec::with_capacity(raw_runs.len());
+    for run in raw_runs {
+        if let Some(last) = runs.last_mut().filter(|last| last.y == run.y) {
+            last.left = last.left.min(run.left);
+            last.right = last.right.max(run.right);
+        } else {
+            runs.push(run);
+        }
+    }
     let mut widths: Vec<usize> = owned.track.runs.iter().map(|run| run.width()).collect();
     widths.sort_unstable();
     let typical = widths[widths.len() / 2];
@@ -1800,7 +2152,33 @@ fn protect_rows(
             }
         }
     };
-    let envelope_at = |y: usize| interpolate_envelope(&envelope, y);
+    let (sheet_top, sheet_bottom) = sheet_vertical_bounds(raw);
+    let (_, _, is_binding_flare) =
+        flare_params(search, &owned.track, (sheet_bottom + 1 - sheet_top) as f64);
+    let mut raw_flare = owned.flare.clone();
+    raw_flare.sort_by_key(|run| run.y);
+    let mut sorted_flare: Vec<RowRun> = Vec::with_capacity(raw_flare.len());
+    for run in raw_flare {
+        if let Some(last) = sorted_flare.last_mut().filter(|last| last.y == run.y) {
+            last.left = last.left.min(run.left);
+            last.right = last.right.max(run.right);
+        } else {
+            sorted_flare.push(run);
+        }
+    }
+    let flare_at = |y: usize| {
+        sorted_flare
+            .binary_search_by_key(&y, |run| run.y)
+            .ok()
+            .map(|idx| sorted_flare[idx])
+    };
+    let envelope_at = |y: usize| {
+        interpolate_envelope(&envelope, y).or_else(|| {
+            is_binding_flare
+                .then(|| flare_at(y).map(|run| (run.left as f64, run.right as f64)))
+                .flatten()
+        })
+    };
     let inner_envelope_at = |y: usize| interpolate_envelope(&inner_envelope, y);
     let tall_stroke = scale.mm(MIN_RIBBON_MM);
     let dash = scale.mm(MIN_DASH_MM).max(DASH_X_HEIGHTS * x_height);
@@ -1975,7 +2353,7 @@ fn protect_rows(
         }
         median
     };
-    let dark_core_cutoff = ((search.ink.paper.sheet_paper - 95.0).round() as u8).clamp(80, 160);
+    let dark_core_cutoff = dark_core_cutoff(&search.ink.paper);
     let track_is_tonal = trunk_median >= dark_core_cutoff;
     let excess = joined_excess as f64;
     // A tonal binding shadow can carry a dashed hairline fold crease along its
@@ -2129,7 +2507,27 @@ fn protect_rows(
             }
         }
     }
+    let tone_strip = scale.px(CLEARANCE_MM) as isize;
+    let dark_strip = |y: usize, from: isize, to: isize| {
+        let row = raw.row(y);
+        let start = from.max(0) as usize;
+        let end = to.clamp(0, raw.width() as isize) as usize;
+        start < end && row[start..end].iter().any(|&v| v <= dark_core_cutoff)
+    };
     for y in toned_rows(search, scale, &owned.track) {
+        if let Some(flare_run) = is_binding_flare.then(|| flare_at(y)).flatten() {
+            let left_from = flare_run.left as isize - tone_strip;
+            let left_to = flare_run.left as isize;
+            let right_from = flare_run.right as isize + 1;
+            let right_to = flare_run.right as isize + 1 + tone_strip;
+            let left_busy =
+                toned_strip(search, y, left_from, left_to) || dark_strip(y, left_from, left_to);
+            let right_busy =
+                toned_strip(search, y, right_from, right_to) || dark_strip(y, right_from, right_to);
+            if !left_busy && !right_busy {
+                continue;
+            }
+        }
         protect(y, y, glyph_pad);
         joined[y] = true;
     }

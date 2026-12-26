@@ -1027,3 +1027,167 @@ fn a_running_head_and_its_rule_near_the_head_stay_authored() {
     }
     assert!(!covers_any(&mask, 100, 42, 997, 2));
 }
+
+#[test]
+fn a_broken_binding_scanner_line_and_wide_tail_flare_are_both_owned() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Main binding shadow at x = 615: graded ~30 px shadow in the body,
+    // flaring in the bottom 18% to a 75 px (> 2 paper tiles, > 10 mm) wide
+    // flat tonal wedge with pale-shoulder width chatter and a detached dark
+    // speck enclosed inside the tail flare.
+    for y in 0..660 {
+        for x in 600..=630 {
+            let dist = (x as f64 - 615.0).abs() / 15.0;
+            let shade = (176.0 + 62.0 * dist).round() as u8;
+            sheet.image.set(x, y, shade);
+        }
+        if (y % 11) < 4 {
+            sheet.fill(612 + ((y * 3) % 6), y, 2, 1, 0);
+        }
+    }
+    for y in 660..HEIGHT {
+        // One pale-shoulder narrowing step at y = 700 (74 -> 48 px, no dark overhang)
+        // must not abort the binding tail flare.
+        let right_ext = if y == 700 { 27 } else { 53 };
+        sheet.fill(594, y, (615 + right_ext) - 594 + 1, 1, 216);
+    }
+    // Detached 3x5 dark speck sitting inside the tail flare behind a narrow moat.
+    sheet.fill(623, 788, 7, 9, 255);
+    sheet.fill(625, 790, 3, 5, 0);
+
+    // Offset broken vertical scanner line at x = 578..579: dense core (80% hit
+    // share across 120 rows) diluted to ~62% overall by sparse fading tips,
+    // plus an intermediate dot and a collinear bottom edge cap.
+    for y in 430usize..610 {
+        let lit = if (460..580).contains(&y) {
+            !y.is_multiple_of(5)
+        } else {
+            y.is_multiple_of(4)
+        };
+        if lit {
+            sheet.fill(578, y, 2, 1, 0);
+        }
+    }
+    sheet.fill(578, 700, 2, 2, 0);
+    sheet.fill(578, 784, 2, 7, 0);
+
+    // A nearby real word standing left of the broken line must stay unowned.
+    for glyph in 0..4 {
+        sheet.fill(512 + glyph * 10, 510, 6, 11, 0);
+    }
+
+    let (ownership, mask) = sheet.ownership(&[615.0, 578.0]);
+    assert!(ownership.ribbons.len() <= MAX_OWNERSHIP_RIBBONS);
+    assert!(
+        mask.get(615, 740) && mask.get(626, 792),
+        "wide binding tail flare and enclosed tail speck must be owned"
+    );
+    assert!(
+        mask.get(578, 520) && mask.get(578, 700) && mask.get(578, 786),
+        "broken binding scanner line, intermediate dot and bottom cap must be owned"
+    );
+    assert!(
+        !covers_any(&mask, 512, 510, 36, 11),
+        "real printed word beside the broken scanner line must stay unowned"
+    );
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn a_binding_flare_stops_before_adjacent_bottom_line_letters() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Wide pale tonal binding shadow centered at x = 615 spanning the full
+    // sheet, with a faint shadow shoulder (222..234) reaching x = 675 in the
+    // bottom 18% of the page.
+    for y in 0..HEIGHT {
+        for x in 592..=648 {
+            let dist = ((x as f64 - 620.0) / 28.0).abs().min(1.0);
+            let shade = (182.0 + 48.0 * dist).round() as u8;
+            sheet.image.set(x, y, shade);
+        }
+        if y >= 650 {
+            for x in 649..=675 {
+                sheet.image.set(x, y, 226);
+            }
+        }
+    }
+    // Bottom text line at ~89% of sheet height sitting right against the pale
+    // shadow shoulder (within BINDING_FLARE_LATERAL_MM of the shadow center):
+    // the pale shoulder continues between the first two letters, yet the
+    // binding flare must stop before dark core ink and leave every glyph intact.
+    for glyph in 0..6 {
+        sheet.fill(660 + glyph * 10, 708, 6, 13, 0);
+    }
+
+    let (_, mask) = sheet.ownership(&[615.0]);
+    assert!(
+        mask.get(615, 400) && mask.get(615, 760),
+        "binding shadow away from the bottom text line stays owned"
+    );
+    assert!(
+        !covers_any(&mask, 660, 708, 56, 13),
+        "bottom-line printed letters beside a binding shadow flare must stay unowned"
+    );
+}
+
+#[test]
+fn an_unevenly_lit_soft_gutter_leaf_does_not_flare_into_margin_text() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Bright left leaf (248) meeting a uniformly darker shaded right leaf (148
+    // near the gutter, warming gradually to 202 across 80 px) with low-contrast
+    // margin text standing inside the top 20% soft shadow.
+    for y in 0..HEIGHT {
+        for x in 596..WIDTH {
+            let dist = ((x - 596) as f64 / 90.0).min(1.0);
+            let shade = (146.0 + 56.0 * dist).round() as u8;
+            sheet.image.set(x, y, shade);
+        }
+        sheet.fill(598, y, 5, 1, 118);
+    }
+    for glyph in 0..4 {
+        sheet.fill(628 + glyph * 10, 112, 6, 13, 72);
+    }
+
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        !covers_any(&mask, 628, 112, 36, 13),
+        "soft-gutter margin text on a darker leaf must stay unowned"
+    );
+    assert!(
+        !covers_any(&mask, 620, 40, 30, 60),
+        "broad soft-gutter page shading on a darker leaf must not widen into a binding flare"
+    );
+}
+
+#[test]
+fn extended_binding_flare_requires_a_full_trunk_and_edge_contact() {
+    // 1. A short binding stub (14% of height, < SEAM_SPAN_FRACTION) starting
+    //    at 15% from the head cannot use the extended 20% flare zone to
+    //    bootstrap edge contact over a >10 mm tonal wedge above it.
+    let mut stub_sheet = Sheet::new().text_blocks();
+    stub_sheet.fill(564, 0, 72, 120, 170);
+    stub_sheet.fill(596, 120, 8, 112, 80);
+    let (_, stub_mask) = stub_sheet.ownership(&[600.0]);
+    assert!(
+        !covers_any(&stub_mask, 564, 0, 72, 120),
+        "short binding stub must not fabricate a head flare above 10%"
+    );
+
+    // 2. A long binding trunk (>= 35% of height) starting at 18% from the head
+    //    must discard extended-zone flare rows that stop short of the edge.
+    let mut unreached_sheet = Sheet::new().text_blocks();
+    unreached_sheet.fill(595, 144, 10, 440, 80);
+    // >10 mm tonal wedge extending upward from y=144 to y=92 (stops 92 px short
+    // of the top edge, outside contact reach).
+    unreached_sheet.fill(564, 92, 72, 52, 185);
+    let (_, unreached_mask) = unreached_sheet.ownership(&[600.0]);
+    assert!(
+        unreached_mask.get(600, 350),
+        "long seam-supported trunk stays owned"
+    );
+    assert!(
+        !covers_any(&unreached_mask, 564, 92, 72, 48),
+        "extended binding flare that does not reach the sheet edge must be discarded"
+    );
+}

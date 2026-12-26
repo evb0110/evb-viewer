@@ -1299,8 +1299,13 @@ fn corroborate_picture_components(
 /// separate smooth fold shading (which disappears under paper flattening) from
 /// real illustrations that reach the gutter.
 #[derive(Clone, Copy)]
-pub(crate) struct LeafFoldContext {
+pub(crate) struct LeafFoldContext<'a> {
     pub half: PageHalf,
+    /// Physical binding-fold X coordinate in this leaf's analysis pixels,
+    /// when a hand-set divider moved the leaf boundary away from the fold.
+    pub physical_fold_x: Option<usize>,
+    /// Owned vertical acquisition tracks and fold mask in leaf analysis pixels.
+    pub acquisition_edge_mask: Option<&'a BinaryImage>,
 }
 
 /// Rejects artifacts and text-dominated automatic owners without tone interiors.
@@ -1327,7 +1332,7 @@ pub(crate) fn qualify_picture_owner_for_leaf(
     candidate: &BinaryImage,
     text_evidence: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
     precomputed_wolf: Option<&BinaryImage>,
-    leaf_fold: Option<LeafFoldContext>,
+    leaf_fold: Option<LeafFoldContext<'_>>,
 ) -> BinaryImage {
     debug_assert_eq!(
         (source.width(), source.height()),
@@ -1409,15 +1414,13 @@ pub(crate) fn qualify_picture_owner_for_leaf(
         let mut border_overlap = 0usize;
         let mut midtones = 0usize;
         let mut non_text_pixels = 0usize;
-        let mut non_text_deep_dark = 0usize;
+        let mut non_acq_deep_dark = 0usize;
         let mut non_text_below_paper = 0usize;
         let mut non_text_raw_sum = 0u64;
         let mut non_ink_pixels = 0usize;
         let mut non_ink_below_paper = 0usize;
         let below_paper_cutoff = leaf_paper_ref.saturating_sub(14).min(235);
-        let fold_half = leaf_fold
-            .map(|ctx| ctx.half)
-            .filter(|&half| half != PageHalf::Full);
+        let acq_mask = leaf_fold.and_then(|ctx| ctx.acquisition_edge_mask);
         for y in component.top..=component.bottom {
             for x in component.left..=component.right {
                 if picture_map.label_at(x, y) == component.label {
@@ -1436,8 +1439,8 @@ pub(crate) fn qualify_picture_owner_for_leaf(
                     {
                         non_text_pixels += 1;
                         non_text_raw_sum += u64::from(raw);
-                        if raw < 160 {
-                            non_text_deep_dark += 1;
+                        if raw < 160 && !acq_mask.is_some_and(|mask| mask.get(x, y)) {
+                            non_acq_deep_dark += 1;
                         }
                         if raw < below_paper_cutoff {
                             non_text_below_paper += 1;
@@ -1449,22 +1452,29 @@ pub(crate) fn qualify_picture_owner_for_leaf(
         let touches_vertical_edge = component.top < vertical_edge_zone
             || component.bottom.saturating_add(vertical_edge_zone) >= page_height;
         let fold_edge_zone = page_width.div_ceil(20).max(1);
-        let fold_edge_shadow = fold_half.is_some_and(|half| {
-            let touches_fold = match half {
-                PageHalf::Right => component.left < fold_edge_zone,
-                PageHalf::Left => component.right.saturating_add(fold_edge_zone) >= page_width,
-                PageHalf::Full => false,
-            };
-            let mean_width = component.area.div_ceil(height.max(1));
-            let narrow_along_fold = mean_width.saturating_mul(5) <= page_width
-                && height >= mean_width.saturating_mul(2)
-                && !dense_large_component;
-            let spans_fold_vertically = height.saturating_mul(2) >= page_height
-                || (touches_vertical_edge && height.saturating_mul(5) >= page_height);
-            let shallow_shading =
-                non_text_pixels > 0 && non_text_deep_dark.saturating_mul(20) < non_text_pixels;
-            touches_fold && narrow_along_fold && spans_fold_vertically && shallow_shading
-        });
+        let fold_edge_shadow = leaf_fold
+            .filter(|ctx| ctx.half != PageHalf::Full)
+            .is_some_and(|ctx| {
+                let touches_cut_edge = match ctx.half {
+                    PageHalf::Right => component.left < fold_edge_zone,
+                    PageHalf::Left => component.right.saturating_add(fold_edge_zone) >= page_width,
+                    PageHalf::Full => false,
+                };
+                let touches_physical_fold = ctx.physical_fold_x.is_some_and(|fx| {
+                    component.left <= fx.saturating_add(fold_edge_zone)
+                        && component.right.saturating_add(fold_edge_zone) >= fx
+                });
+                let touches_fold = touches_cut_edge || touches_physical_fold;
+                let mean_width = component.area.div_ceil(height.max(1));
+                let narrow_along_fold = mean_width.saturating_mul(5) <= page_width
+                    && height >= mean_width.saturating_mul(2)
+                    && !dense_large_component;
+                let spans_fold_vertically = height.saturating_mul(2) >= page_height
+                    || (touches_vertical_edge && height.saturating_mul(5) >= page_height);
+                let shallow_shading =
+                    non_text_pixels > 0 && non_acq_deep_dark.saturating_mul(20) < non_text_pixels;
+                touches_fold && narrow_along_fold && spans_fold_vertically && shallow_shading
+            });
         let text_on_plain_paper = text_evidence.as_ref().is_some_and(|(_, text, _)| {
             let text_dominated = text[component.label as usize].saturating_mul(2) >= component.area;
             let non_text_near_paper = non_text_pixels >= 64
@@ -3822,7 +3832,11 @@ mod tests {
                 &candidate,
                 None,
                 None,
-                Some(LeafFoldContext { half }),
+                Some(LeafFoldContext {
+                    half,
+                    physical_fold_x: None,
+                    acquisition_edge_mask: None,
+                }),
             );
             assert_eq!(
                 out.count_black(),
@@ -3894,11 +3908,82 @@ mod tests {
                 &candidate,
                 None,
                 None,
-                Some(LeafFoldContext { half }),
+                Some(LeafFoldContext {
+                    half,
+                    physical_fold_x: None,
+                    acquisition_edge_mask: None,
+                }),
             );
             assert!(
                 out.count_black() > 0,
                 "dense dark plate touching fold edge on {half:?} must be preserved"
+            );
+        }
+    }
+
+    #[test]
+    fn moved_divider_fold_shadow_at_physical_fold_is_rejected_and_dark_plate_stays() {
+        let w = 200;
+        let h = 240;
+        for (half, fold_x) in [(PageHalf::Right, 42usize), (PageHalf::Left, 158usize)] {
+            // Shallow fold shadow centered at interior physical_fold_x (> 5% from
+            // leaf edge) with an acquisition-owned dark crease inside it.
+            let mut source = GrayImage::new(w, h, 248);
+            let mut candidate = BinaryImage::new(w, h);
+            let mut acq = BinaryImage::new(w, h);
+            for y in 0..h {
+                for x in (fold_x - 14)..=(fold_x + 14) {
+                    let shade = if x.abs_diff(fold_x) <= 2 { 40 } else { 205 };
+                    source.set(x, y, shade);
+                    candidate.set(x, y, true);
+                    if x.abs_diff(fold_x) <= 3 {
+                        acq.set(x, y, true);
+                    }
+                }
+            }
+            let out = qualify_picture_owner_for_leaf(
+                &source,
+                &candidate,
+                None,
+                None,
+                Some(LeafFoldContext {
+                    half,
+                    physical_fold_x: Some(fold_x),
+                    acquisition_edge_mask: Some(&acq),
+                }),
+            );
+            assert_eq!(
+                out.count_black(),
+                0,
+                "interior physical-fold shadow on {half:?} must be rejected"
+            );
+
+            // Real dense dark photographic plate at the same interior x (not
+            // owned by acquisition_edge_mask) must stay preserved.
+            let mut plate_src = GrayImage::new(w, h, 248);
+            let mut plate_cand = BinaryImage::new(w, h);
+            let empty_acq = BinaryImage::new(w, h);
+            for y in 40..200 {
+                for x in (fold_x - 14)..=(fold_x + 14) {
+                    let tone = 60 + (((x * 17 + y * 13) % 85) as u8);
+                    plate_src.set(x, y, tone);
+                    plate_cand.set(x, y, true);
+                }
+            }
+            let plate_out = qualify_picture_owner_for_leaf(
+                &plate_src,
+                &plate_cand,
+                None,
+                None,
+                Some(LeafFoldContext {
+                    half,
+                    physical_fold_x: Some(fold_x),
+                    acquisition_edge_mask: Some(&empty_acq),
+                }),
+            );
+            assert!(
+                plate_out.count_black() > 0,
+                "dense dark plate near physical_fold_x on {half:?} must be preserved"
             );
         }
     }

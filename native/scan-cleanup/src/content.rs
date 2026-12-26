@@ -447,6 +447,7 @@ fn detect_content_at_analysis_scale(
         } => effective_picture_mask.map(|mask| {
             let mut qualification = qualify_picture_mask_for_crop_with_authority(
                 mask,
+                filtered_picture_mask.as_ref().and(picture_mask),
                 manual_picture_authority,
                 0,
                 calibration,
@@ -751,6 +752,7 @@ fn detect_content_at_analysis_scale(
     if let Some(picture_bounds) = effective_picture_mask.and_then(|mask| {
         crop_qualified_picture_bounds_with_authority(
             mask,
+            filtered_picture_mask.as_ref().and(picture_mask),
             manual_picture_authority,
             clustered.crop_artifact_sides,
             calibration,
@@ -1776,6 +1778,7 @@ fn fragmented_edge_continuation_sides(
 
 fn crop_qualified_picture_bounds_with_authority(
     picture_mask: &BinaryImage,
+    raw_picture_mask: Option<&BinaryImage>,
     crop_authoritative_picture_mask: Option<&BinaryImage>,
     crop_artifact_sides: u8,
     calibration: PageCalibration,
@@ -1783,6 +1786,7 @@ fn crop_qualified_picture_bounds_with_authority(
     binary_bounds(
         &qualify_picture_mask_for_crop_with_authority(
             picture_mask,
+            raw_picture_mask,
             crop_authoritative_picture_mask,
             crop_artifact_sides,
             calibration,
@@ -1800,6 +1804,7 @@ struct CropPictureQualification {
 
 fn qualify_picture_mask_for_crop_with_authority(
     picture_mask: &BinaryImage,
+    raw_picture_mask: Option<&BinaryImage>,
     crop_authoritative_picture_mask: Option<&BinaryImage>,
     crop_artifact_sides: u8,
     calibration: PageCalibration,
@@ -1841,21 +1846,31 @@ fn qualify_picture_mask_for_crop_with_authority(
         }
         sides
     };
+    let frame_attached_sides = |mask: &BinaryImage, components: &[Component]| {
+        components.iter().fold(0, |sides, component| {
+            let attached = component.left == 0
+                || component.top == 0
+                || component.right + 1 == mask.width()
+                || component.bottom + 1 == mask.height();
+            if attached {
+                sides | corridor_sides(component)
+            } else {
+                sides
+            }
+        })
+    };
     // One attached owner fragment establishes that the narrow side corridor
     // is a scanner rail. Qualify its detached tiles the same way: the soft-gutter
     // gutter is interrupted vertically, but all tiles belong to one visual
-    // frame and otherwise the detached pieces still pin the crop.
-    let picture_frame_sides = map.components().iter().fold(0, |sides, component| {
-        let attached = component.left == 0
-            || component.top == 0
-            || component.right + 1 == picture_mask.width()
-            || component.bottom + 1 == picture_mask.height();
-        if attached {
-            sides | corridor_sides(component)
-        } else {
-            sides
-        }
-    });
+    // frame and otherwise the detached pieces still pin the crop. Also check
+    // the pre-acquisition-subtraction mask so carving owned gutter ribbons out
+    // of a frame-attached shadow never detaches its leftover halo into a
+    // false interior picture.
+    let mut picture_frame_sides = frame_attached_sides(picture_mask, map.components());
+    if let Some(raw_mask) = raw_picture_mask.filter(|_| !map.components().is_empty()) {
+        let raw_map = ComponentMap::from_binary(raw_mask);
+        picture_frame_sides |= frame_attached_sides(raw_mask, raw_map.components());
+    }
     let included = map.retain(|component| {
         // Picture ownership is semantic/render state and remains untouched.
         // Crop geometry applies one additional trust check: a component wholly
@@ -4411,7 +4426,7 @@ mod tests {
             config: CalibrationConfig::default(),
         };
         let qualification =
-            qualify_picture_mask_for_crop_with_authority(&picture, None, 0, calibration);
+            qualify_picture_mask_for_crop_with_authority(&picture, None, None, 0, calibration);
         assert_eq!(binary_bounds(&qualification.included), None);
         assert!(
             qualification.excluded.get(5, 300),
@@ -4462,6 +4477,76 @@ mod tests {
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
         );
         assert!(bounds.right() >= 335.0, "body text was cropped: {bounds:?}");
+    }
+
+    #[test]
+    fn acquisition_carved_gutter_picture_halo_stays_excluded_from_crop() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for row in 0..6 {
+            draw_glyph_line(&mut image, 100, 60 + row * 34, 18, 7, 18, 14);
+        }
+        // Frame-attached gutter shadow in the right 1/8 corridor whose outer
+        // columns are covered by an owned acquisition ribbon.
+        let mut picture = BinaryImage::new(600, 800);
+        for y in 640..796 {
+            for x in 550..600 {
+                picture.set(x, y, true);
+            }
+        }
+        let mut acquisition = BinaryImage::new(600, 800);
+        for y in 620..800 {
+            for x in 572..600 {
+                acquisition.set(x, y, true);
+            }
+        }
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 3.0,
+            x_height_px: 14.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let cropped = detect_content_and_margins_calibrated_with_crop_authority(
+            &image,
+            Some(&picture),
+            None,
+            [None, None],
+            Some(&acquisition),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("upper body text is content");
+        assert!(
+            cropped.bottom() < 340.0 && cropped.right() < 480.0,
+            "acquisition-carved gutter halo must not expand crop: {cropped:?}"
+        );
+
+        // A genuine interior picture remains included alongside the excluded gutter rail.
+        for y in 500..650 {
+            for x in 180..320 {
+                picture.set(x, y, true);
+            }
+        }
+        let with_interior = detect_content_and_margins_calibrated_with_crop_authority(
+            &image,
+            Some(&picture),
+            None,
+            [None, None],
+            Some(&acquisition),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("body text and interior picture are content");
+        assert!(
+            with_interior.bottom() >= 640.0 && with_interior.right() < 480.0,
+            "interior picture must stay while gutter halo stays excluded: {with_interior:?}"
+        );
     }
 
     #[test]

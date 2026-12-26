@@ -1009,3 +1009,207 @@ fn moving_the_divider_by_hand_keeps_clean_tonal_fold_out_of_box_and_protects_cro
         }
     }
 }
+
+#[test]
+fn a_hand_set_divider_beside_a_shadowed_fold_cleans_gutter_and_keeps_bw_mode_and_margin_print() {
+    use crate::engine::render::{
+        clean_page_with_color_and_document_prior_cancellable, PageStageTimings,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let fold_x = 750usize;
+    let mut bg = GrayImage::new(WIDTH, HEIGHT, 248);
+    // Smooth tonal binding shadow centered at x = 750 (~53 px wide in the body,
+    // flaring to ~79 px wide in the bottom 18% of the sheet).
+    for y in 0..HEIGHT {
+        let (left, right) = if y >= 740 {
+            (fold_x - 30, fold_x + 48)
+        } else {
+            (fold_x - 26, fold_x + 26)
+        };
+        for x in left..=right {
+            let half = ((right - left) as f64 * 0.5).max(1.0);
+            let center = (left + right) as f64 * 0.5;
+            let dist = ((x as f64 - center).abs() / half).min(1.0);
+            let value = (182.0 + 52.0 * dist).round() as u8;
+            bg.set(x, y, value);
+        }
+    }
+    let mut image = bg.clone();
+    let fill = |img: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8| {
+        for y in y0..(y0 + h).min(HEIGHT) {
+            for x in x0..(x0 + w).min(WIDTH) {
+                img.set(x, y, value);
+            }
+        }
+    };
+    // Left and right page text blocks.
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(&mut image, 120 + glyph * 11, y, 6, 11, 0);
+            fill(&mut image, 920 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    // Hard dark spine specks embedded in the shadow body and inside the wide
+    // bottom tail flare.
+    for y in (40..720).step_by(15) {
+        fill(&mut image, fold_x - 4 + ((y * 3) % 8), y, 3, 5, 0);
+    }
+    fill(&mut image, fold_x + 10, 888, 3, 5, 0);
+
+    // Offset broken thin vertical scanner line beside the fold at x = 714..715
+    // with sparse fading tips, an intermediate dot and a bottom edge cap.
+    let line_x = 714usize;
+    for y in 480usize..680 {
+        let lit = if (515..645).contains(&y) {
+            !y.is_multiple_of(5)
+        } else {
+            y.is_multiple_of(4)
+        };
+        if lit {
+            fill(&mut image, line_x, y, 2, 1, 0);
+        }
+    }
+    fill(&mut image, line_x, 790, 2, 2, 0);
+    fill(&mut image, line_x, 884, 2, 7, 0);
+
+    let run = |src: &GrayImage, manual_cut: Option<f64>| {
+        let mut opts = options(None, manual_cut);
+        opts.output_mode = OutputMode::Auto;
+        opts.trusted_mrc_source_available = true;
+        opts.manual_skew_degrees = Some(0.0);
+        opts.margins_mm = None;
+        opts.margins_pixels = Some([0.0; 4]);
+        let cancel = AtomicBool::new(false);
+        let mut timings = PageStageTimings::default();
+        clean_page_with_color_and_document_prior_cancellable(
+            src,
+            None,
+            None,
+            None,
+            Some(&bg),
+            &opts,
+            0,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            &mut timings,
+            &cancel,
+        )
+        .unwrap()
+    };
+
+    // Test auto, ~4.5% left (686), ~8.6% left (630), and ~4.5% right (814) of fold.
+    for manual_cut in [None, Some(686.0), Some(630.0), Some(814.0)] {
+        let result = run(&image, manual_cut);
+        assert_eq!(result.outputs.len(), 2, "cut={manual_cut:?}");
+        for output in &result.outputs {
+            assert_eq!(
+                output.metadata.output_mode,
+                OutputMode::Bw,
+                "cut={manual_cut:?} half={:?} falsely left B&W mode",
+                output.metadata.half
+            );
+            // Count any dark pixel in the gutter corridor (source x in [704..806])
+            // that survived into the rendered leaf.
+            let region = output.metadata.source_region;
+            let crop = output.metadata.crop_rect;
+            let raster = &output.image;
+            let mut surviving_gutter_ink = 0usize;
+            for sy in 0..HEIGHT {
+                for sx in 704..=806 {
+                    let u = (sx as f64 + 0.5 - region.x - crop.x) * raster.width() as f64
+                        / crop.width.max(1.0);
+                    let v =
+                        (sy as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height.max(1.0);
+                    if u >= 0.0
+                        && v >= 0.0
+                        && u < raster.width() as f64
+                        && v < raster.height() as f64
+                        && raster.get(u as usize, v as usize) < 128
+                    {
+                        surviving_gutter_ink += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                surviving_gutter_ink, 0,
+                "cut={manual_cut:?} half={:?} leaked {surviving_gutter_ink} gutter pixels",
+                output.metadata.half
+            );
+        }
+        let left_box = result.outputs[0].metadata.crop_rect;
+        let right_region = result.outputs[1].metadata.source_region;
+        let right_box = result.outputs[1].metadata.crop_rect;
+        assert!(
+            left_box.right() < 600.0,
+            "cut={manual_cut:?} left crop swallowed gutter: {left_box:?}"
+        );
+        assert!(
+            right_region.x + right_box.x > 880.0,
+            "cut={manual_cut:?} right crop swallowed gutter: region={right_region:?} crop={right_box:?}"
+        );
+    }
+
+    // Real print standing between a hand-set divider (630) and the physical
+    // fold (750) stays intact while the fold shadow and scanner line are cleaned.
+    let mut with_print = image.clone();
+    let mut print_samples = Vec::new();
+    for row in 0..3 {
+        for glyph in 0..4 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    let x = 648 + glyph * 10 + dx;
+                    let y = 380 + row * 18 + dy;
+                    with_print.set(x, y, 0);
+                    print_samples.push((x, y));
+                }
+            }
+        }
+    }
+    let result = run(&with_print, Some(630.0));
+    let right = &result.outputs[1];
+    assert_eq!(right.metadata.output_mode, OutputMode::Bw);
+    let region = right.metadata.source_region;
+    let crop = right.metadata.crop_rect;
+    let raster = &right.image;
+    assert!(
+        region.x + crop.x <= 650.0,
+        "margin print between divider and fold was cropped out: region={region:?} crop={crop:?}"
+    );
+    for (x, y) in print_samples {
+        let u = (x as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+        let v = (y as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+        assert!(
+            u >= 0.0
+                && v >= 0.0
+                && u < raster.width() as f64
+                && v < raster.height() as f64
+                && raster.get(u as usize, v as usize) < 128,
+            "lost real print between divider and fold at ({x},{y})"
+        );
+    }
+    let mut surviving_gutter_ink = 0usize;
+    for sy in 0..HEIGHT {
+        for sx in 704..=806 {
+            let u = (sx as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+            let v = (sy as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+            if u >= 0.0
+                && v >= 0.0
+                && u < raster.width() as f64
+                && v < raster.height() as f64
+                && raster.get(u as usize, v as usize) < 128
+            {
+                surviving_gutter_ink += 1;
+            }
+        }
+    }
+    assert_eq!(
+        surviving_gutter_ink, 0,
+        "gutter dirt survived beside retained margin print: {surviving_gutter_ink}"
+    );
+}

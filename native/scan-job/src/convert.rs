@@ -1409,15 +1409,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         ph,
                         p.options.dewarp.is_some() || p.options.experimental.auto_dewarp,
                     );
-                    let rasters = fetch_page_rasters(
-                        source_ref,
-                        s,
-                        p,
-                        &options.settings,
-                        media,
-                        cached_mask,
-                    )
-                    .map_err(|error| page_error(index + 1, error))?;
+                    let rasters =
+                        fetch_page_rasters(source_ref, s, p, &options.settings, media, cached_mask)
+                            .map_err(|error| page_error(index + 1, error))?;
                     let solo_workers = host.workers().max(1);
                     Ok(BatchStep::Work {
                         input: (

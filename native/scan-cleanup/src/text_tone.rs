@@ -64,12 +64,49 @@ pub(crate) fn outside_tonal_evidence_with_mask(
     outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, None)
 }
 
-pub(crate) fn outside_tonal_evidence_with_mask_and_wolf(
+pub(crate) fn outside_tonal_evidence_with_mask_excluding_and_wolf(
     normalized: &GrayImage,
     text_vicinity_mask: &BinaryImage,
+    acquisition_mask: Option<&BinaryImage>,
     precomputed_wolf: Option<&BinaryImage>,
 ) -> (OutsideTonalEvidence, BinaryImage) {
-    outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, precomputed_wolf)
+    let (evidence, seed_mask) =
+        outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, precomputed_wolf);
+    let Some(acq) = acquisition_mask.filter(|mask| mask.count_black() > 0) else {
+        return (evidence, seed_mask);
+    };
+    // Discount acquisition-owned pixels after tile acceptance so stripping a
+    // dark spine or edge bar from a tile histogram cannot raise its median into
+    // the midtone band, and keep `seed_mask` intact so border-touching shadows
+    // remain attached to the sheet edge for `qualify_picture_owner_for_leaf`.
+    let discounted = summarize_outside_tonal_mask(&seed_mask.subtract(acq));
+    (discounted, seed_mask)
+}
+
+fn summarize_outside_tonal_mask(outside_midtone_mask: &BinaryImage) -> OutsideTonalEvidence {
+    let width = outside_midtone_mask.width();
+    let height = outside_midtone_mask.height();
+    let page_pixels = width.saturating_mul(height).max(1);
+    let pixels = outside_midtone_mask.count_black();
+    if pixels == 0 {
+        return OutsideTonalEvidence::default();
+    }
+    let components = ComponentMap::from_binary(outside_midtone_mask);
+    let largest = components
+        .components()
+        .iter()
+        .max_by_key(|component| component.area);
+    OutsideTonalEvidence {
+        fraction: pixels as f64 / page_pixels as f64,
+        largest_component_fraction: largest
+            .map_or(0.0, |component| component.area as f64 / page_pixels as f64),
+        largest_component_width_fraction: largest.map_or(0.0, |component| {
+            (component.right - component.left + 1) as f64 / width.max(1) as f64
+        }),
+        largest_component_height_fraction: largest.map_or(0.0, |component| {
+            (component.bottom - component.top + 1) as f64 / height.max(1) as f64
+        }),
+    }
 }
 
 fn outside_tonal_evidence_excluding(
@@ -98,7 +135,6 @@ fn outside_tonal_evidence_excluding(
     }
     let width = normalized.width();
     let height = normalized.height();
-    let page_pixels = width.saturating_mul(height).max(1);
     let mut outside_midtone_mask = BinaryImage::new(width, height);
     let tile_edge = (width.min(height) / 64).clamp(6, 24);
     let band_starts: Vec<usize> = (0..height).step_by(tile_edge).collect();
@@ -231,26 +267,7 @@ fn outside_tonal_evidence_excluding(
             }
         }
     }
-    let pixels = outside_midtone_mask.count_black();
-    if pixels == 0 {
-        return (OutsideTonalEvidence::default(), outside_midtone_mask);
-    }
-    let components = ComponentMap::from_binary(&outside_midtone_mask);
-    let largest = components
-        .components()
-        .iter()
-        .max_by_key(|component| component.area);
-    let evidence = OutsideTonalEvidence {
-        fraction: pixels as f64 / page_pixels as f64,
-        largest_component_fraction: largest
-            .map_or(0.0, |component| component.area as f64 / page_pixels as f64),
-        largest_component_width_fraction: largest.map_or(0.0, |component| {
-            (component.right - component.left + 1) as f64 / normalized.width().max(1) as f64
-        }),
-        largest_component_height_fraction: largest.map_or(0.0, |component| {
-            (component.bottom - component.top + 1) as f64 / normalized.height().max(1) as f64
-        }),
-    };
+    let evidence = summarize_outside_tonal_mask(&outside_midtone_mask);
     (evidence, outside_midtone_mask)
 }
 
@@ -944,6 +961,73 @@ mod tests {
         assert!(
             !fragmented_tone.vetoes_destructive_mode(),
             "distributed stroke-like contamination cannot become semantic tone by aggregate mass"
+        );
+    }
+
+    #[test]
+    fn acquisition_mask_discounts_outside_tone_without_fabricating_tiles_or_detaching_seed() {
+        let mut image = GrayImage::new(320, 420, 248);
+        let vicinity = BinaryImage::new(320, 420);
+        // Left-edge gutter shadow (x=0..48) with a dark bar along x=0..14 and
+        // midtone shading along x=14..48.
+        for y in 0..420 {
+            for x in 0..48 {
+                let shade = if x < 14 {
+                    20
+                } else {
+                    match (x + y) % 3 {
+                        0 => 145,
+                        1 => 185,
+                        _ => 220,
+                    }
+                };
+                image.set(x, y, shade);
+            }
+        }
+        let mut partial_acq = BinaryImage::new(320, 420);
+        for y in 0..420 {
+            for x in 0..14 {
+                partial_acq.set(x, y, true);
+            }
+        }
+        let mut full_acq = BinaryImage::new(320, 420);
+        for y in 0..420 {
+            for x in 0..48 {
+                full_acq.set(x, y, true);
+            }
+        }
+
+        let (base_ev, base_seed) =
+            outside_tonal_evidence_with_mask_excluding_and_wolf(&image, &vicinity, None, None);
+        let (partial_ev, partial_seed) = outside_tonal_evidence_with_mask_excluding_and_wolf(
+            &image,
+            &vicinity,
+            Some(&partial_acq),
+            None,
+        );
+        let (full_ev, full_seed) = outside_tonal_evidence_with_mask_excluding_and_wolf(
+            &image,
+            &vicinity,
+            Some(&full_acq),
+            None,
+        );
+
+        assert!(
+            base_ev.vetoes_destructive_mode(),
+            "unmasked shadow should establish outside tonal evidence: {base_ev:?}"
+        );
+        assert!(
+            partial_ev.fraction <= base_ev.fraction,
+            "excluding a dark bar must never fabricate extra tonal tiles: partial={partial_ev:?} base={base_ev:?}"
+        );
+        assert_eq!(
+            partial_seed, base_seed,
+            "seed mask must stay unchanged so border-attached shadows remain attached"
+        );
+        assert_eq!(full_seed, base_seed);
+        assert!(
+            !full_ev.vetoes_destructive_mode() && full_ev.fraction == 0.0,
+            "fully acquisition-owned shadow must be discounted: {full_ev:?}"
         );
     }
 }

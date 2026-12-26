@@ -71,7 +71,8 @@ use crate::{
     },
     text_tone::{
         apply_text_tone, apply_text_tone_excluding, derive_text_tone_diagnostics,
-        outside_tonal_evidence_with_mask_and_wolf, OutsideTonalEvidence, TextToneDiagnostics,
+        outside_tonal_evidence_with_mask_excluding_and_wolf, OutsideTonalEvidence,
+        TextToneDiagnostics,
     },
     CleanupOptions, OrthogonalRotation, OutputMode, ResolvedOutputMode,
 };
@@ -1695,7 +1696,7 @@ fn carve_trusted_mrc_tone_owner_for_leaf(
     text_vicinity_mask: Option<&BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
-    leaf_fold: Option<LeafFoldContext>,
+    leaf_fold: Option<LeafFoldContext<'_>>,
 ) -> BinaryImage {
     let component_vetoed = veto_text_like_regions(source, trusted_tone, effective_dpi, calibration);
     // Component rejection and the pixel-level text carve are cumulative
