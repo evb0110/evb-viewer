@@ -159,7 +159,6 @@ impl RenderOnce for Disclosure {
         }
         let disabled = self.disabled;
         let on_click = self.on_toggle.clone();
-        let on_key = self.on_toggle.clone();
         let click_focus = handle.clone();
         let hover_fg = theme.strong;
 
@@ -245,15 +244,13 @@ impl RenderOnce for Disclosure {
                     handler(!open, window, cx);
                 }
             })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if disabled {
                     return;
                 }
+                // GPUI makes the click itself when the key is released.
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
-                    if let Some(handler) = &on_key {
-                        handler(!open, window, cx);
-                    }
                 }
             });
 
@@ -384,9 +381,12 @@ mod tests {
         assert_eq!(section(&mut cx).bottom(), body.bottom());
         assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(!view.read_with(&cx, |h, _| h.open));
+        for (key, open) in [("space", false), ("enter", true), ("enter", false)] {
+            crate::ui::switch::tests::activate_key(&mut cx, key);
+            cx.run_until_parked();
+            assert_eq!(view.read_with(&cx, |h, _| h.open), open, "{key}");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(cx.debug_bounds("adv-trigger").unwrap(), trigger_before);
         assert!(cx.debug_bounds("adv-body").is_none());

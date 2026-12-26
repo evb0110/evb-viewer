@@ -33,6 +33,9 @@ thread_local! {
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
     _timer: Option<Task<()>>,
+    /// The elapsed time a test set. It stands still, so a slow machine cannot run past it.
+    #[cfg(test)]
+    elapsed: Option<Duration>,
 }
 
 impl DelayedLoading {
@@ -97,6 +100,10 @@ impl DelayedLoading {
         if NO_LOADING_INDICATORS.get() {
             return false;
         }
+        #[cfg(test)]
+        if let Some(elapsed) = self.elapsed {
+            return elapsed >= LOADING_REVEAL_DELAY;
+        }
         self.since
             .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
@@ -104,11 +111,16 @@ impl DelayedLoading {
     pub(crate) fn clear(&mut self) {
         self.since = None;
         self._timer = None;
+        #[cfg(test)]
+        {
+            self.elapsed = None;
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
         self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
+        self.elapsed = Some(elapsed);
         self._timer = None;
     }
 }

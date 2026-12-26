@@ -8,7 +8,7 @@ use super::{
 use crate::{
     history::annotations::{Entity, Kind},
     jobs::Stop,
-    pilot_edit::{NoteDraft, PilotEdit, geometry, kinds},
+    pilot_edit::{Commit, Committed, NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
 };
 use gpui::{Context, Window};
@@ -515,15 +515,24 @@ impl Viewer {
                     .ok_or("The annotation's page is not in the document.")?;
                 let shape = self.agent_edits()?.prepare_note(draft, page);
                 let (answer, wait) = later(Duration::from_secs(60));
+                let commit = Commit::default();
+                let committed = commit.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
-                            viewer.agent_edit("annotation-note-updated", cx, |edits| {
-                                edits.accept_note(prepared)
-                            })?;
+                            let change =
+                                viewer.agent_edit("annotation-note-updated", cx, |edits| {
+                                    let before = edits.content();
+                                    edits.accept_note(prepared)?;
+                                    Ok(Committed {
+                                        before,
+                                        after: edits.content(),
+                                    })
+                                })?;
+                            let _ = committed.set(change);
                             Ok(json!({"updated": true, "comment": viewer.agent_summary(&id)}))
                         })
                         .unwrap_or_else(|_| {
@@ -532,7 +541,7 @@ impl Viewer {
                     answer.send(result);
                 })
                 .detach();
-                Ok(Run::Wait(wait))
+                Ok(Run::Change(wait, commit))
             }
             "annotation.update_text_markup_color" => {
                 let entity = self.agent_find(input)?;
@@ -712,8 +721,10 @@ impl Viewer {
         )?;
         let clamp = |[x, y]: [f64; 2]| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
         let page_index = page_no as u32 - 1;
-        let opacity = number(input, "opacity");
-        let width = number(input, "strokeWidth");
+        // One value the writer refuses would stop every later Save of the document.
+        let positive = |key| number(input, key).filter(|n| *n > 0.);
+        let opacity = positive("opacity").map(|n| n.min(1.));
+        let width = positive("strokeWidth");
         let color = string(input, "color").and_then(hex);
         if tool == "draw" {
             let mut lines = strokes(input);
@@ -772,6 +783,9 @@ impl Viewer {
             start: clamp(start),
             end: clamp(end),
         };
+        if !sketch.large_enough() {
+            return Err("Shape geometry is too small or invalid.".into());
+        }
         let mut fields = self.sketch_fields(&sketch, cx);
         if let Some(color) = color {
             fields["strokeColor"] = color.into();

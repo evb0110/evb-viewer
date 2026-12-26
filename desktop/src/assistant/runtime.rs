@@ -11,7 +11,9 @@ use super::{
     bridge::{Bridge, Job},
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
+    http::Cancel,
     models::{self, Choice, Model},
+    process::Children,
     providers::{
         self, Instance,
         account::{self, Auth, Status},
@@ -23,8 +25,11 @@ use super::{
     usage,
 };
 use crate::{field::Field, shell::settings::Settings};
-use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Entity, FocusHandle, Global, ScrollHandle};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
+use gpui::{AnyWindowHandle, App, Entity, FocusHandle, Global, ScrollHandle, Window};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -59,6 +64,8 @@ pub struct Panel {
     pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
     pub instance: Option<String>,
+    /// The instance it used was removed: it follows nothing until the user chooses.
+    pub choose_again: bool,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
     pub copied: Option<CopiedTarget>,
 }
@@ -77,19 +84,39 @@ pub struct Assistant {
     automation: bool,
     bridge: Arc<Bridge>,
     scopes: Scopes,
-    pub external: Option<server::Running>,
+    /// The external server, once it serves.
+    pub external: Option<Arc<server::Running>>,
+    /// Cancelling it ends the access to the external server at once, also of one that still starts.
+    access: Option<Cancel>,
+    servers: mpsc::UnboundedSender<ServerJob>,
     embedded: Arc<Mutex<Option<server::Running>>>,
     pub chats: Option<Chats>,
     events: mpsc::UnboundedSender<Tagged>,
     pub instances: Option<Vec<Instance>>,
     pub instances_error: Option<String>,
-    /// The instance the user chose last, which a new tab starts with.
+    /// The instance the user chose last, which a new tab starts with. Kept while that instance is off:
+    /// only the user puts another provider in its place.
     pub selected: Option<String>,
+    /// That instance was removed, which is not the same as no choice yet: nothing is used by itself.
+    choose_again: bool,
     /// Whether each secret field of an instance has a usable value, read
-    /// when the panel opens or a selection changes, never per frame.
+    /// when the panel opens or a selection changes, never per frame. A field
+    /// that is missing here is not read yet.
     pub secrets: HashMap<String, Vec<(String, secrets::Secret)>>,
     /// The same for the launch arguments of an instance that keeps them secret.
     pub launch_args: HashMap<String, secrets::Secret>,
+    keyring: mpsc::UnboundedSender<KeyringJob>,
+    /// The instances with a read that has not started.
+    reading: HashSet<String>,
+    /// How often the stored values were taken away: of an instance (removed or reset), and of one of its
+    /// fields. A save that waits meanwhile is refused.
+    taken: HashMap<(String, Option<String>), u64>,
+    /// Whether the values were deleted that an earlier run had retired only.
+    swept: bool,
+    /// How often the credential service kept a value that should go.
+    pub unremoved: u64,
+    #[cfg(test)]
+    pub test_keyring: Option<Arc<secrets::double::Memory>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -98,6 +125,8 @@ pub struct Assistant {
     /// The last catalog run of an instance; an earlier one is dropped.
     probes: HashMap<String, u64>,
     next_probe: u64,
+    /// The CLIs those runs started; they end with the assistant.
+    probing: Children,
     /// Persisted default model, effort and speed per instance (W38).
     pub choices: HashMap<String, Choice>,
     /// Per-tab model, effort and speed choices so switching in one tab leaves others intact (§7 C9).
@@ -107,11 +136,15 @@ pub struct Assistant {
     /// False when startup could not read or recognize the preferences file.
     preferences_writable: bool,
     jobs: mpsc::UnboundedSender<Job>,
+    /// Do the jobs and take the providers' events. They end with this owner on its thread: a request
+    /// thread that outlives it holds a sender, whose end must not wake them.
+    _pumps: [gpui::Task<()>; 2],
     applied: (bool, bool),
-    /// The first `apply` follows the stored settings without asking.
-    started: bool,
-    /// An External MCP change the user made in Settings, awaiting confirmation.
-    pub pending: Option<Pending>,
+    /// Codex is taking EVB's entry; a switch-off meanwhile removes it afterwards.
+    registering: bool,
+    /// What the user is asked about External MCP, and the window that asked for it, which alone shows
+    /// it. Nothing is saved and nothing listens before the yes.
+    pub pending: Option<(u64, Pending)>,
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
@@ -120,6 +153,71 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    /// The instance a tab without its own choice shows: the user's last choice. Before the first one it
+    /// is the only instance that is on. With several, or if the choice could not be read, it is none,
+    /// and the user is asked, because the document's text goes to whoever is chosen.
+    fn default_instance(&self) -> Option<String> {
+        if self.selected.is_some() || self.choose_again || !self.preferences_writable {
+            return self.selected.clone();
+        }
+        let mut on = self.instances.iter().flatten().filter(|i| i.enabled);
+        let only = on.next()?;
+        on.next().is_none().then(|| only.id.clone())
+    }
+
+    /// Forgets the choice of an instance that is `gone`, for new tabs and for each open tab that used
+    /// it. Its id can come back with another account, which the user has not chosen.
+    fn forget_choice(&mut self, gone: impl Fn(&str) -> bool) {
+        let default_gone = self.default_instance().is_some_and(|id| gone(&id));
+        for panel in self.panels.values_mut() {
+            let used = panel.instance.as_deref();
+            if !panel.choose_again && used.map_or(default_gone, &gone) {
+                panel.instance = None;
+                panel.choose_again = true;
+            }
+        }
+        if default_gone {
+            self.selected = None;
+            self.choose_again = true;
+            persist_preferences(self);
+        }
+    }
+
+    /// How to sign in, if the last check of `instance` found no login. A question would only fail.
+    pub fn sign_in_needed(
+        &self,
+        instance: &Instance,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Option<String> {
+        if let None | Some(Catalog::Checking) = self.catalogs.get(&instance.id) {
+            return None;
+        }
+        self.statuses
+            .get(&instance.id)
+            .filter(|status| status.auth == Auth::SignedOut)
+            .map(|status| status.sign_in_message(instance, strings))
+    }
+
+    fn instance(&self, id: &str) -> Option<&Instance> {
+        self.instances.iter().flatten().find(|i| i.id == id)
+    }
+
+    /// Drops what was read of the fields that are secret no more. True if the instance has others.
+    fn forget_dropped(&mut self, id: &str) -> bool {
+        let instance = self.instances.iter().flatten().find(|i| i.id == id);
+        let secret = |name: &str| {
+            instance.is_some_and(|i| i.environment.iter().any(|e| e.secret && e.name == name))
+        };
+        if let Some(read) = self.secrets.get_mut(id) {
+            read.retain(|(name, _)| secret(name));
+        }
+        let arguments = instance.is_some_and(|i| i.launch_args_secret);
+        if !arguments {
+            self.launch_args.remove(id);
+        }
+        arguments || instance.is_some_and(|i| i.environment.iter().any(|e| e.secret))
+    }
+
     fn var(&self, name: &str) -> Option<String> {
         self.shell.inherited(name)?.to_str().map(str::to_owned)
     }
@@ -128,18 +226,73 @@ impl Assistant {
         server::configured_port(self.var("EVB_MCP_PORT").as_deref())
     }
 
-    fn external_token(&self, profile: &std::path::Path) -> std::io::Result<String> {
-        match self.var("EVB_MCP_TOKEN").filter(|t| !t.trim().is_empty()) {
-            Some(token) => Ok(token.trim().to_owned()),
-            None => super::token::ensure(profile),
+    /// Opens a question at Cancel: a key pressed for something else is no yes.
+    pub(crate) fn ask(&mut self, window: u64, question: Pending) {
+        let before = self.pending.replace((window, question));
+        if let Some((before, _)) = before.filter(|(before, _)| *before != window) {
+            self.guides.remove(&before);
+        }
+        if let Some(guide) = self.guides.get_mut(&window) {
+            guide.choice = 0;
         }
     }
+
+    /// Reads or writes a file, so it is for a worker.
+    fn external_token(&self, profile: PathBuf) -> TokenRead {
+        let configured = self.var("EVB_MCP_TOKEN");
+        Box::new(move || super::token::external(&profile, configured))
+    }
+
+    /// Ends the access to the external server. Its port is released by the worker.
+    fn close_external(&mut self) {
+        if let Some(access) = self.access.take() {
+            access.cancel();
+            self.external = None;
+            let _ = self.servers.unbounded_send(ServerJob::Close);
+        }
+    }
+}
+
+type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
+/// `None`: External MCP was switched off before the server served.
+type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
+
+/// How long `start_servers` remembers a port it closed so an immediate reopen can retry
+/// `AddrInUse` while a starting child process still releases the old listening socket.
+const REBIND_MEMORY: Duration = Duration::from_secs(2);
+/// Bounded retry window when rebinding a port this app itself just closed.
+const REBIND_RETRY: Duration = Duration::from_secs(1);
+
+fn rebind_retry_for(port: u16, recent: Option<(u16, Instant)>, now: Instant) -> Duration {
+    if port != 0
+        && recent.is_some_and(|(closed_port, closed_at)| {
+            closed_port == port
+                && now
+                    .checked_duration_since(closed_at)
+                    .is_some_and(|elapsed| elapsed <= REBIND_MEMORY)
+        })
+    {
+        REBIND_RETRY
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// Files and sockets of the external server, done by one worker in the order of the user's changes.
+/// Each job first closes the server of the one before.
+enum ServerJob {
+    Open {
+        access: Cancel,
+        port: u16,
+        open: Box<dyn FnOnce(Duration) -> std::io::Result<server::Running> + Send>,
+        started: Started,
+    },
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pending {
     Enable,
-    Disable,
     /// Enabling needs Codex for the automatic registration, as in Electron.
     InstallCodex,
     /// Register EVB's entry again over one that no longer matches.
@@ -156,6 +309,8 @@ pub struct Guide {
     /// `None` while checking or when Codex is missing.
     pub registration: Option<Registration>,
     pub busy: bool,
+    /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
+    pub off: bool,
     pub error: Option<String>,
     pub copied: Option<&'static str>,
 }
@@ -172,7 +327,7 @@ pub fn trace_guide(cx: &App) {
     let a = cx.global::<Assistant>();
     crate::workspace::session::log(
         serde_json::json!({"event": "mcp-guide", "open": !a.guides.is_empty(),
-            "pending": a.pending.map(|p| format!("{p:?}")), "running": a.external.is_some(),
+            "pending": a.pending.map(|(_, p)| format!("{p:?}")), "running": a.external.is_some(),
             "registration": a.guide.registration.as_ref().map(|r| format!("{r:?}")),
             "busy": a.guide.busy, "error": a.guide.error.is_some(), "copied": a.guide.copied}),
         cx,
@@ -230,7 +385,7 @@ pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
     };
     TaskManagerAssistantInfo {
         programs,
-        external_server: assistant.external.as_ref().map(info),
+        external_server: assistant.external.as_deref().map(info),
         embedded_server: assistant
             .embedded
             .try_lock()
@@ -261,13 +416,12 @@ pub fn install_with(
 ) {
     let (jobs, mut job_stream) = mpsc::unbounded::<Job>();
     let (events, mut event_stream) = mpsc::unbounded::<Tagged>();
-    cx.spawn(async move |cx| {
+    let serve_jobs = cx.spawn(async move |cx| {
         while let Some(job) = job_stream.next().await {
             cx.update(|cx| job(cx));
         }
-    })
-    .detach();
-    cx.spawn(async move |cx| {
+    });
+    let apply_events = cx.spawn(async move |cx| {
         while let Some(event) = event_stream.next().await {
             cx.update(|cx| {
                 if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
@@ -278,8 +432,11 @@ pub fn install_with(
                 }
             });
         }
-    })
-    .detach();
+    });
+    let (keyring, keyring_jobs) = mpsc::unbounded();
+    start_keyring(keyring_jobs, cx);
+    let (servers, server_jobs) = mpsc::unbounded();
+    start_servers(server_jobs, cx);
     super::panel::bind(cx);
     let stored_prefs = profile
         .as_deref()
@@ -291,27 +448,39 @@ pub fn install_with(
         automation,
         bridge: Arc::new(Bridge::new(jobs.clone())),
         jobs,
+        _pumps: [serve_jobs, apply_events],
         catalogs: HashMap::new(),
         statuses: HashMap::new(),
         probes: HashMap::new(),
         next_probe: 0,
+        probing: Children::default(),
         choices: stored_prefs.choices,
         tab_choices: HashMap::new(),
         favorites: stored_prefs.favorites,
         preferences_writable,
         scopes: Scopes::default(),
         external: None,
+        access: None,
+        servers,
         embedded: Arc::default(),
         chats: None,
         events,
         instances: None,
         instances_error: None,
-        selected: None,
+        selected: stored_prefs.selected,
+        choose_again: stored_prefs.choose_again,
         secrets: HashMap::new(),
         launch_args: HashMap::new(),
+        keyring,
+        reading: HashSet::new(),
+        taken: HashMap::new(),
+        swept: false,
+        unremoved: 0,
+        #[cfg(test)]
+        test_keyring: None,
         panels: HashMap::new(),
         applied: (false, false),
-        started: false,
+        registering: false,
         pending: None,
         guides: Default::default(),
         guide: Guide::default(),
@@ -331,6 +500,10 @@ pub fn install_with(
         }
     })
     .detach();
+    cx.on_window_closed(|cx, window_id| {
+        super::panel::retire_guide(window_id.as_u64(), cx);
+    })
+    .detach();
     schedule_usage(cx);
     cx.on_app_quit(|cx| {
         shutdown(cx);
@@ -343,37 +516,116 @@ fn apply(cx: &mut App) {
     let active = &cx.global::<Settings>().active;
     let wanted = (active.assistant, active.agent_mcp);
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    if assistant.profile.is_none() {
         return;
-    };
-    if wanted.1 == assistant.applied.1 && assistant.pending != Some(Pending::Repair) {
-        assistant.pending = None;
     }
     if wanted.0 != assistant.applied.0 {
         apply_assistant(wanted.0, assistant);
         assistant.applied.0 = wanted.0;
     }
-    if wanted.1 != assistant.applied.1 {
-        if assistant.started {
-            // A change in Settings needs a confirmation if Codex is installed.
-            discover_codex(Some(wanted.1), cx);
-        } else {
-            // Startup follows the stored setting without running a shell or a CLI.
-            let port = assistant.port();
-            let token = assistant.var("EVB_MCP_TOKEN");
-            match server::start_external(&profile, port, token, assistant.bridge.clone()) {
-                Ok(running) => {
-                    assistant.external = Some(running);
-                    assistant.guide.error = None;
-                }
-                Err(error) => assistant.guide.error = Some(error.to_string()),
+    if wanted.1 && !assistant.applied.1 {
+        // A yes from the settings file. A new one starts the server itself (`register_external`).
+        // This runs no shell and no CLI.
+        assistant.applied.1 = true;
+        let failed = |started: Option<Result<(), String>>, cx: &mut App| {
+            if let Some(Err(error)) = started {
+                cx.global_mut::<Assistant>().guide.error = Some(error);
             }
-            assistant.applied.1 = true;
-        }
+        };
+        open_external(Box::new(failed), cx);
+    } else if !wanted.1 && assistant.applied.1 {
+        assistant.close_external();
+        assistant.applied.1 = false;
+        assistant.guide.error = None;
     }
-    cx.global_mut::<Assistant>().started = true;
     trace_guide(cx);
     cx.refresh_windows();
+}
+
+fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut serving: Option<Arc<server::Running>> = None;
+        let mut last_closed: Option<(u16, Instant)> = None;
+        while let Some(job) = jobs.next().await {
+            let before = serving.take();
+            let (open, then) = match job {
+                ServerJob::Close => (None, None),
+                ServerJob::Open {
+                    access,
+                    port,
+                    open,
+                    started,
+                } => (Some((port, open)), Some((access, started))),
+            };
+            let previously_closed = last_closed;
+            let (closed, opened) = cx
+                .background_executor()
+                .spawn(async move {
+                    let closed = before.map(|before| {
+                        let port = before.server.port();
+                        before.server.stop();
+                        (port, Instant::now())
+                    });
+                    let opened = open.map(|(port, open)| {
+                        let retry =
+                            rebind_retry_for(port, closed.or(previously_closed), Instant::now());
+                        open(retry)
+                    });
+                    (closed, opened)
+                })
+                .await;
+            if let Some(closed) = closed {
+                last_closed = Some(closed);
+            }
+            let (Some(opened), Some((access, started))) = (opened, then) else {
+                continue;
+            };
+            if !matches!(&opened, Err(error) if error.kind() == std::io::ErrorKind::Interrupted) {
+                last_closed = None;
+            }
+            let opened = opened.map(Arc::new);
+            serving = opened.as_ref().ok().cloned();
+            cx.update(|cx| {
+                // Ended meanwhile: the job that closes it follows.
+                let result = (!access.is_cancelled()).then(|| {
+                    let assistant = cx.global_mut::<Assistant>();
+                    assistant.external = Some(opened.map_err(|error| error.to_string())?);
+                    assistant.guide.error = None;
+                    Ok(())
+                });
+                started(result, cx);
+                trace_guide(cx);
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
+/// Starts the external server unless it serves already.
+fn open_external(started: Started, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.external.is_some() {
+        return started(Some(Ok(())), cx);
+    }
+    let Some(profile) = assistant.profile.clone() else {
+        return;
+    };
+    let access = Cancel::default();
+    if let Some(before) = assistant.access.replace(access.clone()) {
+        before.cancel();
+    }
+    let port = assistant.port();
+    let token = assistant.var("EVB_MCP_TOKEN");
+    let bridge = assistant.bridge.clone();
+    let until = access.clone();
+    let open = move |retry| server::start_external(&until, &profile, port, retry, token, bridge);
+    let _ = assistant.servers.unbounded_send(ServerJob::Open {
+        access,
+        port,
+        open: Box::new(open),
+        started,
+    });
 }
 
 fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
@@ -393,16 +645,39 @@ pub fn refresh_guide(cx: &mut App) {
     discover_codex(None, cx);
 }
 
-/// Login profiles and CLI discovery can take seconds. On return, check that
-/// the user still wants the change before presenting its confirmation.
-fn discover_codex(change: Option<bool>, cx: &mut App) {
+/// Asks the user to allow External MCP. Until the yes nothing is saved and nothing listens, so a
+/// question that ends in any other way leaves it off. It belongs to `window` and goes with it.
+pub fn ask_external(window: &mut Window, cx: &mut App) {
+    if !cx.has_global::<Assistant>() || cx.global::<Settings>().active.agent_mcp {
+        return;
+    }
+    let assistant = cx.global::<Assistant>();
+    if let Some((_, question)) = assistant.pending {
+        // Another window may show it.
+        show_question(question, window, cx);
+    } else if !assistant.guide.busy {
+        discover_codex(Some(window.window_handle()), cx);
+    }
+}
+
+fn show_question(question: Pending, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id().as_u64();
+    cx.global_mut::<Assistant>().ask(id, question);
+    super::panel::show_guide(window, cx);
+}
+
+/// Login profiles and CLI discovery can take seconds. `ask`: in this window the user wants to
+/// switch External MCP on, and the question depends on whether Codex is there.
+fn discover_codex(ask: Option<AnyWindowHandle>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     if assistant.profile.is_none() {
         return;
     }
     let shell = assistant.shell.clone();
-    if change.is_none() {
-        assistant.guide.busy = true;
+    assistant.guide.busy = true;
+    if ask.is_some() {
+        assistant.guide.off = false;
+        assistant.guide.error = None;
     }
     let task = cx
         .background_executor()
@@ -410,35 +685,20 @@ fn discover_codex(change: Option<bool>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let codex = task.await;
         cx.update(|cx| {
-            if let Some(enable) = change {
-                if cx.global::<Settings>().active.agent_mcp != enable {
-                    return;
-                }
-                let assistant = cx.global_mut::<Assistant>();
-                if assistant.applied.1 == enable || assistant.pending.is_some() {
-                    return;
-                }
-                assistant.pending = Some(match (enable, codex.is_some()) {
-                    (true, false) => Pending::InstallCodex,
-                    (true, true) => Pending::Enable,
-                    (false, true) => Pending::Disable,
-                    (false, false) => {
-                        // Without Codex, disabling just closes the server.
-                        assistant.external = None;
-                        assistant.guide.error = None;
-                        assistant.applied.1 = false;
-                        trace_guide(cx);
-                        cx.refresh_windows();
-                        return;
-                    }
-                });
-                if cx.has_global::<crate::workspace::session::Session>()
-                    && let Some(front) = crate::workspace::session::front(cx)
-                {
-                    let _ = front.update(cx, |_, window, cx| super::panel::show_guide(window, cx));
-                }
-            } else {
-                cx.global_mut::<Assistant>().guide.busy = false;
+            let enabled = cx.global::<Settings>().active.agent_mcp;
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.guide.busy = assistant.registering;
+            if let Some(asked) = ask
+                && !enabled
+                && assistant.pending.is_none()
+            {
+                let question = if codex.is_some() {
+                    Pending::Enable
+                } else {
+                    Pending::InstallCodex
+                };
+                // Closed meanwhile: then nobody asks any more.
+                let _ = asked.update(cx, |_, window, cx| show_question(question, window, cx));
             }
             populate_guide(codex, cx);
             trace_guide(cx);
@@ -446,6 +706,7 @@ fn discover_codex(change: Option<bool>, cx: &mut App) {
         });
     })
     .detach();
+    cx.refresh_windows();
 }
 
 fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
@@ -457,25 +718,30 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let identity = server::identity(port, false, Some(&profile));
     let url = format!("http://127.0.0.1:{port}");
     let launch = std::env::current_exe().map(|exe| codex::launch(&exe, &url));
-    let token = assistant.external_token(&profile);
+    let token = assistant.external_token(profile);
     let guide = &mut assistant.guide;
     guide.server = identity.name.clone();
     guide.url = url;
-    guide.snippets = match (&launch, &token) {
-        (Ok(launch), Ok(token)) => codex::snippets(&identity.name, launch, token).into(),
-        _ => Vec::new(),
-    };
     guide.codex = codex.as_ref().map(|cli| cli.program.clone());
     guide.registration = None;
-    let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
-        return;
-    };
     let name = identity.name;
-    let task = cx
-        .background_executor()
-        .spawn(async move { codex.state(&name, &launch, &token) });
+    let token = cx.background_executor().spawn(async move { token() });
     cx.spawn(async move |cx| {
-        let state = task.await;
+        let token = token.await;
+        cx.update(|cx| {
+            cx.global_mut::<Assistant>().guide.snippets = match (&launch, &token) {
+                (Ok(launch), Ok(token)) => codex::snippets(&name, launch, token).into(),
+                _ => Vec::new(),
+            };
+            cx.refresh_windows();
+        });
+        let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
+            return;
+        };
+        let state = cx
+            .background_executor()
+            .spawn(async move { codex.state(&name, &launch, &token) })
+            .await;
         cx.update(|cx| {
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
@@ -492,95 +758,81 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     .detach();
 }
 
-/// The user's answer to a pending External MCP change.
+/// The user's answer to the open question. Closing it in any way is a no, which changes nothing.
 pub fn answer(confirmed: bool, cx: &mut App) {
-    let Some(pending) = cx.global_mut::<Assistant>().pending.take() else {
+    let Some((_, pending)) = cx.global_mut::<Assistant>().pending.take() else {
         return;
     };
-    match (pending, confirmed) {
-        (Pending::InstallCodex, open) => {
-            if open {
-                cx.open_url(codex::INSTALL_URL);
-            }
-            Settings::set_agent_mcp(false, cx);
+    if confirmed {
+        match pending {
+            Pending::InstallCodex => cx.open_url(codex::INSTALL_URL),
+            Pending::Enable | Pending::Repair => register_external(cx),
         }
-        (Pending::Enable, false) => Settings::set_agent_mcp(false, cx),
-        (Pending::Repair, false) => {}
-        (Pending::Repair, true) => change_external(true, cx),
-        (Pending::Disable, false) => Settings::set_agent_mcp(true, cx),
-        (Pending::Enable, true) => change_external(true, cx),
-        (Pending::Disable, true) => change_external(false, cx),
     }
     trace_guide(cx);
     cx.refresh_windows();
 }
 
-/// Starts or stops the server and adds or removes EVB's Codex entry; a
-/// failed registration puts both the server and the setting back.
-fn change_external(enable: bool, cx: &mut App) {
+/// After the yes: saves the setting, starts the server and adds EVB's Codex entry. If one of them
+/// fails, the setting goes back, and the server with it.
+fn register_external(cx: &mut App) {
+    let was_on = cx.global::<Settings>().active.agent_mcp;
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    if assistant.profile.is_none() {
         return;
-    };
-    let port = assistant.port();
-    let url = format!("http://127.0.0.1:{port}");
-    if enable && assistant.external.is_none() {
-        match server::start_external(
-            &profile,
-            port,
-            assistant.var("EVB_MCP_TOKEN"),
-            assistant.bridge.clone(),
-        ) {
-            Ok(running) => assistant.external = Some(running),
-            Err(error) => {
-                assistant.guide.error = Some(error.to_string());
-                Settings::set_agent_mcp(false, cx);
-                return;
-            }
-        }
     }
-    assistant.applied.1 = enable;
+    assistant.applied.1 = true;
+    assistant.registering = true;
+    assistant.guide.off = false;
     assistant.guide.busy = true;
     assistant.guide.error = None;
-    let name = server::identity(port, false, Some(&profile)).name;
-    let shell = assistant.shell.clone();
-    let launch = std::env::current_exe()
-        .map(|exe| codex::launch(&exe, &url))
-        .map_err(|e| e.to_string());
-    let token = assistant
-        .external_token(&profile)
-        .map_err(|e| e.to_string());
-    let task = cx.background_executor().spawn(async move {
-        let (Some(codex), launch, token) = (providers::codex_cli(&shell), launch?, token?) else {
-            return Ok(None);
+    Settings::set_agent_mcp(true, cx);
+    let started = move |started: Option<Result<(), String>>, cx: &mut App| {
+        let error = match started {
+            Some(Ok(())) => return register_codex(cx),
+            Some(Err(error)) => Some(error),
+            None => None,
         };
-        if enable {
-            codex
-                .register(&name, &launch, &token)
-                .map(|()| Some(Registration::Configured))
-        } else {
-            codex.unregister(&name, &launch, &token).map(Some)
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.registering = false;
+        assistant.guide.busy = false;
+        match error {
+            None => unregister_external(cx),
+            Some(error) => {
+                assistant.guide.error = Some(error);
+                if !was_on {
+                    put_back(cx);
+                }
+            }
         }
-    });
+    };
+    open_external(Box::new(started), cx);
+}
+
+/// What the yes began did not work.
+fn put_back(cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    assistant.close_external();
+    assistant.applied.1 = false;
+    Settings::set_agent_mcp(false, cx);
+}
+
+fn register_codex(cx: &mut App) {
+    let task = change_codex(true, cx);
     cx.spawn(async move |cx| {
-        let result: Result<Option<Registration>, String> = task.await;
+        let result = task.await;
         cx.update(|cx| {
+            let enabled = cx.global::<Settings>().active.agent_mcp;
             let assistant = cx.global_mut::<Assistant>();
+            assistant.registering = false;
             assistant.guide.busy = false;
             match result {
-                Ok(state) => {
-                    if !enable {
-                        assistant.external = None;
-                    }
-                    assistant.guide.registration = state;
-                }
+                // Switched off while Codex took the entry.
+                _ if !enabled => unregister_external(cx),
+                Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
-                    if enable {
-                        assistant.external = None;
-                        assistant.applied.1 = false;
-                        Settings::set_agent_mcp(false, cx);
-                    }
+                    put_back(cx);
                 }
             }
             trace_guide(cx);
@@ -590,10 +842,92 @@ fn change_external(enable: bool, cx: &mut App) {
     .detach();
 }
 
-/// Re-registers EVB's entry after the user confirms (Repair).
-pub fn repair(cx: &mut App) {
-    cx.global_mut::<Assistant>().pending = Some(Pending::Repair);
+/// Switches External MCP off: the access ends and the setting is saved at once. The port and EVB's
+/// Codex entry go afterwards, and an entry that stays is reported.
+pub fn end_external(cx: &mut App) {
+    if !cx.has_global::<Assistant>() {
+        return Settings::set_agent_mcp(false, cx);
+    }
+    let assistant = cx.global_mut::<Assistant>();
+    assistant.close_external();
+    assistant.applied.1 = false;
+    assistant.pending = None;
+    assistant.guide.off = true;
+    assistant.guide.error = None;
+    let registering = assistant.registering;
+    Settings::set_agent_mcp(false, cx);
+    if !registering {
+        unregister_external(cx);
+    }
+    trace_guide(cx);
     cx.refresh_windows();
+}
+
+fn unregister_external(cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.profile.is_none() {
+        return;
+    }
+    assistant.guide.busy = true;
+    let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
+    let task = change_codex(false, cx);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let left = strings.text("settings.agentMcpEntryLeft").to_owned();
+            let kept = strings.text("settings.agentMcpEntryKept").to_owned();
+            let guide = &mut cx.global_mut::<Assistant>().guide;
+            guide.busy = false;
+            match result {
+                Ok(state) => {
+                    if state == Some(Registration::Mismatched) {
+                        guide.error = Some(kept.replace("{name}", &name));
+                    }
+                    guide.registration = state;
+                }
+                Err(error) => {
+                    guide.error = Some(left.replace("{error}", &super::sanitize(&error)));
+                }
+            }
+            trace_guide(cx);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.
+fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, String>> {
+    let assistant = cx.global::<Assistant>();
+    let profile = assistant.profile.clone().unwrap_or_default();
+    let port = assistant.port();
+    let url = format!("http://127.0.0.1:{port}");
+    let name = server::identity(port, false, Some(&profile)).name;
+    let shell = assistant.shell.clone();
+    let launch = std::env::current_exe()
+        .map(|exe| codex::launch(&exe, &url))
+        .map_err(|e| e.to_string());
+    let token = assistant.external_token(profile);
+    cx.background_executor().spawn(async move {
+        let launch = launch?;
+        let token = token().map_err(|e| e.to_string())?;
+        let Some(codex) = providers::codex_cli(&shell) else {
+            return Ok(None);
+        };
+        if add {
+            codex
+                .register(&name, &launch, &token)
+                .map(|()| Some(Registration::Configured))
+        } else {
+            codex.unregister(&name, &launch, &token).map(Some)
+        }
+    })
+}
+
+/// Re-registers EVB's entry after the user confirms (Repair).
+pub fn repair(window: &mut Window, cx: &mut App) {
+    show_question(Pending::Repair, window, cx);
 }
 
 /// Kills every provider and closes both servers; never waits on a provider.
@@ -605,7 +939,8 @@ pub fn shutdown(cx: &mut App) {
     if let Some(mut chats) = assistant.chats.take() {
         chats.shutdown();
     }
-    assistant.external = None;
+    assistant.probing.end();
+    assistant.close_external();
     assistant.embedded.lock().unwrap().take();
 }
 
@@ -743,20 +1078,24 @@ fn store(profile: &std::path::Path) -> secrets::Store {
 /// The provider instance one tab talks to.
 pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     let assistant = cx.global::<Assistant>();
-    assistant
-        .panels
-        .get(owner)
-        .and_then(|p| p.instance.clone())
-        .or_else(|| assistant.selected.clone())
+    match assistant.panels.get(owner) {
+        Some(panel) if panel.choose_again => None,
+        Some(panel) if panel.instance.is_some() => panel.instance.clone(),
+        _ => assistant.default_instance(),
+    }
 }
 
 /// Chooses one tab's instance; other open tabs keep the one they showed.
 pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let prior = assistant.selected.replace(id.clone());
+    let prior = assistant.default_instance();
+    assistant.selected = Some(id.clone());
+    assistant.choose_again = false;
+    persist_preferences(assistant);
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
             panel.instance = Some(id.clone());
+            panel.choose_again = false;
         } else if panel.instance.is_none() {
             panel.instance = prior.clone();
         }
@@ -764,32 +1103,70 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     refresh_secrets(&id, cx);
 }
 
-/// Reads one instance's secret fields from the credential service.
-pub fn refresh_secrets(instance: &str, cx: &mut App) {
+/// Work for the credential service. It can wait for a password or hang, so it never runs on the UI
+/// thread; one at a time and in order, so a read sees every earlier write.
+enum KeyringJob {
+    /// The secret fields of an instance, as it is when the read starts.
+    Read(String),
+    Run(KeyringTurn),
+}
+
+/// Runs on the UI thread when the turn of a change comes. What it was asked for can be out of date by
+/// then, so this decides whether anything reaches the credential service.
+type KeyringTurn = Box<dyn FnOnce(&mut App) -> Option<KeyringWork>>;
+
+type KeyringWork = Box<dyn FnOnce(&secrets::Store) -> Landing + Send>;
+
+/// What the UI thread does with the answer.
+type Landing = Box<dyn FnOnce(&mut App) + Send>;
+
+fn start_keyring(mut jobs: mpsc::UnboundedReceiver<KeyringJob>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(job) = jobs.next().await {
+            let Some((store, work)) = cx.update(|cx| keyring_work(job, cx)) else {
+                continue;
+            };
+            let land = cx
+                .background_executor()
+                .spawn(async move { work(&store) })
+                .await;
+            cx.update(|cx| land(cx));
+        }
+    })
+    .detach();
+}
+
+fn keyring_work(job: KeyringJob, cx: &mut App) -> Option<(secrets::Store, KeyringWork)> {
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
-        return;
-    };
-    let Some(instance) = assistant
-        .instances
-        .as_ref()
-        .and_then(|all| all.iter().find(|i| i.id == instance))
-    else {
-        return;
-    };
+    let profile = assistant.profile.clone()?;
+    #[cfg(not(test))]
     let store = store(&profile);
-    let secrets = instance
+    #[cfg(test)]
+    let store = match &assistant.test_keyring {
+        Some(memory) => secrets::Store::open(&profile, Box::new(memory.clone())),
+        None => store(&profile),
+    };
+    let work: KeyringWork = match job {
+        KeyringJob::Run(turn) => turn(cx)?,
+        KeyringJob::Read(id) => {
+            assistant.reading.remove(&id);
+            let instance = assistant.instance(&id)?.clone();
+            Box::new(move |store: &secrets::Store| read_secrets(store, instance))
+        }
+    };
+    Some((store, work))
+}
+
+fn read_secrets(store: &secrets::Store, instance: Instance) -> Landing {
+    let variables: Vec<_> = instance
         .environment
         .iter()
         .filter(|e| e.secret)
         .map(|e| {
+            let field = providers::store::env_field(&e.name);
             (
                 e.name.clone(),
-                store.get(
-                    &instance.id,
-                    &providers::store::env_field(&e.name),
-                    e.legacy_blob,
-                ),
+                store.get(&instance.id, &field, e.legacy_blob),
             )
         })
         .collect();
@@ -800,65 +1177,246 @@ pub fn refresh_secrets(instance: &str, cx: &mut App) {
             instance.launch_args_blob,
         )
     });
-    match arguments {
-        Some(secret) => assistant.launch_args.insert(instance.id.clone(), secret),
-        None => assistant.launch_args.remove(&instance.id),
-    };
-    assistant.secrets.insert(instance.id.clone(), secrets);
+    Box::new(move |cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.secrets.insert(instance.id.clone(), variables);
+        if let Some(arguments) = arguments {
+            assistant.launch_args.insert(instance.id.clone(), arguments);
+        }
+        assistant.forget_dropped(&instance.id);
+        cx.refresh_windows();
+    })
+}
+
+/// Reads one instance's secret fields from the credential service again. What was read before stays
+/// until the answer, and a field without an entry is not read yet.
+pub fn refresh_secrets(instance: &str, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.profile.is_none() {
+        return;
+    }
+    if assistant.forget_dropped(instance) && assistant.reading.insert(instance.to_owned()) {
+        let _ = assistant
+            .keyring
+            .unbounded_send(KeyringJob::Read(instance.to_owned()));
+    }
+}
+
+/// The answer to a change that waits for the credential service.
+pub type Saved = oneshot::Receiver<Result<(), Refused>>;
+
+fn answered(result: Result<(), Refused>) -> Saved {
+    let (tell, told) = oneshot::channel();
+    let _ = tell.send(result);
+    told
+}
+
+fn queue(turn: impl FnOnce(&mut App) -> Option<KeyringWork> + 'static, cx: &App) {
+    let _ = cx
+        .global::<Assistant>()
+        .keyring
+        .unbounded_send(KeyringJob::Run(Box::new(turn)));
+}
+
+/// The state of `Assistant::taken` that a save of these values depends on.
+fn taken(id: &str, values: &Values, cx: &App) -> Vec<Option<u64>> {
+    let taken = &cx.global::<Assistant>().taken;
+    let fields = values.iter().map(|(field, _)| Some(field.clone()));
+    std::iter::once(None)
+        .chain(fields)
+        .map(|field| taken.get(&(id.to_owned(), field)).copied())
+        .collect()
+}
+
+fn take(id: &str, field: Option<&String>, cx: &mut App) {
+    let key = (id.to_owned(), field.cloned());
+    *cx.global_mut::<Assistant>().taken.entry(key).or_default() += 1;
+}
+
+/// Removes values the file does not name any more. A value the service keeps cannot be used, but the
+/// user has to know about it.
+fn clean_up(
+    remove: impl FnOnce(&secrets::Store) -> Result<(), Refused> + Send + 'static,
+    cx: &App,
+) {
+    let work: KeyringWork = Box::new(move |store| {
+        let result = remove(store);
+        Box::new(move |cx| {
+            if result.is_err() {
+                cx.global_mut::<Assistant>().unremoved += 1;
+                cx.refresh_windows();
+            }
+        })
+    });
+    queue(move |_| Some(work), cx);
 }
 
 /// Stores a value for a secret variable: explicit reauthorization. As with
 /// any change of what it was started with, the instance's processes stop.
-pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Result<(), Refused> {
+pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Saved {
     let values = vec![(providers::store::env_field(name), value.to_owned())];
-    edit_instance(instance, values, |_| {}, cx)
+    store_values(instance, values, |_| {}, cx)
 }
 
 /// Deletes the value of a secret variable: it stays revoked until a new one
 /// is stored.
-pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), Refused> {
-    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
-        return Ok(());
-    };
-    let result = store(&profile).revoke(instance, &providers::store::env_field(name));
-    saved(instance, true, result.map_err(Into::into), cx)
+pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Saved {
+    let (id, field) = (instance.to_owned(), providers::store::env_field(name));
+    if let Some(profile) = cx.global::<Assistant>().profile.clone() {
+        take(&id, Some(&field), cx);
+        let fields = std::slice::from_ref(&field);
+        let retired = providers::store::references(&profile).retire_fields(&id, fields);
+        if let Err(failure) = retired {
+            return answered(Err(failure.into()));
+        }
+    }
+    let (tell, told) = oneshot::channel();
+    let work: KeyringWork = Box::new(move |store| {
+        let result = store.revoke(&id, &field).map_err(Refused::from);
+        Box::new(move |cx| {
+            let _ = tell.send(saved(&id, true, result, cx));
+        })
+    });
+    queue(move |_| Some(work), cx);
+    told
 }
 
-/// Changes one instance in Next's own `providers.json`; `values` are new
-/// values of its secret fields.
+/// Changes one instance in Next's own `providers.json`, at once. New values of its secret fields go
+/// through `store_values`.
 pub fn edit_instance(
     id: &str,
-    values: Values,
     change: impl FnOnce(&mut Instance),
     cx: &mut App,
 ) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    let result = providers::store::edit(&profile, &store(&profile), id, &values, change);
-    let restart = match &result {
-        Ok((before, after)) => !values.is_empty() || !before.starts_like(after),
-        Err(refused) => *refused == Refused::SecretNotRemoved,
+    let (restart, result) = put_edit(&profile, id, change, cx);
+    saved(id, restart, result, cx)
+}
+
+/// Whether the instance now starts differently, and the outcome.
+fn put_edit(
+    profile: &std::path::Path,
+    id: &str,
+    change: impl FnOnce(&mut Instance),
+    cx: &mut App,
+) -> (bool, Result<(), Refused>) {
+    match providers::store::put_edit(profile, id, change) {
+        Ok((before, after)) => {
+            let dropped = providers::store::dropped_fields(&before, &after);
+            if !dropped.is_empty() {
+                for field in &dropped {
+                    take(id, Some(field), cx);
+                }
+                let id = id.to_owned();
+                clean_up(
+                    move |store| providers::store::revoke_fields(store, &id, &dropped),
+                    cx,
+                );
+            }
+            (!before.starts_like(&after), Ok(()))
+        }
+        Err(refused) => (false, Err(refused)),
+    }
+}
+
+/// Stores new `values` of an instance's secret fields, then makes `change` in the file. `change` runs
+/// on the instance as the file has it by then, and before to be checked. Refused if the values of the
+/// instance or of these fields were taken away meanwhile, so that Reset is not undone.
+pub fn store_values(
+    id: &str,
+    values: Values,
+    change: impl Fn(&mut Instance) + Send + 'static,
+    cx: &mut App,
+) -> Saved {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
+        return answered(Ok(()));
     };
-    saved(id, restart, result.map(|_| ()), cx)
+    if let Err(refused) = providers::store::check_edit(&profile, id, &change) {
+        return answered(saved(id, false, Err(refused), cx));
+    }
+    let id = id.to_owned();
+    let asked = taken(&id, &values, cx);
+    let (tell, told) = oneshot::channel();
+    queue(
+        move |cx| {
+            let current = if taken(&id, &values, cx) == asked {
+                providers::store::check_edit(&profile, &id, &change)
+            } else {
+                Err(providers::store::unknown(&id))
+            };
+            if let Err(refused) = current {
+                let _ = tell.send(saved(&id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                let stored = providers::store::set_values(store, &id, &values);
+                Box::new(move |cx| {
+                    // What took the values away has also queued their removal.
+                    let result = if taken(&id, &values, cx) == asked {
+                        stored.and_then(|()| put_edit(&profile, &id, change, cx).1)
+                    } else {
+                        Err(providers::store::unknown(&id))
+                    };
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
+        cx,
+    );
+    told
 }
 
 /// Adds an instance.
-pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Result<(), Refused> {
+pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Saved {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
-        return Ok(());
+        return answered(Ok(()));
     };
-    let id = instance.id.clone();
-    let result = providers::store::add(&profile, &store(&profile), instance, &values);
-    saved(&id, true, result, cx)
+    if let Err(refused) = providers::store::check_add(&profile, instance.clone()) {
+        return answered(saved(&instance.id, false, Err(refused), cx));
+    }
+    let (tell, told) = oneshot::channel();
+    queue(
+        move |cx| {
+            // Another window can have added the id by now, and its values stay.
+            if let Err(refused) = providers::store::check_add(&profile, instance.clone()) {
+                let _ = tell.send(saved(&instance.id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                // An id used before starts without the values of its last owner.
+                let stored = store
+                    .forget(&instance.id)
+                    .map_err(Refused::from)
+                    .and_then(|()| providers::store::set_values(store, &instance.id, &values));
+                Box::new(move |cx| {
+                    let id = instance.id.clone();
+                    let result =
+                        stored.and_then(|()| providers::store::put_add(&profile, instance));
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
+        cx,
+    );
+    told
 }
 
-/// Deletes an instance with its secrets, or resets a default slot.
+/// Deletes an instance with its secrets, or resets a default slot. By the answer no value of it can be
+/// used any more; the credential service deletes them afterwards.
 pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    let result = providers::store::remove(&profile, &store(&profile), id);
+    let result = providers::store::put_remove(&profile, id);
+    if result.is_ok() {
+        take(id, None, cx);
+        cx.global_mut::<Assistant>()
+            .forget_choice(|used| used == id);
+        let id = id.to_owned();
+        clean_up(move |store| store.forget(&id).map_err(Refused::from), cx);
+    }
     saved(id, true, result, cx)
 }
 
@@ -874,12 +1432,7 @@ fn saved(
     load_instances(cx);
     refresh_secrets(id, cx);
     let assistant = cx.global_mut::<Assistant>();
-    let instance = assistant
-        .instances
-        .iter()
-        .flatten()
-        .find(|i| i.id == id)
-        .cloned();
+    let instance = assistant.instance(id).cloned();
     if restart {
         assistant.catalogs.remove(id);
         assistant.probes.remove(id);
@@ -906,29 +1459,23 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load(&profile) {
         providers::Load::Ok(instances) => {
-            if assistant
-                .selected
-                .as_ref()
-                .is_none_or(|s| !instances.iter().any(|i| &i.id == s))
-            {
-                assistant.selected = instances.iter().find(|i| i.enabled).map(|i| i.id.clone());
-            }
-            // A tab whose instance is gone follows the default again.
-            for panel in assistant.panels.values_mut() {
-                if let Some(id) = &panel.instance
-                    && !instances.iter().any(|i| &i.id == id)
-                {
-                    panel.instance = None;
-                }
-            }
+            // Also one that left the file in another way.
+            assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
+            assistant.instances = Some(instances);
+            assistant.instances_error = None;
             let used: HashSet<String> = assistant
                 .panels
                 .values()
                 .filter_map(|p| p.instance.clone())
-                .chain(assistant.selected.clone())
+                .chain(assistant.default_instance())
                 .collect();
-            assistant.instances = Some(instances);
-            assistant.instances_error = None;
+            if !std::mem::replace(&mut assistant.swept, true) {
+                let work: KeyringWork = Box::new(|store| {
+                    store.delete_retired();
+                    Box::new(|_| {})
+                });
+                queue(move |_| Some(work), cx);
+            }
             for id in used {
                 refresh_secrets(&id, cx);
             }
@@ -963,7 +1510,10 @@ pub fn choice_for(owner: &DocumentTab, instance_id: &str, cx: &App) -> Choice {
 /// What the tab's next turn passes to its provider.
 pub fn settings_for(owner: &DocumentTab, instance: &Instance, cx: &App) -> models::Settings {
     let choice = choice_for(owner, &instance.id, cx);
-    models::resolve(&catalog(instance, cx), &choice)
+    match cx.global::<Assistant>().catalogs.get(&instance.id) {
+        Some(Catalog::Ready(_)) => models::resolve(&catalog(instance, cx), &choice),
+        _ => models::unresolved(instance.driver, &choice),
+    }
 }
 
 /// Updates one tab's model/effort/speed choice without altering other open tabs (§7 C9),
@@ -1025,6 +1575,8 @@ fn persist_preferences(assistant: &Assistant) {
         return;
     };
     let mut prefs = models::Preferences::default();
+    prefs.selected = assistant.selected.clone();
+    prefs.choose_again = assistant.choose_again;
     prefs.choices = assistant.choices.clone();
     prefs.favorites = assistant.favorites.clone();
     if let Err(error) = prefs.save(profile) {
@@ -1053,6 +1605,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     assistant.probes.insert(instance.id.clone(), run);
     let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
+    let children = assistant.probing.clone();
     sync_checking_delay(cx);
     let instance = instance.clone();
     let strings = cx.global::<Settings>().active.strings.clone();
@@ -1068,9 +1621,9 @@ pub fn probe(instance: &Instance, cx: &mut App) {
         let driver = instance.driver;
         let result = match providers::prepare(&instance, &store(&profile), &shell) {
             Ok(launch) => {
-                status.version = account::version(driver, &launch, &cwd);
+                status.version = account::version(driver, &launch, &cwd, &children);
                 status.home = account::home(driver, &launch);
-                providers::probe(driver, launch, &cwd)
+                providers::probe(driver, launch, &cwd, &children)
             }
             Err(providers::Blocked::MissingNode) => {
                 Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
@@ -1078,6 +1631,9 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
         };
+        if children.ended() {
+            return;
+        }
         status.checked = Instant::now();
         status.auth = match &result {
             Ok(report) => report.auth.clone(),
@@ -1175,7 +1731,13 @@ fn schedule_usage(cx: &mut App) {
                 continue;
             }
             last = Some(started.elapsed());
-            let state = cx.update(|cx| usage::State::from_settings(cx.global::<Settings>().raw()));
+            let (state, consent) = cx.update(|cx| {
+                let settings = cx.global::<Settings>();
+                (
+                    usage::State::from_settings(settings.raw()),
+                    settings.usage_consent(),
+                )
+            });
             let automation = cx.update(|cx| cx.global::<Assistant>().automation);
             let endpoint = std::env::var("EVB_USAGE_PING_ENDPOINT")
                 .ok()
@@ -1195,7 +1757,7 @@ fn schedule_usage(cx: &mut App) {
                         &endpoint,
                         &website,
                         &usage::Count::this_build(),
-                        &usage::Https,
+                        &usage::WhileAllowed(consent, usage::Https),
                     )
                 })
                 .await;
