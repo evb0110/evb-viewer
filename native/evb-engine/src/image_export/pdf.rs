@@ -387,8 +387,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1);
     let print_dpi = options.print_dpi.unwrap_or(PRINT_DPI);
     let mut print_resolution = (print_dpi, None);
-    // Keep the source page (not its position in the selection) in the error
-    // envelope. Only the desktop knows the original file behind its snapshot.
+    // Name the source page (not its position in the selection) in plain text so
+    // every caller can read it and the desktop can localize it beside the file name.
     let page_error = |page: u32, error: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
         if print
             || !matches!(
@@ -399,10 +399,14 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             return error;
         }
         let error = evb_native_support::NativeErrorEnvelope::from_error(error.as_ref());
-        Box::new(NativeError::new(
-            error.code,
-            format!("[page={page}] {}", error.message),
-        ))
+        let message = if error.message.starts_with(&format!("Page {page}: "))
+            || error.message.starts_with(&format!("Page {page} "))
+        {
+            error.message
+        } else {
+            format!("Page {page}: {}", error.message)
+        };
+        Box::new(NativeError::new(error.code, message))
     };
     let mut geometry = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;

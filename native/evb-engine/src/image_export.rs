@@ -301,87 +301,94 @@ pub(super) fn export_encoded_batched<T: Send>(
             1
         };
     host.progress(0, total)?;
-    let mut output = std::io::BufWriter::new(host.create("output")?);
-    let mut report = ExportReport::default();
-    let persist_checkpoints = !options.is_print();
-    let budget_bytes = decoded_batch_budget(host.memory_mb());
-    type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
-    let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
-        run_ordered_batch(
-            pages.iter().copied().enumerate(),
-            max_workers,
-            budget_bytes,
-            |(index, page)| {
-                let name = if !options.is_print()
-                    && matches!(
-                        options.format,
-                        ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
-                    ) {
-                    format!("image-exact-v1-{page}")
-                } else {
-                    format!("image-{page}")
-                };
-                let suffix = options.suffix(index, page, pages.len());
-                if let Some(bytes) = host.scratch(&name)? {
-                    return Ok(BatchStep::Ready((index, name, suffix, bytes)));
-                }
-                let (prepared, weight) = prepare_page(page)?;
-                Ok(BatchStep::Work {
-                    input: (index, page, name, suffix, prepared),
-                    weight,
-                })
-            },
-            |(index, page, name, suffix, prepared), _| {
-                let bytes = encode_page(page, prepared).map_err(sendable)?;
-                Ok::<_, NativeError>((index, name, suffix, bytes))
-            },
-            |out| {
-                let (index, name, suffix, bytes, fresh) = match out {
-                    BatchOutput::Ready((index, name, suffix, bytes)) => {
-                        (index, name, suffix, bytes, false)
+    let result = (|| -> Result<ExportReport> {
+        let mut output = std::io::BufWriter::new(host.create("output")?);
+        let mut report = ExportReport::default();
+        let persist_checkpoints = !options.is_print();
+        let budget_bytes = decoded_batch_budget(host.memory_mb());
+        type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
+        let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
+            run_ordered_batch(
+                pages.iter().copied().enumerate(),
+                max_workers,
+                budget_bytes,
+                |(index, page)| {
+                    let name = if !options.is_print()
+                        && matches!(
+                            options.format,
+                            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
+                        ) {
+                        format!("image-exact-v1-{page}")
+                    } else {
+                        format!("image-{page}")
+                    };
+                    let suffix = options.suffix(index, page, pages.len());
+                    if let Some(bytes) = host.scratch(&name)? {
+                        return Ok(BatchStep::Ready((index, name, suffix, bytes)));
                     }
-                    BatchOutput::Worked((index, name, suffix, bytes)) => {
-                        (index, name, suffix, bytes, true)
+                    let (prepared, weight) = prepare_page(page)?;
+                    Ok(BatchStep::Work {
+                        input: (index, page, name, suffix, prepared),
+                        weight,
+                    })
+                },
+                |(index, page, name, suffix, prepared), _| {
+                    let bytes = encode_page(page, prepared).map_err(sendable)?;
+                    Ok::<_, NativeError>((index, name, suffix, bytes))
+                },
+                |out| {
+                    let (index, name, suffix, bytes, fresh) = match out {
+                        BatchOutput::Ready((index, name, suffix, bytes)) => {
+                            (index, name, suffix, bytes, false)
+                        }
+                        BatchOutput::Worked((index, name, suffix, bytes)) => {
+                            (index, name, suffix, bytes, true)
+                        }
+                    };
+                    if fresh && persist_checkpoints {
+                        host.checkpoint(&name, &bytes)?;
                     }
-                };
-                if fresh && persist_checkpoints {
-                    host.checkpoint(&name, &bytes)?;
-                }
-                write(name, suffix, &bytes)?;
-                host.progress(index as u32 + 1, total)?;
+                    write(name, suffix, &bytes)?;
+                    host.progress(index as u32 + 1, total)?;
+                    Ok(())
+                },
+            )
+        };
+        match options.format {
+            ExportFormat::Zip => {
+                let mut zip = ZipWriter::new_stream(&mut output);
+                visit(&mut |_, suffix, bytes| {
+                    zip.start_file(
+                        format!("document-pages{suffix}.jpg"),
+                        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                    )?;
+                    zip.write_all(bytes)?;
+                    Ok(())
+                })?;
+                zip.finish()?;
+            }
+            ExportFormat::MultipageTiff => {
+                let mut frames = Vec::with_capacity(pages.len());
+                visit(&mut |name, _, bytes| {
+                    frames.push(tiff::Frame::from_checkpoint(name, bytes)?);
+                    Ok(())
+                })?;
+                tiff::combine(host, options, &frames, &mut output, &mut report)?;
+            }
+            _ => visit(&mut |_, suffix, bytes| {
+                report.add(suffix, bytes.len() as u64);
+                output.write_all(bytes)?;
                 Ok(())
-            },
-        )
-    };
-    match options.format {
-        ExportFormat::Zip => {
-            let mut zip = ZipWriter::new_stream(&mut output);
-            visit(&mut |_, suffix, bytes| {
-                zip.start_file(
-                    format!("document-pages{suffix}.jpg"),
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-                )?;
-                zip.write_all(bytes)?;
-                Ok(())
-            })?;
-            zip.finish()?;
+            })?,
         }
-        ExportFormat::MultipageTiff => {
-            let mut frames = Vec::with_capacity(pages.len());
-            visit(&mut |name, _, bytes| {
-                frames.push(tiff::Frame::from_checkpoint(name, bytes)?);
-                Ok(())
-            })?;
-            tiff::combine(host, options, &frames, &mut output, &mut report)?;
-        }
-        _ => visit(&mut |_, suffix, bytes| {
-            report.add(suffix, bytes.len() as u64);
-            output.write_all(bytes)?;
-            Ok(())
-        })?,
+        output.flush()?;
+        Ok(report)
+    })();
+    if result.is_err() {
+        // Drop the writer before removing so Windows can unlink the partial file too.
+        let _ = host.remove("output");
     }
-    output.flush()?;
-    Ok(report)
+    result
 }
 
 fn exact_png_output_bound(row_bytes: u64, height: u32) -> Option<u64> {

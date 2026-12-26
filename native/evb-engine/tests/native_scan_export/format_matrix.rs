@@ -426,9 +426,14 @@ fn damaged_scan_export_names_the_source_page_in_a_selection() {
     );
     assert_eq!(result["type"], "error", "{result}");
     assert!(
-        result["message"].as_str().unwrap().starts_with("[page=2] "),
+        result["message"].as_str().unwrap().starts_with("Page 2: "),
         "{result}"
     );
+    assert!(!fs::read_dir(dir.0.join("selected")).unwrap().any(|e| e
+        .unwrap()
+        .path()
+        .join("output")
+        .exists()));
 }
 
 #[test]

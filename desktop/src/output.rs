@@ -368,6 +368,19 @@ fn valid_pages(pages: &[u32], total: u32) -> bool {
         && pages.windows(2).all(|pair| pair[0] < pair[1])
 }
 
+/// Reads the engine's plain-text `Page N: detail` or `Page N ...` prefix so the
+/// desktop can localize the page beside the original file name.
+fn parse_page_prefix(message: &str) -> Option<(u32, Option<&str>)> {
+    let rest = message.strip_prefix("Page ")?;
+    if let Some((page, detail)) = rest.split_once(": ")
+        && let Ok(page) = page.parse::<u32>()
+    {
+        return Some((page, Some(detail)));
+    }
+    let (page, _) = rest.split_once(' ')?;
+    Some((page.parse::<u32>().ok()?, None))
+}
+
 impl Export {
     pub(crate) fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
         let mut job = match format {
@@ -437,11 +450,7 @@ impl Export {
         };
         let receipt = format!("{title} · {}", error.message);
         let mut line = line.to_owned();
-        if let Some((page, detail)) = error
-            .message
-            .strip_prefix("[page=")
-            .and_then(|v| v.split_once("] "))
-            && let Ok(page) = page.parse::<u32>()
+        if let Some((page, detail)) = parse_page_prefix(&error.message)
             && self.pages.contains(&page)
             && let Some(name) = source.file_name()
         {
@@ -449,7 +458,9 @@ impl Export {
                 "{line} · {}",
                 strings.file_page(&name.to_string_lossy(), Some(page))
             );
-            error.message = detail.to_owned();
+            if let Some(detail) = detail {
+                error.message = detail.to_owned();
+            }
         }
         OutputNotice::diagnostic(line, error).with_receipt(receipt)
     }
