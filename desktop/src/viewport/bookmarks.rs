@@ -4664,7 +4664,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_slow_double_click_never_renames_the_row_that_moved_under_it(cx: &mut gpui::TestAppContext) {
+    fn a_slow_double_click_never_renames_a_different_row(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-slow-click", five(), cx);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4677,7 +4677,9 @@ mod tests {
         title_click(at, 2, cx); // C now occupies the same spot.
         assert_eq!(chosen(&view, cx), ["B"]);
         cx.update(|_, cx| {
-            view.update(cx, |viewer, _| assert!(viewer.outline().unwrap().rename.is_none()))
+            view.update(cx, |viewer, _| {
+                assert!(viewer.outline().unwrap().rename.is_none());
+            })
         });
         let _ = std::fs::remove_dir_all(dir);
     }
