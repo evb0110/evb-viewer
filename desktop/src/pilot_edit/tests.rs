@@ -2880,6 +2880,76 @@ fn edits_whose_file_is_away_at_the_start_wait_for_it() {
     }
 }
 
+#[test]
+fn a_save_cannot_adopt_a_rewrite_seen_only_by_the_change_time() {
+    use store::drill::testing;
+    let root = tempfile::tempdir().unwrap();
+    // Opening and writing fall in different ticks, even on a fast local disk.
+    testing::stop_clock();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    testing::clear();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::io::Write::write_all(&mut file, b"OTHER").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    let mut slot = edits.document.directory.lock().unwrap();
+    let directory = slot.as_mut().unwrap();
+    testing::take_read();
+    assert!(edits.document.base(directory).is_err());
+    assert_eq!(testing::take_read(), 0, "a change time needs no full read");
+    assert!(std::fs::read(&source).unwrap().starts_with(b"OTHER"));
+}
+
+#[test]
+fn a_save_cannot_adopt_a_rewrite_before_the_first_private_copy() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("large.pdf");
+    File::create_new(&source)
+        .unwrap()
+        .set_len(65 << 20)
+        .unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    // On a volume without change times, only the sample can catch the rewrite.
+    store::drill::testing::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    let edits = PilotEdit::new(source.clone(), Some(store));
+    edits.remember_sample(64 << 20);
+    let mut slot = edits.document.directory.lock().unwrap();
+    store::fsio::NO_CLONE.set(true);
+    let directory = ensure_directory(
+        &mut slot,
+        &edits.document,
+        &source,
+        &engine::file_revision(&source).unwrap(),
+    )
+    .unwrap();
+    store::fsio::NO_CLONE.set(false);
+    let original = store::witness::path_fact(&source).unwrap();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.write_all(b"OTHER").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert_eq!(store::witness::path_fact(&source).unwrap(), original);
+    store::drill::testing::take_read();
+    let base = edits.document.base(directory);
+    let full_read = store::drill::testing::take_read();
+    store::drill::testing::clear();
+    assert!(
+        base.is_err(),
+        "Save took the other writer's file as its input"
+    );
+    assert!(directory.snapshot().opened_content().is_none());
+    assert_eq!(full_read, 0, "the differing sample suffices");
+    let mut prefix = [0; 5];
+    std::io::Read::read_exact(&mut File::open(source).unwrap(), &mut prefix).unwrap();
+    assert_eq!(&prefix, b"OTHER");
+}
+
 /// The pages are read from the path after the content was. A sync program that puts another file of the same
 /// size and time there, before or during that read, must not lend its pages to the opened content.
 #[test]

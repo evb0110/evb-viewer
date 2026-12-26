@@ -189,7 +189,7 @@ struct Slot {
     originals: std::sync::OnceLock<original_labels::Originals>,
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
-    fact: Option<String>,
+    seen: Option<store::witness::Seen>,
     content: std::sync::OnceLock<String>,
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
@@ -215,6 +215,31 @@ struct Slot {
 }
 
 impl Slot {
+    fn fact(&self) -> Option<&str> {
+        self.seen.as_ref().map(store::witness::Seen::fact)
+    }
+
+    /// Before accepting a late copy or hash as the opened version. A sample
+    /// can disprove identity, never authorize deletion of a displaced file.
+    fn check_opening(&self, path: &Path) -> Result<(), Error> {
+        let Some(seen) = &self.seen else {
+            return Ok(());
+        };
+        let now = store::witness::approval(path)?.ok_or_else(changed)?;
+        match seen.changed(&now) {
+            Some(false) => Ok(()),
+            Some(true) => Err(changed()),
+            None => {
+                if let Some(known) = self.sample.get()
+                    && sample(path)? != *known
+                {
+                    return Err(changed());
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
     fn keep_draft_copy(&self) -> Result<(), String> {
         let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
@@ -242,7 +267,7 @@ impl Slot {
                 requires_save_as: unplaced,
                 pages_missing: false,
                 working: None,
-                version: self.fact.clone(),
+                version: self.fact().map(str::to_owned),
             };
         };
         let state = document.state();
@@ -277,7 +302,7 @@ impl Slot {
     fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
         use std::io::Seek;
         let mut file = self.opened.as_ref().ok_or_else(changed)?.lock().unwrap();
-        if store::witness::metadata_fact(&file).ok() != self.fact
+        if store::witness::metadata_fact(&file).ok().as_deref() != self.fact()
             && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
         {
             return Err(changed());
@@ -291,7 +316,7 @@ impl Slot {
     fn unchanged(&self, path: &Path) -> Option<String> {
         let mut file = File::open(path).ok()?;
         let fact = store::witness::metadata_fact(&file).ok()?;
-        if self.fact.as_ref() == Some(&fact) {
+        if self.fact() == Some(fact.as_str()) {
             return Some(fact);
         }
         let length = file.metadata().ok()?.len();
@@ -410,7 +435,12 @@ impl Slot {
         };
         let opened = match self.content.get() {
             Some(content) => content.clone(),
-            None => content(&mut File::open(path)?)?,
+            None => {
+                self.check_opening(Path::new(path))?;
+                let opened = content(&mut File::open(path)?)?;
+                self.check_opening(Path::new(path))?;
+                opened
+            }
         };
         directory
             .describe_opened(&opened, None, None)
@@ -420,10 +450,7 @@ impl Slot {
     /// Notes the content of a file read since it opened, before the first edits are stored: they come back
     /// after a crash also where the volume has numbered the file anew. `keep_copy` does more, later.
     fn describe_known(&self, directory: &mut DocumentDirectory) {
-        let is_opened = store::witness::same(
-            directory.snapshot().baseline.as_deref(),
-            self.fact.as_deref(),
-        );
+        let is_opened = store::witness::same(directory.snapshot().baseline.as_deref(), self.fact());
         if let Some(content) = self.content.get().filter(|_| is_opened)
             && let Err(error) = directory.describe_opened(content, None, None)
         {
@@ -475,7 +502,13 @@ impl Slot {
             let Some(directory) = slot.as_mut() else {
                 return Ok(());
             };
-            if directory.snapshot().current.is_some() || directory.clone_destination().is_ok() {
+            if directory.snapshot().current.is_some() {
+                return Ok(());
+            }
+            if let Some(path) = directory.snapshot().destination.as_deref() {
+                self.check_opening(Path::new(path))?;
+            }
+            if directory.clone_destination().is_ok() {
                 return Ok(());
             }
             let manifest = directory.snapshot();
@@ -503,6 +536,7 @@ impl Slot {
         };
         let kept = (|| {
             if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
+                self.check_opening(Path::new(&destination))?;
                 let mut slot = self.directory.lock().unwrap();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -688,7 +722,7 @@ fn holds_content(path: &Path, opened: &str) -> Option<String> {
 pub enum OpenedContent {
     /// The content witness of the whole file.
     Whole(String),
-    /// The `sample` of a large one. It only settles the settings of Scan Cleanup, never a Save or a recovery.
+    /// The `sample` of a large one. A match is not a proof of identity.
     Sample(String),
 }
 
@@ -1352,6 +1386,8 @@ fn ensure_directory<'a>(
         // A second view opened after the replacement names the new file, not the one the edits are on.
         let other = !moved
             && (engine::file_revision(source)? != revision
+                || (document.fact().is_some()
+                    && store::witness::path_fact(source)?.as_deref() != document.fact())
                 || document.opened.as_ref().is_some_and(|file| {
                     engine::handle_revision(&file.lock().unwrap())
                         .is_ok_and(|opened| opened != revision)
@@ -1380,10 +1416,11 @@ fn ensure_directory<'a>(
                 },
             )
         } else {
+            let can_clone = document.check_opening(source).is_ok();
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
                 .map(|mut directory| {
                     // At once where that is free; `keep_copy` handles the other disks.
-                    if directory.clone_destination().is_err() {
+                    if !can_clone || directory.clone_destination().is_err() {
                         document.describe_known(&mut directory);
                     }
                     directory
@@ -1404,9 +1441,12 @@ impl PilotEdit {
         Self {
             source,
             document: Arc::new(Slot {
-                fact: opened
-                    .as_ref()
-                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                seen: opened.as_ref().and_then(|file| {
+                    Some(store::witness::Seen::at(
+                        file,
+                        &store::witness::stat(file).ok()?,
+                    ))
+                }),
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
@@ -1446,20 +1486,22 @@ impl PilotEdit {
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
         let slot = &self.document;
-        if slot.content.get().is_some() || slot.fact.is_none() {
+        if slot.content.get().is_some() || slot.seen.is_none() {
             return;
         }
         // Its own handle: a Save may need the cursor of the other one meanwhile.
         let Ok(mut file) = File::open(&self.source) else {
             return;
         };
-        let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
+        let same = |file: &File| store::witness::metadata_fact(file).ok().as_deref() == slot.fact();
         if same(&file)
             && file
                 .metadata()
                 .is_ok_and(|metadata| metadata.len() <= limit)
+            && slot.check_opening(&self.source).is_ok()
             && let Ok(content) = content(&mut file)
             && same(&file)
+            && slot.check_opening(&self.source).is_ok()
         {
             let _ = slot.content.set(content);
         }
@@ -1469,7 +1511,7 @@ impl PilotEdit {
     /// on a worker.
     pub fn remember_sample(&self, limit: u64) {
         let slot = &self.document;
-        let same = || store::witness::path_fact(&self.source).ok().flatten() == slot.fact;
+        let same = || slot.seen.is_some() && slot.check_opening(&self.source).is_ok();
         if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
             && same()
             && let Ok(sample) = sample(&self.source)
@@ -1483,7 +1525,7 @@ impl PilotEdit {
     pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
         // The metadata fact leads each kind of version.
         let slot = &self.document;
-        (slot.fact.as_deref()? == version.split(' ').next()?)
+        (slot.fact()? == version.split(' ').next()?)
             .then(|| {
                 let whole = slot.content.get().cloned().map(OpenedContent::Whole);
                 whole.or_else(|| slot.sample.get().cloned().map(OpenedContent::Sample))
@@ -1540,10 +1582,7 @@ impl PilotEdit {
             return;
         };
         // The pages are read from the path. Another file there, even of the same size and time, has other ones.
-        let is_opened = || {
-            slot.fact.is_some()
-                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
-        };
+        let is_opened = || slot.seen.is_some() && slot.check_opening(&self.source).is_ok();
         let described = is_opened()
             .then(|| page_fingerprint(page, u32::MAX))
             .flatten()
@@ -1698,7 +1737,7 @@ impl PilotEdit {
             |(now, lasting)| (Ok(now), lasting),
         );
         let opened = match &now {
-            Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
+            Ok(Destination::Same(fact)) if slot.fact() == Some(fact.as_str()) => {
                 let is_named =
                     store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
                 // Under a note, the next start need not read the file.
@@ -1724,11 +1763,11 @@ impl PilotEdit {
             && directory.snapshot().destination.is_some()
             && directory.snapshot().current.is_none();
         // Without a look at the file nothing tells which one a view opens later.
-        let unseen = on_the_file && slot.fact.is_none();
+        let unseen = on_the_file && slot.seen.is_none();
         slot.changed_since_crash = on_the_file && !unseen;
         if !opened && !slot.changed_since_crash {
             // The store has the version the edits are on. What was opened now is not that one.
-            slot.fact = None;
+            slot.seen = None;
         }
         slot.on_earlier_version = directory.snapshot().current.is_some()
             && directory.snapshot().pending_publish.is_none()
